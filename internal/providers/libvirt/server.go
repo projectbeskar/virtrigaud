@@ -340,6 +340,10 @@ func (s *Server) routedTaskRef(hostID, taskRef string) string {
 	return encodeHostTaskRef(hostconn.HostID(strings.TrimSpace(hostID)), taskRef)
 }
 
+// taskReferenceRequiredMessage is the refusal of a TaskStatus request that
+// carries no task reference.
+const taskReferenceRequiredMessage = "task reference is required"
+
 // TaskStatus checks the status of an async task.
 //
 // On a clustered provider the task reference must be one this provider issued
@@ -356,7 +360,12 @@ func (s *Server) TaskStatus(ctx context.Context, req *providerv1.TaskStatusReque
 		}
 		return &providerv1.TaskStatusResponse{Done: done}, nil
 	}
-	done, err := s.provider.IsTaskComplete(ctx, req.Task.Id)
+	// A request without a task reference is refused, never answered done.
+	taskID := req.GetTask().GetId()
+	if taskID == "" {
+		return nil, status.Error(codes.InvalidArgument, taskReferenceRequiredMessage)
+	}
+	done, err := s.provider.IsTaskComplete(ctx, taskID)
 	if err != nil {
 		return &providerv1.TaskStatusResponse{
 			Done:  false,
