@@ -352,7 +352,9 @@ rules:
   - patch
   - update
   - watch
-# Leader election
+{{- if not (dig "experimental" "fencing" "enabled" false .Values.AsMap) }}
+# Leader election (with experimental.fencing.enabled the Lease is granted by
+# name in the release namespace instead: fencing-authority.yaml)
 - apiGroups:
   - coordination.k8s.io
   resources:
@@ -362,6 +364,7 @@ rules:
   - get
   - list
   - update
+{{- end }}
 {{- with .Values.rbac.additionalRules }}
 {{- toYaml . | nindent 0 }}
 {{- end }}
@@ -691,7 +694,9 @@ rules:
   - patch
   - update
   - watch
-# Leader election
+{{- if not (dig "experimental" "fencing" "enabled" false .Values.AsMap) }}
+# Leader election (with experimental.fencing.enabled the Lease is granted by
+# name in the release namespace instead: fencing-authority.yaml)
 - apiGroups:
   - coordination.k8s.io
   resources:
@@ -701,6 +706,7 @@ rules:
   - get
   - list
   - update
+{{- end }}
 {{- with .Values.rbac.additionalRules }}
 {{- toYaml . | nindent 0 }}
 {{- end }}
