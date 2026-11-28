@@ -330,26 +330,26 @@ func TestHostFencing_UnsetFieldsEncodeAsBefore(t *testing.T) {
 		num   protowire.Number
 	}{
 		{"AnswerContext.fencing_version_echo", fullAnswerContextNoFencing(),
-			func(m proto.Message) { m.(*AnswerContext).FencingVersionEcho = 1 }, 15},
+			setOn(func(m *AnswerContext) { m.FencingVersionEcho = 1 }), 15},
 		{"HostAnswer.fencing", fullHostAnswerNoFencing(),
-			func(m proto.Message) { m.(*HostAnswer).Fencing = fullHostFencingState() }, 13},
+			setOn(func(m *HostAnswer) { m.Fencing = fullHostFencingState() }), 13},
 		{"ChallengeAnswer.fencing", fullChallengeAnswerNoFencing(),
-			func(m proto.Message) { m.(*ChallengeAnswer).Fencing = fullHostFencingState() }, 7},
+			setOn(func(m *ChallengeAnswer) { m.Fencing = fullHostFencingState() }), 7},
 		{"AuthorityAnswer.hw", fullAuthorityAnswerNoFencing(),
-			func(m proto.Message) { m.(*AuthorityAnswer).Hw = fullFencingEpoch(1) }, 9},
+			setOn(func(m *AuthorityAnswer) { m.Hw = fullFencingEpoch(1) }), 9},
 		{"AuthorityAnswer.hw_grant", fullAuthorityAnswerNoFencing(),
-			func(m proto.Message) { m.(*AuthorityAnswer).HwGrant = fill(1, 8) }, 15},
+			setOn(func(m *AuthorityAnswer) { m.HwGrant = fill(1, 8) }), 15},
 		{"GrantBody.issued_floor", grantBodyNoFencing(),
-			func(m proto.Message) { m.(*GrantBody).IssuedFloor = 1 }, 35},
+			setOn(func(m *GrantBody) { m.IssuedFloor = 1 }), 35},
 		{"GrantBody.ledger_hw_acked", grantBodyNoFencing(),
-			func(m proto.Message) { m.(*GrantBody).LedgerHwAcked = sampleEpoch(1) }, 36},
+			setOn(func(m *GrantBody) { m.LedgerHwAcked = sampleEpoch(1) }), 36},
 		{"GetHostInfoRequest.fencing_version", &GetHostInfoRequest{HostId: "h", AnswerNonce: fill(1, 16), LedgerVersion: 1},
-			func(m proto.Message) { m.(*GetHostInfoRequest).FencingVersion = 1 }, 8},
+			setOn(func(m *GetHostInfoRequest) { m.FencingVersion = 1 }), 8},
 		{"ChallengeRequest.fencing_version", &ChallengeRequest{TargetHostId: "h", AnswerNonce: fill(1, 16),
 			Purpose: ChallengePurpose_CHALLENGE_PURPOSE_ATTEST},
-			func(m proto.Message) { m.(*ChallengeRequest).FencingVersion = 1 }, 4},
+			setOn(func(m *ChallengeRequest) { m.FencingVersion = 1 }), 4},
 		{"AttestRequest.authority_record", &AttestRequest{TargetHostId: "h", AnswerNonce: fill(1, 16), Grant: sampleOperationGrant()},
-			func(m proto.Message) { m.(*AttestRequest).AuthorityRecord = fullSignedBlob() }, 4},
+			setOn(func(m *AttestRequest) { m.AuthorityRecord = fullSignedBlob() }), 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			plain, err := det.Marshal(c.plain)
@@ -370,6 +370,16 @@ func TestHostFencing_UnsetFieldsEncodeAsBefore(t *testing.T) {
 				t.Fatalf("trailing field %d, want %d", num, c.num)
 			}
 		})
+	}
+}
+
+// setOn adapts an edit of one message type to the proto.Message the table
+// holds; it does nothing to a message of another type.
+func setOn[T proto.Message](edit func(T)) func(proto.Message) {
+	return func(m proto.Message) {
+		if t, ok := m.(T); ok {
+			edit(t)
+		}
 	}
 }
 
