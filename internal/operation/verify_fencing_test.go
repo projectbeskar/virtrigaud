@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -228,4 +229,27 @@ func TestFencing_BodyChecksRefuse(t *testing.T) {
 		Request: reqBytes, IssuedAt: testEpoch, GrantVersion: grantverify.FencingGrantVersion})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), notYetImplemented)
+}
+
+// TestFencing_ExplicitZeroScalarAccepted pins the one difference from when
+// the reserved fields were unknown: a fencing_version encoded explicitly as
+// 0 decodes as unset, so the strict request check accepts it (it grants
+// nothing), while an empty authority_record is still refused on presence.
+func TestFencing_ExplicitZeroScalarAccepted(t *testing.T) {
+	base := &providerv1.ChallengeRequest{TargetHostId: testHostID, AnswerNonce: bytesOf(1, 16),
+		Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST}
+	raw, err := proto.Marshal(base)
+	require.NoError(t, err)
+	raw = protowire.AppendVarint(protowire.AppendTag(raw, 4, protowire.VarintType), 0)
+	got := &providerv1.ChallengeRequest{}
+	require.NoError(t, proto.Unmarshal(raw, got))
+	assert.Zero(t, got.GetFencingVersion())
+	require.NoError(t, grantverify.CheckStrictRequest(got))
+
+	raw, err = proto.Marshal(&providerv1.AttestRequest{TargetHostId: testHostID, AnswerNonce: bytesOf(1, 16)})
+	require.NoError(t, err)
+	raw = protowire.AppendBytes(protowire.AppendTag(raw, 4, protowire.BytesType), nil)
+	att := &providerv1.AttestRequest{}
+	require.NoError(t, proto.Unmarshal(raw, att))
+	assertFencingRefusal(t, grantverify.CheckStrictRequest(att), RuleFencingReserved, "empty authority_record")
 }

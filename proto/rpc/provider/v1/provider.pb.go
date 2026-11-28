@@ -5909,7 +5909,10 @@ func (x *GrantPrecondition) GetClockFloor() *timestamppb.Timestamp {
 //     29;
 //   - GRANT_KIND_TIME_SYNC: 1 to 8, 24 (the time challenge nonce), 30 and
 //     31;
-//   - GRANT_KIND_ATTEST: its version 2 fields plus 26, 35 and 36;
+//   - GRANT_KIND_ATTEST: its version 2 fields plus 26, 35 and 36, and
+//     optionally 29 with the authority log record it names carried in
+//     AttestRequest.authority_record (a host accepts a record only when the
+//     grant names it);
 //   - GRANT_KIND_OPERATION: its version 1 fields plus 34, which becomes
 //     required (the host refuses a grant that names another session);
 //   - GRANT_KIND_LEDGER_MARK and GRANT_KIND_RETIRE_IF_UNKNOWN: their version

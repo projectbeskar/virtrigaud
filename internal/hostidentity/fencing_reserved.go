@@ -51,8 +51,9 @@ var FencingReservedBodyTypes = []string{BodyTypeEALRecord}
 // HostAnswer's fencing state or the AGENT_MODE_FENCING mode; a
 // ChallengeAnswer's fencing state or a TIME or RESET purpose; an
 // AuthorityAnswer's activation fields (hw, min_generation, eal_position,
-// eal_grant, inherited, inherited_truncated, hw_grant). Presence counts,
-// not content. No agent implements fencing (it answers a request that asks
+// eal_grant, inherited, inherited_truncated, hw_grant, after_op_id_echo).
+// Presence counts, not content (an answer that encodes a zero scalar
+// explicitly is refused earlier, as not canonically encoded). No agent implements fencing (it answers a request that asks
 // for it exactly as one that does not), so an answer that uses one was not
 // made by an agent this verifier understands, and is "no answer". The
 // manager's verifier and the agent's signer both apply it, to every answer.
@@ -83,8 +84,8 @@ func CheckNoFencingFields(body proto.Message) error {
 		ctx = b.GetContext()
 	case *providerv1.AuthorityAnswer:
 		if b.GetHw() != nil || b.GetMinGeneration() != 0 || b.GetEalPosition() != nil || len(b.GetEalGrant()) != 0 ||
-			len(b.GetInherited()) != 0 || b.GetInheritedTruncated() || len(b.GetHwGrant()) != 0 {
-			return refuse("the authority answer sets a reserved fencing field (9-15); host-scoped fencing is not yet implemented")
+			len(b.GetInherited()) != 0 || b.GetInheritedTruncated() || len(b.GetHwGrant()) != 0 || len(b.GetAfterOpIdEcho()) != 0 {
+			return refuse("the authority answer sets a reserved fencing field (9-16); host-scoped fencing is not yet implemented")
 		}
 		ctx = b.GetContext()
 	default:

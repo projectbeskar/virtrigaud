@@ -98,10 +98,11 @@ func CheckStrictRequest(m proto.Message) error {
 // reserved for host-scoped fencing: a ChallengeRequest with a
 // fencing_version or a TIME or RESET purpose, an AttestRequest with an
 // authority_record, and any ActivateRequest, AdminRequest or
-// TimeSyncRequest. Presence counts, not content. Host-scoped fencing is not
-// yet implemented, so these are refused as the fields were when they were
-// unknown (RuleFencingReserved, GRANT_MISMATCH). It returns nil for every
-// other request.
+// TimeSyncRequest. Presence counts, not content: an authority_record is
+// refused even when empty, but a fencing_version encoded explicitly as 0
+// decodes as unset and is accepted (an older agent refused it as an unknown
+// field). Host-scoped fencing is not yet implemented (RuleFencingReserved,
+// GRANT_MISMATCH). It returns nil for every other request.
 func CheckNoFencingRequest(m proto.Message) *Refusal {
 	const notYet = "; host-scoped fencing is not yet implemented"
 	switch r := m.(type) {

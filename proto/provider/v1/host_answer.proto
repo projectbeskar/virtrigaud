@@ -900,12 +900,13 @@ message AuthorityAnswer {
   // op_state is what the store records for that operation.
   OperationRecordState op_state = 8;
 
-  // Fields 9 to 15 are reserved for host-scoped fencing, set only in the
+  // Fields 9 to 16 are reserved for host-scoped fencing, set only in the
   // answer to a grant at grant_version 3. Reserved; not yet implemented: an
   // agent never sets them, and a verifier refuses an answer that sets any.
-  // At version 3 outcome_reason gains the values STALE_EPOCH, STALE_ISSUED,
-  // EPOCH_NOT_ACTIVATED, JUMP_TOO_LARGE, EAL_BEHIND, CLOCK_PROBATION,
-  // REQUEST_CONSUMED and HW_REGRESSED. Additive.
+  // At version 3 the closed set of outcome_reason gains the upper-case values
+  // STALE_EPOCH, STALE_ISSUED, EPOCH_NOT_ACTIVATED, JUMP_TOO_LARGE,
+  // EAL_BEHIND, CLOCK_PROBATION, REQUEST_CONSUMED and HW_REGRESSED, alongside
+  // the lower-case values of versions 2 and below. Additive.
 
   // hw is the epoch the host has activated for the Provider after the
   // grant.
@@ -929,6 +930,13 @@ message AuthorityAnswer {
   // hw_grant is the exact serialised OperationGrant that set hw:
   // manager-signed evidence of the activated epoch, kept by the host.
   bytes hw_grant = 15;
+  // after_op_id_echo is the after_op_id of the ActivateRequest this answer
+  // answers, echoed byte for byte; empty for the first page and in every
+  // other answer. The cursor travels outside the grant, so the Provider that
+  // relays the request could rewrite it to skip inherited operations: a
+  // verifier refuses an answer whose echo differs from the after_op_id it
+  // sent.
+  bytes after_op_id_echo = 16;
 }
 
 // ---------------------------------------------------------------------------
@@ -1009,7 +1017,9 @@ message InheritedOperation {
   // op_id is the operation's 16-byte op_id.
   bytes op_id = 1;
   // kind is the number of the operation's OperationKind (an int32, not the
-  // enum type, because provider.proto imports this file).
+  // enum type, because provider.proto imports this file). The decoder does
+  // not check it as an enum value: an implementation must refuse a value
+  // that is 0 or not a defined OperationKind explicitly.
   int32 kind = 2;
   // attempt is the operation's attempt number.
   uint64 attempt = 3;

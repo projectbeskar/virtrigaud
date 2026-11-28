@@ -151,8 +151,9 @@ type ChallengeRequest struct {
 	// answer (ChallengeAnswer.fencing): the highest version of
 	// HostFencingState the caller implements, or 0 for none. Reserved for
 	// host-scoped fencing; not yet implemented: the manager never sets it, and
-	// an agent refuses a request that sets it (INVALID_ARGUMENT), as it
-	// refused the field when it did not know it. Additive.
+	// an agent refuses a request that sets it to a value other than 0
+	// (INVALID_ARGUMENT); an explicitly encoded 0 decodes as unset and is accepted (an older
+	// agent refused it as an unknown field). Additive.
 	FencingVersion uint32 `protobuf:"varint,4,opt,name=fencing_version,json=fencingVersion,proto3" json:"fencing_version,omitempty"`
 }
 
@@ -552,6 +553,9 @@ type ActivateRequest struct {
 	AuthorityRecord *SignedBlob `protobuf:"bytes,4,opt,name=authority_record,json=authorityRecord,proto3" json:"authority_record,omitempty"`
 	// after_op_id asks for the inherited operations after this 16-byte op_id
 	// (the next page of AuthorityAnswer.inherited); empty for the first page.
+	// It is not covered by the grant: the signed answer echoes it in
+	// AuthorityAnswer.after_op_id_echo, and a verifier refuses an answer
+	// whose echo differs.
 	AfterOpId []byte `protobuf:"bytes,5,opt,name=after_op_id,json=afterOpId,proto3" json:"after_op_id,omitempty"`
 }
 

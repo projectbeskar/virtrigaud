@@ -1690,7 +1690,10 @@ message GrantPrecondition {
 //     29;
 //   - GRANT_KIND_TIME_SYNC: 1 to 8, 24 (the time challenge nonce), 30 and
 //     31;
-//   - GRANT_KIND_ATTEST: its version 2 fields plus 26, 35 and 36;
+//   - GRANT_KIND_ATTEST: its version 2 fields plus 26, 35 and 36, and
+//     optionally 29 with the authority log record it names carried in
+//     AttestRequest.authority_record (a host accepts a record only when the
+//     grant names it);
 //   - GRANT_KIND_OPERATION: its version 1 fields plus 34, which becomes
 //     required (the host refuses a grant that names another session);
 //   - GRANT_KIND_LEDGER_MARK and GRANT_KIND_RETIRE_IF_UNKNOWN: their version
@@ -1803,7 +1806,9 @@ message GrantBody {
   // Fields 35 and 36 are reserved for host-scoped fencing, used only by a
   // GRANT_KIND_ATTEST grant at grant_version 3. Reserved; not yet
   // implemented: no manager sets them, and a verifier refuses a body that
-  // sets either, at every grant_version.
+  // sets either (a non-zero issued_floor, or any ledger_hw_acked), at every
+  // grant_version. An explicitly encoded issued_floor of 0 decodes as unset
+  // and is not refused.
 
   // issued_floor is the highest epoch counter the manager has recorded as
   // issued for the Provider when it signed the attestation: the host

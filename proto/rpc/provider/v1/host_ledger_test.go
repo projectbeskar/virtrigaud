@@ -121,6 +121,7 @@ func fullAuthorityAnswer() *AuthorityAnswer {
 		Inherited:          []*InheritedOperation{fullInheritedOperation()},
 		InheritedTruncated: true,
 		HwGrant:            fill(0x77, 64),
+		AfterOpIdEcho:      fill(0x78, 16),
 	}
 }
 
@@ -215,6 +216,7 @@ func TestHostLedger_FieldNumbersPinned(t *testing.T) {
 		{"inherited", 13, protoreflect.MessageKind, inheritedOperationMessageName, true},
 		{"inherited_truncated", 14, protoreflect.BoolKind, "", false},
 		{"hw_grant", 15, protoreflect.BytesKind, "", false},
+		{"after_op_id_echo", 16, protoreflect.BytesKind, "", false},
 	}, true)
 
 	checkFields(t, (&ChallengeRequest{}).ProtoReflect().Descriptor(), []fieldSpec{

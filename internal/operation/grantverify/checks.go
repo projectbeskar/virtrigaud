@@ -191,7 +191,9 @@ func versionNotImplemented(version uint32) *Refusal {
 
 // fencingFieldSet reports whether b sets a GrantBody field reserved for
 // host-scoped fencing (issued_floor, ledger_hw_acked). Presence counts, not
-// content: an empty Epoch is set.
+// content: an empty Epoch is set. An issued_floor encoded explicitly as 0
+// decodes as unset and is not refused (an older verifier refused it as an
+// unknown field); it changes nothing a grant permits.
 func fencingFieldSet(b *providerv1.GrantBody) bool {
 	return b.GetIssuedFloor() != 0 || b.GetLedgerHwAcked() != nil
 }

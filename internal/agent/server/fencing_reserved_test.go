@@ -52,8 +52,8 @@ func TestFencing_GetHostInfoIgnoresFencingVersion(t *testing.T) {
 
 // TestFencing_AuthorityRequestsRefused: the agent refuses a challenge with a
 // fencing_version or a TIME or RESET purpose and an attestation with an
-// authority record (INVALID_ARGUMENT, before anything is decided, as it
-// refused the fields when it did not know them), and does not serve the
+// authority record (INVALID_ARGUMENT, before anything is decided), and
+// does not serve the
 // reserved Activate, Admin and TimeSync methods (Unimplemented).
 func TestFencing_AuthorityRequestsRefused(t *testing.T) {
 	e := newAuthEnv(t)

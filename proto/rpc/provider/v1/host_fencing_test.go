@@ -337,6 +337,8 @@ func TestHostFencing_UnsetFieldsEncodeAsBefore(t *testing.T) {
 			setOn(func(m *ChallengeAnswer) { m.Fencing = fullHostFencingState() }), 7},
 		{"AuthorityAnswer.hw", fullAuthorityAnswerNoFencing(),
 			setOn(func(m *AuthorityAnswer) { m.Hw = fullFencingEpoch(1) }), 9},
+		{"AuthorityAnswer.after_op_id_echo", fullAuthorityAnswerNoFencing(),
+			setOn(func(m *AuthorityAnswer) { m.AfterOpIdEcho = fill(1, 16) }), 16},
 		{"AuthorityAnswer.hw_grant", fullAuthorityAnswerNoFencing(),
 			setOn(func(m *AuthorityAnswer) { m.HwGrant = fill(1, 8) }), 15},
 		{"GrantBody.issued_floor", grantBodyNoFencing(),
@@ -413,6 +415,7 @@ func fullAuthorityAnswerNoFencing() *AuthorityAnswer {
 	a := fullAuthorityAnswer()
 	a.Context = fullAnswerContextNoFencing()
 	a.Hw, a.MinGeneration, a.EalPosition, a.EalGrant, a.Inherited, a.InheritedTruncated, a.HwGrant = nil, 0, nil, nil, nil, false, nil
+	a.AfterOpIdEcho = nil
 	return a
 }
 

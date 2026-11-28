@@ -118,6 +118,7 @@ func TestSign_NeverSignsFencingFields(t *testing.T) {
 		"authority inherited":           func() proto.Message { a := au(); a.Inherited = []*providerv1.InheritedOperation{{}}; return a },
 		"authority inherited_truncated": func() proto.Message { a := au(); a.InheritedTruncated = true; return a },
 		"authority hw_grant":            func() proto.Message { a := au(); a.HwGrant = []byte{1}; return a },
+		"authority after_op_id_echo":    func() proto.Message { a := au(); a.AfterOpIdEcho = make([]byte, 16); return a },
 		"authority echo":                func() proto.Message { a := au(); a.Context.FencingVersionEcho = 1; return a },
 	}
 	for name, body := range refused {

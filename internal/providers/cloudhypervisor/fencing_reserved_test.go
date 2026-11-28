@@ -32,8 +32,8 @@ import (
 )
 
 // Host-scoped fencing is reserved and not implemented. The Provider relays
-// the fencing fields of the requests it routes exactly as it relayed them
-// when they were unknown fields (byte for byte; the agent judges them), and
+// the fencing fields of the requests it routes byte for byte, as it relays
+// every field (the agent judges them), and
 // routes none of the three reserved host authority methods.
 
 // reservedFencingMethods are the host authority methods reserved for

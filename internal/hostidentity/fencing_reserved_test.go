@@ -138,6 +138,7 @@ func fencingCases() []fencingCase {
 		}), authorityExp},
 		{"AuthorityAnswer inherited_truncated", auth(func(a *providerv1.AuthorityAnswer) { a.InheritedTruncated = true }), authorityExp},
 		{"AuthorityAnswer hw_grant", auth(func(a *providerv1.AuthorityAnswer) { a.HwGrant = []byte{0} }), authorityExp},
+		{"AuthorityAnswer after_op_id_echo", auth(func(a *providerv1.AuthorityAnswer) { a.AfterOpIdEcho = make([]byte, 16) }), authorityExp},
 	}
 }
 

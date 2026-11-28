@@ -933,8 +933,14 @@ the activated epoch, and a record of the manager's external authority log that t
 agent keeps as manager-signed evidence.
 
 **Not implemented, in any build.** No agent, Provider or manager sets, sends, signs or
-accepts any of these shapes. Because generated code knows them, every verifier refuses
-them explicitly, as it refused them when they were unknown fields:
+accepts any of these shapes. Because generated code knows them, the unknown-field rule
+no longer catches them, so every verifier refuses them explicitly. One difference from
+when they were unknown: a scalar field encoded explicitly as zero (a `fencing_version`
+or an `issued_floor` of 0) decodes as unset, so a request or grant body that carries one
+is now accepted, where an older verifier refused it as an unknown field. A signed answer
+that carries one is still refused, because it is not canonically encoded. A message
+field (`ledger_hw_acked`, `authority_record`, `fencing`) is refused whenever present, even
+empty.
 
 - **Grant verifier** (`internal/operation/grantverify`, run by the agent's verifier and
   by every manager minter): a `GrantBody` that sets field 35 or 36 is refused at any
@@ -946,7 +952,7 @@ them explicitly, as it refused them when they were unknown fields:
   `ActivateRequest`, `AdminRequest` and `TimeSyncRequest` (rule `fencing_reserved`).
 - **Host answer verifier** (`internal/hostidentity`, the manager): an answer that sets
   `AnswerContext.fencing_version_echo`, `HostAnswer.fencing`, `ChallengeAnswer.fencing`
-  or any of `AuthorityAnswer` 9 to 15, reports `AGENT_MODE_FENCING`, or names a `TIME`
+  or any of `AuthorityAnswer` 9 to 16, reports `AGENT_MODE_FENCING`, or names a `TIME`
   or `RESET` challenge purpose is "no answer", whatever the request asked for.
   `provider.v1.EALRecord` is outside the closed set of answer body types.
 - **Agent** (development builds): its signer never signs an answer that uses one of
@@ -967,7 +973,9 @@ them explicitly, as it refused them when they were unknown fields:
 will use at it are documented on `GrantBody` in `provider.proto`: `ACTIVATE` (1–8, 26,
 30, 31, 34, optionally 29 with the record it names), `ADMIN` (1–8, 20–26, 30, 31,
 optionally 28 and 29), `TIME_SYNC` (1–8, 24, 30, 31), `ATTEST` (its version 2 fields
-plus 26, 35 and 36), `OPERATION` (its version 1 fields plus a required 34, the host's
+plus 26, 35 and 36, and optionally 29 naming the record carried in
+`AttestRequest.authority_record`: a host accepts a record only when the grant names it),
+`OPERATION` (its version 1 fields plus a required 34, the host's
 current attestation session), and `LEDGER_MARK` and `RETIRE_IF_UNKNOWN` (their
 version 2 fields, under the activated epoch). At version 3, fields 26, 28 and 29 carry
 the meanings their comments give.
@@ -991,6 +999,7 @@ Fields and values added to existing messages and enums:
 | | `inherited` | 13 | repeated `InheritedOperation` |
 | | `inherited_truncated` | 14 | bool |
 | | `hw_grant` | 15 | bytes |
+| | `after_op_id_echo` | 16 | bytes |
 | `AgentMode` | `AGENT_MODE_FENCING` | 2 | |
 | `ChallengePurpose` | `CHALLENGE_PURPOSE_TIME` | 3 | |
 | | `CHALLENGE_PURPOSE_RESET` | 4 | |
@@ -1002,13 +1011,13 @@ New messages, in [`host_answer.proto`](../proto/provider/v1/host_answer.proto):
 | `FencingEpoch` | A manager epoch as a host reports it: `counter` (1), `holder` (2). It encodes exactly as `Epoch`, which this file cannot name because `provider.proto` imports it. |
 | `EALPosition` | A position in the manager's external authority log for one Provider: `generation` (1), `seq` (2), ordered by the pair. |
 | `HostFencingState` | A host's fencing state (fields 1–11): the requested and used versions, the activated epoch and the grant that set it, the lowest accepted authority generation, the highest accepted log position and the grant that set it, the clock floor, clock alarms, clock probation, and the digest of the last applied ceremony. |
-| `InheritedOperation` | One operation a host holds that an earlier epoch accepted (fields 1–7): `op_id`, `kind`, `attempt`, `vm_uid`, `binding_id`, `state`, `irreversible_started`. |
+| `InheritedOperation` | One operation a host holds that an earlier epoch accepted (fields 1–7): `op_id`, `kind`, `attempt`, `vm_uid`, `binding_id`, `state`, `irreversible_started`. `kind` is an `int32`, not checked as an enum by the decoder: an implementation must range-check it explicitly. |
 
 New methods and messages, in [`authority.proto`](../proto/provider/v1/authority.proto):
 
 | Name | Purpose |
 |---|---|
-| `HostAuthority.Activate` | `ActivateRequest` (`target_host_id` 1, `answer_nonce` 2, `grant` 3, `authority_record` 4, `after_op_id` 5) → `AuthorityResponse`. |
+| `HostAuthority.Activate` | `ActivateRequest` (`target_host_id` 1, `answer_nonce` 2, `grant` 3, `authority_record` 4, `after_op_id` 5) → `AuthorityResponse`. The page cursor `after_op_id` is not covered by the grant; the signed answer echoes it in `AuthorityAnswer.after_op_id_echo`, and a verifier must refuse an answer whose echo differs, so a Provider cannot rewrite the cursor to skip inherited operations. |
 | `HostAuthority.Admin` | `AdminRequest` (1–3 as above, `authority_record` 4) → `AuthorityResponse`. |
 | `HostAuthority.TimeSync` | `TimeSyncRequest` (1–3 as above) → `AuthorityResponse`. |
 | `EALRecord` | One record of the external authority log (fields 1–16, and a `payload` oneof at 20 and 21), carried as a `SignedBlob` of body type `provider.v1.EALRecord`. |
@@ -1026,9 +1035,10 @@ host signature can never be read as an authority signature or the reverse.
 Three operation-grant error reasons are reserved with it: `EAL_BEHIND`,
 `CLOCK_PROBATION` and `REQUEST_JOURNAL_FULL` (see
 [`docs/task-status-outcomes.md`](task-status-outcomes.md#operation-grant-error-reasons)).
-No host emits them. At `grant_version` 3, `AuthorityAnswer.outcome_reason` gains the
-values `STALE_EPOCH`, `STALE_ISSUED`, `EPOCH_NOT_ACTIVATED`, `JUMP_TOO_LARGE`,
-`EAL_BEHIND`, `CLOCK_PROBATION`, `REQUEST_CONSUMED` and `HW_REGRESSED`.
+No host emits them. At `grant_version` 3, the closed set of
+`AuthorityAnswer.outcome_reason` gains the upper-case values `STALE_EPOCH`,
+`STALE_ISSUED`, `EPOCH_NOT_ACTIVATED`, `JUMP_TOO_LARGE`, `EAL_BEHIND`, `CLOCK_PROBATION`,
+`REQUEST_CONSUMED` and `HW_REGRESSED`, alongside today's lower-case values.
 
 Not reserved here: the payloads of the other record kinds (the ceremony record
 among them) and the signed time proof that ends clock probation. They are added later,
@@ -1061,7 +1071,9 @@ without renumbering anything above.
 - The host-scoped fencing reservation is additive in the same way: new messages, enum
   values and methods, and fields at unused numbers only. Every body signed or minted
   today encodes byte for byte as before (the new fields are unset), and each verifier
-  refuses the new shapes explicitly when set. `grant_version` 3 is refused everywhere.
+  refuses the new shapes explicitly when set. A request or grant body that encodes a new
+  scalar field explicitly as zero is now accepted (it decodes as unset), where it was
+  refused as an unknown field before. `grant_version` 3 is refused everywhere.
 - Agent API version 5 (development builds) is not compatible with the current
   manager on purpose: it reports grant versions `[2]`, and the manager, which signs
   version 1 only, signs nothing for it, so the agent's VMs keep running and control
