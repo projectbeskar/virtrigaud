@@ -133,6 +133,15 @@ type Options struct {
 	// ParkedRequestBudget bounds the request bytes held in memory for parked
 	// operations. Zero uses DefaultParkedRequestBudget.
 	ParkedRequestBudget int64
+	// BeforeDiscard, when set, is called with a frozen enrolment's id before
+	// ConfirmFreeze discards its records, and its error postpones the
+	// discard (the confirmation fails and may be retried: the hook must be
+	// idempotent). It lets the storage records fold an enrolment's held
+	// storage operations into their bindings before the operations' owners
+	// disappear. It runs on the confirming caller's goroutine without the
+	// store lock held, and must not call a Store method. It is not on the
+	// step path. It is never called for an enrolment that is not frozen.
+	BeforeDiscard func(ctx context.Context, enrolmentID []byte) error
 	// Audit receives every admission decision and state change, including
 	// refusals that write nothing, for example to write a structured
 	// system-journal line. It never receives request bytes. Nil discards. It

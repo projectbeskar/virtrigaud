@@ -369,6 +369,74 @@ const (
 	// version echo, a TIME or RESET challenge purpose, an authority answer's
 	// activation fields) is ever signed; fencing is not implemented.
 	FencingFieldsNeverSigned Name = "fencing-fields-never-signed"
+	// OpRunnableExecuting: an operation is runnable for a storage commit only
+	// while its record is Executing.
+	OpRunnableExecuting Name = "op-runnable-executing"
+	// OpRunnableEnrolment: an operation is runnable for a storage commit only
+	// in the current enrolment, which is neither frozen nor retired.
+	OpRunnableEnrolment Name = "op-runnable-enrolment"
+	// BeforeDiscardHook: the discard of a frozen enrolment is confirmed only
+	// after the before-discard hook has run for it.
+	BeforeDiscardHook Name = "before-discard-hook"
+	// BeforeDiscardFrozenOnly: the before-discard hook runs only for an
+	// enrolment that is frozen, never for the active one.
+	BeforeDiscardFrozenOnly Name = "before-discard-frozen-only"
+	// ExecutorChangedStorage: an agent started with another executor refuses
+	// to start while the store holds a storage record.
+	ExecutorChangedStorage Name = "executor-changed-storage"
+	// ExecutorChangedOpenOps: an agent started with another executor refuses
+	// to start while an enrolment has an operation that is not terminal.
+	ExecutorChangedOpenOps Name = "executor-changed-open-ops"
+	// ExecutorPlanVersionOpenOps: an agent started with another plan version
+	// of the same executor refuses to start while an enrolment has an
+	// operation that is not terminal.
+	ExecutorPlanVersionOpenOps Name = "executor-plan-version-open-ops"
+	// StorageEpochNeverLower: a pool record is never written with an epoch
+	// high-water mark below the stored one.
+	StorageEpochNeverLower Name = "storage-epoch-never-lower"
+	// StorageBindingRemovalNeedsTombstone: a binding record is removed only
+	// in a transaction in which its storage tombstone exists.
+	StorageBindingRemovalNeedsTombstone Name = "storage-binding-removal-needs-tombstone"
+	// StorageCompactHoldKept: compaction keeps a storage operation that is
+	// held.
+	StorageCompactHoldKept Name = "storage-compact-hold-kept"
+	// StorageCompactLiveOwnerKept: compaction keeps a storage operation whose
+	// owning operation is OutcomeUnknown or FailedDirty in a live enrolment.
+	StorageCompactLiveOwnerKept Name = "storage-compact-live-owner-kept"
+	// StorageCompactReferencedKept: compaction keeps a storage operation while
+	// a staging, trash or cache-tmp entry still carries its identifier.
+	StorageCompactReferencedKept Name = "storage-compact-referenced-kept"
+	// StorageCompactReflectedOnly: compaction drops a finished create or
+	// delete only when its binding record or storage tombstone reflects it.
+	StorageCompactReflectedOnly Name = "storage-compact-reflected-only"
+	// StorageCompactOwnerTerminal: compaction drops a storage operation only
+	// when its owning operation has a tombstone or its enrolment is retired.
+	StorageCompactOwnerTerminal Name = "storage-compact-owner-terminal"
+	// StorageCompactInternalTerminal: compaction drops an agent-internal
+	// storage operation only when it is done or not performed.
+	StorageCompactInternalTerminal Name = "storage-compact-internal-terminal"
+	// StorageCompactInternalReferenced: compaction keeps an agent-internal
+	// storage operation while a cache-tmp or trash entry carries its
+	// identifier.
+	StorageCompactInternalReferenced Name = "storage-compact-internal-referenced"
+	// StorageTombstoneKept: compaction drops a storage tombstone only when the
+	// VM tombstone of the same key exists and no binding record or unfinished
+	// delete remains.
+	StorageTombstoneKept Name = "storage-tombstone-kept"
+	// StorageBindingsKept: compaction never drops a binding record.
+	StorageBindingsKept Name = "storage-bindings-kept"
+	// StoragePoolsKept: compaction never drops a pool record.
+	StoragePoolsKept Name = "storage-pools-kept"
+	// StorageCacheKept: compaction never drops a cache entry record.
+	StorageCacheKept Name = "storage-cache-kept"
+	// StorageHoldFolded: before a retired enrolment's storage operations are
+	// discarded, each held or unfinished one is folded into its binding
+	// record.
+	StorageHoldFolded Name = "storage-hold-folded"
+	// StorageHeldBindingCreated: a held operation with no binding record gets
+	// a held binding record when it is folded, so that its remnant stays
+	// explained.
+	StorageHeldBindingCreated Name = "storage-held-binding-created"
 )
 
 // All lists every guard, in a fixed order.
@@ -396,5 +464,12 @@ func All() []Name {
 		AttestRecordFirst, AttestRecordNeverRewritten, AttestRecordReported,
 		RetireTraceScan, RetireRecordLookup, RetireWitnessCheck, RetireSession, RetireEnrolmentActive, RetireAttemptMark,
 		RetireRecheckLocked, FencingFieldsNeverSigned,
+		OpRunnableExecuting, OpRunnableEnrolment, BeforeDiscardHook, BeforeDiscardFrozenOnly,
+		ExecutorChangedStorage, ExecutorChangedOpenOps, ExecutorPlanVersionOpenOps,
+		StorageEpochNeverLower, StorageBindingRemovalNeedsTombstone, StorageCompactHoldKept,
+		StorageCompactLiveOwnerKept, StorageCompactReferencedKept, StorageCompactReflectedOnly,
+		StorageCompactOwnerTerminal, StorageCompactInternalTerminal, StorageCompactInternalReferenced,
+		StorageTombstoneKept, StorageBindingsKept, StoragePoolsKept, StorageCacheKept, StorageHoldFolded,
+		StorageHeldBindingCreated,
 	}
 }

@@ -617,6 +617,9 @@ func (s *Store) confirmFreeze(ctx context.Context, prev []byte) (applied bool, e
 		return false, fmt.Errorf("confirm freeze: %w", err)
 	}
 	defer s.unlockDiscard()
+	if err := s.runBeforeDiscard(ctx, prev); err != nil {
+		return false, fmt.Errorf("confirm freeze: before discard: %w", err)
+	}
 	done, _, err := s.discardStep(ctx, prev, true)
 	if errors.Is(err, errAlreadyDiscarding) {
 		return false, nil
