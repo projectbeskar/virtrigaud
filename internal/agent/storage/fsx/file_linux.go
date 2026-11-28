@@ -266,7 +266,10 @@ func (f *File) Chmod(mode uint32) error {
 	return nil
 }
 
-// Sync fsyncs the fd. Any error latches the pool and is returned wrapped in
+// Sync fsyncs the fd. It makes durable the writes made through this handle:
+// Linux reports a writeback error to the descriptions that were open when it
+// happened, so callers must fsync the handle they wrote with, never a
+// re-opened one. Any error latches the pool and is returned wrapped in
 // ErrFaulted; once latched, no fsync is issued again through this package.
 func (f *File) Sync() error {
 	return f.sync("fsync", func(r *Root, fd int) error { return r.sys.fsync(fd) })
@@ -594,9 +597,8 @@ func CopySparse(ctx context.Context, dst, src *File) (int64, error) {
 		// The source may grow while it is copied: never go past the size
 		// measured at the start, or dst would be longer than its final
 		// truncate says.
-		if data >= size {
-			break
-		}
+		// Data found past size gives an empty range here (pos >= hole), so
+		// this one clamp covers both cases.
 		if hole > size {
 			hole = size
 		}
@@ -620,6 +622,9 @@ func CopySparse(ctx context.Context, dst, src *File) (int64, error) {
 			}
 			pos += int64(n)
 			copied += int64(n)
+			if dst.r.afterCopyChunk != nil {
+				dst.r.afterCopyChunk()
+			}
 		}
 		off = hole
 	}

@@ -64,6 +64,8 @@ die() { echo "fsx-acl-acceptance: refusing to run: $*" >&2; exit 2; }
 command -v systemd-detect-virt >/dev/null 2>&1 || die "systemd-detect-virt not found"
 systemd-detect-virt --vm -q || die "not inside a virtual machine"
 [ "${FSX_ACCEPT_DISPOSABLE_GUEST:-}" = yes ] || die "set FSX_ACCEPT_DISPOSABLE_GUEST=yes to confirm this guest is disposable"
+# Resolve symlinks first, so a symlinked parent cannot satisfy the prefix test.
+WORK=$(realpath -m -- "$WORK") || die "cannot resolve WORK"
 case "$WORK" in
 */../* | */.. | *'
 '*) die "WORK contains a dot-dot component" ;;

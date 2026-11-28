@@ -938,3 +938,73 @@ func TestClosedRootRefusesLookups(t *testing.T) {
 	_, err = r.CreateFile("x", 0o600)
 	require.ErrorIs(t, err, ErrClosed)
 }
+
+func TestCopySparseNeverCopiesPastTheStartingSize(t *testing.T) {
+	const mib = 1 << 20
+	mk := func(t *testing.T, r *Root, name string, size int64, extents ...[2]int64) *File {
+		t.Helper()
+		f, err := r.CreateFile(name, 0o600)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() })
+		require.NoError(t, f.Truncate(size))
+		for _, e := range extents {
+			_, err := f.WriteAt(bytes.Repeat([]byte{0x5A}, int(e[1]-e[0])), e[0])
+			require.NoError(t, err)
+		}
+		require.NoError(t, f.Sync())
+		return f
+	}
+	// grow appends one MiB of data at off to the source after the first chunk.
+	grow := func(t *testing.T, r *Root, src *File, off int64) {
+		var once sync.Once
+		r.afterCopyChunk = func() {
+			once.Do(func() {
+				_, err := src.WriteAt(bytes.Repeat([]byte{0xA5}, mib), off)
+				require.NoError(t, err)
+			})
+		}
+	}
+	probeSparse := func(t *testing.T, f *File) {
+		t.Helper()
+		st, err := f.Stat()
+		require.NoError(t, err)
+		if st.Blocks*512 >= st.Size {
+			t.Skip("the runner filesystem does not keep holes")
+		}
+	}
+
+	t.Run("hole after growth is clamped", func(t *testing.T) {
+		r, _, _ := newRoot(t)
+		// data [0,1M), hole, data [2M,3M); size 3M. After the first chunk the
+		// second extent grows to [2M,4M): SEEK_HOLE then answers 4M.
+		src := mk(t, r, "src", 3*mib, [2]int64{0, mib}, [2]int64{2 * mib, 3 * mib})
+		probeSparse(t, src)
+		dst, err := r.CreateFile("dst", 0o600)
+		require.NoError(t, err)
+		defer func() { _ = dst.Close() }()
+		grow(t, r, src, 3*mib)
+		n, err := CopySparse(context.Background(), dst, src)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2*mib), n, "nothing beyond the starting size is copied")
+		st, err := dst.Stat()
+		require.NoError(t, err)
+		assert.Equal(t, int64(3*mib), st.Size)
+	})
+
+	t.Run("data found beyond the starting size is ignored", func(t *testing.T) {
+		r, _, _ := newRoot(t)
+		// data [0,1M) and a trailing hole to 4M; the source then gets data at 5M.
+		src := mk(t, r, "src", 4*mib, [2]int64{0, mib})
+		probeSparse(t, src)
+		dst, err := r.CreateFile("dst", 0o600)
+		require.NoError(t, err)
+		defer func() { _ = dst.Close() }()
+		grow(t, r, src, 5*mib)
+		n, err := CopySparse(context.Background(), dst, src)
+		require.NoError(t, err)
+		assert.Equal(t, int64(mib), n)
+		st, err := dst.Stat()
+		require.NoError(t, err)
+		assert.Equal(t, int64(4*mib), st.Size)
+	})
+}

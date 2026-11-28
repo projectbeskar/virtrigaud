@@ -83,6 +83,10 @@ type Root struct {
 	latch *Latch
 	trace func(Event)
 	sys   syscalls
+
+	// afterCopyChunk, when non-nil, runs after each chunk CopySparse writes
+	// (a test hook that lets a source change mid-copy).
+	afterCopyChunk func()
 }
 
 // OpenRoot opens path (the only path-based open of the package) as an
