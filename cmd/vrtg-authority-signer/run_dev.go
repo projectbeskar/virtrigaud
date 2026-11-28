@@ -225,7 +225,9 @@ func issue(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("the install id is not %d hexadecimal bytes", operation.IDLen)
 	}
 	now := time.Now()
-	c, k, err := custody.IssueGeneration(anchor, key, *td, id, *gen, now.Add(-time.Minute), now.Add(*validFor))
+	// Backdate the issuer at least as far as a grant key is backdated,
+	// so that a freshly issued generation can certify a key at once.
+	c, k, err := custody.IssueGeneration(anchor, key, *td, id, *gen, now.Add(-custody.GrantKeyBackdate-time.Minute), now.Add(*validFor))
 	if err != nil {
 		return err
 	}
