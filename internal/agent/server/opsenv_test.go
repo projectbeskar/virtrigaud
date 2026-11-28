@@ -19,15 +19,10 @@ package server_test
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
 	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +44,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
+	"github.com/projectbeskar/virtrigaud/internal/operation/signtest"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -204,53 +200,17 @@ func (o *opsProxy) Describe(_ context.Context, uid string) (executor.VMState, bo
 }
 
 // grantSigner is a grant-signing chain under the test PKI's grant anchor.
-type grantSigner struct {
-	installID []byte
-	leafKey   *ecdsa.PrivateKey
-	chain     [][]byte
-}
-
-var _ operation.Signer = (*grantSigner)(nil)
-
-func (g *grantSigner) InstallID() []byte           { return g.installID }
-func (g *grantSigner) AuthorityGeneration() uint64 { return 1 }
-func (g *grantSigner) Sign(_ context.Context, body []byte, _ time.Time) (operation.Signature, error) {
-	d := sha256.Sum256(body)
-	sig, err := g.leafKey.Sign(rand.Reader, d[:], crypto.SHA256)
-	if err != nil {
-		return operation.Signature{}, err
-	}
-	if sig, err = grantverify.NormalizeLowS(sig, elliptic.P256()); err != nil {
-		return operation.Signature{}, err
-	}
-	return operation.Signature{Signature: sig, Chain: g.chain}, nil
-}
+type grantSigner = signtest.Signer
 
 // newGrantSigner issues a path length 0 issuer and a grant-signing leaf
 // under the anchor (cert, key).
 func newGrantSigner(t testing.TB, anchor *x509.Certificate, anchorKey crypto.Signer, installID []byte) *grantSigner {
 	t.Helper()
-	mk := func(tmpl *x509.Certificate, parent *x509.Certificate, pub any, key crypto.Signer) *x509.Certificate {
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, err := x509.ParseCertificate(der)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
+	g, err := signtest.New(anchor, anchorKey, installID, signtest.Options{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	now := time.Now()
-	ik, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	issuer := mk(&x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "grant issuer"},
-		NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
-		MaxPathLen: 0, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign}, anchor, &ik.PublicKey, anchorKey)
-	lk, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	leaf := mk(&x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "grant leaf"},
-		NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature},
-		issuer, &lk.PublicKey, ik)
-	return &grantSigner{installID: installID, leafKey: lk, chain: [][]byte{leaf.Raw, issuer.Raw}}
+	return g
 }
 
 // opsEnv is an agent server with a real operation store and runners.

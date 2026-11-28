@@ -560,8 +560,8 @@ func TestNewVerifier_RefusesBadConfig(t *testing.T) {
 		"short enrolment id": func(c *VerifierConfig) { c.EnrolmentID = nil },
 		"no provider uid":    func(c *VerifierConfig) { c.ProviderUID = "" },
 		"no host id":         func(c *VerifierConfig) { c.HostID = "" },
-		// authority_generation is not bound to the issuer certificate yet.
-		"min generation 2": func(c *VerifierConfig) { c.MinAuthorityGeneration = 2 },
+		// The minimum is bounded by the highest generation a chain may name.
+		"min generation above the cap": func(c *VerifierConfig) { c.MinAuthorityGeneration = MaxAuthorityGeneration + 1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := good

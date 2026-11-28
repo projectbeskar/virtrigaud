@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"os"
 	"runtime"
 	"sync"
@@ -66,6 +67,11 @@ const (
 	devAuthorityGeneration uint64 = 1
 )
 
+// DevAuthorityTrustDomain is the trust domain of the development signer's
+// authority names (AuthorityIssuerURI, GrantLeafURI). The .invalid top-level
+// domain is reserved, so it names no real trust domain.
+const DevAuthorityTrustDomain = "virtrigaud-dev.invalid"
+
 // DevSigner is the development-only Signer: a STAND-IN for real custody of
 // the grant-signing key, compiled in only under the virtrigaud_dev build tag.
 //
@@ -73,7 +79,8 @@ const (
 // construction, unlike a key held by a KMS or HSM), a self-signed anchor
 // certificate made from it, and in-process ECDSA P-256 keys for a path length
 // 0 issuer and a short-lived grant-signing leaf, which it re-mints before they
-// expire. install_id comes from the key file; authority_generation is 1. Its
+// expire. install_id comes from the key file; authority_generation is 1, and
+// the issuer and the leaf name it (DevAuthorityTrustDomain). Its
 // anchor's subject and key are stable for a key file, so a verifier that
 // pinned Anchor once keeps verifying after a restart.
 type DevSigner struct {
@@ -347,6 +354,10 @@ func (s *DevSigner) ensureChain(now, notAfter time.Time) error {
 	// The issuer covers every leaf minted now (valid until now+devLeafLifetime,
 	// which is at least notAfter: Sign bounds it by MaxGrantLifetime).
 	if s.issuerCert == nil || !covers(s.issuerCert, now, now.Add(devLeafLifetime)) {
+		issuerURI, err := AuthorityIssuerURI(DevAuthorityTrustDomain, s.installID, devAuthorityGeneration)
+		if err != nil {
+			return fmt.Errorf("development signer: issuer name: %w", err)
+		}
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			return fmt.Errorf("development signer: issuer key: %w", err)
@@ -365,6 +376,7 @@ func (s *DevSigner) ensureChain(now, notAfter time.Time) error {
 			IsCA:                  true,
 			MaxPathLen:            0,
 			MaxPathLenZero:        true,
+			URIs:                  []*url.URL{issuerURI},
 		}
 		cert, err := createCert(tmpl, s.anchorCert, &key.PublicKey, s.anchorKey)
 		if err != nil {
@@ -374,6 +386,10 @@ func (s *DevSigner) ensureChain(now, notAfter time.Time) error {
 		s.leafCert = nil
 	}
 	if s.leafCert == nil || !covers(s.leafCert, now, notAfter) {
+		leafURI, err := GrantLeafURI(DevAuthorityTrustDomain, s.installID, devAuthorityGeneration)
+		if err != nil {
+			return fmt.Errorf("development signer: leaf name: %w", err)
+		}
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			return fmt.Errorf("development signer: leaf key: %w", err)
@@ -389,6 +405,7 @@ func (s *DevSigner) ensureChain(now, notAfter time.Time) error {
 			NotAfter:              now.Add(devLeafLifetime),
 			KeyUsage:              x509.KeyUsageDigitalSignature,
 			BasicConstraintsValid: true,
+			URIs:                  []*url.URL{leafURI},
 		}
 		cert, err := createCert(tmpl, s.issuerCert, &key.PublicKey, s.issuerKey)
 		if err != nil {

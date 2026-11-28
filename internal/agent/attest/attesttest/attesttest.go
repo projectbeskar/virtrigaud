@@ -36,6 +36,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -50,15 +52,54 @@ import (
 // seq, head.
 const positionSize = 16 + 8 + 32
 
+// TrustDomain is the trust domain of the authority names of a Signer's
+// chains.
+const TrustDomain = "attesttest.invalid"
+
 // Signer is a grant-signing chain (a path length 0 issuer and a leaf) under
-// a test grant anchor.
+// a test grant anchor. The issuer and the leaf name the authority generation
+// and installation of the grant they sign, so a chain is minted per
+// (installation, generation) and kept.
 type Signer struct {
-	key   *ecdsa.PrivateKey
-	chain [][]byte
+	anchor    *x509.Certificate
+	anchorKey crypto.Signer
+
+	mu     sync.Mutex
+	chains map[string]*chain
 }
 
-// NewSigner issues a grant-signing chain under the anchor (cert, key).
+// chain is one issuer and leaf.
+type chain struct {
+	key   *ecdsa.PrivateKey
+	certs [][]byte
+}
+
+// NewSigner returns a Signer that issues its chains under the anchor (cert,
+// key).
 func NewSigner(anchor *x509.Certificate, anchorKey crypto.Signer) (*Signer, error) {
+	if anchor == nil || anchorKey == nil {
+		return nil, errors.New("attesttest: no anchor")
+	}
+	return &Signer{anchor: anchor, anchorKey: anchorKey, chains: map[string]*chain{}}, nil
+}
+
+// chainFor returns the chain naming installID and generation, minting it the
+// first time.
+func (s *Signer) chainFor(installID []byte, generation uint64) (*chain, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := fmt.Sprintf("%x/%d", installID, generation)
+	if c, ok := s.chains[k]; ok {
+		return c, nil
+	}
+	issuerURI, err := grantverify.AuthorityIssuerURI(TrustDomain, installID, generation)
+	if err != nil {
+		return nil, fmt.Errorf("issuer name: %w", err)
+	}
+	leafURI, err := grantverify.GrantLeafURI(TrustDomain, installID, generation)
+	if err != nil {
+		return nil, fmt.Errorf("leaf name: %w", err)
+	}
 	now := time.Now()
 	ik, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -66,8 +107,9 @@ func NewSigner(anchor *x509.Certificate, anchorKey crypto.Signer) (*Signer, erro
 	}
 	issuerDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2),
 		Subject: pkix.Name{CommonName: "test grant issuer"}, NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(24 * time.Hour),
-		IsCA: true, BasicConstraintsValid: true, MaxPathLen: 0, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign},
-		anchor, &ik.PublicKey, anchorKey)
+		IsCA: true, BasicConstraintsValid: true, MaxPathLen: 0, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign,
+		URIs: []*url.URL{issuerURI}},
+		s.anchor, &ik.PublicKey, s.anchorKey)
 	if err != nil {
 		return nil, fmt.Errorf("issue grant issuer: %w", err)
 	}
@@ -79,30 +121,38 @@ func NewSigner(anchor *x509.Certificate, anchorKey crypto.Signer) (*Signer, erro
 	if err != nil {
 		return nil, err
 	}
+	// A grant-signing leaf is valid for at most grantverify.MaxLeafLifetime.
 	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(3),
-		Subject: pkix.Name{CommonName: "test grant leaf"}, NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(24 * time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature}, issuer, &lk.PublicKey, ik)
+		Subject: pkix.Name{CommonName: "test grant leaf"}, NotBefore: now.Add(-30 * time.Minute), NotAfter: now.Add(30 * time.Minute),
+		KeyUsage: x509.KeyUsageDigitalSignature, URIs: []*url.URL{leafURI}}, issuer, &lk.PublicKey, ik)
 	if err != nil {
 		return nil, fmt.Errorf("issue grant leaf: %w", err)
 	}
-	return &Signer{key: lk, chain: [][]byte{leafDER, issuerDER}}, nil
+	c := &chain{key: lk, certs: [][]byte{leafDER, issuerDER}}
+	s.chains[k] = c
+	return c, nil
 }
 
-// Sign signs the exact bytes of body as a grant.
+// Sign signs the exact bytes of body as a grant, with the chain naming the
+// body's installation and authority generation.
 func (s *Signer) Sign(body *providerv1.GrantBody) (*providerv1.OperationGrant, error) {
+	c, err := s.chainFor(body.GetInstallId(), body.GetAuthorityGeneration())
+	if err != nil {
+		return nil, err
+	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	d := sha256.Sum256(raw)
-	sig, err := s.key.Sign(rand.Reader, d[:], crypto.SHA256)
+	sig, err := c.key.Sign(rand.Reader, d[:], crypto.SHA256)
 	if err != nil {
 		return nil, err
 	}
 	if sig, err = grantverify.NormalizeLowS(sig, elliptic.P256()); err != nil {
 		return nil, err
 	}
-	return &providerv1.OperationGrant{Body: raw, Signature: sig, SignerCertChain: s.chain}, nil
+	return &providerv1.OperationGrant{Body: raw, Signature: sig, SignerCertChain: c.certs}, nil
 }
 
 // Target is the host a grant is for.

@@ -180,7 +180,8 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 	if now.IsZero() {
 		return nil, unauthenticated(RuleUntrustedClock, "the verifier's clock is not trustworthy")
 	}
-	if refusal := v.authenticate(grant, now); refusal != nil {
+	authority, refusal := v.authenticate(grant, now)
+	if refusal != nil {
 		return nil, refusal
 	}
 	body := &providerv1.GrantBody{}
@@ -224,6 +225,12 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 	if !bytes.Equal(body.GetInstallId(), v.installID) || body.GetHostId() != v.hostID ||
 		body.GetProviderUid() != v.providerUID || !bytes.Equal(body.GetEnrolmentId(), v.enrolmentID) {
 		return nil, mismatch(RuleBinding, "the grant is for another installation, Provider, host or enrolment")
+	}
+	// The binding first, so a grant for another installation stays a
+	// mismatch; then the chain must name this body's generation and
+	// installation.
+	if refusal := checkGenerationBinding(authority, body.GetAuthorityGeneration(), body.GetInstallId()); refusal != nil {
+		return nil, refusal
 	}
 	return &VerifiedAuthority{Body: body, GrantDigest: GrantDigest(grant)}, nil
 }

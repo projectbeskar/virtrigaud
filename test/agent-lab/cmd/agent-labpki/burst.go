@@ -19,18 +19,12 @@ package main
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
 	"sync"
@@ -41,37 +35,14 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
+	"github.com/projectbeskar/virtrigaud/internal/operation/signtest"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // grantSigner is a grant-signing chain under the lab grant anchor: what the
-// manager's authority would hold. It implements operation.Signer.
-type grantSigner struct {
-	installID []byte
-	leafKey   *ecdsa.PrivateKey
-	chain     [][]byte
-}
-
-var _ operation.Signer = (*grantSigner)(nil)
-
-// InstallID implements operation.Signer.
-func (g *grantSigner) InstallID() []byte { return g.installID }
-
-// AuthorityGeneration implements operation.Signer.
-func (g *grantSigner) AuthorityGeneration() uint64 { return 1 }
-
-// Sign implements operation.Signer: ECDSA over SHA-256 with a low S value.
-func (g *grantSigner) Sign(_ context.Context, body []byte, _ time.Time) (operation.Signature, error) {
-	d := sha256.Sum256(body)
-	sig, err := g.leafKey.Sign(rand.Reader, d[:], crypto.SHA256)
-	if err != nil {
-		return operation.Signature{}, fmt.Errorf("sign grant: %w", err)
-	}
-	if sig, err = grantverify.NormalizeLowS(sig, elliptic.P256()); err != nil {
-		return operation.Signature{}, fmt.Errorf("normalise signature: %w", err)
-	}
-	return operation.Signature{Signature: sig, Chain: g.chain}, nil
-}
+// manager's authority would hold. It implements operation.Signer and renews
+// its one-hour leaf as the manager's custody signer does.
+type grantSigner = signtest.Signer
 
 // loadGrantSigner reads the anchor gen wrote and issues a path length 0
 // issuer and a grant-signing leaf under it.
@@ -101,35 +72,7 @@ func loadGrantSigner(pdir string, installID []byte) (*grantSigner, error) {
 	if !ok {
 		return nil, errors.New("the grant anchor key cannot sign")
 	}
-	mk := func(tmpl, parent *x509.Certificate, pub any, key crypto.Signer) (*x509.Certificate, error) {
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, key)
-		if err != nil {
-			return nil, fmt.Errorf("create certificate: %w", err)
-		}
-		return x509.ParseCertificate(der)
-	}
-	now := time.Now()
-	ik, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("generate issuer key: %w", err)
-	}
-	issuer, err := mk(&x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "lab grant issuer"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
-		MaxPathLen: 0, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign}, anchor, &ik.PublicKey, anchorKey)
-	if err != nil {
-		return nil, err
-	}
-	lk, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("generate leaf key: %w", err)
-	}
-	leaf, err := mk(&x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "lab grant leaf"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature},
-		issuer, &lk.PublicKey, ik)
-	if err != nil {
-		return nil, err
-	}
-	return &grantSigner{installID: installID, leafKey: lk, chain: [][]byte{leaf.Raw, issuer.Raw}}, nil
+	return signtest.New(anchor, anchorKey, installID, signtest.Options{})
 }
 
 // burstResult is burst's output line.

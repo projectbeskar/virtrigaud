@@ -27,6 +27,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"math/big"
+	"net/url"
 	"testing"
 	"time"
 
@@ -64,7 +65,15 @@ type certOpts struct {
 	extKeyUsage    []x509.ExtKeyUsage
 	unknownEKU     []asn1.ObjectIdentifier
 	dnsNames       []string
+	// uris are the URI subject alternative names; nil means the authority
+	// name of the certificate's role (issuer or leaf) for the test PKI's
+	// install and generation, unless noAuthority is set.
+	uris        []*url.URL
+	noAuthority bool
 }
+
+// testTrustDomain is the trust domain of the test PKI's authority names.
+const testTrustDomain = "test.virtrigaud"
 
 // mustKey draws an ECDSA key on curve.
 func mustKey(t testing.TB, curve elliptic.Curve) *ecdsa.PrivateKey {
@@ -92,6 +101,7 @@ func mustCert(t testing.TB, cn string, o certOpts, pub any, parent *x509.Certifi
 		ExtKeyUsage:           o.extKeyUsage,
 		UnknownExtKeyUsage:    o.unknownEKU,
 		DNSNames:              o.dnsNames,
+		URIs:                  o.uris,
 	}
 	if parent == nil {
 		parent = tmpl
@@ -116,7 +126,7 @@ func defaultIssuer() certOpts {
 }
 
 func defaultLeaf() certOpts {
-	return certOpts{curve: elliptic.P256(), notBefore: testEpoch.Add(-time.Hour), notAfter: testEpoch.Add(time.Hour),
+	return certOpts{curve: elliptic.P256(), notBefore: testEpoch.Add(-30 * time.Minute), notAfter: testEpoch.Add(30 * time.Minute),
 		keyUsage: x509.KeyUsageDigitalSignature}
 }
 
@@ -124,9 +134,26 @@ func defaultLeaf() certOpts {
 // optional adjustments.
 func newTestPKI(t testing.TB, issuer, leaf certOpts) *testPKI {
 	t.Helper()
-	p := &testPKI{installID: bytesOf(0xA1, IDLen), generation: 1}
+	return newTestPKIAt(t, 1, issuer, leaf)
+}
+
+// newTestPKIAt is newTestPKI for authority generation g: the issuer and the
+// leaf name g, and Sign's grants carry it.
+func newTestPKIAt(t testing.TB, g uint64, issuer, leaf certOpts) *testPKI {
+	t.Helper()
+	p := &testPKI{installID: bytesOf(0xA1, IDLen), generation: g}
 	p.anchorKey = mustKey(t, elliptic.P256())
 	p.anchor = mustCert(t, "test-anchor", defaultCA(), &p.anchorKey.PublicKey, nil, p.anchorKey)
+	if issuer.uris == nil && !issuer.noAuthority {
+		u, err := AuthorityIssuerURI(testTrustDomain, p.installID, p.generation)
+		require.NoError(t, err)
+		issuer.uris = []*url.URL{u}
+	}
+	if leaf.uris == nil && !leaf.noAuthority {
+		u, err := GrantLeafURI(testTrustDomain, p.installID, p.generation)
+		require.NoError(t, err)
+		leaf.uris = []*url.URL{u}
+	}
 	p.issuerKey = mustKey(t, issuer.curve)
 	p.issuer = mustCert(t, "test-issuer", issuer, &p.issuerKey.PublicKey, p.anchor, p.anchorKey)
 	lk := mustKey(t, leaf.curve)
