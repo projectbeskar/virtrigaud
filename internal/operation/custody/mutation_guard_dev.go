@@ -1,0 +1,60 @@
+//go:build virtrigaud_dev
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package custody
+
+// mutationGuard names a safety check of the custody that a mutation test
+// build can switch off, so that a test proves it notices the check's
+// removal. In every ordinary build mutationOff is a constant false and the
+// compiler removes the branch; only a test binary built with the
+// virtrigaud_mutation build tag reads the VIRTRIGAUD_MUTATION environment
+// variable.
+type mutationGuard string
+
+// The custody's mutation guards.
+const (
+	// guardUnknownRequestField: the sidecar refuses a certify request with
+	// a field it does not know, so a caller cannot ask for a validity.
+	guardUnknownRequestField mutationGuard = "custody-unknown-request-field"
+	// guardP256Only: the sidecar certifies ECDSA P-256 grant keys only.
+	guardP256Only mutationGuard = "custody-key-curve"
+	// guardPeerUID: the sidecar closes connections from every user but the
+	// allowed one.
+	guardPeerUID mutationGuard = "custody-peer-uid"
+	// guardIssuerUnderAnchor: the Secret backend refuses an issuer that
+	// does not verify to the anchor.
+	guardIssuerUnderAnchor mutationGuard = "custody-issuer-under-anchor"
+	// guardLeafKeyMatch: the manager refuses a certified leaf that does not
+	// carry its grant key.
+	guardLeafKeyMatch mutationGuard = "custody-leaf-key-match"
+	// guardLeafChainCheck: the manager refuses a certified leaf an agent
+	// would refuse (profile, authority name, lifetime, chain).
+	guardLeafChainCheck mutationGuard = "custody-leaf-chain-check"
+	// guardRenewAtHalfLife: the manager replaces its grant key once it is
+	// GrantKeyRenewAfter old.
+	guardRenewAtHalfLife mutationGuard = "custody-renew-at-half-life"
+	// guardPreflightRefusal: a failing custody preflight drops the grant
+	// key.
+	guardPreflightRefusal mutationGuard = "custody-preflight-refusal"
+)
+
+// mutationGuards lists every custody mutation guard.
+func mutationGuards() []mutationGuard {
+	return []mutationGuard{guardUnknownRequestField, guardP256Only, guardPeerUID, guardIssuerUnderAnchor,
+		guardLeafKeyMatch, guardLeafChainCheck, guardRenewAtHalfLife, guardPreflightRefusal}
+}
