@@ -34,6 +34,9 @@ limitations under the License.
 //	              request) and install (as the agent's user: check and install
 //	              the issued certificate). A release build prints that it is
 //	              not available and exits 1.
+//	pool          development builds only: local storage pool administration
+//	              (register, reregister, adopt, ack-fault, status) through the
+//	              running agent's root-only admin socket
 //	version       print the version
 package main
 
@@ -56,6 +59,8 @@ commands:
   shutdown-vms  stop every VM, only while the host is shutting down
   boot-start    start the agent once per boot if enabled (development builds only)
   enroll        enrol the host (development builds only): enroll csr, enroll install
+  pool          administer local storage pools (development builds only):
+                pool register|reregister|adopt|ack-fault|status
   version       print the version
 `
 
@@ -81,6 +86,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return bootStartCommand(args[1:], log, stderr)
 	case "enroll":
 		return enrollCommand(args[1:], log, stdout, stderr)
+	case "pool":
+		return poolCommand(args[1:], stdout, stderr)
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version.String())
 		return 0
