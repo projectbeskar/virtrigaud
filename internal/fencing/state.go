@@ -1,0 +1,87 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fencing
+
+import "github.com/projectbeskar/virtrigaud/internal/operation"
+
+// HeldReason says why a fencing Provider is held. Held is computed on every
+// evaluation, never stored.
+type HeldReason string
+
+// Held reasons.
+const (
+	// HeldNotLeader: this manager does not hold a current term.
+	HeldNotLeader HeldReason = "not_leader"
+	// HeldOperator: the operator asked the manager to hold every fencing
+	// Provider.
+	HeldOperator HeldReason = "operator_hold"
+	// HeldPolicyMissing: the admission policy protecting the authority
+	// objects, or its binding, is missing or not as expected.
+	HeldPolicyMissing HeldReason = "authority_policy_missing"
+	// HeldAuthorityUnreadable: an authority object could not be read.
+	HeldAuthorityUnreadable HeldReason = "authority_unreadable"
+	// HeldStateMissing: the initialised marker exists but the floor
+	// record, or a committed epoch on the Lease, is gone.
+	HeldStateMissing HeldReason = "authority_state_missing"
+	// HeldStateMismatch: the authority objects disagree with each other or
+	// with this install (another install's marker, a floor record without
+	// a marker, a generation that does not match).
+	HeldStateMismatch HeldReason = "authority_state_mismatch"
+	// HeldRetired: the Provider has a retirement tombstone.
+	HeldRetired HeldReason = "retired"
+	// HeldLogUnconfigured: no authority log is configured, or its backend
+	// lacks a property it needs.
+	HeldLogUnconfigured HeldReason = "eal_unconfigured"
+	// HeldLogUnreadable: the authority log cannot be read or written.
+	HeldLogUnreadable HeldReason = "eal_unreadable"
+	// HeldLogJammed: the authority log holds something no legitimate
+	// writer leaves.
+	HeldLogJammed HeldReason = "eal_jammed"
+	// HeldLogAhead: the authority log is ahead of the floor record by more
+	// than one absorbable record (for example after an etcd restore).
+	HeldLogAhead HeldReason = "eal_ahead"
+	// HeldLogBehind: the authority log is behind the floor record.
+	HeldLogBehind HeldReason = "eal_behind"
+	// HeldLogAheadUninitialised: there is no initialised marker but the
+	// authority log holds history other than this install's genesis (an
+	// etcd restore to before genesis, or a reinstall); only a restore
+	// ceremony brings the Provider back.
+	HeldLogAheadUninitialised HeldReason = "eal_ahead_uninitialised"
+	// HeldRegionExhausted: the next counter would reach the next
+	// generation's region.
+	HeldRegionExhausted HeldReason = "region_exhausted"
+)
+
+// State is the outcome of evaluating a fencing Provider.
+type State struct {
+	// Held reports whether the Provider is held; Reason says why.
+	Held   bool
+	Reason HeldReason
+	// Message is a human-readable detail (no secret).
+	Message string
+	// Epoch is the term's epoch for the Provider, set when not held.
+	Epoch operation.Epoch
+	// Generation is the install's authority generation.
+	Generation uint64
+	// LogConfigured reports whether an authority log is configured.
+	LogConfigured bool
+}
+
+// held returns a held State.
+func held(reason HeldReason, msg string) State {
+	return State{Held: true, Reason: reason, Message: msg}
+}
