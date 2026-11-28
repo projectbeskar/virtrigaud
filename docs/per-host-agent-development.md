@@ -133,7 +133,7 @@ the host's URI identity and, under the same trust domain,
 |------|--------------|------------|
 | 0 | Host checks (below); the signer is reached and its public key fetched (if the signer is not there yet, the agent waits for it without a time limit, serving nothing (no listener, no store opened), and sends `READY=1` with `STATUS=waiting for the host key signer`, so that a signer that is down for minutes neither holds up the boot (`multi-user.target`) nor `systemctl start`, nor uses up the agent's start rate limit; here "ready" means started and waiting, and every call fails until the signer arrives; `READY=1` follows again, with the trust state, when start-up ends; a stop during the wait exits 0); then the trust configuration and the host identity are loaded, the host certificate must certify the signer's key, and the provisioning marker must name the host. | The start is refused (exit 1) with a reason; nothing on the host changes. |
 | 1 | The store's single-writer lock. | A second agent on the same state directory exits. |
-| 2 | The store opens with full fsync and checks its schema. A development build then checks the executor it was started with against the one the store remembers (see [Storage records](#storage-records-development-builds)). | A store written for a newer agent refuses the start, naming the schema version it needs. A store that holds storage records or an operation that is not terminal, started with another executor, refuses the start (exit 1, reason `ExecutorChanged`). |
+| 2 | The store opens with full fsync and checks its schema. Every build refuses a store that holds a storage bucket it did not enable, and a store that holds storage records while its executor does not keep them; a development build also checks the executor it was started with against the one the store remembers (see [Storage records](#storage-records-development-builds)). | A store written for a newer agent, or one that holds the buckets of a feature this agent does not enable, refuses the start, naming what it needs. A store that holds storage records, or an operation that is not terminal under another executor, refuses the start (exit 1, reason `ExecutorChanged`). A check that cannot read the store refuses it too (reason `ExecutorUnverified`) and records nothing. |
 | 3 | Local continuity checks: chain, anchor log, store marker, quarantine record. | The store is quarantined: reads still answer, every mutation is refused. |
 | 4 | The clock floor record is read from the store and raised in memory from the host's own clocks. Nothing is written. | A missing floor for an enrolled store, or an unreadable one, quarantines the store (`inconsistent_store`); clocks the floor cannot use refuse the start. |
 | 5 | The server starts serving, unattested. Nothing is committed before step 6. A development build then awaits its first attestation by the manager's host ledger (`HostAuthority` `Challenge` and `Attest`, see [Host ledger attestation](#host-ledger-attestation)): it sends `READY=1` with `STATUS=awaiting attestation by the manager; operations are refused until then`, refuses every mutation `UNATTESTED` (cause `awaiting_attestation`), and runs steps 6 to 8 only after the first attestation. The only commits before it are those of an enrolment change (step 6 for a store whose active enrolment is not the certificate's), without which no answer could be signed; recovery still waits. The first attestation a store ever receives also commits, once its ledger position has passed the checks: the store's attestation record (see [Host ledger attestation](#host-ledger-attestation)) and, when the store has not established continuity yet, steps 6 up to recovery before it. A release build goes on at once. | An attestation that quarantines the store ends the start-up as a quarantine. |
@@ -843,9 +843,25 @@ development agent of an earlier build) refuses the store with the usual
 know. The schema numbers are listed in one table (`journal.Schemas`), each
 feature taking the next free one.
 
+**Bucket fence.** The schema numbers are linear, and the fence they give
+depends on every writer raising `min_reader_version`: a store already at a
+higher schema (another feature took the next number first) skips the storage
+migration, and an agent that reads that higher schema but has no storage
+records would open it. So `journal.Open`, in every build, also refuses a store
+that holds any bucket named `stor_*` unless the opener registered it in its
+buckets, whatever the schema numbers say (the error wraps `ErrSchemaTooNew`).
+The buckets are the evidence of the feature that no migration can hide. In
+every build the agent also refuses, at start, a store that holds a pool,
+binding or storage operation record when its executor does not keep storage
+records (no executor does yet), reason `ExecutorChanged`.
+
 **Executor identity.** A development build records the executor name and plan
 version in the store once recovery is about to run, and checks them at every
-start. Another executor is refused (`ExecutorChanged`) while the store holds
+start. The identity is recorded only for a run whose check passed: a check that
+cannot read the store refuses the start (`ExecutorUnverified`), and a
+quarantined store records nothing. The check runs when the store opens, before
+continuity: a store restored from a backup shows older records, but continuity
+then quarantines it before any operation runs. Another executor is refused (`ExecutorChanged`) while the store holds
 any pool, binding or storage operation record, or while an operation is not
 terminal: the other executor would resolve a storage step by its own
 inspection, find nothing, and report a definite failure while disks exist. The
@@ -859,7 +875,14 @@ discard hook folds each held or unfinished storage operation of the enrolment
 into the record of its binding, creating a `held` binding record when the
 create was held before it published, and removes the enrolment's finished
 storage operations. A hold therefore survives the discard and is never
-answered as "definitely not performed". An error from the hook postpones the
+answered as "definitely not performed". A binding that already carries a hold
+keeps a later one beside it (`extra_holds`); none is dropped. A finished
+operation that a staging, trash or cache-tmp entry still references is kept, as
+compaction keeps it, and goes at a later pass. A malformed record (a VM
+identifier or key that fits no layout) is left in place and reported, and does
+not stop the pass. The hook runs only when the discard itself would start
+(no freeze in progress, the enrolment not already being discarded, the enrolment
+frozen, another active), so a refused confirmation changes nothing. An error from the hook postpones the
 discard: the confirmation fails and may be retried. Storage compaction repeats
 the same pass for every retired enrolment until nothing of it remains.
 

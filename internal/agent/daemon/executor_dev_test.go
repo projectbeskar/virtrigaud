@@ -72,6 +72,53 @@ func refusedStart(t *testing.T, h *host, reason string) {
 	}
 }
 
+// A check that cannot read the store refuses the start and records nothing:
+// the executor the store remembers stays, so that the next start is judged
+// against it.
+func TestExecutorCheckThatCannotReadRefusesAndRecordsNothing(t *testing.T) {
+	h := newHost(t)
+	exec := useFake(t, h)
+	r, _ := h.run()
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	// An operation record that does not decode (a valid record trailer around
+	// bytes that are not an OpRecord), which the scan for open operations
+	// cannot read.
+	ctx := context.Background()
+	st, err := opstore.Open(ctx, opstore.Options{Journal: journal.Options{Dir: h.stateDir}, Executor: exec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EstablishContinuity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Journal().Update(ctx, func(tx *journal.Tx) error {
+		return tx.Put("ops", randID(), []byte{0xff, 0xff, 0xff})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	// Another executor needs the scan: refused as unverified, not started.
+	useNone(h)
+	refusedStart(t, h, daemon.ReasonExecutorUnverified)
+	// Nothing was recorded: the store still remembers the fake executor, so
+	// the none executor is still judged by the scan (which still cannot read)
+	// and the fake one passes without it.
+	st, err = opstore.Open(ctx, opstore.Options{Journal: journal.Options{Dir: h.stateDir}, Executor: exec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.CheckExecutor(ctx, opstore.ExecutorIdentity{Name: config.ExecutorFake, PlanVersion: 1}, nil); err != nil {
+		t.Fatalf("the recorded executor: %v", err)
+	}
+	if err := st.CheckExecutor(ctx, opstore.ExecutorIdentity{Name: config.ExecutorNone, PlanVersion: 1}, nil); err == nil {
+		t.Fatal("the none executor was recorded by a start that could not verify it")
+	}
+}
+
 // acceptOp leaves one accepted operation, which never ran, in the store.
 func acceptOp(t *testing.T, h *host, exec *fake.Executor) {
 	t.Helper()

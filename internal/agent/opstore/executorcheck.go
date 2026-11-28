@@ -140,31 +140,68 @@ func refuseOnStorage(tx *journal.Tx, id ExecutorIdentity, hasStorageRecords func
 }
 
 // runBeforeDiscard calls Options.BeforeDiscard for prev when the store would
-// discard it: prev is frozen. The hook never runs for an enrolment that is
-// not frozen (a refused confirmation of the active enrolment must change
-// nothing), and an error from it postpones the discard.
+// go on to discard it: every precondition of the discard's first transaction
+// (discardStep) holds, so a confirmation that is refused changes nothing, the
+// hook's folding included. Those are: no freeze is in progress, prev is not
+// already being discarded, fewer than MaxPendingDiscards discards are pending,
+// prev is frozen, and another enrolment is active. When one fails the hook is
+// skipped and the discard reports the refusal itself. An error from the hook
+// postpones the discard.
 func (s *Store) runBeforeDiscard(ctx context.Context, prev []byte) error {
 	if s.opts.BeforeDiscard == nil {
 		return nil
 	}
-	if !guard.Off(guard.BeforeDiscardFrozenOnly) {
-		frozen := false
-		if err := s.j.View(ctx, func(tx *journal.Tx) error {
+	proceed := true
+	if err := s.j.View(ctx, func(tx *journal.Tx) error {
+		proceed = true
+		if !guard.Off(guard.BeforeDiscardPreconditions) {
+			if s.freezing.Load() {
+				proceed = false
+				return nil
+			}
+			pending, err := readDiscard(tx)
+			if err != nil {
+				return err
+			}
+			if containsID(pending, prev) || len(pending) >= MaxPendingDiscards {
+				proceed = false
+				return nil
+			}
+			act, err := activeEnrolment(tx)
+			if err != nil {
+				return err
+			}
+			if act == nil {
+				proceed = false
+				return nil
+			}
+		}
+		if !guard.Off(guard.BeforeDiscardFrozenOnly) {
 			e := &pb.Enrolment{}
 			ok, err := get(tx, bucketEnrolments, prev, e)
-			frozen = ok && e.GetState() == pb.EnrolmentState_ENROLMENT_STATE_FROZEN
-			return err
-		}); err != nil {
-			return fmt.Errorf("read enrolment: %w", err)
+			if err != nil {
+				return err
+			}
+			proceed = ok && e.GetState() == pb.EnrolmentState_ENROLMENT_STATE_FROZEN
 		}
-		if !frozen {
-			return nil
-		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read discard preconditions: %w", err)
 	}
-	if guard.Off(guard.BeforeDiscardHook) {
+	if !proceed || guard.Off(guard.BeforeDiscardHook) {
 		return nil
 	}
 	return s.opts.BeforeDiscard(ctx, append([]byte(nil), prev...))
+}
+
+// RefuseStorageRecords refuses (wrapping ErrExecutorChanged) when the store
+// holds a storage record and the executor does not keep storage records. It
+// is read-only and runs in every build; the executor identity itself is
+// checked and recorded only by builds that run an executor (CheckExecutor).
+func (s *Store) RefuseStorageRecords(ctx context.Context, id ExecutorIdentity, hasStorageRecords func(*journal.Tx) (bool, error)) error {
+	return s.j.View(ctx, func(tx *journal.Tx) error {
+		return refuseOnStorage(tx, id, hasStorageRecords)
+	})
 }
 
 // RecordExecutor remembers id as the executor of the store. It commits, so it

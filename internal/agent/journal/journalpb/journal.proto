@@ -629,6 +629,10 @@ message StorageBinding {
   StorageHold hold = 7;
   // last_op is the last operation that changed the binding.
   StorageOpRef last_op = 8;
+  // extra_holds are further operations in doubt on the binding, after the
+  // first (hold). A second hold is never dropped: its record is the only
+  // explanation of what that operation may have left.
+  repeated StorageHold extra_holds = 9;
 }
 
 // StorageTombstone records that a binding's Delete began. It is written at

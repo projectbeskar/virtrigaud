@@ -286,4 +286,8 @@ func TestDiscardHook_FirstHoldWins(t *testing.T) {
 	assert.Equal(t, "one", got.GetHold().GetReason(), "the first hold, in key order, stays")
 	assert.Equal(t, first.OpID, got.GetHold().GetOpRef().GetOpId())
 	assert.Zero(t, f.opsOf(old))
+	// The second hold is kept beside it, never dropped.
+	require.Len(t, got.GetExtraHolds(), 1)
+	assert.Equal(t, "two", got.GetExtraHolds()[0].GetReason())
+	assert.Equal(t, second.OpID, got.GetExtraHolds()[0].GetOpRef().GetOpId())
 }

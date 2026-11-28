@@ -492,9 +492,14 @@ func (s *Store) open(ctx context.Context) error {
 	// read-only handle, before the store is opened for writing and before an
 	// unfinished anchor rotation is cleaned up.
 	if dbExists {
-		if min, ok := s.peekMinReader(); ok && min > s.opts.ReaderMax {
-			return fmt.Errorf("open journal: %w: the store requires agent schema >= %d, this agent reads up to %d",
-				ErrSchemaTooNew, min, s.opts.ReaderMax)
+		if min, foreign, ok := s.peekMinReader(); ok {
+			if min > s.opts.ReaderMax {
+				return fmt.Errorf("open journal: %w: the store requires agent schema >= %d, this agent reads up to %d",
+					ErrSchemaTooNew, min, s.opts.ReaderMax)
+			}
+			if foreign != "" {
+				return s.foreignBucketError(foreign)
+			}
 		}
 	}
 	anchorExists, err := s.fsys.Exists(s.path(AnchorFile))
@@ -564,6 +569,9 @@ func (s *Store) open(ctx context.Context) error {
 	if meta.GetMinReaderVersion() > s.opts.ReaderMax {
 		return fmt.Errorf("open journal: %w: the store requires agent schema >= %d, this agent reads up to %d",
 			ErrSchemaTooNew, meta.GetMinReaderVersion(), s.opts.ReaderMax)
+	}
+	if foreign := s.foreignBucket(); foreign != "" {
+		return s.foreignBucketError(foreign)
 	}
 	copy(s.storeID[:], meta.GetStoreId())
 	s.seq, s.head = pos.Seq, pos.Head
@@ -883,7 +891,7 @@ func checkDirMode(dir string) error {
 // read-only bbolt handle, which writes nothing, and closes it. ok is false
 // when it cannot be read: the regular open then decides what that means. A
 // panic on the way (a damaged file) releases the descriptor and its lock.
-func (s *Store) peekMinReader() (min uint32, ok bool) {
+func (s *Store) peekMinReader() (min uint32, foreign string, ok bool) {
 	var f *os.File
 	defer func() {
 		if r := recover(); r != nil {
@@ -891,7 +899,7 @@ func (s *Store) peekMinReader() (min uint32, ok bool) {
 				unlockFile(f)
 				_ = f.Close()
 			}
-			min, ok = 0, false
+			min, foreign, ok = 0, "", false
 		}
 	}()
 	db, err := bolt.Open(s.path(StoreFile), 0o600, &bolt.Options{
@@ -905,10 +913,11 @@ func (s *Store) peekMinReader() (min uint32, ok bool) {
 		},
 	})
 	if err != nil {
-		return 0, false
+		return 0, "", false
 	}
 	defer func() { _ = db.Close() }()
 	verr := db.View(func(btx *bolt.Tx) error {
+		foreign = s.foreignBucketIn(btx)
 		m := btx.Bucket([]byte(bucketMeta))
 		if m == nil {
 			return errors.New("no meta bucket")
@@ -920,7 +929,7 @@ func (s *Store) peekMinReader() (min uint32, ok bool) {
 		min = meta.GetMinReaderVersion()
 		return nil
 	})
-	return min, verr == nil
+	return min, foreign, verr == nil
 }
 
 // openBolt opens the bbolt store. A failure to open is lost{journal_corrupt},
@@ -1811,3 +1820,59 @@ func decodePosition(b []byte) (Position, bool) {
 }
 
 func fileExists(name string) (bool, error) { return OSFS{}.Exists(name) }
+
+// guardedBucketPrefixes name the buckets of features that an agent must
+// enable explicitly to open a store that holds them. A bucket with one of
+// these prefixes in a store makes Open refuse the store unless the opener
+// registered it in Options.Buckets, whatever the store's schema numbers say.
+// The schema numbers are linear and the fence they give (min_reader_version)
+// depends on every writer raising it: a store written by a binary that knew
+// the feature's buckets but whose min_reader_version was set by another
+// migration would otherwise be opened by an agent that has the schema number
+// and not the feature, and its executor would answer for objects it does not
+// know. The buckets are the evidence of the feature that no later migration
+// can hide.
+var guardedBucketPrefixes = []string{"stor_"}
+
+// foreignBucketIn returns the first bucket of the store that carries a
+// guarded prefix and that this open did not register, or "".
+func (s *Store) foreignBucketIn(btx *bolt.Tx) string {
+	if guard.Off(guard.ForeignBucketsRefused) {
+		return ""
+	}
+	registered := map[string]bool{}
+	for _, b := range s.opts.Buckets {
+		registered[b] = true
+	}
+	found := ""
+	_ = btx.ForEach(func(name []byte, _ *bolt.Bucket) error {
+		n := string(name)
+		if registered[n] {
+			return nil
+		}
+		for _, p := range guardedBucketPrefixes {
+			if strings.HasPrefix(n, p) && (found == "" || n < found) {
+				found = n
+			}
+		}
+		return nil
+	})
+	return found
+}
+
+// foreignBucket is foreignBucketIn on the open database.
+func (s *Store) foreignBucket() string {
+	found := ""
+	_ = s.db.View(func(btx *bolt.Tx) error {
+		found = s.foreignBucketIn(btx)
+		return nil
+	})
+	return found
+}
+
+// foreignBucketError refuses a store that holds a bucket of a feature this
+// open did not enable. It wraps ErrSchemaTooNew: the remedy is the same, an
+// agent that has the feature.
+func (s *Store) foreignBucketError(bucket string) error {
+	return fmt.Errorf("open journal: %w: the store holds the %q bucket of a feature this agent does not enable", ErrSchemaTooNew, bucket)
+}

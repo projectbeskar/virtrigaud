@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-28 15:30] - Agent storage records: security review fixes (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/journal/store.go`: `journal.Open` refuses a store that holds a `stor_*` bucket unless the opener registered it, in every build and independent of schema numbers. Before, the storage fence was only `min_reader_version`: a store already at a higher schema skipped the storage migration, and an agent reading that schema without the storage records would open it. The error wraps `ErrSchemaTooNew`.
+- `internal/agent/opstore/executorcheck.go`, `internal/agent/daemon/daemon.go`: `Store.RefuseStorageRecords`, run in every build at start, refuses a store that holds pool, binding or storage operation records when the executor does not keep them. A check that cannot read the store refuses the start (`ExecutorUnverified`).
+- `internal/agent/journal/journalpb/journal.proto`: `StorageBinding.extra_holds`.
+- `internal/agent/internal/guard`: 6 new guards (`foreign-buckets-refused`, `before-discard-preconditions`, `storage-fold-all-holds`, `storage-fold-referenced-kept`, `storage-fold-skips-bad-records`, `storage-put-op-owner-match`).
+
+### Changed
+- `internal/agent/daemon/daemon.go`: the executor is recorded only for a run whose check passed; a check that failed to read, or a quarantined store, records nothing.
+- `internal/agent/opstore/executorcheck.go`: the before-discard hook runs only when the discard itself would start (no freeze in progress, not already being discarded, not over capacity, the enrolment frozen, another active), so a refused confirmation changes nothing.
+- `internal/agent/storage/discard.go`: a second hold on a binding is kept beside the first (`extra_holds`) instead of being dropped; a finished operation that a pool entry still references is kept by the discard, as compaction keeps it; a malformed record is skipped and reported (`FoldOptions.OnSkip`) instead of stopping the pass. `storage.BeforeDiscard` takes `FoldOptions`.
+- `internal/agent/storage/records.go`: `PutOp` validates the VM and binding against the binding key layout and refuses an operation whose owner fields name another owner than its key (empty fields are filled from the key).
+- `internal/agent/storage/compact.go`: the scans of internal operations and tombstones are paged and bounded like the operation scan; a malformed key is kept, not fatal; the `Referenced` callback must run under the pool's lock when it is wired.
+- `docs/per-host-agent-development.md`: the bucket fence, the executor check in every build, held bindings and the discard hook.
+
+### Why
+A security review found that the schema numbers alone could not keep an agent without the storage records out of a store that depends on them, that a failed executor check could still record a new executor, and that the discard hook could fold before a refusal or lose a second hold.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-28 15:10] - Agent storage: filesystem primitives and ACL-model acceptance run (development builds only)
 **Author:** @wrkode (William Rizzo)
 
@@ -60,6 +86,7 @@ Host-scoped fencing needs these fields, messages and methods. Fixing their numbe
 - [ ] Requires cluster rollout
 - [ ] Config change only
 - [ ] Documentation only
+- Development builds only for the storage records; the bucket check is in every build but a release store never holds a `stor_*` bucket.
 
 ## [2026-11-28 12:00] - Agent: durable storage records and the executor check (development builds only)
 **Author:** @wrkode (William Rizzo)

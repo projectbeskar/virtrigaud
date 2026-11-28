@@ -47,7 +47,14 @@ type CompactOptions struct {
 	// entry's name holds in hex). A record that is still referenced is
 	// kept: the entry is explained only by it. Nil reports no entry; the
 	// storage executor sets it.
+	//
+	// When it is wired it must run under the pool's lock: the answer is read
+	// outside the transaction that drops the record, and only the lock that
+	// serialises staging and trash changes makes the two agree.
 	Referenced func(ctx context.Context, pool string, opID []byte) (bool, error)
+	// OnSkip, when set, is told of every record a pass left in place because
+	// it is malformed (see FoldOptions.OnSkip).
+	OnSkip func(Skipped)
 }
 
 // CompactResult counts what one Compact dropped.
@@ -103,7 +110,7 @@ func Compact(ctx context.Context, j *journal.Store, o CompactOptions) (CompactRe
 		return res, fmt.Errorf("compact storage: read retired enrolments: %w", err)
 	}
 	for _, id := range retired {
-		n, err := foldEnrolment(ctx, j, id, o.Batch)
+		n, err := foldEnrolment(ctx, j, id, o.Batch, FoldOptions{Referenced: o.Referenced, OnSkip: o.OnSkip})
 		res.Discarded += n
 		if err != nil {
 			return res, fmt.Errorf("compact storage: finish discard: %w", err)
@@ -160,7 +167,9 @@ func droppableOp(tx *journal.Tx, key []byte, op *pb.StorageOp) (bool, error) {
 	}
 	ref, _, err := ParseOpKey(key)
 	if err != nil {
-		return false, err
+		// A key that does not fit its layout: nothing can say what the
+		// record explains, so it is kept (and does not stop the pass).
+		return false, nil
 	}
 	retired, err := opstore.EnrolmentRetiredTx(tx, ref.EnrolmentID)
 	if err != nil {
@@ -186,6 +195,9 @@ func droppableOp(tx *journal.Tx, key []byte, op *pb.StorageOp) (bool, error) {
 	}
 	if op.GetSubStep() == pb.StorageSubStep_STORAGE_SUB_STEP_DONE && !guard.Off(guard.StorageCompactReflectedOnly) {
 		reflected, err := reflects(tx, op)
+		if errors.Is(err, ErrKey) {
+			return false, nil // a VM identifier that fits no key: kept
+		}
 		if err != nil || !reflected {
 			return false, err
 		}
@@ -305,72 +317,77 @@ func referenced(ctx context.Context, o CompactOptions, pool string, opID []byte,
 }
 
 // compactInternal drops finished agent-internal operations that no pool entry
-// references.
+// references. Each transaction reads at most Batch*compactScanFactor records
+// and drops at most Batch, so a large bucket never makes one pass read it all.
 func compactInternal(ctx context.Context, j *journal.Store, o CompactOptions) (int, error) {
-	var cands []candidate
-	if err := j.View(ctx, func(tx *journal.Tx) error {
-		cands = nil
-		return tx.ForEach(BucketInternal, nil, func(k, v []byte) error {
-			op := &pb.StorageOp{}
-			if err := decode(BucketInternal, v, op); err != nil {
-				return err
-			}
-			if !Terminal(op.GetSubStep()) && !guard.Off(guard.StorageCompactInternalTerminal) {
-				return nil
-			}
-			cands = append(cands, candidate{key: k, op: op})
-			return nil
-		})
-	}); err != nil {
-		return 0, err
-	}
 	total := 0
-	var batch []candidate
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		defer func() { batch = batch[:0] }()
-		n := 0
-		if _, err := j.Update(ctx, func(tx *journal.Tx) error {
-			n = 0
-			for _, c := range batch {
-				cur := &pb.StorageOp{}
-				ok, err := get(tx, BucketInternal, c.key, cur)
-				if err != nil {
+	var after []byte
+	for {
+		var cands []candidate
+		more := false
+		var last []byte
+		visited := 0
+		if err := j.View(ctx, func(tx *journal.Tx) error {
+			cands, more, last, visited = nil, false, nil, 0
+			return tx.ForEachAfter(BucketInternal, nil, after, func(k, v []byte) error {
+				if len(cands) == o.Batch || visited == o.Batch*compactScanFactor {
+					more = true
+					return errBatchFull
+				}
+				visited++
+				last = k
+				op := &pb.StorageOp{}
+				if err := decode(BucketInternal, v, op); err != nil {
 					return err
 				}
-				if !ok || (!Terminal(cur.GetSubStep()) && !guard.Off(guard.StorageCompactInternalTerminal)) {
-					continue
+				if !Terminal(op.GetSubStep()) && !guard.Off(guard.StorageCompactInternalTerminal) {
+					return nil
 				}
-				if err := tx.Delete(BucketInternal, c.key); err != nil {
-					return err
-				}
-				n++
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		total += n
-		return nil
-	}
-	for _, c := range cands {
-		ref, err := referenced(ctx, o, c.op.GetPool(), c.key, guard.StorageCompactInternalReferenced)
-		if err != nil {
+				cands = append(cands, candidate{key: k, op: op})
+				return nil
+			})
+		}); err != nil && !errors.Is(err, errBatchFull) {
 			return total, err
 		}
-		if ref {
-			continue
-		}
-		batch = append(batch, c)
-		if len(batch) == o.Batch {
-			if err := flush(); err != nil {
+		var keep []candidate
+		for _, c := range cands {
+			ref, err := referenced(ctx, o, c.op.GetPool(), c.key, guard.StorageCompactInternalReferenced)
+			if err != nil {
 				return total, err
 			}
+			if !ref {
+				keep = append(keep, c)
+			}
 		}
+		if len(keep) > 0 {
+			n := 0
+			if _, err := j.Update(ctx, func(tx *journal.Tx) error {
+				n = 0
+				for _, c := range keep {
+					cur := &pb.StorageOp{}
+					ok, err := get(tx, BucketInternal, c.key, cur)
+					if err != nil {
+						return err
+					}
+					if !ok || (!Terminal(cur.GetSubStep()) && !guard.Off(guard.StorageCompactInternalTerminal)) {
+						continue
+					}
+					if err := tx.Delete(BucketInternal, c.key); err != nil {
+						return err
+					}
+					n++
+				}
+				return nil
+			}); err != nil {
+				return total, err
+			}
+			total += n
+		}
+		if !more {
+			return total, nil
+		}
+		after = last
 	}
-	return total, flush()
 }
 
 // parseBindingKey splits lp(vm_uid) || binding_id.
@@ -396,7 +413,7 @@ func tombstoneDroppable(tx *journal.Tx, key []byte, t *pb.StorageTombstone) (boo
 	}
 	vm, binding, err := parseBindingKey(key)
 	if err != nil {
-		return false, err
+		return false, nil // a key that fits no layout is kept, not fatal
 	}
 	vmTomb, err := opstore.VMTombstonedTx(tx, vm, binding)
 	if err != nil || !vmTomb {
@@ -424,64 +441,77 @@ func tombstoneDroppable(tx *journal.Tx, key []byte, t *pb.StorageTombstone) (boo
 	return !open, nil
 }
 
-// compactTombstones drops the storage tombstones the VM tombstone now covers.
+// compactTombstones drops the storage tombstones the VM tombstone now covers,
+// reading at most batch*compactScanFactor records per transaction.
 func compactTombstones(ctx context.Context, j *journal.Store, batch int) (int, error) {
-	var keys [][]byte
-	if err := j.View(ctx, func(tx *journal.Tx) error {
-		keys = nil
-		return tx.ForEach(BucketTombstones, nil, func(k, v []byte) error {
-			t := &pb.StorageTombstone{}
-			if err := decode(BucketTombstones, v, t); err != nil {
-				return err
-			}
-			ok, err := tombstoneDroppable(tx, k, t)
-			if err != nil {
-				return err
-			}
-			if ok {
-				keys = append(keys, k)
-			}
-			return nil
-		})
-	}); err != nil {
-		return 0, err
-	}
 	total := 0
-	for len(keys) > 0 {
-		n := min(batch, len(keys))
-		chunk := keys[:n]
-		keys = keys[n:]
-		dropped := 0
-		if _, err := j.Update(ctx, func(tx *journal.Tx) error {
-			dropped = 0
-			for _, k := range chunk {
+	var after []byte
+	for {
+		var keys [][]byte
+		more := false
+		var last []byte
+		visited := 0
+		if err := j.View(ctx, func(tx *journal.Tx) error {
+			keys, more, last, visited = nil, false, nil, 0
+			return tx.ForEachAfter(BucketTombstones, nil, after, func(k, v []byte) error {
+				if len(keys) == batch || visited == batch*compactScanFactor {
+					more = true
+					return errBatchFull
+				}
+				visited++
+				last = k
 				t := &pb.StorageTombstone{}
-				ok, err := get(tx, BucketTombstones, k, t)
+				if err := decode(BucketTombstones, v, t); err != nil {
+					return err
+				}
+				ok, err := tombstoneDroppable(tx, k, t)
 				if err != nil {
 					return err
 				}
-				if !ok {
-					continue
+				if ok {
+					keys = append(keys, k)
 				}
-				again, err := tombstoneDroppable(tx, k, t)
-				if err != nil {
-					return err
-				}
-				if !again {
-					continue
-				}
-				if err := tx.Delete(BucketTombstones, k); err != nil {
-					return err
-				}
-				dropped++
-			}
-			return nil
-		}); err != nil {
+				return nil
+			})
+		}); err != nil && !errors.Is(err, errBatchFull) {
 			return total, err
 		}
-		total += dropped
+		if len(keys) > 0 {
+			dropped := 0
+			if _, err := j.Update(ctx, func(tx *journal.Tx) error {
+				dropped = 0
+				for _, k := range keys {
+					t := &pb.StorageTombstone{}
+					ok, err := get(tx, BucketTombstones, k, t)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						continue
+					}
+					again, err := tombstoneDroppable(tx, k, t)
+					if err != nil {
+						return err
+					}
+					if !again {
+						continue
+					}
+					if err := tx.Delete(BucketTombstones, k); err != nil {
+						return err
+					}
+					dropped++
+				}
+				return nil
+			}); err != nil {
+				return total, err
+			}
+			total += dropped
+		}
+		if !more {
+			return total, nil
+		}
+		after = last
 	}
-	return total, nil
 }
 
 // mutantDrops is what a mutation build adds when the guard that keeps a

@@ -17,6 +17,7 @@ limitations under the License.
 package storage
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -146,9 +147,11 @@ func GetOp(tx *journal.Tx, ref opstore.OpRef, sub uint16) (*pb.StorageOp, bool, 
 }
 
 // PutOp writes the storage operation of ref at sub-key sub. A binding
-// operation must name its binding, and an operation names its owner in its own
-// fields as well as in its key, so that a record read by key can be checked
-// against it.
+// operation must name its pool and a VM and binding that fit the binding key
+// layout. The record carries its owner (enrolment_id, op_id) in its own fields
+// as well as in its key: empty fields are filled from ref, and fields that name
+// another owner are refused (ErrInvalidRecord), so that a record read by key
+// can be checked against it.
 func PutOp(tx *journal.Tx, ref opstore.OpRef, sub uint16, op *pb.StorageOp) error {
 	k, err := OpKey(ref, sub)
 	if err != nil {
@@ -160,10 +163,27 @@ func PutOp(tx *journal.Tx, ref opstore.OpRef, sub uint16, op *pb.StorageOp) erro
 	case op.GetKind() == pb.StorageOpKind_STORAGE_OP_KIND_CACHE_PUBLISH || op.GetKind() == pb.StorageOpKind_STORAGE_OP_KIND_CACHE_EVICT ||
 		op.GetKind() == pb.StorageOpKind_STORAGE_OP_KIND_TRASH_GC:
 		return fmt.Errorf("%w: kind %v is an agent-internal operation (use PutInternalOp)", ErrInvalidRecord, op.GetKind())
-	case bindingKind(op.GetKind()) && (op.GetVmUid() == "" || len(op.GetBindingId()) != idLen || op.GetPool() == ""):
-		return fmt.Errorf("%w: a binding operation names its pool, vm and binding", ErrInvalidRecord)
+	case bindingKind(op.GetKind()) && op.GetPool() == "":
+		return fmt.Errorf("%w: a binding operation names its pool", ErrInvalidRecord)
 	}
-	return put(tx, BucketOps, k, op)
+	if bindingKind(op.GetKind()) {
+		// The VM and binding must fit the key layout the binding and its
+		// tombstone use, or nothing could ever place the record.
+		if _, err := BindingKey(op.GetVmUid(), op.GetBindingId()); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidRecord, err)
+		}
+	}
+	// The operation names its owner in its own fields as well as in its key.
+	// Empty fields are filled from the key; fields that name another owner are
+	// refused.
+	mismatch := (len(op.GetEnrolmentId()) != 0 && !bytes.Equal(op.GetEnrolmentId(), ref.EnrolmentID)) ||
+		(len(op.GetOpId()) != 0 && !bytes.Equal(op.GetOpId(), ref.OpID))
+	if mismatch && !guard.Off(guard.StoragePutOpOwnerMatch) {
+		return fmt.Errorf("%w: the operation names an owner other than its key", ErrInvalidRecord)
+	}
+	own := proto.Clone(op).(*pb.StorageOp)
+	own.EnrolmentId, own.OpId = append([]byte(nil), ref.EnrolmentID...), append([]byte(nil), ref.OpID...)
+	return put(tx, BucketOps, k, own)
 }
 
 // DeleteOp removes the storage operation of ref at sub-key sub. Only a

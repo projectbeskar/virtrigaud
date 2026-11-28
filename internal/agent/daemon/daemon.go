@@ -166,6 +166,17 @@ const ReasonSignerUnavailable = "SignerUnavailable"
 // development build only; a release build runs no executor).
 const ReasonExecutorChanged = "ExecutorChanged"
 
+// ReasonExecutorUnverified is the start refusal reason for a store whose
+// executor check could not read the store. The agent starts nothing it cannot
+// verify, and records no executor for the run.
+const ReasonExecutorUnverified = "ExecutorUnverified"
+
+// executorsWithStorage names the executors that keep the storage records they
+// find in the store. No executor does yet: any store that holds a pool,
+// binding or storage operation record is refused in every build, so that an
+// executor that does not know them never answers for the disks they describe.
+var executorsWithStorage = map[string]bool{}
+
 // executorPlanVersion is the version of the plans the agent's executors
 // return. It changes when a plan of any executor changes in a way an
 // operation already in progress could not follow.
@@ -521,9 +532,11 @@ func (o Options) testOverrides() []string {
 
 // daemon is one run of the agent.
 type daemon struct {
-	o   Options
-	log logr.Logger
-	uid uint32
+	// executorChecked is set when the executor check passed for this run.
+	executorChecked atomic.Bool
+	o               Options
+	log             logr.Logger
+	uid             uint32
 	// signerUID is the signer process's user: the only peer the agent signs
 	// through.
 	signerUID uint32
@@ -683,12 +696,14 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	}
 	// The executor is part of the store's recorded state: another one is
 	// refused while it could answer wrongly for effects the first one made.
-	if config.DevBuild {
-		if err := d.checkExecutor(ctx, st); err != nil {
-			_ = st.Close()
-			d.log.Error(err, "start refused", "reason", ReasonExecutorChanged)
-			return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonExecutorChanged, err)
+	if err := d.checkExecutor(ctx, st); err != nil {
+		_ = st.Close()
+		reason := ReasonExecutorUnverified
+		if errors.Is(err, opstore.ErrExecutorChanged) {
+			reason = ReasonExecutorChanged
 		}
+		d.log.Error(err, "start refused", "reason", reason)
+		return fmt.Errorf("%w: %s: %v", ErrStartRefused, reason, err)
 	}
 	// A write in the key material directory that was killed leaves a
 	// temporary file that nothing else removes. The store's lock is held, so
@@ -1318,7 +1333,10 @@ func (d *daemon) establish(ctx context.Context, st *opstore.Store, floor *clockf
 		d.log.Info("recovery cancelled by a stop; the next start resumes it")
 		return nil
 	}
-	if config.DevBuild {
+	// Only an executor that passed the start-up check is recorded: a check
+	// that could not run (a read error, a quarantined store, a stop) records
+	// nothing for this run.
+	if config.DevBuild && d.executorChecked.Load() {
 		if err := st.RecordExecutor(ctx, d.executorIdentity()); err != nil {
 			if ctx.Err() == nil {
 				d.log.Error(err, "the executor cannot be recorded in the store")
@@ -1585,24 +1603,39 @@ func (d *daemon) executorIdentity() opstore.ExecutorIdentity {
 	return opstore.ExecutorIdentity{Name: d.o.Config.Executor, PlanVersion: executorPlanVersion}
 }
 
-// checkExecutor refuses a store that cannot be served by this agent's
-// executor (see opstore.Store.CheckExecutor). A store that is quarantined is
-// not checked: it serves reads and refuses every mutation whatever executor
-// runs.
+// checkExecutor refuses a store that this agent's executor cannot serve, in
+// every build: one that holds storage records while the executor does not keep
+// them (opstore.Store.RefuseStorageRecords), and, in a development build, one
+// that was last started with another executor (opstore.Store.CheckExecutor). A
+// check that cannot read the store is an error (the start is refused), never a
+// pass. A quarantined store is not checked: it serves reads and refuses every
+// mutation whatever executor runs, and records nothing. The result is
+// remembered in d.executorChecked, which gates RecordExecutor.
+//
+// The check runs when the store opens, before continuity: a store that was
+// restored from a backup would show older records here, but continuity then
+// quarantines it before any operation can run.
 func (d *daemon) checkExecutor(ctx context.Context, st *opstore.Store) error {
 	if js, _ := st.Journal().State(); js == journal.StateLost {
 		return nil
 	}
-	if err := st.CheckExecutor(ctx, d.executorIdentity(), storage.HasRecords); err != nil {
-		if errors.Is(err, opstore.ErrExecutorChanged) {
-			return err
-		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		// A read that failed is not a changed executor: the store's own
-		// checks report the damage.
-		d.log.Error(err, "the recorded executor cannot be read")
+	var err error
+	hasStorage := storage.HasRecords
+	if executorsWithStorage[d.o.Config.Executor] {
+		hasStorage = nil
 	}
-	return nil
+	if hasStorage != nil {
+		err = st.RefuseStorageRecords(ctx, d.executorIdentity(), hasStorage)
+	}
+	if err == nil && config.DevBuild {
+		err = st.CheckExecutor(ctx, d.executorIdentity(), hasStorage)
+	}
+	switch {
+	case err == nil:
+		d.executorChecked.Store(true)
+		return nil
+	case ctx.Err() != nil && !errors.Is(err, opstore.ErrExecutorChanged):
+		return nil
+	}
+	return err
 }

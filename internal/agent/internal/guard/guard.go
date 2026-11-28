@@ -369,6 +369,9 @@ const (
 	// version echo, a TIME or RESET challenge purpose, an authority answer's
 	// activation fields) is ever signed; fencing is not implemented.
 	FencingFieldsNeverSigned Name = "fencing-fields-never-signed"
+	// ForeignBucketsRefused: opening a store that holds a bucket of a feature
+	// the opener did not enable is refused, whatever the schema numbers say.
+	ForeignBucketsRefused Name = "foreign-buckets-refused"
 	// OpRunnableExecuting: an operation is runnable for a storage commit only
 	// while its record is Executing.
 	OpRunnableExecuting Name = "op-runnable-executing"
@@ -381,6 +384,11 @@ const (
 	// BeforeDiscardFrozenOnly: the before-discard hook runs only for an
 	// enrolment that is frozen, never for the active one.
 	BeforeDiscardFrozenOnly Name = "before-discard-frozen-only"
+	// BeforeDiscardPreconditions: the before-discard hook runs only when the
+	// discard itself would start: no freeze in progress, the enrolment not
+	// already being discarded, discards not over capacity, another enrolment
+	// active.
+	BeforeDiscardPreconditions Name = "before-discard-preconditions"
 	// ExecutorChangedStorage: an agent started with another executor refuses
 	// to start while the store holds a storage record.
 	ExecutorChangedStorage Name = "executor-changed-storage"
@@ -433,6 +441,19 @@ const (
 	// discarded, each held or unfinished one is folded into its binding
 	// record.
 	StorageHoldFolded Name = "storage-hold-folded"
+	// StorageFoldAllHolds: when a binding already carries a hold, the hold of
+	// another operation folded into it is recorded too, never dropped.
+	StorageFoldAllHolds Name = "storage-fold-all-holds"
+	// StorageFoldReferencedKept: the discard of a retired enrolment keeps a
+	// finished storage operation while a pool entry still carries its
+	// identifier.
+	StorageFoldReferencedKept Name = "storage-fold-referenced-kept"
+	// StorageFoldSkipsBadRecords: a malformed storage operation record is left
+	// in place and reported, and does not stop the discard of the others.
+	StorageFoldSkipsBadRecords Name = "storage-fold-skips-bad-records"
+	// StoragePutOpOwnerMatch: a storage operation is written only when the
+	// owner it names matches its key.
+	StoragePutOpOwnerMatch Name = "storage-put-op-owner-match"
 	// StorageHeldBindingCreated: a held operation with no binding record gets
 	// a held binding record when it is folded, so that its remnant stays
 	// explained.
@@ -464,12 +485,13 @@ func All() []Name {
 		AttestRecordFirst, AttestRecordNeverRewritten, AttestRecordReported,
 		RetireTraceScan, RetireRecordLookup, RetireWitnessCheck, RetireSession, RetireEnrolmentActive, RetireAttemptMark,
 		RetireRecheckLocked, FencingFieldsNeverSigned,
-		OpRunnableExecuting, OpRunnableEnrolment, BeforeDiscardHook, BeforeDiscardFrozenOnly,
+		ForeignBucketsRefused, OpRunnableExecuting, OpRunnableEnrolment, BeforeDiscardHook, BeforeDiscardFrozenOnly, BeforeDiscardPreconditions,
 		ExecutorChangedStorage, ExecutorChangedOpenOps, ExecutorPlanVersionOpenOps,
 		StorageEpochNeverLower, StorageBindingRemovalNeedsTombstone, StorageCompactHoldKept,
 		StorageCompactLiveOwnerKept, StorageCompactReferencedKept, StorageCompactReflectedOnly,
 		StorageCompactOwnerTerminal, StorageCompactInternalTerminal, StorageCompactInternalReferenced,
 		StorageTombstoneKept, StorageBindingsKept, StoragePoolsKept, StorageCacheKept, StorageHoldFolded,
-		StorageHeldBindingCreated,
+		StorageHeldBindingCreated, StorageFoldAllHolds, StorageFoldReferencedKept, StorageFoldSkipsBadRecords,
+		StoragePutOpOwnerMatch,
 	}
 }

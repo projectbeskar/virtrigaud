@@ -117,6 +117,9 @@ type fx struct {
 	hook     func(ctx context.Context, id []byte) error
 	wg       sync.WaitGroup
 	created  map[string]bool
+	// fold is what the discard hook is built with; tests set its fields
+	// before the first confirmation.
+	fold storage.FoldOptions
 }
 
 func rid() []byte {
@@ -127,7 +130,10 @@ func rid() []byte {
 
 // newFx opens a store (storage options, the discard hook wired to the store's
 // journal), establishes continuity, recovers and enrols.
-func newFx(t *testing.T) *fx {
+func newFx(t *testing.T) *fx { return newFxWith(t, nil) }
+
+// newFxWith is newFx with the store's options adjusted by edit.
+func newFxWith(t *testing.T, edit func(*opstore.Options)) *fx {
 	t.Helper()
 	f := &fx{t: t, exec: newStubExec(), enrol: rid(), provider: "provider-uid-1", holder: rid(), start: 2, created: map[string]bool{}}
 	o := opstore.Options{
@@ -135,10 +141,15 @@ func newFx(t *testing.T) *fx {
 		Executor:      f.exec,
 		BeforeDiscard: func(ctx context.Context, id []byte) error { return f.callHook(ctx, id) },
 	}
+	if edit != nil {
+		edit(&o)
+	}
 	s, err := opstore.Open(context.Background(), o)
 	require.NoError(t, err)
 	f.s, f.j = s, s.Journal()
-	f.hook = storage.BeforeDiscard(func() *journal.Store { return f.j })
+	f.hook = func(ctx context.Context, id []byte) error {
+		return storage.BeforeDiscard(func() *journal.Store { return f.j }, f.fold)(ctx, id)
+	}
 	t.Cleanup(func() {
 		f.releaseAll()
 		f.wg.Wait()
