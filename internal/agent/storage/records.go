@@ -181,7 +181,10 @@ func PutOp(tx *journal.Tx, ref opstore.OpRef, sub uint16, op *pb.StorageOp) erro
 	if mismatch && !guard.Off(guard.StoragePutOpOwnerMatch) {
 		return fmt.Errorf("%w: the operation names an owner other than its key", ErrInvalidRecord)
 	}
-	own := proto.Clone(op).(*pb.StorageOp)
+	own, ok := proto.Clone(op).(*pb.StorageOp)
+	if !ok {
+		return fmt.Errorf("%w: operation does not clone", ErrInvalidRecord)
+	}
 	own.EnrolmentId, own.OpId = append([]byte(nil), ref.EnrolmentID...), append([]byte(nil), ref.OpID...)
 	return put(tx, BucketOps, k, own)
 }
