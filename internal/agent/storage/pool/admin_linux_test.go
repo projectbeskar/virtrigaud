@@ -1,0 +1,255 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package pool
+
+import (
+	"context"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+)
+
+// serve starts the admin server of h's manager on a socket in a fresh
+// directory, serving uid.
+func serve(t *testing.T, h *hx, uid uint32) string {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "admin.sock")
+	srv, err := h.m.ListenAdmin(sock)
+	require.NoError(t, err)
+	srv.requiredUID = uid
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-done)
+		_ = srv.Close()
+	})
+	return sock
+}
+
+// procFixture gives this process a login uid and session in h's /proc
+// fixture (the peer of the admin socket is the test process itself).
+func procFixture(t *testing.T, h *hx) {
+	t.Helper()
+	d := filepath.Join(h.sys.paths.Proc, strconv.Itoa(os.Getpid()))
+	require.NoError(t, os.MkdirAll(d, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "loginuid"), []byte("1000\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "sessionid"), []byte("42\n"), 0o644))
+}
+
+// The admin socket serves root only: any other peer is refused and audited
+// with its uid, login uid and session (guard pool-admin-root-only).
+func TestAdminSocketServesRootOnly(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs as root: the refusal of a non-root peer cannot be shown")
+	}
+	h := newHx(t)
+	procFixture(t, h)
+	sock := serve(t, h, 0)
+	fi, err := os.Stat(sock)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm(), "the socket is mode 0600")
+	resp, err := CallAdmin(context.Background(), sock, AdminRequest{Command: CmdRegister, Name: testPool, Path: h.dir})
+	require.NoError(t, err)
+	assert.False(t, resp.OK)
+	assert.Equal(t, ReasonRefused, resp.Reason)
+	assert.Contains(t, resp.Error, "root only")
+	assert.Equal(t, ReasonNotRegistered, h.status().Reason, "nothing ran")
+	evs := h.auditEvents()
+	require.NotEmpty(t, evs)
+	last := evs[len(evs)-1]
+	assert.Equal(t, resultRefused, last.Result)
+	require.NotNil(t, last.Peer)
+	assert.Equal(t, int32(os.Getuid()), last.Peer.UID) // #nosec G115 -- test uid
+	assert.Equal(t, "1000", last.Peer.LoginUID)
+	assert.Equal(t, "42", last.Peer.SessionID)
+}
+
+// The admin commands over the socket, with the peer audited.
+func TestAdminSocketCommands(t *testing.T) {
+	h := newHx(t)
+	procFixture(t, h)
+	sock := serve(t, h, uint32(os.Getuid())) // #nosec G115 -- test uid
+	ctx := context.Background()
+
+	resp, err := CallAdmin(ctx, sock, AdminRequest{Command: CmdStatus})
+	require.NoError(t, err)
+	require.True(t, resp.OK)
+	require.Len(t, resp.Status, 1)
+	assert.Equal(t, ReasonNotRegistered, resp.Status[0].Reason)
+
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdRegister, Name: testPool, Path: h.dir})
+	require.NoError(t, err)
+	require.True(t, resp.OK, resp.Error)
+	assert.Equal(t, ReasonRecovering, resp.Status[0].Reason)
+	var reg *AuditEvent
+	for _, ev := range h.auditEvents() {
+		if ev.Event == CmdRegister {
+			reg = &ev
+		}
+	}
+	require.NotNil(t, reg)
+	assert.Equal(t, "1000", reg.Peer.LoginUID, "the command is audited with the human behind it")
+
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdReregister, Name: testPool})
+	require.NoError(t, err)
+	assert.False(t, resp.OK)
+	assert.Equal(t, ReasonRefused, resp.Reason)
+
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdAckFault, Name: testPool})
+	require.NoError(t, err)
+	assert.False(t, resp.OK)
+
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdAdopt, Name: testPool, Purge: true})
+	require.NoError(t, err)
+	assert.False(t, resp.OK)
+	assert.NotNil(t, resp.Adopt)
+
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: "format"})
+	require.NoError(t, err)
+	assert.False(t, resp.OK)
+	assert.Contains(t, resp.Error, "unknown command")
+
+	c, err := net.Dial("unix", sock)
+	require.NoError(t, err)
+	_, _ = c.Write([]byte(`{"command":"status","extra":1}`))
+	_ = c.(*net.UnixConn).CloseWrite()
+	b := make([]byte, 4096)
+	n, _ := c.Read(b)
+	_ = c.Close()
+	assert.Contains(t, string(b[:n]), "malformed request")
+}
+
+// A stale socket is replaced; any other file in the way is refused.
+func TestListenAdminPath(t *testing.T) {
+	h := newHx(t)
+	dir := t.TempDir()
+	_, err := h.m.ListenAdmin("relative.sock")
+	assert.Error(t, err)
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err = h.m.ListenAdmin(file)
+	assert.Error(t, err)
+
+	stale := filepath.Join(dir, "stale.sock")
+	ln, err := net.Listen("unix", stale)
+	require.NoError(t, err)
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	require.NoError(t, ln.Close())
+	srv, err := h.m.ListenAdmin(stale)
+	require.NoError(t, err)
+	require.NoError(t, srv.Close())
+	_, err = os.Stat(stale)
+	assert.True(t, os.IsNotExist(err), "the socket is removed on close")
+}
+
+// CgroupScope reads the VM scope's leaves: unverifiable unless on cgroup v2
+// with the recorded inode; a leaf is empty when absent or unpopulated.
+func TestCgroupScope(t *testing.T) {
+	dir := t.TempDir()
+	cg := CgroupScope{Path: dir, statfsType: func(string) (int64, error) { return unix.CGROUP2_SUPER_MAGIC, nil }}
+	ctx := context.Background()
+	quiet, err := cg.ScopeQuiet(ctx)
+	require.NoError(t, err)
+	assert.True(t, quiet, "no vms directory: no leaf")
+	ok, err := cg.LeafEmpty(ctx, "vm-a")
+	require.NoError(t, err)
+	assert.True(t, ok, "an absent leaf is empty")
+
+	leaf := filepath.Join(dir, "vms", "vm-a")
+	require.NoError(t, os.MkdirAll(leaf, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(leaf, "cgroup.events"), []byte("populated 1\nfrozen 0\n"), 0o644))
+	quiet, err = cg.ScopeQuiet(ctx)
+	require.NoError(t, err)
+	assert.False(t, quiet)
+	ok, err = cg.LeafEmpty(ctx, "vm-a")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	require.NoError(t, os.WriteFile(filepath.Join(leaf, "cgroup.events"), []byte("populated 0\n"), 0o644))
+	quiet, err = cg.ScopeQuiet(ctx)
+	require.NoError(t, err)
+	assert.True(t, quiet)
+	ok, err = cg.LeafEmpty(ctx, "vm-a")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	require.NoError(t, os.WriteFile(filepath.Join(leaf, "cgroup.events"), []byte("frozen 0\n"), 0o644))
+	_, err = cg.LeafEmpty(ctx, "vm-a")
+	assert.ErrorIs(t, err, errScope, "an unreadable leaf is unknown, never empty")
+	_, err = cg.LeafEmpty(ctx, "../etc")
+	assert.ErrorIs(t, err, errScope)
+
+	var st unix.Stat_t
+	require.NoError(t, unix.Stat(dir, &st))
+	cg.Ino = st.Ino + 1
+	_, err = cg.ScopeQuiet(ctx)
+	assert.ErrorIs(t, err, errScope, "another inode than the recorded scope")
+	cg.Ino = st.Ino
+	cg.statfsType = func(string) (int64, error) { return unix.EXT4_SUPER_MAGIC, nil }
+	_, err = cg.LeafEmpty(ctx, "vm-a")
+	assert.ErrorIs(t, err, errScope, "not on cgroup v2")
+	cg.statfsType = func(string) (int64, error) { return 0, errors.New("EACCES") }
+	_, err = cg.ScopeQuiet(ctx)
+	assert.ErrorIs(t, err, errScope)
+}
+
+// Every fsync of the package goes through syncPoint, so that each
+// durability point has a named guard: a static check over the sources.
+func TestEveryFsyncIsANamedDurabilityPoint(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	banned := map[string]bool{"Sync": true, "Datasync": true, "WritePrealloc": true, "PreallocateMarker": true, "RenameDurable": true, "Fsync": true, "Fdatasync": true}
+	fset := token.NewFileSet()
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		require.NoError(t, err)
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || fn.Name.Name == "syncPoint" {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && banned[sel.Sel.Name] {
+					t.Errorf("%s: %s calls %s outside syncPoint", fset.Position(call.Pos()), fn.Name.Name, sel.Sel.Name)
+				}
+				return true
+			})
+		}
+	}
+}
