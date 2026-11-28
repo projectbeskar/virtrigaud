@@ -88,7 +88,13 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 		if s.marker == nil {
 			return "", refused(name, ReasonMarkerInvalid, "nothing to adopt: "+errText(s.markerErr))
 		}
-		resume := ok && rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING && rec.GetPoolUuid() == s.marker.PoolUUID
+		// Only an adoption resumes an adoption: its purge operation is
+		// recorded, and the record names the marker's pool.
+		pending, err := pendingAdopt(ctx, m.o.Journal, name)
+		if err != nil {
+			return "", err
+		}
+		resume := ok && pending != nil && rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING && rec.GetPoolUuid() == s.marker.PoolUUID
 		if ok && !resume && !guard.Off(guard.PoolAdoptUnknownOnly) {
 			return "", refused(name, ReasonRefused, "the store has a record of this pool (use reregister)")
 		}
@@ -118,13 +124,16 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 		if err != nil {
 			return "", err
 		}
-		opID, err := adoptOpID(ctx, m.o.Journal, name)
-		if err != nil {
-			return "", err
+		opID := pending
+		if opID == nil {
+			opID = make([]byte, 16)
+			if _, err := rand.Read(opID); err != nil {
+				return "", fmt.Errorf("purge operation id: %w", err)
+			}
 		}
 		next := &pb.StoragePool{PoolUuid: s.marker.PoolUUID, State: pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING}
 		if resume {
-			next = proto.Clone(rec).(*pb.StoragePool)
+			next = clonePool(rec)
 		}
 		m.identityRecord(next, p, s, id, probes)
 		if next.GetEpochHw() < s.marker.Epoch {
@@ -197,9 +206,9 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 	return rep, err
 }
 
-// adoptOpID returns the purge operation of an interrupted adoption of the
-// pool, or a new random one.
-func adoptOpID(ctx context.Context, j *journal.Store, name string) ([]byte, error) {
+// pendingAdopt returns the purge operation of an interrupted adoption of
+// the pool, or nil.
+func pendingAdopt(ctx context.Context, j *journal.Store, name string) ([]byte, error) {
 	var id []byte
 	err := j.View(ctx, func(tx *journal.Tx) error {
 		return tx.ForEach(storage.BucketInternal, nil, func(k, v []byte) error {
@@ -215,13 +224,6 @@ func adoptOpID(ctx context.Context, j *journal.Store, name string) ([]byte, erro
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the internal operations: %w", err)
-	}
-	if id != nil {
-		return id, nil
-	}
-	id = make([]byte, 16)
-	if _, err := rand.Read(id); err != nil {
-		return nil, fmt.Errorf("purge operation id: %w", err)
 	}
 	return id, nil
 }

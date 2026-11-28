@@ -30,7 +30,6 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
@@ -654,9 +653,9 @@ func (m *Manager) decide(ctx context.Context, name string, mk *Marker, rec *pb.S
 // the fault. The epoch high-water mark is unchanged, so the next bump skips an
 // epoch and never repeats one.
 func (m *Manager) reconcile(ctx context.Context, p *pool, rec *pb.StoragePool, peer *Peer, clearFault bool) error {
-	next := proto.Clone(rec).(*pb.StoragePool)
+	next := clonePool(rec)
 	if !guard.Off(guard.PoolAckReconcile) {
-		next.LastMarker = proto.Clone(rec.GetLastMarker().GetPrevious()).(*pb.StorageMarker)
+		next.LastMarker = cloneMarker(rec.GetLastMarker().GetPrevious())
 	}
 	if clearFault {
 		next.Fault = nil

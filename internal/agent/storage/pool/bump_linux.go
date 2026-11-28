@@ -25,7 +25,6 @@ import (
 	"fmt"
 
 	"golang.org/x/sys/unix"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
@@ -108,7 +107,7 @@ func (m *Manager) writeMarker(p *pool, dir *fsx.File, mk *Marker) (renamed bool,
 	}
 	renamed = true
 	if err := fsx.Rename(dir, MarkerPartName, dir, MarkerName, fsx.RenameReplace); err != nil {
-		dir.Latch().Record("renameat2", MarkerName, err)
+		_ = dir.Latch().Record("renameat2", MarkerName, err)
 		return true, fmt.Errorf("rename the marker: %w", err)
 	}
 	if m.crashAt("after-marker-rename") {
@@ -132,7 +131,7 @@ func markerFor(rec *pb.StoragePool, name, host string, e uint64, ref opstore.OpR
 // to be durable, with the marker it replaces.
 func unconfirmed(mk *Marker, prev *pb.StorageMarker) *pb.StorageMarker {
 	r := mk.record()
-	r.Previous = proto.Clone(prev).(*pb.StorageMarker)
+	r.Previous = cloneMarker(prev)
 	if r.Previous != nil {
 		r.Previous.Previous = nil
 		r.Previous.RenameUnconfirmed = false
@@ -238,7 +237,7 @@ func (m *Manager) Bump(ctx context.Context, name string, req BumpRequest) (uint6
 	if m.crashAt("before-terminal-commit") {
 		return 0, errCrashed
 	}
-	next := proto.Clone(rec).(*pb.StoragePool)
+	next := clonePool(rec)
 	next.EpochHw, next.LastMarker = e, mk.record()
 	_, err = m.update(ctx, "bump", func(tx *journal.Tx) error {
 		if req.Terminal != nil {
@@ -279,7 +278,7 @@ func withReason(st Status, r Reason) Status {
 // kept), with the new epoch when absorb is set, and the operation's hold.
 func (m *Manager) commitFault(ctx context.Context, p *pool, rec *pb.StoragePool, kind pb.StorageFaultKind, ref opstore.OpRef,
 	absorb *pb.StorageMarker, hold func(*journal.Tx, string) error, reason string) error {
-	next := proto.Clone(rec).(*pb.StoragePool)
+	next := clonePool(rec)
 	if absorb != nil {
 		next.EpochHw, next.LastMarker = absorb.GetEpoch(), absorb
 	}
@@ -317,7 +316,7 @@ func (m *Manager) RecordFault(ctx context.Context, name string, ref opstore.OpRe
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.root != nil {
-		p.root.Latch().Record("io", "operation", cause)
+		_ = p.root.Latch().Record("io", "operation", cause)
 	}
 	m.mu.Lock()
 	st := p.st
@@ -350,7 +349,7 @@ func (m *Manager) CommitRepair(ctx context.Context, name string, ref opstore.OpR
 	if !ok {
 		return refused(name, ReasonNotRegistered, "")
 	}
-	next := proto.Clone(rec).(*pb.StoragePool)
+	next := clonePool(rec)
 	if !guard.Off(guard.PoolEpochAbsorbRepair) {
 		next.EpochHw, next.LastMarker = p.pending.Epoch, p.pending.record()
 	}

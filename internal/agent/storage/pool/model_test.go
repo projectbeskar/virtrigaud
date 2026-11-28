@@ -23,7 +23,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
@@ -71,7 +70,7 @@ type mState struct {
 
 func (s *mState) clone() *mState {
 	c := *s
-	c.rec = proto.Clone(s.rec).(*pb.StoragePool)
+	c.rec = clonePool(s.rec)
 	c.history = append([]*Marker(nil), s.history...)
 	return &c
 }
@@ -167,7 +166,7 @@ func (s *mState) startUps(t *testing.T, r *modelResult, check bool) {
 			if check {
 				// The repair's first commit absorbs the marker; the next
 				// start is consistent.
-				rec := proto.Clone(s.rec).(*pb.StoragePool)
+				rec := clonePool(s.rec)
 				rec.EpochHw, rec.LastMarker = d.Epoch, d.record()
 				next, err := Decide("pool-a", d, rec, s.lookup)
 				require.NoError(t, err)

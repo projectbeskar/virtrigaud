@@ -398,3 +398,37 @@ func TestAdoptSkipsUnexpectedNames(t *testing.T) {
 	assert.Equal(t, ReasonNotRegistered, ReasonOf(err))
 	assert.ElementsMatch(t, []string{"Bad_VM: " + skipName, "vm-a/not-a-binding: " + skipName}, rep.Skipped)
 }
+
+// An interrupted command is finished only by the same command: an
+// incomplete adoption is not registered or re-registered away (which would
+// leave its bindings unpurged), and an incomplete registration is not
+// re-registered or adopted.
+func TestInterruptedCommandsAreFinishedByThemselves(t *testing.T) {
+	ctx := context.Background()
+	h, ev := adoptFx(t, map[string][]string{"vm-a": {bindA}})
+	ev.leaf = func(string, int) (bool, error) { return false, nil }
+	_, err := h.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})
+	require.Equal(t, ReasonNotRegistered, ReasonOf(err))
+	err = h.m.Register(ctx, testPeer, testPool, h.dir)
+	assert.Equal(t, ReasonRefused, ReasonOf(err))
+	assert.Contains(t, err.Error(), "incomplete")
+	err = h.m.Reregister(ctx, testPeer, testPool, true, TakeOver{})
+	assert.Equal(t, ReasonRefused, ReasonOf(err))
+	assert.Contains(t, err.Error(), "adoption is incomplete")
+	_, err = os.Stat(filepath.Join(h.dir, "vms", "vm-a", bindA))
+	require.NoError(t, err, "the binding is still there")
+
+	h2 := newHx(t)
+	h2.h.crash = func(p string) bool { return p == "after-marker" }
+	h2.open()
+	require.ErrorIs(t, h2.m.Register(ctx, testPeer, testPool, h2.dir), errCrashed)
+	h2.h.crash = nil
+	h2.o.Evidence = &fakeEvidence{quiet: true}
+	h2.open()
+	err = h2.m.Reregister(ctx, testPeer, testPool, true, TakeOver{})
+	assert.Equal(t, ReasonRefused, ReasonOf(err))
+	assert.Contains(t, err.Error(), "registration is incomplete")
+	_, err = h2.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})
+	assert.Equal(t, ReasonRefused, ReasonOf(err))
+	h2.register()
+}

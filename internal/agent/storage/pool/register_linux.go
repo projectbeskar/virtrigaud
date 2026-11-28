@@ -262,8 +262,14 @@ func (m *Manager) Register(ctx context.Context, peer *Peer, name, path string) e
 		if err != nil {
 			return "", err
 		}
-		resume := ok && rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING && rec.GetEpochHw() <= 1
+		// Only a registration resumes a registration: an interrupted
+		// re-registration or adoption has recorded a marker and is finished
+		// by its own command.
+		resume := ok && rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING && rec.GetLastMarker() == nil
 		if ok && !resume {
+			if rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING {
+				return "", refused(name, ReasonRefused, "a re-registration or adoption is incomplete (run it again)")
+			}
 			return "", refused(name, ReasonRefused, "already registered (use reregister or ack-fault)")
 		}
 		p.closeLocked()

@@ -27,6 +27,8 @@ import (
 	"hash/crc32"
 	"regexp"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 )
@@ -263,4 +265,23 @@ func (m *Marker) sameWriter(r *pb.StorageMarker) bool {
 		renr = zeroEnrolment
 	}
 	return m.Epoch == r.GetEpoch() && bytes.Equal(enr, renr) && bytes.Equal(m.OpID, r.GetOpId()) && uint32(m.Step) == r.GetStep()
+}
+
+// clonePool returns a deep copy of a pool record (nil for nil).
+func clonePool(p *pb.StoragePool) *pb.StoragePool {
+	if c, ok := proto.Clone(p).(*pb.StoragePool); ok {
+		return c
+	}
+	return nil
+}
+
+// cloneMarker returns a deep copy of a stored marker (nil for nil).
+func cloneMarker(m *pb.StorageMarker) *pb.StorageMarker {
+	if m == nil {
+		return nil
+	}
+	if c, ok := proto.Clone(m).(*pb.StorageMarker); ok {
+		return c
+	}
+	return nil
 }

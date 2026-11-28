@@ -29,7 +29,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
@@ -226,7 +225,7 @@ func TestStartupReconcilesAcknowledgedLostRename(t *testing.T) {
 	h.register()
 	rec := h.rec()
 	prev := rec.GetLastMarker()
-	next := proto.Clone(rec).(*pb.StoragePool)
+	next := clonePool(rec)
 	mk := h.markerOnDisk()
 	mk.Epoch, mk.EnrolmentID, mk.OpID, mk.Step = 2, h.enrol, rid(), 1
 	next.EpochHw, next.LastMarker = 2, unconfirmed(mk, prev)

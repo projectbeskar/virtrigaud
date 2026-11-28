@@ -67,6 +67,16 @@ func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, confi
 		if !ok {
 			return "", refused(name, ReasonNotRegistered, "use register, or adopt for a pool of a lost store")
 		}
+		if rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING {
+			if rec.GetLastMarker() == nil {
+				return "", refused(name, ReasonRefused, "the registration is incomplete (run register again)")
+			}
+			if id, err := pendingAdopt(ctx, m.o.Journal, name); err != nil {
+				return "", err
+			} else if id != nil {
+				return "", refused(name, ReasonRefused, "an adoption is incomplete (run adopt again)")
+			}
+		}
 		if f := rec.GetFault(); f != nil && f.GetKind() == pb.StorageFaultKind_STORAGE_FAULT_KIND_FSYNC_ERROR {
 			return "", refused(name, ReasonFsyncFault, "acknowledge the fault first (ack-fault)")
 		}
@@ -109,7 +119,7 @@ func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, confi
 			prev = s.marker.record()
 		}
 		e++
-		next := proto.Clone(rec).(*pb.StoragePool)
+		next := clonePool(rec)
 		next.State, next.Fault = pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING, nil
 		m.identityRecord(next, p, s, id, probes)
 		mk := markerFor(next, name, host, e, opstore.OpRef{}, 0, 0)
@@ -291,7 +301,7 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 		last := rec.GetLastMarker()
 		switch {
 		case last.GetRenameUnconfirmed() && s.marker.sameWriter(last):
-			next := proto.Clone(rec).(*pb.StoragePool)
+			next := clonePool(rec)
 			next.Fault = nil
 			next.LastMarker = s.marker.record()
 			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return storage.PutPool(tx, name, next) }); err != nil {
@@ -304,7 +314,7 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 			}
 			return "reconciled to the marker on the pool", nil
 		case s.marker.sameWriter(last):
-			next := proto.Clone(rec).(*pb.StoragePool)
+			next := clonePool(rec)
 			next.Fault = nil
 			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return storage.PutPool(tx, name, next) }); err != nil {
 				return "", err
