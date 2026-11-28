@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -183,14 +184,13 @@ func runElectionChild() int {
 						last = time.Now()
 					}
 				}()
-				seen := map[string]uint64{}
 				for ctx.Err() == nil {
 					for _, uid := range uids {
+						// Every use is reported, so a resumed deposed
+						// process using a cached epoch would show.
 						st := a.Evaluate(ctx, uid)
-						if !st.Held && st.Epoch.Counter != seen[uid] {
-							seen[uid] = st.Epoch.Counter
-							nonce, _ := lock.Term()
-							say("EPOCH %s %d %s %s", uid, st.Epoch.Counter, nonce, identity)
+						if !st.Held {
+							say("EPOCH %s %d %s %s %d", uid, st.Epoch.Counter, st.TermNonce, identity, time.Now().UnixNano())
 						}
 					}
 					time.Sleep(100 * time.Millisecond)
@@ -208,6 +208,7 @@ type epochReport struct {
 	counter  uint64
 	nonce    string
 	identity string
+	at       int64
 }
 
 // child is a running child process.
@@ -383,9 +384,10 @@ func (h *electionHarness) reports() ([]epochReport, []string) {
 		for _, l := range c.lines {
 			f := strings.Fields(l)
 			switch {
-			case len(f) == 5 && f[0] == "EPOCH":
+			case len(f) == 6 && f[0] == "EPOCH":
 				n, _ := strconv.ParseUint(f[2], 10, 64)
-				out = append(out, epochReport{uid: f[1], counter: n, nonce: f[3], identity: f[4]})
+				at, _ := strconv.ParseInt(f[5], 10, 64)
+				out = append(out, epochReport{uid: f[1], counter: n, nonce: f[3], identity: f[4], at: at})
 			case strings.HasPrefix(l, "VIOLATION"), strings.HasPrefix(l, "ERROR"):
 				violations = append(violations, c.identity+": "+l)
 			}
@@ -431,12 +433,44 @@ func (h *electionHarness) leaseSampler(ctx context.Context) func() []string {
 	}
 }
 
+// checkTermsDoNotOverlap: the epochs of different terms are never in use
+// at the same time: ordered by first use, each term's last use comes before
+// the next term's first.
+func checkTermsDoNotOverlap(t *testing.T, reports []epochReport) {
+	t.Helper()
+	type span struct {
+		nonce, identity string
+		first, last     int64
+	}
+	spans := map[string]*span{}
+	for _, r := range reports {
+		s, ok := spans[r.nonce]
+		if !ok {
+			spans[r.nonce] = &span{nonce: r.nonce, identity: r.identity, first: r.at, last: r.at}
+			continue
+		}
+		s.first, s.last = min(s.first, r.at), max(s.last, r.at)
+	}
+	ordered := make([]*span, 0, len(spans))
+	for _, s := range spans {
+		ordered = append(ordered, s)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].first < ordered[j].first })
+	for i := 1; i < len(ordered); i++ {
+		if prev, cur := ordered[i-1], ordered[i]; prev.last >= cur.first {
+			t.Errorf("terms overlap: %s (%s) used an epoch at %d, after %s (%s) first used one at %d",
+				prev.nonce, prev.identity, prev.last, cur.nonce, cur.identity, cur.first)
+		}
+	}
+}
+
 // check verifies the invariants over everything reported so far.
 func (h *electionHarness) check() {
 	t := h.t
 	t.Helper()
 	reports, violations := h.reports()
 	assert.Empty(t, violations)
+	checkTermsDoNotOverlap(t, reports)
 	owner := map[string]string{}
 	perIdentity := map[string]uint64{}
 	log := &DirLog{Dir: h.logDir}
@@ -465,7 +499,9 @@ func (h *electionHarness) check() {
 			owner[key] = r.identity
 			assert.Equal(t, reservedBy[r.counter], r.nonce, "counter %s reserved by the reporting term", key)
 			pk := r.identity + "/" + uid
-			assert.Greater(t, r.counter, perIdentity[pk], "%s reports increasing counters", r.identity)
+			if r.counter < perIdentity[pk] {
+				t.Errorf("%s used counter %d of %s after %d", r.identity, r.counter, uid, perIdentity[pk])
+			}
 			perIdentity[pk] = r.counter
 			maxReported = max(maxReported, r.counter)
 		}
