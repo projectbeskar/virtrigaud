@@ -167,6 +167,19 @@ func BindingKey(vmUID string, bindingID []byte) ([]byte, error) {
 	return opstore.VMTombstoneKey(vmUID, bindingID), nil
 }
 
+// ParseBindingKey splits a binding (or storage tombstone) key into its VM
+// uid and binding id.
+func ParseBindingKey(k []byte) (vmUID string, bindingID []byte, err error) {
+	if len(k) < 2 {
+		return "", nil, fmt.Errorf("%w: binding key is %d bytes", ErrKey, len(k))
+	}
+	n := int(binary.BigEndian.Uint16(k))
+	if n == 0 || n > maxNameLen || len(k) != 2+n+idLen {
+		return "", nil, fmt.Errorf("%w: binding key layout", ErrKey)
+	}
+	return string(k[2 : 2+n]), append([]byte(nil), k[2+n:]...), nil
+}
+
 // CacheKey is the key of a cache entry: lp(pool name) || digest (32 bytes) ||
 // format (1 byte).
 func CacheKey(pool string, digest []byte, format byte) ([]byte, error) {

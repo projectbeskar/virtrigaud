@@ -375,3 +375,18 @@ func TestHasRecords(t *testing.T) {
 	f.update(func(tx *journal.Tx) error { return storage.PutPool(tx, "pool-a", &pb.StoragePool{PoolUuid: "u"}) })
 	assert.True(t, has())
 }
+
+// ParseBindingKey inverts BindingKey and refuses other layouts.
+func TestParseBindingKey(t *testing.T) {
+	b := rid()
+	k, err := storage.BindingKey("vm-a", b)
+	require.NoError(t, err)
+	vm, got, err := storage.ParseBindingKey(k)
+	require.NoError(t, err)
+	require.Equal(t, "vm-a", vm)
+	require.Equal(t, b, got)
+	for _, bad := range [][]byte{nil, {0}, {0, 0}, append(append([]byte(nil), k...), 1), k[:len(k)-1]} {
+		_, _, err := storage.ParseBindingKey(bad)
+		require.ErrorIs(t, err, storage.ErrKey)
+	}
+}

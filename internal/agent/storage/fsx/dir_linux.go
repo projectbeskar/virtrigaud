@@ -117,3 +117,6 @@ func (f *File) ProjectID() (uint32, error) {
 func unsupportedIoctl(e unix.Errno) bool {
 	return errors.Is(e, unix.ENOTTY) || errors.Is(e, unix.EOPNOTSUPP) || errors.Is(e, unix.EINVAL) || errors.Is(e, unix.ENOSYS)
 }
+
+// Latch returns the fsync-fault latch of the pool the handle belongs to.
+func (f *File) Latch() *Latch { return f.r.latch }
