@@ -57,10 +57,26 @@ const (
 	guardEpochTests mutationGuard = "fencing-epoch-tests"
 	// guardFloorTests: a floor record write tests every field it read.
 	guardFloorTests mutationGuard = "fencing-floor-tests"
+	// guardEpochPlaceholder: a Provider's epoch annotation is written as a
+	// placeholder before its first reservation.
+	guardEpochPlaceholder mutationGuard = "fencing-epoch-placeholder"
+	// guardLeaseLostHold: a Lease without the Provider's epoch annotation
+	// while the log holds a reservation holds the Provider.
+	guardLeaseLostHold mutationGuard = "fencing-lease-lost-hold"
+	// guardFloorCoversLog: the floor record's issued counter must cover
+	// every counter reserved up to its applied position.
+	guardFloorCoversLog mutationGuard = "fencing-floor-covers-log"
+	// guardAbsorbForeign: only a record of this install at the current
+	// generation is absorbed.
+	guardAbsorbForeign mutationGuard = "fencing-absorb-foreign"
+	// guardRotateUnknownTerm: the lock rotates the nonce whenever it does
+	// not know the term it holds the Lease under.
+	guardRotateUnknownTerm mutationGuard = "fencing-rotate-unknown-term"
 )
 
 // mutationGuards lists every fencing mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardLeaseRenewTests, guardFloorFirst, guardInitMarkerExclusive, guardUninitialisedHold,
-		guardLogHeadCompare, guardAbsorbOnlyOne, guardRegionGuard, guardTermLocal, guardEpochTests, guardFloorTests}
+		guardLogHeadCompare, guardAbsorbOnlyOne, guardRegionGuard, guardTermLocal, guardEpochTests, guardFloorTests, guardEpochPlaceholder, guardLeaseLostHold, guardFloorCoversLog,
+		guardAbsorbForeign, guardRotateUnknownTerm}
 }

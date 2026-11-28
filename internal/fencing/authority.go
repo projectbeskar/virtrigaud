@@ -157,6 +157,9 @@ func (a *Authority) evaluate(ctx context.Context, providerUID string) State {
 	for attempt := 0; attempt < maxAcquireAttempts; attempt++ {
 		st, retry := a.attempt(ctx, providerUID, nonce)
 		if !retry {
+			if !st.Held {
+				st.TermNonce = nonce
+			}
 			return st
 		}
 	}
@@ -287,8 +290,25 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 		return held(HeldStateMismatch, fmt.Sprintf("authority generation mismatch: manager %d, Lease %d, floor record %d",
 			a.generation, v.lease.generation, v.floor.generation)), false
 	}
-	if !v.lease.hasEpoch && reservedBy(v.recs, v.floor.applied) {
-		return held(HeldStateMissing, "a counter was reserved for the Provider but the Lease carries no epoch for it"), false
+	// The Lease carries the Provider's epoch annotation from before its
+	// first reservation (a placeholder of 0, written once the floor record
+	// exists). Without it: no reservation yet means the placeholder was not
+	// written (a crash right after the floor record), so write it; any
+	// reservation means the Lease lost the Provider's epoch (deleted and
+	// re-created), which holds.
+	if !v.lease.hasEpoch {
+		if anyReservation(v.recs) && !mutationOff(guardLeaseLostHold) {
+			return held(HeldStateMissing, "a counter was reserved for the Provider but the Lease carries no epoch for it"), false
+		}
+		if !mutationOff(guardEpochPlaceholder) {
+			return a.addPlaceholder(ctx, providerUID, nonce)
+		}
+	}
+	// The floor record must cover every counter the log says was reserved
+	// up to its applied position.
+	if hi := highestReserved(v.recs, v.floor.applied); v.floor.issued < hi && !mutationOff(guardFloorCoversLog) {
+		return held(HeldStateMismatch, fmt.Sprintf("the floor record's issued counter %d is below the counter %d the authority log reserved",
+			v.floor.issued, hi)), false
 	}
 
 	// Step 3: the log head against the floor record's applied position.
@@ -391,14 +411,25 @@ func genesisOnly(recs []LogRecord, providerUID, installHex string) bool {
 		recs[0].InstallID == installHex
 }
 
-// reservedBy reports whether any reservation sits at or before applied.
-func reservedBy(recs []LogRecord, applied LogPosition) bool {
+// anyReservation reports whether recs hold a reservation.
+func anyReservation(recs []LogRecord) bool {
 	for _, r := range recs {
-		if r.Kind == LogRecordReserve && !applied.Less(r.Position) {
+		if r.Kind == LogRecordReserve {
 			return true
 		}
 	}
 	return false
+}
+
+// highestReserved is the highest counter reserved at or before applied.
+func highestReserved(recs []LogRecord, applied LogPosition) uint64 {
+	var hi uint64
+	for _, r := range recs {
+		if r.Kind == LogRecordReserve && !applied.Less(r.Position) {
+			hi = max(hi, r.Counter)
+		}
+	}
+	return hi
 }
 
 // compareHead compares the log head with the floor record's applied
@@ -409,8 +440,10 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 	if head.Position == applied || mutationOff(guardLogHeadCompare) {
 		return State{}, false, false
 	}
-	absorbable := head.Position == applied.Next() &&
-		(head.Kind == LogRecordReserve && head.Generation == a.generation || head.Kind == LogRecordRetireProvider)
+	sameInstall := head.InstallID == a.installHex || mutationOff(guardAbsorbForeign)
+	sameGeneration := head.Generation == a.generation || mutationOff(guardAbsorbForeign)
+	absorbable := head.Position == applied.Next() && sameInstall &&
+		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider)
 	if !absorbable && mutationOff(guardAbsorbOnlyOne) && applied.Less(head.Position) {
 		absorbable = true
 	}
@@ -554,6 +587,29 @@ func (a *Authority) createTombstone(ctx context.Context, providerUID string, at 
 		return err
 	}
 	return nil
+}
+
+// addPlaceholder adds providerUID's epoch annotation at 0 to the Lease,
+// testing the holder and the term nonce: the Lease then records that the
+// Provider's epoch lives on it, so that losing the annotation later (the
+// Lease deleted and re-created) can be told apart from an epoch never yet
+// committed. Written before any reservation, it is the only epoch write
+// that does not follow a reservation.
+func (a *Authority) addPlaceholder(ctx context.Context, providerUID, nonce string) (State, bool) {
+	if _, ok := a.cfg.Lock.Term(); !ok {
+		return held(HeldNotLeader, "the term may have ended"), false
+	}
+	p := &jsonPatch{}
+	p.testStr("/spec/holderIdentity", a.cfg.Lock.Identity())
+	p.testStr(annotationPath(TermNonceAnnotation), nonce)
+	p.str(opAdd, annotationPath(EpochAnnotation(providerUID)), "0")
+	if err := a.patchLease(ctx, p); err != nil {
+		if isTestFailure(err) {
+			return State{}, true
+		}
+		return held(HeldAuthorityUnreadable, err.Error()), false
+	}
+	return State{}, true
 }
 
 // addGeneration adds the install's generation to a Lease that carries none

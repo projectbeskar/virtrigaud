@@ -178,7 +178,10 @@ func (l *LeaseLock) Update(ctx context.Context, ler resourcelock.LeaderElectionR
 	if cached == nil {
 		return errors.New("fencing lease lock: lease not initialised, call Get or Create first")
 	}
-	patch, nonce, err := l.updatePatch(cached, ler)
+	l.mu.Lock()
+	known := l.termNonce
+	l.mu.Unlock()
+	patch, nonce, err := l.updatePatch(cached, ler, known)
 	if err != nil {
 		return err
 	}
@@ -207,9 +210,11 @@ func (l *LeaseLock) Update(ctx context.Context, ler resourcelock.LeaderElectionR
 	return nil
 }
 
-// updatePatch builds Update's patch. nonce is the fresh term nonce it
-// writes, or empty when the holder is unchanged.
-func (l *LeaseLock) updatePatch(cached *coordinationv1.Lease, ler resourcelock.LeaderElectionRecord) (*jsonPatch, string, error) {
+// updatePatch builds Update's patch. known is the term nonce this process
+// recorded for its term (empty when it does not know one). nonce is the
+// fresh term nonce the patch writes, or empty when it keeps the Lease's.
+func (l *LeaseLock) updatePatch(cached *coordinationv1.Lease, ler resourcelock.LeaderElectionRecord,
+	known string) (*jsonPatch, string, error) {
 	p := &jsonPatch{}
 	needRV := false
 	cachedHolder := ""
@@ -255,8 +260,16 @@ func (l *LeaseLock) updatePatch(cached *coordinationv1.Lease, ler resourcelock.L
 		p.str(opAdd, "/spec/strategy", string(*spec.Strategy))
 	}
 
-	_, hasNonce := cached.Annotations[TermNonceAnnotation]
-	if cachedHolder == ler.HolderIdentity && hasNonce {
+	cachedNonce, hasNonce := cached.Annotations[TermNonceAnnotation]
+	// Keep the nonce only on a renew of the term this process knows. A
+	// write by this identity under a nonce it never recorded (its taking
+	// write applied but the response was lost) starts a new term instead
+	// of renewing one it cannot name.
+	keep := cachedHolder == ler.HolderIdentity && hasNonce
+	if keep && ler.HolderIdentity == l.cfg.Identity && !mutationOff(guardRotateUnknownTerm) {
+		keep = known != "" && cachedNonce == known
+	}
+	if keep {
 		return p, "", p.err
 	}
 	nonce, err := NewTermNonce()

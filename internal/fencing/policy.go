@@ -40,7 +40,7 @@ func celString(s string) string { return "'" + s + "'" }
 // AuthorityPolicy returns the ValidatingAdmissionPolicy that protects the
 // authority objects of the manager running as managerUsername in namespace,
 // and its binding. The chart renders the same policy
-// (charts/virtrigaud/templates/fencing-authority-policy.yaml).
+// (charts/virtrigaud/templates/fencing-authority.yaml).
 //
 // It matches by name, never by label: the election Lease, and ConfigMaps
 // whose names start with the floor record, initialised marker or tombstone
@@ -170,6 +170,12 @@ func CheckPolicy(ctx context.Context, r client.Reader, namespace, managerUsernam
 	}
 	if got.Spec.ParamKind != nil {
 		problems = append(problems, "the policy has a paramKind")
+	}
+	// matchPolicy must stay Equivalent (the API server's default when it is
+	// unset): the rules name v1 only, and Exact would let a write through
+	// another served version of Leases or ConfigMaps pass unchecked.
+	if mc := got.Spec.MatchConstraints; mc != nil && mc.MatchPolicy != nil && *mc.MatchPolicy != admissionregistrationv1.Equivalent {
+		problems = append(problems, "the match policy is not Equivalent")
 	}
 	if got.Spec.MatchConstraints == nil ||
 		!equality.Semantic.DeepEqual(got.Spec.MatchConstraints.NamespaceSelector, want.Spec.MatchConstraints.NamespaceSelector) ||

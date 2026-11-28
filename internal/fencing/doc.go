@@ -29,10 +29,11 @@ limitations under the License.
 //     so a stale cache (for example after an etcd restore that repeats
 //     resourceVersions) cannot lower or rewrite a counter.
 //   - The election lock (LeaseLock) never writes an epoch or the generation
-//     annotation: only the acquisition does. The first commit of a
-//     Provider's epoch uses "add" (JSON Patch cannot test for absence; the
-//     holder and term-nonce tests in the same patch and the floor record
-//     written before it guard it).
+//     annotation: only the acquisition does. A Provider's epoch annotation is
+//     first written as a placeholder of 0, once its floor record exists and
+//     before any reservation ("add" under holder and term-nonce tests: JSON
+//     Patch cannot test for absence), so that a Lease that lost the
+//     annotation is told apart from one that never committed an epoch.
 //   - The floor record is raised before the Lease, and only raised.
 //   - The initialised marker and the tombstone are created exclusively and
 //     never updated; none of the objects is ever deleted by the manager.

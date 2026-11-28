@@ -75,6 +75,9 @@ type State struct {
 	Message string
 	// Epoch is the term's epoch for the Provider, set when not held.
 	Epoch operation.Epoch
+	// TermNonce is the nonce of the term the epoch belongs to, set when
+	// not held.
+	TermNonce string
 	// Generation is the install's authority generation.
 	Generation uint64
 	// LogConfigured reports whether an authority log is configured.
