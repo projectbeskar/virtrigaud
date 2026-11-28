@@ -46,6 +46,7 @@ import (
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/clustered/hostsecret"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
@@ -253,6 +254,11 @@ type ProviderReconciler struct {
 	// Read only.
 	HostInventory *HostInventoryPolicy
 
+	// Fencing evaluates the authority of fencing Providers (development
+	// builds started with --dev-fencing-authority; nil otherwise, and then
+	// status.fencing is never set). Read only.
+	Fencing ProviderFencing
+
 	// intentSkipWarned remembers, per Provider (namespace, name and UID) and
 	// Secret name, the intent Secrets the sweeper kept for disagreeing
 	// annotations that a Warning event was recorded for, so each is
@@ -386,6 +392,16 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	// next reconcile tries again).
 	if identityRequired(&provider) {
 		r.sweepOperationIntents(ctx, &provider)
+	}
+
+	// A fencing Provider's authority (development builds with fencing):
+	// held or not, computed afresh on every reconcile, and its epoch for
+	// this leadership term.
+	if r.Fencing != nil && fencing.AppliesTo(provider.Spec.Type) {
+		after := r.reconcileFencingStatus(ctx, &provider)
+		if err == nil {
+			result = requeueNoLaterThan(result, after)
+		}
 	}
 
 	if updateErr := r.writeProviderStatus(ctx, base, &provider); updateErr == nil {
