@@ -331,3 +331,22 @@ func TestAckFaultRefusals(t *testing.T) {
 	assert.NotNil(t, h2.rec().GetFault(), "a failed acknowledgement keeps the fault")
 	assert.True(t, bytes.Equal(h2.rec().GetLastMarker().GetOpId(), nil))
 }
+
+// A recorded MARKER_CHANGED fault keeps the pool down at every start, even
+// when the marker on the pool matches the store again (guard
+// pool-fault-sticky).
+func TestMarkerChangedFaultIsSticky(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	orig, err := os.ReadFile(filepath.Join(h.dir, MarkerName))
+	require.NoError(t, err)
+	mk := h.markerOnDisk()
+	mk.HostID = "host-9"
+	h.writeMarkerFile(mk)
+	_, _, err = h.bump()
+	require.ErrorIs(t, err, ErrInDoubt)
+	require.NoError(t, os.WriteFile(filepath.Join(h.dir, MarkerName), orig, 0o644))
+	h.open()
+	h.m.RecoveryDone()
+	assert.Equal(t, ReasonMarkerChanged, h.status().Reason)
+}
