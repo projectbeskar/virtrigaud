@@ -82,6 +82,8 @@ const (
 	RuleGrantKind = grantverify.RuleGrantKind
 	// RulePlaceholderSet is grantverify.RulePlaceholderSet.
 	RulePlaceholderSet = grantverify.RulePlaceholderSet
+	// RuleFencingReserved is grantverify.RuleFencingReserved.
+	RuleFencingReserved = grantverify.RuleFencingReserved
 	// RuleFieldNotForKind is grantverify.RuleFieldNotForKind.
 	RuleFieldNotForKind = grantverify.RuleFieldNotForKind
 	// RuleCounterZero is grantverify.RuleCounterZero.

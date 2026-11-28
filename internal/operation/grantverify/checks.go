@@ -38,6 +38,12 @@ const GrantVersion uint32 = 1
 // 1. No manager issues it yet.
 const LedgerGrantVersion uint32 = 2
 
+// FencingGrantVersion is the grant_version reserved for host-scoped
+// fencing. Reserved; not yet implemented: no manager issues it, no verifier
+// can be configured for it, and every check in this package refuses a body
+// that names it (RuleGrantVersion).
+const FencingGrantVersion uint32 = 3
+
 // Field lengths, in bytes, of the random identifiers and digests of a version
 // 1 OPERATION grant.
 const (
@@ -173,6 +179,33 @@ func knownVersion(version uint32) bool {
 	return version == GrantVersion || version == LedgerGrantVersion
 }
 
+// versionNotImplemented is the refusal of a body whose grant_version is
+// not one this package implements; the version reserved for host-scoped
+// fencing says so.
+func versionNotImplemented(version uint32) *Refusal {
+	if version == FencingGrantVersion {
+		return mismatch(RuleGrantVersion, "grant_version %d is reserved for host-scoped fencing and not yet implemented", version)
+	}
+	return mismatch(RuleGrantVersion, "grant_version %d is not implemented", version)
+}
+
+// fencingFieldSet reports whether b sets a GrantBody field reserved for
+// host-scoped fencing (issued_floor, ledger_hw_acked). Presence counts, not
+// content: an empty Epoch is set.
+func fencingFieldSet(b *providerv1.GrantBody) bool {
+	return b.GetIssuedFloor() != 0 || b.GetLedgerHwAcked() != nil
+}
+
+// fencingFieldRefusal is the refusal of a body that sets a field reserved
+// for host-scoped fencing, at any grant_version; nil when it sets none.
+func fencingFieldRefusal(b *providerv1.GrantBody) *Refusal {
+	if fencingFieldSet(b) {
+		return mismatch(RuleFencingReserved,
+			"a field reserved for host-scoped fencing (35, 36) is set; host-scoped fencing is not yet implemented")
+	}
+	return nil
+}
+
 // placeholderSet reports whether b sets a field set aside for the
 // authority-history protocol (eal_seq, reset_floor, ceremony_record_digest).
 func placeholderSet(b *providerv1.GrantBody) bool {
@@ -207,7 +240,7 @@ func CheckOperationBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 		return mismatch(RuleGrantVersion, "grant_version is 0")
 	}
 	if !knownVersion(version) || b.GetGrantVersion() != version {
-		return mismatch(RuleGrantVersion, "grant_version %d is not implemented", b.GetGrantVersion())
+		return versionNotImplemented(b.GetGrantVersion())
 	}
 	if b.GetGrantKind() == providerv1.GrantKind_GRANT_KIND_UNSPECIFIED {
 		return mismatch(RuleUnspecifiedEnum, "grant_kind is UNSPECIFIED")
@@ -220,6 +253,10 @@ func CheckOperationBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	}
 	if _, ok := RowFor(b.GetKind()); !ok {
 		return mismatch(RuleUnknownEnum, "kind %d is not implemented", b.GetKind())
+	}
+	// Fields 35 and 36 are reserved for host-scoped fencing.
+	if r := fencingFieldRefusal(b); r != nil {
+		return r
 	}
 	// Fields 26, 28 and 29 are unset at versions 1 and 2.
 	if placeholderSet(b) {

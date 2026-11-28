@@ -181,7 +181,7 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 		v.version = GrantVersion
 	}
 	if !knownVersion(v.version) {
-		return nil, fmt.Errorf("new operation-grant verifier: grant_version %d is not implemented", cfg.GrantVersion)
+		return nil, fmt.Errorf("new operation-grant verifier: %w", versionNotImplemented(cfg.GrantVersion))
 	}
 	if v.maxSkew == 0 {
 		v.maxSkew = DefaultMaxClockSkew
