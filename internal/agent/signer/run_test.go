@@ -84,6 +84,10 @@ func TestRun(t *testing.T) {
 		return c.pub
 	}
 	assert.True(t, publicKey().Equal(&key1.PublicKey))
+	// The listener accepts connections a moment before Run sends READY, so a
+	// client can connect first: wait for the notification, then require that
+	// it was sent exactly once.
+	require.Eventually(t, func() bool { return len(n.got()) > 0 }, 5*time.Second, 10*time.Millisecond)
 	assert.Equal(t, []string{"READY=1"}, n.got())
 
 	// SIGHUP loads a replaced key file.
