@@ -50,6 +50,11 @@ func TestHostAuthority_ProviderAnswersNotCountedTowardBreaker(t *testing.T) {
 		providerv1.HostAuthority_Attest_FullMethodName,
 		providerv1.HostAuthority_LedgerMark_FullMethodName,
 		providerv1.HostAuthority_RetireIfUnknown_FullMethodName,
+		// Reserved for host-scoped fencing: never called, but a Provider's
+		// Unimplemented for one would not count either.
+		providerv1.HostAuthority_Activate_FullMethodName,
+		providerv1.HostAuthority_Admin_FullMethodName,
+		providerv1.HostAuthority_TimeSync_FullMethodName,
 	}
 	exempt := map[string]error{
 		"host unavailable": withInfo(codes.Unavailable, contracts.HostUnavailableReason,

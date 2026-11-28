@@ -222,6 +222,20 @@ func TestClient_SignedReadsSendNoLedgerVersion(t *testing.T) {
 	assert.Zero(t, srv.hosts[0].GetLedgerVersion())
 }
 
+// No signed host read sets the reserved fencing_version, whatever else it
+// asks for: host-scoped fencing is not implemented.
+func TestClient_SignedHostReadSendsNoFencingVersion(t *testing.T) {
+	srv := &answerServer{blob: testBlob()}
+	dialer, cleanup := startBufconnServer(t, srv)
+	defer cleanup()
+	c := newTestClient(t, dialer, "cloudhypervisor")
+	_, _, err := c.HostAnswer(context.Background(), contracts.HostAnswerQuery{HostID: "host-a", InventoryVersion: 1, RenewalVersion: 1,
+		StoreCapacityVersion: 1, LedgerVersion: 2})
+	require.NoError(t, err)
+	require.Len(t, srv.hosts, 1)
+	assert.Zero(t, srv.hosts[0].GetFencingVersion())
+}
+
 // The signed Describe carries the owner, the binding and a nonce.
 func TestClient_VMAnswer(t *testing.T) {
 	srv := &answerServer{blob: testBlob()}

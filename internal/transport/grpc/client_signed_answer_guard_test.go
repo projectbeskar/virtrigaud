@@ -185,6 +185,7 @@ func TestSignedAnswerFields_ManagerSendsNone(t *testing.T) {
 		assert.Empty(t, r.GetAnswerNonce())
 		assert.Zero(t, r.GetContinuitySeq())
 		assert.Zero(t, r.GetLedgerVersion(), "the manager never asks for the reserved ledger fields")
+		assert.Zero(t, r.GetFencingVersion(), "the manager never asks for the reserved fencing state")
 	}
 }
 
