@@ -5,6 +5,34 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-28 15:10] - Agent storage: filesystem primitives and ACL-model acceptance run (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/storage/fsx/`: A new package of filesystem primitives for the agent's local storage. It is part of the development build (`virtrigaud_dev`) only, so no release binary links it, and it is Linux-only (other platforms get an error that wraps `ErrUnsupported`).
+  - Path resolution uses `openat2` with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_XDEV` relative to a root fd. There is no fallback walk: `ENOSYS` refuses the pool.
+  - Every check and mutation of an inode goes through its one fd (verify and mutate on one fd). No method takes a path to an inode.
+  - Durable helpers (fsync of files and directories, rename plus directory fsync) sit behind a sticky fault latch. Any fsync error latches, and nothing is fsynced again through the package. `ftruncate`, `renameat2` and `unlinkat` errors of the I/O kind (`EIO`, `EUCLEAN`, `EROFS`) latch as well.
+  - `statx` requires the birth time; a missing one is reported as `ErrNoBtime`.
+  - Extended attributes are read and written on the fd.
+  - POSIX ACLs follow the agent-owned-file model: `fchmod` first, then the complete entry set with an explicit mask, and never `fchmod` after. Verification requires the exact entry set in `system.posix_acl_access` and refuses a default ACL.
+  - A `Labeler` interface is the hook for security labels, with no-op and direct-xattr implementations.
+  - `FICLONE` and a hole-preserving sparse copy.
+  - OFD byte locks: a fresh open per acquisition with an inode re-check, a bounded semaphore, offset-ordered and de-duplicated multi-lock, an `F_OFD_SETLK` write pin and an `F_OFD_GETLK` probe.
+  - A marker write into pre-allocated space, so that the write needs no new allocation.
+  - Review fixes: a cancelled lock wait keeps its semaphore slot until the abandoned wait has returned from the kernel, so repeated cancelled retries cannot park unbounded threads. Concurrent fsyncs on one handle are serialised and the latch is checked again after a success, so none can report success after another's error. `ftruncate`, `fallocate`, `pwrite`, `mkdirat`, `unlinkat` and `renameat2` I/O errors latch. `SetXattr` refuses the ACL attribute names. `OpenFile` refuses `O_PATH` and `O_TRUNC`. `Chmod` drops setuid, setgid and sticky bits. `CopySparse` never copies past the size measured at its start. The root fd stays valid for the whole lookup.
+- `internal/agent/storage/fsx/*_test.go`: Unit tests that run unprivileged and skip, with the reason, when the runner's filesystem lacks a feature. They cover the path-resolution refusals (symlinks, dot-dot, magic links, mount crossing, `ENOSYS`), the order of mode and ACL calls with an instrumented trace, exact ACL verification (extra entry, wrong uid, wrong mask, default ACL), the fault latch, the locks and pins, sparse copy and the marker write.
+- `internal/agent/storage/fsx/acl_acceptance_linux_test.go`, `hack/fsx-acl-acceptance.sh`: An acceptance run for the ACL model on real XFS and ext4 filesystems. It needs root and runs only inside a disposable guest. It checks access for a non-owner per-VM uid and denial for another uid, the write pin on the disk and seed (granted with the VMM stopped, refused while a real Cloud Hypervisor runs), the exact ACL set after a remount, and, on an enforcing EL9 guest, that a confined Cloud Hypervisor with per-VM categories opens only files labelled for that VM. The script refuses to run unless it is root in a virtual machine with `FSX_ACCEPT_DISPOSABLE_GUEST=yes` set and a new, empty work directory under `/srv` or `/var/tmp`; it documents its side effects and undoes the SELinux modules and the `/dev/kvm` mode on exit.
+
+### Why
+The agent's local storage needs a small, tested set of filesystem operations that cannot be redirected by a symlink or a bind mount, never acknowledge a failed fsync, and give the per-VM user access without any capability for the agent. This change adds those primitives and proves the ACL model on real filesystems before anything builds on it.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-28 14:00] - Reserve the host-scoped fencing wire shape; verifiers refuse it when set (not yet implemented)
 **Author:** @wrkode (William Rizzo)
 
