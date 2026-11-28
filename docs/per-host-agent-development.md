@@ -46,6 +46,7 @@ VM. Neither build links Kubernetes or the VirtRigaud API packages.
 | `vrtg-agent shutdown-vms` | Stops every VM of the executor, only while the host is shutting down (see [Units](#systemd-units)). |
 | `vrtg-agent boot-start` | Development builds only (a release build prints that it is not available and exits 1). Starts the agent at most once per boot (a soft reboot counts as a boot), while `vrtg-agent.service` is enabled: the action of `vrtg-agent-boot-start.service` (see [Units](#systemd-units)). `--runtime-dir` (default `$RUNTIME_DIRECTORY`, then `/run/vrtg-agent-boot-start`) holds the once-per-boot markers. |
 | `vrtg-agent enroll csr` / `enroll install` | Development builds only (a release build prints that it is not available and exits 1). The two steps of host enrolment: `csr`, run as the signer's user, creates the host key and writes the certificate signing request; `install`, run as the agent's user, checks and installs the issued certificate (see [Enrolment](#enrolment)). |
+| `vrtg-agent pool register` / `reregister` / `adopt` / `ack-fault` / `status` | Development builds only (a release build prints that it is not available and exits 1). Local storage pool administration, run as root, through the running agent's root-only admin socket (see [Storage pools](#storage-pools-development-builds)). |
 | `vrtg-agent version` | Prints the version. |
 
 `run` and `shutdown-vms` take the same flags:
@@ -921,9 +922,10 @@ a release build ignores both.
 The store has a second set of records for local storage: pools, the image
 cache, the disk bindings of VMs, and the storage operations that change them.
 They are ordinary client records of the same store (same file, same record
-trailers, same chain), in buckets of their own. Only the library for them
-exists so far (`internal/agent/storage`); no executor writes them yet, and a
-release build neither opens the buckets nor changes its schema.
+trailers, same chain), in buckets of their own. The library for them is
+`internal/agent/storage`; pool records are written by the pool package (see
+[Storage pools](#storage-pools-development-builds)), no executor writes any of
+them yet, and a release build neither opens the buckets nor changes its schema.
 
 | Bucket | Key | Holds | Kept |
 |--------|-----|-------|------|
@@ -1013,6 +1015,231 @@ transaction that commits a publish, and refuses (definitely not performed)
 when it says no. The storage package reads operation-store records only
 through such helpers and never calls an `opstore.Store` method: recovery holds
 the store's lock while it asks the executor.
+
+### Storage pools (development builds)
+
+A **pool** is the root of a mounted XFS or ext4 filesystem that will hold the
+image cache and the per-VM disk bindings. Pools are handled by
+`internal/agent/storage/pool`, part of the development build only (a release
+binary links neither it nor `internal/agent/storage/fsx`), and Linux-only.
+The agent does not start the pool manager or its admin socket yet: that comes
+with the first executor that keeps storage records. Until then the package
+and the `vrtg-agent pool` command exist and are tested on their own.
+
+**Layout.** Registration creates, on the pool's root (mode `0711`, owned by
+the agent's user):
+
+| Entry | Mode | Purpose |
+|-------|------|---------|
+| `.vrtg-pool` | `0644` | The sealed pool marker (below). |
+| `.vrtg-pool.part` | `0600` | The next marker, with its space reserved in advance, so that a marker write never needs new space. |
+| `.vrtg-probe/` | `0700` | Scratch space for the capability probes, emptied after use. |
+| `cache/`, `cache/tmp/`, `cache/sha256/`, `cache/trash/` | `0700` | The image cache. |
+| `staging/` | `0700` | Bindings being prepared. |
+| `vms/` | `0711` | Published bindings, `vms/<vm-uid>/<binding>/`. |
+| `trash/` | `0700` | Entries moved out, one directory per operation, awaiting removal. |
+| `snaps/` | `0700` | Reserved for snapshots. |
+
+**Registration** is an explicit, local operator action, never automatic:
+
+```sh
+# as root on the host, against the running agent
+vrtg-agent pool register --name pool-a --path /srv/pool-a
+```
+
+The name and path must be a pool listed in the agent's configuration. The
+agent must be enrolled: the marker binds the pool to the enrolled host
+identity, never to a host name. Registration refuses (and audits the refusal)
+unless:
+
+- the path is a mount point of the root of a filesystem (not a subdirectory,
+  not a bind mount of one), and the opened root is on the device the mount
+  table names (`NOT_MOUNTED`);
+- the filesystem is XFS or ext4; btrfs, ZFS, tmpfs, overlay, NFS, CIFS, Ceph
+  and FUSE are refused by name (`UNSUPPORTED_FS`);
+- the mount root holds nothing but `lost+found`, and is owned by the agent's
+  user (the agent needs no capability for storage);
+- the filesystem has a UUID, read with `FS_IOC_GETFSUUID` where the kernel has
+  it (it is not available on 6.8 for ext4), else from udev's database
+  (`/run/udev/data/b<major>:<minor>`, `ID_FS_UUID`), else from exactly one
+  `/dev/disk/by-uuid` link whose target name resolves through
+  `/sys/class/block/<name>/dev` to the pool's device. No device node is opened
+  or stat-ed, so the probe works with `PrivateDevices=yes`, and `f_fsid` is
+  never used (`no_fs_uuid`);
+- the top-level device the filesystem is mounted from has a stable identity:
+  a dm UUID (LVM, multipath, dm-crypt), an md UUID, or for a partition the
+  parent disk's WWN, NVMe identifier or virtio serial plus the partition's
+  UUID (or number). A bare loop device, a partition of one or a dm device
+  without a UUID is refused (`unstable_device`). The whole device chain down
+  through `slaves/` is recorded for information only, which is why ordinary
+  LVM, multipath, md and dm-crypt stacks need no special case;
+- with the regulated profile, the device chain holds a dm-crypt device
+  (`CRYPT-` dm UUID; `not_encrypted`) and the mount has project quotas
+  (`no_prjquota`);
+- the capability probes pass (`probe_<name>`): birth time from `statx`,
+  `user.*` xattrs, POSIX ACLs (set and verified exactly), no default ACL on
+  the pool root or any pool directory, reflink (`FICLONE`; on ext4 its absence
+  is the degraded, copying mode, on XFS it is required), `O_DIRECT`,
+  `RENAME_NOREPLACE`, a rename between every pair of `cache`, `staging`, `vms`,
+  `trash` and `snaps` with all of them on one device, and an OFD write pin
+  visible to another open file description. Project quotas (the mount's
+  `prjquota` option and a working `FS_IOC_FSGETXATTR`) and SELinux labels are
+  recorded, not required (except quotas for the regulated profile).
+
+The write order is resumable: create the subdirectories and fsync each, fsync
+the root, commit the pool record (`registering`), write the marker of epoch 1
+(fsync, rename, fsync of the root), commit the record `ready`, then reserve
+the next marker. An interrupted registration is reported
+`NOT_REGISTERED` (`registration_incomplete`) and is finished by running the
+same command again.
+
+**The marker** is canonical JSON with integers as decimal strings and a
+CRC-32C seal as its last field: `pool_uuid` (random, kept for the pool's
+life), `pool_name`, `host_id`, `fs_type`, `fs_uuid`, `device`, `epoch`, and the
+writer of that epoch (`enrolment_id`, `op_id`, `step`, `journal_seq`). A
+marker that does not decode exactly, or whose seal does not verify, is
+invalid.
+
+**The epoch.** Every completed binding operation bumps the marker's epoch
+under the pool's mutex, and its terminal record is committed with the new
+epoch in the same transaction. Before writing, the bump reads the marker
+again and requires it to be the one the store last wrote; any difference
+latches `MARKER_CHANGED`, writes nothing to the pool, and holds the operation.
+Once the marker rename is issued, the next commit for the pool records the
+new epoch whatever happened (a fault, a hold, a repair), so that the store
+never mistakes its own marker for a lost commit.
+
+**At every start**, each configured pool goes through these checks; the first
+failure gives its reason and the pool is not ready:
+
+| Check | Reason |
+|-------|--------|
+| The store has a record of the pool (detail `foreign_store` when the path holds a marker of a pool the store does not know; `registration_incomplete` for an interrupted registration) | `NOT_REGISTERED` |
+| The path is a mount point of a filesystem root, on the named device | `NOT_MOUNTED` |
+| The marker reads and its seal verifies | `MARKER_INVALID` |
+| The marker names this host | `FOREIGN_HOST` |
+| Filesystem type, filesystem UUID, device identity and pool UUID match the record | `IDENTITY_MISMATCH` (detail names the field) |
+| Regulated profile: the device chain is encrypted | `UNSUPPORTED_FS` |
+| No other mounted filesystem carries this pool's UUID (bind and repeated mounts of one filesystem count once) | `DUPLICATE_POOL` |
+| The epoch rule (below) | `MARKER_INVALID`, `POOL_ROLLED_BACK`, `JOURNAL_LOST`, `FSYNC_FAULT` |
+| No latched fault | `FSYNC_FAULT`, `MARKER_CHANGED` |
+| The next marker could be reserved | `LOW_SPACE` |
+| Storage recovery has finished | `RECOVERING` |
+
+The epoch rule compares the marker with the store's high-water mark and last
+marker; it has a row for every case:
+
+| Marker on the pool | Meaning | Result |
+|--------------------|---------|--------|
+| The store's last marker (same epoch and writer), or the marker the store was reconciled to after a lost rename | consistent | ready |
+| At the store's epoch, another writer | a marker this store never wrote (a clone, or tampering) | `MARKER_INVALID` |
+| One before the store's epoch, equal to the marker the store's last one replaced, after a rename that was not confirmed durable | the rename was lost in a power failure | `FSYNC_FAULT`; acknowledging the fault makes the store follow the marker on the pool, keeping the high-water mark, so the next epoch skips one and never repeats one |
+| One ahead, naming an unfinished storage operation of this pool at exactly its last record | a crash between the bump and the terminal commit | `RECOVERING`: that operation's recovery runs, and its first commit, whatever it is, absorbs the marker |
+| One ahead, any other case | a lost store commit cannot be told apart | `JOURNAL_LOST` |
+| Behind | the pool was restored from an older backup or snapshot | `POOL_ROLLED_BACK` |
+| More than one ahead | the store is older than the pool | `JOURNAL_LOST` |
+
+The epoch detects a rollback of the control state only: a pool restored to a
+point after which no binding operation ran is not detected.
+
+**Faults.** An fsync or I/O error on the pool latches at once (nothing is ever
+fsynced again through that pool's handles, since Linux marks the pages clean
+after a writeback error), holds the operation that met it, and is committed
+to the pool record. It stays across restarts until an operator acknowledges
+it:
+
+```sh
+vrtg-agent pool ack-fault --name pool-a
+```
+
+The acknowledgement checks the pool's identity again, fsyncs the root, and
+compares the marker with the store's (reconciling after a lost rename). It
+cannot vouch for guest data: after a writeback error, data a guest wrote may
+be lost, so check the guest's filesystems or restore its application data
+before the VM is used again. In this build it refuses a pool that holds
+bindings or cache entries, whose verification pass comes with them. A
+`MARKER_CHANGED` fault is not acknowledged; it is cleared by re-registration.
+
+**Re-registration** follows an identity change (a replaced device, a
+restored filesystem) or an invalid or changed marker:
+
+```sh
+vrtg-agent pool reregister --name pool-a --i-understand-ops-become-lost
+```
+
+It keeps the pool UUID, records the current identity, holds every unfinished
+storage operation of the pool (`pool_reregistered`) and every binding on it
+until a verification pass releases it (`reverify`), and writes the next epoch.
+An fsync fault must be acknowledged first. A marker that names another host is
+refused unless `--take-over-from-host <host>` names exactly that host and the
+host is known to be revoked or `--confirm-host-down` is given (audited).
+Without this rule, an operator on one host could take a shared LUN that
+another host is using, and both would write one filesystem.
+
+**Shared storage.** A filesystem mounted read-write by two hosts is corrupted
+by the first metadata write, whatever the agent does; the marker checks only
+detect it afterwards. The real control is on the fabric: zone or mask each
+pool LUN to one host, or have the owning host hold a SCSI-3 persistent
+reservation. On shared fabrics, create ext4 pools with the `mmp` feature
+(multi-mount protection); XFS has no equivalent. Never mount a block snapshot
+or clone of a pool on the pool's host while the agent may start: every copy is
+`DUPLICATE_POOL`.
+
+**Adoption.** A host recovered with a fresh store, or an agent whose store was
+lost, finds a pool it has no record of (`NOT_REGISTERED`, `foreign_store`):
+
+```sh
+vrtg-agent pool adopt --name pool-a --purge
+```
+
+Everything on the pool goes to the trash, under one recorded purge operation
+(`trash/<op>/`), committed before anything moves. The command refuses while
+the VM scope (the cgroup v2 scope VMs run under, with one leaf `vms/<vm-uid>`
+per VM) cannot be verified or any VM leaf under it is populated. Each
+binding `vms/<vm>/<binding>` moves only when its VM's leaf is verified empty,
+with a write pin on every file of the binding taken in inode order, the leaf
+checked again after the pins, and the pins held across the move and both
+directory fsyncs. A binding without that evidence (a VMM holds a file, the
+leaf is populated or unreadable, an entry is not a regular file, a name is
+not a VM uid or a binding id) is skipped and reported; the pool then stays
+unregistered until the command is run again, and the re-run continues the
+same purge operation. Staging and cache entries move without evidence: no VMM
+opens them. The pool is then registered with its old pool UUID (so that the
+duplicate scan still finds clones of it) and the epoch after the marker's.
+The foreign-host rule applies as for re-registration. Every moved entry is
+audited.
+
+**Administration socket.** `vrtg-agent pool <command>` sends one command to the
+running agent over `/run/virtrigaud-agent/admin.sock` (`--socket` to change
+it), mode `0600`. The agent serves a peer only when its uid, read with
+`SO_PEERCRED`, is 0. Every command, refused or not, is audited with the peer's
+uid, pid, `/proc/<pid>/loginuid` (the person behind `sudo`; `4294967295` means
+unset and is recorded as such) and `/proc/<pid>/sessionid`, the command and
+its result. The command never opens the agent's store itself. There is no
+remote path to register a pool or acknowledge a fault: a compromised control
+plane could otherwise clear a durability fault.
+
+| Command | Flags |
+|---------|-------|
+| `register` | `--name`, `--path` |
+| `reregister` | `--name`, `--i-understand-ops-become-lost`, optional `--take-over-from-host` with `--confirm-host-down` |
+| `adopt` | `--name`, `--purge`, optional `--take-over-from-host` with `--confirm-host-down` |
+| `ack-fault` | `--name` |
+| `status` | none: prints every configured pool's status (ready, reason, detail, pool UUID, filesystem, epoch, reflink, quota, SELinux) |
+
+The command prints the agent's answer as JSON and exits 0 on success, 1 when
+the agent refused or could not be reached, and 2 on a usage error.
+
+**What the agent unit needs.** Read-only access to `/sys` and to
+`/run/udev/data` (or `/dev/disk/by-uuid`), read-write access to the pool mount
+points, and the admin socket's directory kept across restarts.
+
+**Acceptance run.** `hack/pool-acceptance.sh` runs the agent side
+(`TestPoolAcceptance`) against real loop, LVM, dm-crypt and partitioned
+devices, real XFS and ext4 filesystems and a cgroup v2 VM scope. It must run as
+root inside a disposable guest only: it refuses to run unless it is root in a
+virtual machine with `POOL_ACCEPT_DISPOSABLE_GUEST=yes` set and a new, empty
+work directory under `/srv` or `/var/tmp`.
 
 ## Host inventory
 
