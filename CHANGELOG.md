@@ -61,6 +61,35 @@ Host-scoped fencing needs these fields, messages and methods. Fixing their numbe
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-11-28 12:00] - Agent: durable storage records and the executor check (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/journal/journalpb/journal.proto`, `journal.pb.go`: messages for storage records (pool, operation, binding, tombstone, cache entry and their enums), and `AgentMeta.executor_name` and `executor_plan_version`. The additions are new fields and messages only.
+- `internal/agent/storage`: the library for the storage records. It defines six new client buckets of the agent's store (`stor_pools`, `stor_ops`, `stor_internal`, `stor_bindings`, `stor_tombstones`, `stor_cache`) with their key layouts, typed access, the discard hook and compaction. Nothing writes these records yet and it does no file system work:
+  - `stor_ops` has reserved sub-keys (`0x4000` and up) for a later compensation of a step, and agent-internal operations live in their own bucket (`stor_internal`), so that no enrolment id aliases them;
+  - `PutPool` refuses to lower a pool's epoch high-water mark;
+  - `RemoveBinding` refuses unless the storage tombstone of the same key exists in the same transaction;
+  - `Compact` drops finished storage operations, internal operations and storage tombstones only under the rules in `docs/per-host-agent-development.md`, and never a pool, binding or cache record. It keeps tombstones until the operation store's VM tombstone exists.
+- `internal/agent/journal/schemas.go`: the one table of schema numbers (strictly increasing, no gap) and the migration to schema 3 that raises `min_reader_version`. An agent without the storage records refuses a store written with them ("needs a newer agent").
+- `internal/agent/opstore`: `OpRunnableTx` (is an operation `Executing` in the current, neither frozen nor retired, enrolment, read in the caller's own transaction), small read helpers for the storage package, `Options.BeforeDiscard` (called before the discard of a frozen enrolment is confirmed; an error postpones it; never called for an enrolment that is not frozen), and `Store.CheckExecutor` and `Store.RecordExecutor`.
+- `internal/agent/daemon`: a development build records the executor it runs with and, at the next start, refuses to start (reason `ExecutorChanged`) with another executor while the store holds a pool, binding or storage operation record or an operation is not terminal. Another plan version of the same executor is refused only while an operation is not terminal.
+- `internal/agent/internal/guard`: 22 new guards for these checks, each killed by a test (`hack/agent-mutation.sh`).
+- `docs/per-host-agent-development.md`: the storage records, the schema, the executor identity, the discard hook and compaction.
+
+### Changed
+- `internal/agent/journal/store.go`: a new store written at a schema above the base one records the `min_reader_version` of the migrations up to that schema at once, not only after a migration. Nothing in a release build passes a migration, so a release store is unchanged.
+
+### Why
+The agent's local storage layer needs durable bookkeeping that survives crashes, re-enrolment and compaction without ever losing the record that explains a remnant on a pool, and an agent without the storage layer must not be able to open a store that depends on it.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only (`virtrigaud_dev`); a release build neither opens the storage buckets, records an executor, nor changes its schema.
+
 ## [2026-11-28 03:00] - Host ledger: whole-protocol evidence and four liveness and safety-margin fixes (development builds only)
 **Author:** @wrkode (William Rizzo)
 

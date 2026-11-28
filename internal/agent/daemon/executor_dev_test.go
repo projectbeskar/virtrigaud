@@ -102,7 +102,7 @@ func acceptOp(t *testing.T, h *host, exec *fake.Executor) {
 // that recorded it starts again.
 func TestExecutorChangeRefusedWhileAnOperationIsOpen(t *testing.T) {
 	h := newHost(t)
-	exec := useFake(t, h)
+	useFake(t, h)
 	r, state := h.run()
 	if state != providerv1.AgentState_AGENT_STATE_READY {
 		t.Fatalf("state = %v\n%s", state, h.logs.text())
@@ -120,7 +120,7 @@ func TestExecutorChangeRefusedWhileAnOperationIsOpen(t *testing.T) {
 	if err := r.stop(); err != nil {
 		t.Fatal(err)
 	}
-	exec = useFake(t, h)
+	exec := useFake(t, h)
 	r, state = h.run()
 	if state != providerv1.AgentState_AGENT_STATE_READY {
 		t.Fatalf("back to the first executor: state = %v\n%s", state, h.logs.text())
@@ -135,7 +135,7 @@ func TestExecutorChangeRefusedWhileAnOperationIsOpen(t *testing.T) {
 	refusedStart(t, h, daemon.ReasonExecutorChanged)
 
 	// The executor the store remembers starts again and runs the operation.
-	exec = useFake(t, h)
+	useFake(t, h)
 	r, state = h.run()
 	if state != providerv1.AgentState_AGENT_STATE_READY {
 		t.Fatalf("the recorded executor: state = %v\n%s", state, h.logs.text())
@@ -143,5 +143,4 @@ func TestExecutorChangeRefusedWhileAnOperationIsOpen(t *testing.T) {
 	if err := r.stop(); err != nil {
 		t.Fatal(err)
 	}
-	_ = exec
 }

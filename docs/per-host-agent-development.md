@@ -133,7 +133,7 @@ the host's URI identity and, under the same trust domain,
 |------|--------------|------------|
 | 0 | Host checks (below); the signer is reached and its public key fetched (if the signer is not there yet, the agent waits for it without a time limit, serving nothing (no listener, no store opened), and sends `READY=1` with `STATUS=waiting for the host key signer`, so that a signer that is down for minutes neither holds up the boot (`multi-user.target`) nor `systemctl start`, nor uses up the agent's start rate limit; here "ready" means started and waiting, and every call fails until the signer arrives; `READY=1` follows again, with the trust state, when start-up ends; a stop during the wait exits 0); then the trust configuration and the host identity are loaded, the host certificate must certify the signer's key, and the provisioning marker must name the host. | The start is refused (exit 1) with a reason; nothing on the host changes. |
 | 1 | The store's single-writer lock. | A second agent on the same state directory exits. |
-| 2 | The store opens with full fsync and checks its schema. | A store written for a newer agent refuses the start, naming the schema version it needs. |
+| 2 | The store opens with full fsync and checks its schema. A development build then checks the executor it was started with against the one the store remembers (see [Storage records](#storage-records-development-builds)). | A store written for a newer agent refuses the start, naming the schema version it needs. A store that holds storage records or an operation that is not terminal, started with another executor, refuses the start (exit 1, reason `ExecutorChanged`). |
 | 3 | Local continuity checks: chain, anchor log, store marker, quarantine record. | The store is quarantined: reads still answer, every mutation is refused. |
 | 4 | The clock floor record is read from the store and raised in memory from the host's own clocks. Nothing is written. | A missing floor for an enrolled store, or an unreadable one, quarantines the store (`inconsistent_store`); clocks the floor cannot use refuse the start. |
 | 5 | The server starts serving, unattested. Nothing is committed before step 6. A development build then awaits its first attestation by the manager's host ledger (`HostAuthority` `Challenge` and `Attest`, see [Host ledger attestation](#host-ledger-attestation)): it sends `READY=1` with `STATUS=awaiting attestation by the manager; operations are refused until then`, refuses every mutation `UNATTESTED` (cause `awaiting_attestation`), and runs steps 6 to 8 only after the first attestation. The only commits before it are those of an enrolment change (step 6 for a store whose active enrolment is not the certificate's), without which no answer could be signed; recovery still waits. The first attestation a store ever receives also commits, once its ledger position has passed the checks: the store's attestation record (see [Host ledger attestation](#host-ledger-attestation)) and, when the store has not established continuity yet, steps 6 up to recovery before it. A release build goes on at once. | An attestation that quarantines the store ends the start-up as a quarantine. |
@@ -812,6 +812,81 @@ process with SIGKILL when the last point is reached after the earlier ones;
 `VRTG_AGENT_DEV_ANCHOR_ROTATE_BYTES` shrinks the anchor log's rotation size.
 They exist for the crash-point tests (`test/conformance/clustered/agenttarget`);
 a release build ignores both.
+
+### Storage records (development builds)
+
+The store has a second set of records for local storage: pools, the image
+cache, the disk bindings of VMs, and the storage operations that change them.
+They are ordinary client records of the same store (same file, same record
+trailers, same chain), in buckets of their own. Only the library for them
+exists so far (`internal/agent/storage`); no executor writes them yet, and a
+release build neither opens the buckets nor changes its schema.
+
+| Bucket | Key | Holds | Kept |
+|--------|-----|-------|------|
+| `stor_pools` | length-prefixed pool name | One record per registered pool, with its identity facts, probes, latched fault, last marker and the **epoch high-water mark**. | Always. The high-water mark is a field of the record, never derived from other records, and a write that would lower it is refused. |
+| `stor_ops` | enrolment id, operation id, 2-byte sub-key | The sub-journal of one step of an operation: kind, pool, VM, binding, sub-step (`intent`, `staged`, `publishing`, `published`, `trashed`, `done`, `not_performed`, `hold`), staged file identities, hold reason. Sub-keys from `0x4000` up are reserved for a later compensation of the step with the low bits as its number; they never overwrite the step's own record. | Until compaction (below). |
+| `stor_internal` | 16-byte agent-generated id | Operations the agent starts itself (cache publish, eviction, trash collection). They live apart from `stor_ops` so that no enrolment id, not even the all-zero one, can alias them. | Until they are done or not performed and no entry on a pool carries their id. |
+| `stor_bindings` | VM uid and binding id (the key of a VM tombstone) | One record per placement with files on a pool: pool, creating operation, file identities, state (`live`, `deleting`, `held`), and the operation that holds it, if any. | Removed only in the transaction that ends a fenced delete, which refuses unless the storage tombstone of the same key exists. |
+| `stor_tombstones` | the same key | Written at a delete's intent, before anything is destroyed, so that a late create of the binding is refused. | Until the operation store's VM tombstone of the same key exists, no binding record remains and the delete operation is done. |
+| `stor_cache` | pool, 32-byte digest, format | One record per image cache entry (`publishing`, `published`, `evicting`). | Removed only by eviction. |
+
+No record holds request bytes, user data, a URL or a credential. A cache
+publish records the SHA-256 of its source URL, never the URL.
+
+**Schema.** The records are schema 3. A store opened with the storage options
+(`storage.JournalOptions`) records `min_reader_version` 3, a fresh store at
+once and an older one by a migration that runs after continuity is
+established, so an agent without the storage records (a release agent, or a
+development agent of an earlier build) refuses the store with the usual
+"needs a newer agent" start refusal instead of answering for disks it does not
+know. The schema numbers are listed in one table (`journal.Schemas`), each
+feature taking the next free one.
+
+**Executor identity.** A development build records the executor name and plan
+version in the store once recovery is about to run, and checks them at every
+start. Another executor is refused (`ExecutorChanged`) while the store holds
+any pool, binding or storage operation record, or while an operation is not
+terminal: the other executor would resolve a storage step by its own
+inspection, find nothing, and report a definite failure while disks exist. The
+same executor with another plan version is refused only while an operation is
+not terminal. A store that remembers no executor accepts any, unless it
+already holds storage records.
+
+**Discard of a retired enrolment.** Before the store discards a frozen
+enrolment's records (see [Freeze confirmation](#freeze-confirmation)), the
+discard hook folds each held or unfinished storage operation of the enrolment
+into the record of its binding, creating a `held` binding record when the
+create was held before it published, and removes the enrolment's finished
+storage operations. A hold therefore survives the discard and is never
+answered as "definitely not performed". An error from the hook postpones the
+discard: the confirmation fails and may be retried. Storage compaction repeats
+the same pass for every retired enrolment until nothing of it remains.
+
+**Compaction.** After the operation store's own compaction, storage compaction
+drops:
+
+- a storage operation that is `done` or `not_performed`, when its owning
+  operation has an op_id tombstone (or its enrolment is retired), when a
+  finished create or delete is reflected by its binding record or storage
+  tombstone, and when no staging, trash or cache-tmp entry still carries its
+  id. It never drops a `hold`, nor an operation whose owning operation is
+  `OutcomeUnknown` or `FailedDirty` in a live enrolment;
+- an agent-internal operation that is done or not performed and not
+  referenced by a pool entry;
+- a storage tombstone, once its VM tombstone exists (see the table).
+
+It never drops a pool, a binding or a cache entry. Each decision is made again
+inside the transaction that acts on it. Nothing runs storage compaction in the
+agent yet.
+
+**For code that commits storage records.** `opstore.OpRunnableTx` answers, in
+the caller's own transaction, whether an operation is `Executing` in the
+current enrolment, which is neither frozen nor retired; a step uses it in the
+transaction that commits a publish, and refuses (definitely not performed)
+when it says no. The storage package reads operation-store records only
+through such helpers and never calls an `opstore.Store` method: recovery holds
+the store's lock while it asks the executor.
 
 ## Host inventory
 
