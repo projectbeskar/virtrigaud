@@ -1,0 +1,136 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	authenticationv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
+)
+
+// serviceAccountNamespaceFile holds the pod's namespace.
+const serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// fencingNamespace is the manager namespace: flagValue, or the pod's
+// ServiceAccount namespace.
+func fencingNamespace(flagValue string) (string, error) {
+	if flagValue != "" {
+		return flagValue, nil
+	}
+	raw, err := os.ReadFile(serviceAccountNamespaceFile)
+	if err != nil {
+		return "", fmt.Errorf("read the manager namespace (set --%s outside a pod): %w", fencing.DevFencingNamespaceFlagName, err)
+	}
+	ns := strings.TrimSpace(string(raw))
+	if ns == "" {
+		return "", errors.New("the pod's ServiceAccount namespace file is empty")
+	}
+	return ns, nil
+}
+
+// newFencingLock builds the fencing election lock on the manager's Lease in
+// namespace, at the install's authority generation, with a client whose
+// requests time out within the renew deadline (as client-go's own lock).
+func newFencingLock(restConfig *rest.Config, namespace string, generation uint64) (*fencing.LeaseLock, error) {
+	cfg := rest.CopyConfig(restConfig)
+	cfg.Timeout = fencing.RenewDeadline / 2
+	cs, err := kubernetes.NewForConfig(rest.AddUserAgent(cfg, "leader-election"))
+	if err != nil {
+		return nil, fmt.Errorf("build the leader-election client: %w", err)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		return nil, fmt.Errorf("read the hostname for the holder identity: %w", err)
+	}
+	return fencing.NewLeaseLock(fencing.LeaseLockConfig{
+		Client: cs.CoordinationV1(), Namespace: namespace, Name: fencing.LeaderElectionID,
+		Identity: host + "_" + string(uuid.NewUUID()), Generation: generation, LeaseDuration: fencing.LeaseDuration,
+	})
+}
+
+// fencingManagerOptions sets the leader-election options of a fencing
+// manager: the custom lock, release on cancel (the manager exits as soon as
+// it stops), and timing that matches the lock's term-local guard.
+func fencingManagerOptions(opts *ctrl.Options, lock *fencing.LeaseLock) {
+	leaseDuration, renewDeadline, retryPeriod := fencing.LeaseDuration, fencing.RenewDeadline, fencing.RetryPeriod
+	opts.LeaderElectionResourceLockInterface = lock
+	opts.LeaderElectionReleaseOnCancel = true
+	opts.LeaseDuration = &leaseDuration
+	opts.RenewDeadline = &renewDeadline
+	opts.RetryPeriod = &retryPeriod
+}
+
+// managerUsername asks the API server who the manager is (a
+// SelfSubjectReview needs no RBAC grant): the admission policy check
+// compares the installed policy with the one built for this identity.
+func managerUsername(ctx context.Context, restConfig *rest.Config) (string, error) {
+	cs, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return "", fmt.Errorf("build the client for the self review: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	review, err := cs.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{},
+		metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("self subject review: %w", err)
+	}
+	if review.Status.UserInfo.Username == "" {
+		return "", errors.New("the self subject review named no user")
+	}
+	return review.Status.UserInfo.Username, nil
+}
+
+// newFencingAuthority builds the fencing authority: authority objects read
+// and written through an uncached clientset, the admission policy checked
+// through reader (the manager's uncached API reader). No external authority
+// log backend exists yet, so every fencing Provider is held
+// (eal_unconfigured) until one is configured.
+func newFencingAuthority(ctx context.Context, restConfig *rest.Config, lock *fencing.LeaseLock, reader client.Reader,
+	installID []byte, hold bool) (*fencing.Authority, error) {
+	cs, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return nil, fmt.Errorf("build the fencing authority client: %w", err)
+	}
+	user, err := managerUsername(ctx, restConfig)
+	if err != nil {
+		return nil, err
+	}
+	ns, leaseName := lock.Namespace(), lock.Name()
+	return fencing.NewAuthority(fencing.Config{
+		Client:       cs,
+		Lock:         lock,
+		InstallID:    installID,
+		OperatorHold: hold,
+		PolicyCheck: func(ctx context.Context) error {
+			return fencing.CheckPolicy(ctx, reader, ns, user, leaseName)
+		},
+	})
+}
