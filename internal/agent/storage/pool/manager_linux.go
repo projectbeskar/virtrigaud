@@ -112,7 +112,11 @@ type pool struct {
 // not ready with its reason; Open fails only when the configuration is
 // invalid or the store cannot be read. Every pool that passes is RECOVERING
 // until RecoveryDone.
-func Open(ctx context.Context, o Options) (*Manager, error) {
+func Open(ctx context.Context, o Options) (*Manager, error) { return openWith(ctx, o, hooks{}, -1) }
+
+// openWith is Open with test hooks and, when agentUID is not negative, the
+// agent uid a pool root must be owned by.
+func openWith(ctx context.Context, o Options, h hooks, agentUID int) (*Manager, error) {
 	if o.Journal == nil {
 		return nil, errors.New("pool: no store")
 	}
@@ -123,7 +127,10 @@ func Open(ctx context.Context, o Options) (*Manager, error) {
 		return nil, fmt.Errorf("pool: unknown profile %q", o.Profile)
 	}
 	o.Paths = o.Paths.withDefaults()
-	m := &Manager{o: o, agentUID: os.Geteuid(), pools: map[string]*pool{}}
+	m := &Manager{o: o, agentUID: os.Geteuid(), pools: map[string]*pool{}, hooks: h}
+	if agentUID >= 0 {
+		m.agentUID = agentUID
+	}
 	for _, c := range o.Pools {
 		if err := c.validate(); err != nil {
 			return nil, err

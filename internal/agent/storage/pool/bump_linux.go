@@ -235,6 +235,9 @@ func (m *Manager) Bump(ctx context.Context, name string, req BumpRequest) (uint6
 		}
 		return 0, fmt.Errorf("%w: %w", ErrInDoubt, werr)
 	}
+	if m.crashAt("before-terminal-commit") {
+		return 0, errCrashed
+	}
 	next := proto.Clone(rec).(*pb.StoragePool)
 	next.EpochHw, next.LastMarker = e, mk.record()
 	_, err = m.update(ctx, "bump", func(tx *journal.Tx) error {
