@@ -42,7 +42,7 @@ Manager flags:
 |------|---------|
 | `--dev-fencing-authority` | Enable the fencing authority. Needs `--leader-elect` (mandatory even with one replica: the election Lease carries the epochs) and the development operation signer (`--dev-operation-signer-key-file`: the install id and the authority generation come from it). |
 | `--dev-authority-hold` | Hold every fencing Provider: no epoch is acquired. For use after an etcd restore, until the state has been checked. Needs `--dev-fencing-authority`. |
-| `--dev-fencing-namespace` | Namespace of the election Lease and the authority objects. Default: the pod's own namespace. Needs `--dev-fencing-authority`. |
+| `--dev-fencing-namespace` | Namespace of the election Lease and the authority objects, for a manager running outside a pod. Inside a pod the namespace is always the pod's own, and a value naming another namespace is refused at startup. Needs `--dev-fencing-authority`. |
 
 The manager stops at startup when any of these rules is broken, and a release build
 stops whenever `--dev-fencing-authority` is set.
@@ -79,9 +79,9 @@ The Lease annotations:
 
 | Annotation | Value |
 |------------|-------|
-| `fencing.virtrigaud.io/term-nonce` | 128 random bits (32 hexadecimal characters), rewritten whenever the holder changes |
+| `fencing.virtrigaud.io/term-nonce` | 128 random bits (32 hexadecimal characters), rewritten whenever the holder changes, and when the holder writes without knowing its term's nonce |
 | `fencing.virtrigaud.io/generation` | the install's authority generation (decimal) |
-| `fencing.virtrigaud.io/epoch.<provider uid>` | the Provider's epoch counter committed in the current term (decimal) |
+| `fencing.virtrigaud.io/epoch.<provider uid>` | the Provider's epoch counter committed in the current term (decimal); `0` from the Provider's initialisation until its first commit |
 
 None of these values is secret. Each epoch annotation is about 80 bytes; the Lease's
 size limit puts the ceiling at roughly 3,000 fencing Providers per install.
@@ -109,6 +109,11 @@ manager without fencing uses (so the two exclude each other during an upgrade).
   resourceVersion), then writes only the `spec` fields. When the holder changes
   (an acquisition, or the empty holder client-go writes on release) it also rewrites
   the term nonce. It never writes an epoch or the generation.
+- **A lost response.** If a write that made this process the holder applied on
+  the server but its response was lost, the process does not know the nonce of
+  its term. Its next write then rotates the nonce and starts a new term (the
+  lock keeps the nonce only when renewing the term it recorded), instead of
+  renewing a term it cannot name.
 - **Release on cancel** is on: a manager that stops writes the empty holder, which
   rotates the nonce and lets the next manager lead at once instead of waiting for
   the lease to expire. On losing leadership the manager exits without a graceful
@@ -149,10 +154,16 @@ record, the marker and the tombstone straight from the API server.
 1. Read everything, and the Provider's authority log. A Provider without a marker
    goes through [initialisation](#initialisation) first.
 2. The Lease must name this term (holder and nonce), and the Lease, the floor record
-   and the manager must agree on the generation.
+   and the manager must agree on the generation. The Lease must carry the
+   Provider's epoch annotation: it is written as `0` (with holder and nonce tests)
+   once the floor record exists, before any reservation, so a missing annotation
+   tells a lost Lease (some counter was reserved: held `authority_state_missing`)
+   from one not yet written (none was: write it). The floor record's issued
+   counter must also cover every counter the log reserved up to its applied
+   position (otherwise held `authority_state_mismatch`).
 3. Compare the log's newest record with the floor record's applied position. Equal:
-   go on. Exactly one record ahead and re-appliable (a reservation at the current
-   generation, or a retirement): apply it to the floor record (and, for a
+   go on. Exactly one record ahead and re-appliable (written by this install: a
+   reservation at the current generation, or a retirement): apply it to the floor record (and, for a
    retirement, create the tombstone), then start again. Anything else: held.
 4. The next counter is one above the larger of the Lease epoch and the floor
    record. A counter that would reach the next generation's region (generation g
@@ -163,10 +174,11 @@ record, the marker and the tombstone straight from the API server.
    still this term, start again (the reservation is absorbed in step 3); otherwise
    the counter is abandoned and the next leader absorbs it.
 7. Commit the counter on the Lease, testing the holder, the nonce, the generation
-   and the epoch read (the first commit of a Provider uses `add`, since JSON Patch
-   cannot test that a key is absent; the holder and nonce tests and the floor record
-   written in step 6 guard it). A failed test while the Lease still names this term
-   is retried; otherwise the counter is abandoned.
+   and the epoch read (the `0` placeholder on the first commit). A failed test while
+   the Lease still names this term is retried; otherwise the counter is abandoned.
+   Because the annotation already exists, an interruption anywhere between step 5
+   and here (a crash, a failed test, an API error, the term ending) leaves the
+   Provider acquirable by the same or the next term, never held.
 8. The term's epoch for the Provider is that counter with a fresh 16-byte holder.
 
 Later evaluations in the same term reuse the epoch while the Lease still carries
@@ -177,7 +189,8 @@ it, but every evaluation still reads the objects and the log afresh.
 A Provider without an initialised marker:
 
 - **Empty log:** write the genesis record, create the marker (exclusively), create
-  the floor record one above the Lease's epoch, then acquire. The first epoch is 2.
+  the floor record one above the Lease's epoch, write the `0` placeholder on the
+  Lease, then acquire. The first epoch is 2.
 - **Only this install's genesis in the log** (a crash after the genesis): create the
   marker and continue. Likewise a marker with only the genesis behind it and no
   floor record (a crash after the marker) resumes.
@@ -198,8 +211,8 @@ it is never stored (a stored flag would be restored with etcd). Reasons:
 | `not_leader` | this manager holds no current term (or its term may have ended by the term-local guard, or it was deposed during acquisition) |
 | `authority_policy_missing` | the admission policy or its binding is missing or not as expected |
 | `authority_unreadable` | an authority object could not be read, or acquisition did not settle in eight attempts |
-| `authority_state_missing` | the marker exists but the floor record is gone; or a counter was reserved but the Lease carries no epoch for the Provider (the Lease was deleted); or the Lease carries epochs but no generation |
-| `authority_state_mismatch` | the marker names another install or Provider; a floor record exists without a marker; the generations disagree; a malformed counter |
+| `authority_state_missing` | the marker exists but the floor record is gone; or a counter was reserved but the Lease carries no epoch annotation for the Provider (the Lease was deleted and re-created); or the Lease carries epochs but no generation |
+| `authority_state_mismatch` | the marker names another install or Provider; a floor record exists without a marker; the generations disagree; the floor record's issued counter is below a counter the log reserved up to its applied position; a malformed counter |
 | `retired` | the Provider has a retirement tombstone |
 | `eal_unconfigured` | no external authority log is configured (always, in this release), or its store lacks a property it needs |
 | `eal_unreadable` | the log cannot be read or written |
@@ -293,7 +306,10 @@ affected.
 
 - **`helm uninstall`** leaves the Lease and the authority ConfigMaps in place: the
   chart does not own them. The admission policy and its binding are removed with
-  the release; delete the leftover objects afterwards if you mean to start over.
+  the release, so from then on **the leftover objects are unprotected**: anyone
+  with write access to ConfigMaps or Leases in the namespace can change or delete
+  them. Delete them afterwards if you mean to start over, or keep the namespace
+  locked down until you reinstall.
 - **Deleting the manager namespace** deletes everything in it: the policy allows
   deletes once the namespace is `Terminating`.
 - **The external authority log is never touched** by either: it is write-once
@@ -302,11 +318,25 @@ affected.
   namespace, and with it the markers, were lost): every fencing Provider is held
   `eal_ahead_uninitialised` and is never silently re-initialised. A restore ceremony
   brings them back (not implemented yet).
-- **Reinstalling with a new install id** (a new signer): the log looks empty for it,
-  so each Provider starts afresh; hosts enrolled under the old install refuse the
-  new install and must be re-enrolled.
+- **Reinstalling with a new install id** (a new signer): the log is kept per
+  Provider uid, so a surviving Provider's log still holds the old install's
+  history, and the Provider is held `eal_ahead_uninitialised` like any other
+  reinstall (a restore ceremony brings it back). Hosts enrolled under the old
+  install refuse the new one and must be re-enrolled.
 - **A Provider deleted and re-created** has a new uid, hence new authority objects
   and a fresh log.
+
+### The Lease-deletion window
+
+While the admission policy is in place nobody can delete the Lease. Without it
+(after `helm uninstall`, or if an administrator removes the policy), deleting the
+Lease opens a window: the next candidate creates a new Lease with a new nonce and
+leads, and a manager that still believes it leads keeps doing so until its next
+renew fails (at most the renew deadline, and its term-local guard stops its
+authority writes sooner). No counter is issued twice in that window: the floor
+records and the log still bound every new counter. But every fencing Provider that
+ever reserved a counter is then held `authority_state_missing`, because the new
+Lease has lost its epoch annotations, and stays held until a restore ceremony.
 
 ## How it is tested
 
@@ -327,12 +357,20 @@ affected.
   leader, pauses it past its lease and resumes it, stops a leader after the
   reservation, after the floor record and after the commit and kills it there, and
   stops one gracefully. Every committed counter must be unique, increasing and
-  reserved by the committing term, the Lease epochs must never go down, no renew
-  may name an epoch, and with the policy installed the Lease cannot be deleted.
+  reserved by the committing term, every use of an epoch is reported and the
+  epochs of different terms must never be in use at the same time, the Lease
+  epochs must never go down, no renew may name an epoch, and with the policy
+  installed the Lease cannot be deleted.
   `VIRTRIGAUD_FENCING_ELECTION_ROUNDS` sets the number of rounds (default 2).
+- A fresh Provider interrupted at every step of its first acquisition (after the
+  genesis, before and after the marker, after the reservation, after the floor
+  record, after the first commit), resumed by the same term and by the next one;
+  a failed first floor raise while still the leader; the term ending before the
+  first commit; a floor record below the log; a record of another install or
+  generation one position ahead; a lost response to the taking write.
 - Mutation guards (`internal/fencing/mutation_guard.go`), run by
-  `hack/agent-mutation.sh` (needs `KUBEBUILDER_ASSETS`): each of the ten must make
-  a test fail when switched off.
+  `hack/agent-mutation.sh` (needs `KUBEBUILDER_ASSETS`): each of the fifteen must
+  make a test fail when switched off.
 
 ## Limits
 
@@ -344,7 +382,4 @@ affected.
   stays held.
 - Retirement exists as an operation of the authority but nothing calls it yet:
   deleting a fencing Provider does not retire it.
-- A manager deposed between raising the floor record and committing the very first
-  epoch of a Provider leaves that Provider held (`authority_state_missing`): the
-  Lease never carried an epoch, and that cannot be told apart from a deleted Lease.
 - The ceiling of about 3,000 fencing Providers per install (the Lease size limit).
