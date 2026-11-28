@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package provider.v1;
 
+import "google/protobuf/timestamp.proto";
 import "provider/v1/host_answer.proto";
 import "provider/v1/provider.proto";
 
@@ -38,6 +39,17 @@ service HostAuthority {
   rpc LedgerMark(LedgerMarkRequest) returns (AuthorityResponse);
   // RetireIfUnknown delivers a GRANT_KIND_RETIRE_IF_UNKNOWN grant.
   rpc RetireIfUnknown(RetireIfUnknownRequest) returns (AuthorityResponse);
+
+  // The next three methods are reserved for host-scoped fencing; not yet
+  // implemented. No agent serves them and no Provider routes them: a call
+  // to any of them is answered Unimplemented.
+
+  // Activate delivers a GRANT_KIND_ACTIVATE grant (grant_version 3).
+  rpc Activate(ActivateRequest) returns (AuthorityResponse);
+  // Admin delivers a GRANT_KIND_ADMIN grant (grant_version 3).
+  rpc Admin(AdminRequest) returns (AuthorityResponse);
+  // TimeSync delivers a GRANT_KIND_TIME_SYNC grant (grant_version 3).
+  rpc TimeSync(TimeSyncRequest) returns (AuthorityResponse);
 }
 
 // ChallengeRequest asks a host for an attestation challenge.
@@ -49,6 +61,13 @@ message ChallengeRequest {
   bytes answer_nonce = 2;
   // purpose is what the challenge is for.
   ChallengePurpose purpose = 3;
+  // fencing_version asks the agent for its fencing state in the signed
+  // answer (ChallengeAnswer.fencing): the highest version of
+  // HostFencingState the caller implements, or 0 for none. Reserved for
+  // host-scoped fencing; not yet implemented: the manager never sets it, and
+  // an agent refuses a request that sets it (INVALID_ARGUMENT), as it
+  // refused the field when it did not know it. Additive.
+  uint32 fencing_version = 4;
 }
 
 // ChallengeResponse carries the host's signed answer to a ChallengeRequest.
@@ -66,6 +85,13 @@ message AttestRequest {
   bytes answer_nonce = 2;
   // grant is a GRANT_KIND_ATTEST grant.
   OperationGrant grant = 3;
+  // authority_record is a SignedBlob of an EALRecord, signed by the
+  // manager's authority: the record of a generation advance or a ceremony
+  // that lets the host accept a larger authority generation jump. The grant
+  // names it by ceremony_record_digest. Reserved for host-scoped fencing;
+  // not yet implemented: the manager never sets it, and an agent refuses a
+  // request that sets it (INVALID_ARGUMENT). Additive.
+  SignedBlob authority_record = 4;
 }
 
 // LedgerMarkRequest delivers a ledger mark grant to a host.
@@ -94,4 +120,212 @@ message RetireIfUnknownRequest {
 message AuthorityResponse {
   // host_answer is a SignedBlob of an AuthorityAnswer.
   SignedBlob host_answer = 1;
+}
+
+// ActivateRequest delivers an activation grant to a host. Reserved for
+// host-scoped fencing; not yet implemented.
+message ActivateRequest {
+  // target_host_id is the host the call is for.
+  string target_host_id = 1;
+  // answer_nonce is 16 random bytes, fresh for each request, that the signed
+  // answer echoes.
+  bytes answer_nonce = 2;
+  // grant is a GRANT_KIND_ACTIVATE grant.
+  OperationGrant grant = 3;
+  // authority_record is a SignedBlob of the EALRecord that the grant's
+  // ceremony_record_digest names, for an activation across a ceremony;
+  // unset otherwise.
+  SignedBlob authority_record = 4;
+  // after_op_id asks for the inherited operations after this 16-byte op_id
+  // (the next page of AuthorityAnswer.inherited); empty for the first page.
+  bytes after_op_id = 5;
+}
+
+// AdminRequest delivers an administrative grant to a host. Reserved for
+// host-scoped fencing; not yet implemented.
+message AdminRequest {
+  // target_host_id is the host the call is for.
+  string target_host_id = 1;
+  // answer_nonce is 16 random bytes, fresh for each request, that the signed
+  // answer echoes.
+  bytes answer_nonce = 2;
+  // grant is a GRANT_KIND_ADMIN grant.
+  OperationGrant grant = 3;
+  // authority_record is a SignedBlob of the EALRecord that the grant's
+  // ceremony_record_digest names, for an action that executes a ceremony;
+  // unset otherwise.
+  SignedBlob authority_record = 4;
+}
+
+// TimeSyncRequest delivers a time synchronisation grant to a host. Reserved
+// for host-scoped fencing; not yet implemented.
+message TimeSyncRequest {
+  // target_host_id is the host the call is for.
+  string target_host_id = 1;
+  // answer_nonce is 16 random bytes, fresh for each request, that the signed
+  // answer echoes.
+  bytes answer_nonce = 2;
+  // grant is a GRANT_KIND_TIME_SYNC grant.
+  OperationGrant grant = 3;
+}
+
+// ---------------------------------------------------------------------------
+// External authority log records (reserved)
+//
+// Under host-scoped fencing the manager keeps, for each Provider and outside
+// the cluster's own storage, an append-only, hash-chained log of signed
+// authority records: the reservations of manager epochs, generation
+// advances, ceremonies, revocations, enrolments and checkpoints. Each record
+// is carried as a SignedBlob of body type "provider.v1.EALRecord" with the
+// authority signature input (see SignedBlob.body_type), and is never
+// re-encoded. Reserved; not yet implemented: nothing writes, sends or
+// accepts one.
+// ---------------------------------------------------------------------------
+
+// EALRecordKind is what an authority log record records.
+enum EALRecordKind {
+  // EAL_RECORD_KIND_UNSPECIFIED is never valid.
+  EAL_RECORD_KIND_UNSPECIFIED = 0;
+  // EAL_RECORD_KIND_GENESIS: the first record of a Provider's log.
+  EAL_RECORD_KIND_GENESIS = 1;
+  // EAL_RECORD_KIND_RESERVE: an epoch counter reserved by a manager term.
+  EAL_RECORD_KIND_RESERVE = 2;
+  // EAL_RECORD_KIND_CHECKPOINT: a summary of the log up to the record before
+  // it (payload checkpoint), after which older records may expire.
+  EAL_RECORD_KIND_CHECKPOINT = 3;
+  // EAL_RECORD_KIND_CEREMONY: an approved ceremony (an authority restore, a
+  // clock-floor reset, a signing-key rotation or a site restore).
+  EAL_RECORD_KIND_CEREMONY = 4;
+  // EAL_RECORD_KIND_GENERATION_ADVANCE: the installation's authority
+  // generation moved (payload generation_advance); appended to the log of
+  // every fencing Provider.
+  EAL_RECORD_KIND_GENERATION_ADVANCE = 5;
+  // EAL_RECORD_KIND_REVOKE_HOST: a host enrolment was revoked.
+  EAL_RECORD_KIND_REVOKE_HOST = 6;
+  // EAL_RECORD_KIND_RETIRE_PROVIDER: the Provider was retired.
+  EAL_RECORD_KIND_RETIRE_PROVIDER = 7;
+  // EAL_RECORD_KIND_ENROL: a host was enrolled.
+  EAL_RECORD_KIND_ENROL = 8;
+  // EAL_RECORD_KIND_REENROL: a host was enrolled again.
+  EAL_RECORD_KIND_REENROL = 9;
+  // EAL_RECORD_KIND_PIN_CHANGE: a host's trust pins changed.
+  EAL_RECORD_KIND_PIN_CHANGE = 10;
+  // EAL_RECORD_KIND_REQUEST_CONSUMED: an approved recovery request was
+  // consumed; it is never executed again.
+  EAL_RECORD_KIND_REQUEST_CONSUMED = 11;
+  // EAL_RECORD_KIND_RECOVERY_POLICY: the recovery approval policy in force.
+  EAL_RECORD_KIND_RECOVERY_POLICY = 12;
+  // EAL_RECORD_KIND_GENERATION_BATCH_OPEN: a ceremony generation batch was
+  // opened.
+  EAL_RECORD_KIND_GENERATION_BATCH_OPEN = 13;
+  // EAL_RECORD_KIND_GENERATION_BATCH_CLOSE: a ceremony generation batch was
+  // closed.
+  EAL_RECORD_KIND_GENERATION_BATCH_CLOSE = 14;
+  // EAL_RECORD_KIND_ISSUER_CERTIFIED: an authority issuer generation was
+  // certified by the installation's trust anchor.
+  EAL_RECORD_KIND_ISSUER_CERTIFIED = 15;
+}
+
+// EALApproval is one approval of the request a record executes. It names
+// the approver only by a digest, so no user name is written to the log.
+message EALApproval {
+  // approval_uid is the metadata.uid of the approval object.
+  string approval_uid = 1;
+  // approval_digest is the SHA-256 digest of the approval object's exact
+  // spec bytes.
+  bytes approval_digest = 2;
+  // identity_digest is the SHA-256 digest of the 34 ASCII bytes
+  // "virtrigaud.io/approver-identity/v1" and one zero byte, the 16-byte
+  // install_id, the approver's user name, one zero byte and the approver's
+  // user uid.
+  bytes identity_digest = 3;
+}
+
+// GenerationAdvance is the payload of an EAL_RECORD_KIND_GENERATION_ADVANCE
+// record.
+message GenerationAdvance {
+  // generation is the new authority generation.
+  uint64 generation = 1;
+  // cause is the ceremony action that moved it, from a closed set of
+  // lower-case words joined by underscores.
+  string cause = 2;
+  // cause_request_uid is the metadata.uid of the approved request of that
+  // ceremony.
+  string cause_request_uid = 3;
+  // verified_current is set when the log head was verified current at the
+  // ceremony, so hosts accept only the ordinary generation jump.
+  bool verified_current = 4;
+}
+
+// EALCheckpoint is the payload of an EAL_RECORD_KIND_CHECKPOINT record: a
+// summary of the log up to the record before it.
+message EALCheckpoint {
+  // head is the position of the record before the checkpoint.
+  EALPosition head = 1;
+  // head_digest is the SHA-256 digest of that record's SignedBlob body.
+  bytes head_digest = 2;
+  // highest_counter is the highest epoch counter reserved in this and every
+  // older incarnation of the log.
+  uint64 highest_counter = 3;
+  // highest_generation is the highest authority generation the log names.
+  uint64 highest_generation = 4;
+  // revoked_enrolment_ids are the 16-byte enrolment identifiers revoked in
+  // this and every older incarnation, in ascending order.
+  repeated bytes revoked_enrolment_ids = 5;
+  // provider_retired is set when the Provider has been retired.
+  bool provider_retired = 6;
+}
+
+// EALRecord is one record of the manager's external authority log for one
+// Provider. Every field is covered by the authority signature. Reserved for
+// host-scoped fencing; not yet implemented.
+message EALRecord {
+  // record_version is the version of this message's content, at least 1.
+  uint32 record_version = 1;
+  // install_id is the random 16-byte identifier of the installation.
+  bytes install_id = 2;
+  // provider_uid is the metadata.uid of the Provider the log is for.
+  string provider_uid = 3;
+  // incarnation is the authority generation at which this incarnation of
+  // the log began.
+  uint64 incarnation = 4;
+  // seq is the record's sequence number in the incarnation, from 1.
+  uint64 seq = 5;
+  // prev_digest is the SHA-256 digest of the previous record's SignedBlob
+  // body (for seq 1 of a later incarnation, the previous incarnation's last
+  // record); empty only for the genesis record.
+  bytes prev_digest = 6;
+  // kind is what the record records.
+  EALRecordKind kind = 7;
+  // authority_generation is the authority generation the record was signed
+  // under; set in every record.
+  uint64 authority_generation = 8;
+  // counter is the epoch counter a reservation reserves; 0 for other kinds.
+  uint64 counter = 9;
+  // term_nonce is the random 16-byte nonce of the manager term that wrote
+  // the record.
+  bytes term_nonce = 10;
+  // host_id is the Host a host-scoped record is for.
+  string host_id = 11;
+  // enrolment_id is the 16-byte enrolment a host-scoped record is for.
+  bytes enrolment_id = 12;
+  // request_uid is the metadata.uid of the approved request the record
+  // executes.
+  string request_uid = 13;
+  // spec_digest is the digest of that request's spec.
+  bytes spec_digest = 14;
+  // approvals are the request's approvals, the requester first.
+  repeated EALApproval approvals = 15;
+  // written_at is the manager's clock when it wrote the record.
+  // Informational: it is never used to decide anything.
+  google.protobuf.Timestamp written_at = 16;
+
+  // payload is the kind-specific content. Payloads of the other kinds are
+  // added at later field numbers of this oneof.
+  oneof payload {
+    // generation_advance is the payload of a generation advance.
+    GenerationAdvance generation_advance = 20;
+    // checkpoint is the payload of a checkpoint.
+    EALCheckpoint checkpoint = 21;
+  }
 }

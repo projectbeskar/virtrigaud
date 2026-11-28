@@ -55,6 +55,15 @@ message SignedBlob {
   // in ChallengeResponse.host_answer) and "provider.v1.AuthorityAnswer" (only
   // in AuthorityResponse.host_answer). Reserved; not yet implemented: a
   // verifier refuses them, and an agent never signs them.
+  //
+  // One more name is reserved for host-scoped fencing, signed by the
+  // manager's authority rather than by a host: "provider.v1.EALRecord" (only
+  // in the authority_record field of a host authority request). Its
+  // signature input is built as above with the 30 ASCII bytes
+  // "virtrigaud.authority-signed.v1" followed by one zero byte in place of
+  // the host prefix, so a host signature can never be read as an authority
+  // signature or the reverse. Reserved; not yet implemented: no verifier
+  // accepts it, and no agent or manager signs it.
   string body_type = 4;
 }
 
@@ -136,6 +145,14 @@ message AnswerContext {
   // that implements it refuses an answer whose echo differs (the field was
   // stripped or altered in transit). Additive.
   uint32 ledger_version_echo = 14;
+
+  // fencing_version_echo is the request's fencing_version, echoed; 0 when
+  // the request carried none. A verifier that sent a fencing_version to an
+  // agent that implements it refuses an answer whose echo differs (the field
+  // was stripped or altered in transit). Reserved for host-scoped fencing;
+  // not yet implemented: an agent never sets it, and a verifier refuses an
+  // answer that sets it. Additive.
+  uint32 fencing_version_echo = 15;
 }
 
 // OperationRecordState is what a host's operation store records for one
@@ -280,6 +297,12 @@ enum AgentMode {
   // AGENT_MODE_IDENTITY: the host enforces operation identity (signed
   // grants, at most one execution per operation) and no fencing.
   AGENT_MODE_IDENTITY = 1;
+  // AGENT_MODE_FENCING: the host enforces operation identity and
+  // host-scoped fencing: it accepts only grants at grant_version 3 or
+  // higher, and an operation grant only under the epoch it has activated.
+  // Reserved; not yet implemented: no agent reports it, and a verifier
+  // refuses an answer that does.
+  AGENT_MODE_FENCING = 2;
 }
 
 // HostAnswer is a host's signed answer about itself, the body of the
@@ -341,6 +364,14 @@ message HostAnswer {
   // implemented: an agent never sets it, and a verifier refuses an answer
   // that sets it. Additive.
   HostLedgerState ledger = 12;
+
+  // fencing is the host's fencing state: to be set in every answer to a
+  // GetHostInfoRequest whose fencing_version is at least 1, by an agent that
+  // implements host-scoped fencing, and never otherwise; a verifier that
+  // asked refuses such an agent's answer without it. Reserved; not yet
+  // implemented: an agent never sets it, and a verifier refuses an answer
+  // that sets it. Additive.
+  HostFencingState fencing = 13;
 }
 
 // StoreCapacity is how full a host's operation store is, against the size
@@ -789,6 +820,15 @@ enum ChallengePurpose {
   // CHALLENGE_PURPOSE_REATTEST: replaces the session of an attested agent;
   // issued only while the agent is attested.
   CHALLENGE_PURPOSE_REATTEST = 2;
+  // CHALLENGE_PURPOSE_TIME: a time challenge, named by a
+  // GRANT_KIND_TIME_SYNC grant. Reserved for host-scoped fencing; not yet
+  // implemented: an agent issues none, and a verifier refuses an answer
+  // that names it.
+  CHALLENGE_PURPOSE_TIME = 3;
+  // CHALLENGE_PURPOSE_RESET: a clock-floor reset challenge, named by the
+  // administrative grant of a reset ceremony. Reserved for host-scoped
+  // fencing; not yet implemented, as CHALLENGE_PURPOSE_TIME.
+  CHALLENGE_PURPOSE_RESET = 4;
 }
 
 // ChallengeAnswer is a host's signed answer to a challenge request, the body
@@ -810,6 +850,11 @@ message ChallengeAnswer {
   string not_issued_reason = 5;
   // ledger is the host's ledger state; always set.
   HostLedgerState ledger = 6;
+  // fencing is the host's fencing state: to be set exactly when the
+  // request's fencing_version is at least 1 and the agent implements
+  // host-scoped fencing. Reserved; not yet implemented: an agent never sets
+  // it, and a verifier refuses an answer that sets it. Additive.
+  HostFencingState fencing = 7;
 }
 
 // AuthorityOutcome is what a host did with an authority grant.
@@ -854,4 +899,127 @@ message AuthorityAnswer {
   bytes op_id = 7;
   // op_state is what the store records for that operation.
   OperationRecordState op_state = 8;
+
+  // Fields 9 to 15 are reserved for host-scoped fencing, set only in the
+  // answer to a grant at grant_version 3. Reserved; not yet implemented: an
+  // agent never sets them, and a verifier refuses an answer that sets any.
+  // At version 3 outcome_reason gains the values STALE_EPOCH, STALE_ISSUED,
+  // EPOCH_NOT_ACTIVATED, JUMP_TOO_LARGE, EAL_BEHIND, CLOCK_PROBATION,
+  // REQUEST_CONSUMED and HW_REGRESSED. Additive.
+
+  // hw is the epoch the host has activated for the Provider after the
+  // grant.
+  FencingEpoch hw = 9;
+  // min_generation is the lowest authority generation the host accepts
+  // after the grant.
+  uint64 min_generation = 10;
+  // eal_position is the highest authority log position the host has
+  // accepted after the grant.
+  EALPosition eal_position = 11;
+  // eal_grant is the exact serialised OperationGrant that set eal_position:
+  // manager-signed evidence of the position, kept by the host.
+  bytes eal_grant = 12;
+  // inherited lists the operations the host holds that an earlier epoch
+  // accepted, in ascending op_id order, at most 1024 entries; set in the
+  // answer to an activation.
+  repeated InheritedOperation inherited = 13;
+  // inherited_truncated is set when more inherited operations follow the
+  // last entry of inherited.
+  bool inherited_truncated = 14;
+  // hw_grant is the exact serialised OperationGrant that set hw:
+  // manager-signed evidence of the activated epoch, kept by the host.
+  bytes hw_grant = 15;
+}
+
+// ---------------------------------------------------------------------------
+// Host-scoped fencing (reserved)
+//
+// Under host-scoped fencing, a host's agent accepts mutations only under the
+// manager epoch it has activated for the Provider, raises that epoch only
+// on a manager-signed activation, and keeps manager-signed evidence of the
+// highest position of the manager's external authority log it has seen.
+// Reserved; not yet implemented: no agent, Provider or manager sets, sends or
+// signs any of these messages, and a verifier refuses a message that carries
+// one. Their field numbers and names are fixed here so that a later version
+// adds the protocol without renumbering.
+// ---------------------------------------------------------------------------
+
+// FencingEpoch is a manager epoch as a host reports it: a monotone counter
+// and the random identity of the manager term that holds it. Its encoding is
+// exactly that of Epoch (provider.proto imports this file, so this file
+// cannot name Epoch).
+message FencingEpoch {
+  // counter is the monotone epoch counter.
+  uint64 counter = 1;
+  // holder is the random 16-byte value of the term that holds the epoch;
+  // 16 zero bytes for an epoch initialised at enrolment.
+  bytes holder = 2;
+}
+
+// EALPosition is a position in the manager's external authority log for one
+// Provider. Positions are ordered by (generation, seq).
+message EALPosition {
+  // generation is the authority generation of the log incarnation, at
+  // least 1.
+  uint64 generation = 1;
+  // seq is the sequence number of a record in that incarnation, at least 1.
+  uint64 seq = 2;
+}
+
+// HostFencingState is a host's signed statement of its fencing state, in
+// HostAnswer.fencing and ChallengeAnswer.fencing. Reserved; not yet
+// implemented.
+message HostFencingState {
+  // requested_version is the request's fencing_version, echoed.
+  uint32 requested_version = 1;
+  // version is the version of this message's content the agent used: the
+  // lower of requested_version and the highest version the agent
+  // implements, at least 1.
+  uint32 version = 2;
+  // hw is the epoch the host has activated for the Provider.
+  FencingEpoch hw = 3;
+  // hw_grant is the exact serialised OperationGrant that set hw; empty for
+  // the epoch initialised at enrolment.
+  bytes hw_grant = 4;
+  // min_generation is the lowest authority generation the host accepts.
+  uint64 min_generation = 5;
+  // eal_position is the highest authority log position the host has
+  // accepted; unset when it has accepted none.
+  EALPosition eal_position = 6;
+  // eal_grant is the exact serialised OperationGrant that set eal_position;
+  // empty exactly when eal_position is unset.
+  bytes eal_grant = 7;
+  // clock_floor is the host's clock floor.
+  google.protobuf.Timestamp clock_floor = 8;
+  // clock_alarms are the host's raised clock alarms, from a closed set of
+  // lower-case words joined by underscores, in ascending order.
+  repeated string clock_alarms = 9;
+  // clock_probation is set while the host is in clock probation: it accepts
+  // only attestation, activation, time synchronisation, challenges, reads
+  // and ceremonies.
+  bool clock_probation = 10;
+  // applied_ceremony_digest is the SHA-256 digest of the signed record of
+  // the last ceremony the host applied; empty when it has applied none.
+  bytes applied_ceremony_digest = 11;
+}
+
+// InheritedOperation is one operation a host holds that was accepted under
+// an earlier epoch than the one an activation raised it to.
+message InheritedOperation {
+  // op_id is the operation's 16-byte op_id.
+  bytes op_id = 1;
+  // kind is the number of the operation's OperationKind (an int32, not the
+  // enum type, because provider.proto imports this file).
+  int32 kind = 2;
+  // attempt is the operation's attempt number.
+  uint64 attempt = 3;
+  // vm_uid is the metadata.uid of the VirtualMachine the operation acts on.
+  string vm_uid = 4;
+  // binding_id is the 16-byte identifier of the VM placement.
+  bytes binding_id = 5;
+  // state is what the store records for the operation.
+  OperationRecordState state = 6;
+  // irreversible_started is set when the operation has started a step that
+  // cannot be undone.
+  bool irreversible_started = 7;
 }

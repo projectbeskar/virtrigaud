@@ -23,6 +23,9 @@ const (
 	HostAuthority_Attest_FullMethodName          = "/provider.v1.HostAuthority/Attest"
 	HostAuthority_LedgerMark_FullMethodName      = "/provider.v1.HostAuthority/LedgerMark"
 	HostAuthority_RetireIfUnknown_FullMethodName = "/provider.v1.HostAuthority/RetireIfUnknown"
+	HostAuthority_Activate_FullMethodName        = "/provider.v1.HostAuthority/Activate"
+	HostAuthority_Admin_FullMethodName           = "/provider.v1.HostAuthority/Admin"
+	HostAuthority_TimeSync_FullMethodName        = "/provider.v1.HostAuthority/TimeSync"
 )
 
 // HostAuthorityClient is the client API for HostAuthority service.
@@ -40,6 +43,12 @@ type HostAuthorityClient interface {
 	LedgerMark(ctx context.Context, in *LedgerMarkRequest, opts ...grpc.CallOption) (*AuthorityResponse, error)
 	// RetireIfUnknown delivers a GRANT_KIND_RETIRE_IF_UNKNOWN grant.
 	RetireIfUnknown(ctx context.Context, in *RetireIfUnknownRequest, opts ...grpc.CallOption) (*AuthorityResponse, error)
+	// Activate delivers a GRANT_KIND_ACTIVATE grant (grant_version 3).
+	Activate(ctx context.Context, in *ActivateRequest, opts ...grpc.CallOption) (*AuthorityResponse, error)
+	// Admin delivers a GRANT_KIND_ADMIN grant (grant_version 3).
+	Admin(ctx context.Context, in *AdminRequest, opts ...grpc.CallOption) (*AuthorityResponse, error)
+	// TimeSync delivers a GRANT_KIND_TIME_SYNC grant (grant_version 3).
+	TimeSync(ctx context.Context, in *TimeSyncRequest, opts ...grpc.CallOption) (*AuthorityResponse, error)
 }
 
 type hostAuthorityClient struct {
@@ -90,6 +99,36 @@ func (c *hostAuthorityClient) RetireIfUnknown(ctx context.Context, in *RetireIfU
 	return out, nil
 }
 
+func (c *hostAuthorityClient) Activate(ctx context.Context, in *ActivateRequest, opts ...grpc.CallOption) (*AuthorityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AuthorityResponse)
+	err := c.cc.Invoke(ctx, HostAuthority_Activate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostAuthorityClient) Admin(ctx context.Context, in *AdminRequest, opts ...grpc.CallOption) (*AuthorityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AuthorityResponse)
+	err := c.cc.Invoke(ctx, HostAuthority_Admin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostAuthorityClient) TimeSync(ctx context.Context, in *TimeSyncRequest, opts ...grpc.CallOption) (*AuthorityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AuthorityResponse)
+	err := c.cc.Invoke(ctx, HostAuthority_TimeSync_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // HostAuthorityServer is the server API for HostAuthority service.
 // All implementations must embed UnimplementedHostAuthorityServer
 // for forward compatibility.
@@ -105,6 +144,12 @@ type HostAuthorityServer interface {
 	LedgerMark(context.Context, *LedgerMarkRequest) (*AuthorityResponse, error)
 	// RetireIfUnknown delivers a GRANT_KIND_RETIRE_IF_UNKNOWN grant.
 	RetireIfUnknown(context.Context, *RetireIfUnknownRequest) (*AuthorityResponse, error)
+	// Activate delivers a GRANT_KIND_ACTIVATE grant (grant_version 3).
+	Activate(context.Context, *ActivateRequest) (*AuthorityResponse, error)
+	// Admin delivers a GRANT_KIND_ADMIN grant (grant_version 3).
+	Admin(context.Context, *AdminRequest) (*AuthorityResponse, error)
+	// TimeSync delivers a GRANT_KIND_TIME_SYNC grant (grant_version 3).
+	TimeSync(context.Context, *TimeSyncRequest) (*AuthorityResponse, error)
 	mustEmbedUnimplementedHostAuthorityServer()
 }
 
@@ -126,6 +171,15 @@ func (UnimplementedHostAuthorityServer) LedgerMark(context.Context, *LedgerMarkR
 }
 func (UnimplementedHostAuthorityServer) RetireIfUnknown(context.Context, *RetireIfUnknownRequest) (*AuthorityResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RetireIfUnknown not implemented")
+}
+func (UnimplementedHostAuthorityServer) Activate(context.Context, *ActivateRequest) (*AuthorityResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Activate not implemented")
+}
+func (UnimplementedHostAuthorityServer) Admin(context.Context, *AdminRequest) (*AuthorityResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Admin not implemented")
+}
+func (UnimplementedHostAuthorityServer) TimeSync(context.Context, *TimeSyncRequest) (*AuthorityResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method TimeSync not implemented")
 }
 func (UnimplementedHostAuthorityServer) mustEmbedUnimplementedHostAuthorityServer() {}
 func (UnimplementedHostAuthorityServer) testEmbeddedByValue()                       {}
@@ -220,6 +274,60 @@ func _HostAuthority_RetireIfUnknown_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostAuthority_Activate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ActivateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostAuthorityServer).Activate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostAuthority_Activate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostAuthorityServer).Activate(ctx, req.(*ActivateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostAuthority_Admin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AdminRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostAuthorityServer).Admin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostAuthority_Admin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostAuthorityServer).Admin(ctx, req.(*AdminRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostAuthority_TimeSync_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TimeSyncRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostAuthorityServer).TimeSync(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostAuthority_TimeSync_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostAuthorityServer).TimeSync(ctx, req.(*TimeSyncRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // HostAuthority_ServiceDesc is the grpc.ServiceDesc for HostAuthority service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -242,6 +350,18 @@ var HostAuthority_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RetireIfUnknown",
 			Handler:    _HostAuthority_RetireIfUnknown_Handler,
+		},
+		{
+			MethodName: "Activate",
+			Handler:    _HostAuthority_Activate_Handler,
+		},
+		{
+			MethodName: "Admin",
+			Handler:    _HostAuthority_Admin_Handler,
+		},
+		{
+			MethodName: "TimeSync",
+			Handler:    _HostAuthority_TimeSync_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

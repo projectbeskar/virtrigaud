@@ -91,6 +91,8 @@ func fullAnswerContext() *AnswerContext {
 		// round trip covers every field.
 		AttestationId:     fill(0x0f, 16),
 		LedgerVersionEcho: 1,
+		// Reserved for host-scoped fencing (round-trip coverage only).
+		FencingVersionEcho: 1,
 	}
 }
 
@@ -148,7 +150,8 @@ func fullHostAnswer() *HostAnswer {
 		Inventory:               fullHostInventory(),
 		PendingRenewal:          fullRenewalBlob(),
 		StoreCapacity:           fullStoreCapacity(),
-		Ledger:                  fullHostLedgerState(), // reserved (round-trip coverage only)
+		Ledger:                  fullHostLedgerState(),  // reserved (round-trip coverage only)
+		Fencing:                 fullHostFencingState(), // reserved (round-trip coverage only)
 	}
 }
 
@@ -322,6 +325,7 @@ func TestHostAnswer_FieldNumbersPinned(t *testing.T) {
 		{"checkpoint_head", 12, protoreflect.BytesKind, "", false},
 		{"attestation_id", 13, protoreflect.BytesKind, "", false},
 		{"ledger_version_echo", 14, protoreflect.Uint32Kind, "", false},
+		{"fencing_version_echo", 15, protoreflect.Uint32Kind, "", false},
 	}, true)
 	checkFields(t, (&OperationAnswer{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"context", 1, protoreflect.MessageKind, answerContextMessageName, false},
@@ -361,12 +365,13 @@ func TestHostAnswer_FieldNumbersPinned(t *testing.T) {
 		{"pending_renewal", 10, protoreflect.MessageKind, signedBlobMessageName, false},
 		{"store_capacity", 11, protoreflect.MessageKind, storeCapacityMessageName, false},
 		{"ledger", 12, protoreflect.MessageKind, hostLedgerStateMessageName, false},
+		{"fencing", 13, protoreflect.MessageKind, hostFencingStateMessageName, false},
 	}, true)
 }
 
-// TestHostAnswer_AdditiveRequestFieldsPinned pins the nineteen additive
+// TestHostAnswer_AdditiveRequestFieldsPinned pins the twenty additive
 // fields on six existing messages (three of them the reserved
-// ledger_version), the field count of each message (so no other field was
+// ledger_version, one the reserved fencing_version), the field count of each message (so no other field was
 // added with them) and that each last added field is the highest number of
 // its message.
 func TestHostAnswer_AdditiveRequestFieldsPinned(t *testing.T) {
@@ -403,7 +408,8 @@ func TestHostAnswer_AdditiveRequestFieldsPinned(t *testing.T) {
 			{"renewal_version", 5, protoreflect.Uint32Kind, "", false},
 			{"store_capacity_version", 6, protoreflect.Uint32Kind, "", false},
 			{"ledger_version", 7, protoreflect.Uint32Kind, "", false},
-		}, 7, "ledger_version"},
+			{"fencing_version", 8, protoreflect.Uint32Kind, "", false},
+		}, 8, "fencing_version"},
 		{&HostInfo{}, []fieldSpec{
 			{"host_answer", 12, protoreflect.MessageKind, signedBlobMessageName, false},
 		}, 12, "host_answer"},
@@ -420,8 +426,8 @@ func TestHostAnswer_AdditiveRequestFieldsPinned(t *testing.T) {
 			t.Errorf("%s: %s is not the highest field number (%d)", md.FullName(), c.highest, highestFieldNumber(md))
 		}
 	}
-	if added != 19 {
-		t.Errorf("pinned %d additive fields, want 19", added)
+	if added != 20 {
+		t.Errorf("pinned %d additive fields, want 20", added)
 	}
 }
 
@@ -455,6 +461,7 @@ func TestHostAnswer_EnumValuesPinned(t *testing.T) {
 	checkEnum(t, AgentMode(0).Descriptor(), []protoreflect.Name{
 		"AGENT_MODE_UNSPECIFIED",
 		"AGENT_MODE_IDENTITY",
+		"AGENT_MODE_FENCING",
 	})
 }
 
