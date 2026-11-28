@@ -35,7 +35,7 @@ func mnt(fstype string, maj, min uint32) Mount {
 	return Mount{FSType: fstype, Major: maj, Minor: min, Root: "/", MountPoint: "/srv/pool"}
 }
 
-// U-6: pool identity on device-chain fixtures. The identity is the top-level
+// Pool identity on device-chain fixtures. The identity is the top-level
 // device's own identifier, so ordinary stacks give no false positive.
 func TestIdentityFixtures(t *testing.T) {
 	const fsu = "11111111-2222-3333-4444-555555555555"
