@@ -227,14 +227,15 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 //     no unknown fields or unknown enum values; the version, grant kind,
 //     placeholders, counters and field lengths are those of a version 1
 //     OPERATION grant (else GRANT_MISMATCH);
-//  4. authority_generation and install_id are those the issuer names,
-//     authority_generation is at least the minimum, and the grant is within
+//  4. authority_generation is at least the minimum, and the grant is within
 //     its validity (else GRANT_UNAUTHENTICATED);
-//  5. installation, Provider, host and enrolment are the verifier's; the
-//     kind names fullMethod and outer's type; the request decodes as that
-//     type with no unknown fields, no envelope of its own and the kind's
-//     fixed field; and intent_digest is SHA-256(digest_salt || request)
-//     (else GRANT_MISMATCH).
+//  5. installation, Provider, host and enrolment are the verifier's (else
+//     GRANT_MISMATCH), and then authority_generation and install_id are those
+//     the issuer names (else GRANT_UNAUTHENTICATED); the kind names
+//     fullMethod and outer's type; the request decodes as that type with no
+//     unknown fields, no envelope of its own and the kind's fixed field; and
+//     intent_digest is SHA-256(digest_salt || request) (else
+//     GRANT_MISMATCH).
 func (v *Verifier) Verify(fullMethod string, outer proto.Message) (*Verified, error) {
 	return v.verify(fullMethod, outer, true)
 }
