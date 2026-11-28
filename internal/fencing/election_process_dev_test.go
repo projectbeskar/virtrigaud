@@ -105,7 +105,18 @@ func (w renewWatch) RoundTrip(req *http.Request) (*http.Response, error) {
 			w.mu.Unlock()
 		}
 	}
-	return w.next.RoundTrip(req)
+	start := time.Now()
+	resp, err := w.next.RoundTrip(req)
+	if strings.Contains(req.URL.Path, "/leases/") {
+		status := "error"
+		if err == nil {
+			status = strconv.Itoa(resp.StatusCode)
+		}
+		w.mu.Lock()
+		_, _ = fmt.Fprintf(w.out, "TRACE %s %s %s %s\n", time.Now().Format("15:04:05.000"), req.Method, status, time.Since(start))
+		w.mu.Unlock()
+	}
+	return resp, err
 }
 
 // runElectionChild is a manager process: it elects through the fencing lock
@@ -161,6 +172,17 @@ func runElectionChild() int {
 		Callbacks: leaderelection.LeaderCallbacks{
 			OnStartedLeading: func(ctx context.Context) {
 				say("LEADING %s", identity)
+				go func() {
+					// Report a resume after a stop: a gap in this ticker.
+					last := time.Now()
+					for ctx.Err() == nil {
+						time.Sleep(100 * time.Millisecond)
+						if time.Since(last) > time.Second {
+							say("RESUMED %s", identity)
+						}
+						last = time.Now()
+					}
+				}()
 				seen := map[string]uint64{}
 				for ctx.Err() == nil {
 					for _, uid := range uids {
@@ -272,7 +294,10 @@ func (h *electionHarness) start(stopAt string) *child {
 			c.lines = append(c.lines, sc.Text())
 			c.mu.Unlock()
 		}
-		_ = cmd.Wait()
+		werr := cmd.Wait()
+		c.mu.Lock()
+		c.lines = append(c.lines, fmt.Sprintf("EXIT %s %v at %s", cmd.ProcessState, werr, time.Now().Format("15:04:05.000")))
+		c.mu.Unlock()
 		close(c.done)
 	}()
 	h.mu.Lock()
@@ -320,7 +345,7 @@ func (h *electionHarness) leader(timeout time.Duration, exclude ...*child) *chil
 				continue
 			default:
 			}
-			excluded := false
+			excluded := c.stopping.Load() // killed: the Lease may still name it until it expires
 			for _, x := range exclude {
 				excluded = excluded || x == c
 			}
@@ -492,8 +517,8 @@ func TestElection_MultiProcess(t *testing.T) {
 		l.signal(syscall.SIGSTOP)
 		next := h.leader(settle, l)
 		h.waitEpochs(next, settle)
-		l.signal(syscall.SIGCONT)
-		require.Eventually(t, func() bool { return l.has("STOPPED") }, settle, 50*time.Millisecond)
+		require.NoError(t, l.cmd.Process.Signal(syscall.SIGCONT))
+		require.Eventually(t, func() bool { return l.has("RESUMED") && l.has("STOPPED") }, settle, 50*time.Millisecond)
 		l.signal(syscall.SIGKILL)
 		h.start("")
 
