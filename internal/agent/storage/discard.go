@@ -261,7 +261,8 @@ func foldOne(tx *journal.Tx, key []byte) (string, error) {
 	return "", tx.Delete(BucketOps, key)
 }
 
-// addHold records hold on b: as its hold when it has none, otherwise among
+// addHold records hold on b: as its hold when it has none (after promoting the
+// first extra hold, if a hold was cleared and others remain), otherwise among
 // its extra holds, unless that operation is already recorded. A second hold is
 // never dropped. It reports whether b changed.
 func addHold(b *pb.StorageBinding, hold *pb.StorageHold) bool {
@@ -269,20 +270,28 @@ func addHold(b *pb.StorageBinding, hold *pb.StorageHold) bool {
 		return bytes.Equal(h.GetOpRef().GetEnrolmentId(), hold.GetOpRef().GetEnrolmentId()) &&
 			bytes.Equal(h.GetOpRef().GetOpId(), hold.GetOpRef().GetOpId())
 	}
+	promoted := false
+	if b.GetHold() == nil && len(b.GetExtraHolds()) > 0 {
+		// A resolver cleared the hold and left the others: the first of them
+		// becomes the hold, so that the same operation is never recorded
+		// twice, once as the hold and once beside it.
+		b.Hold, b.ExtraHolds = b.ExtraHolds[0], b.ExtraHolds[1:]
+		promoted = true
+	}
 	if b.GetHold() == nil {
 		b.Hold = hold
 		return true
 	}
 	if same(b.GetHold()) {
-		return false
+		return promoted
 	}
 	for _, h := range b.GetExtraHolds() {
 		if same(h) {
-			return false
+			return promoted
 		}
 	}
 	if guard.Off(guard.StorageFoldAllHolds) {
-		return false
+		return promoted
 	}
 	b.ExtraHolds = append(b.ExtraHolds, hold)
 	return true

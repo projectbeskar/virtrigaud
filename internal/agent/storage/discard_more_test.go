@@ -51,6 +51,32 @@ func TestDiscardHook_FoldIsIdempotentForHolds(t *testing.T) {
 	assert.Len(t, got.GetExtraHolds(), 1)
 }
 
+// When a hold was cleared and others remain beside it, folding one of those
+// again does not record it twice: the first extra hold is promoted, and a
+// different operation's hold goes beside it.
+func TestDiscardHook_ClearedHoldWithExtrasMakesNoDuplicate(t *testing.T) {
+	f := newFx(t)
+	old := f.enrol
+	vm, b := "vm-a", rid()
+	x := opstore.OpRef{EnrolmentID: old, OpID: bytes.Repeat([]byte{1}, 16)}
+	y := opstore.OpRef{EnrolmentID: old, OpID: bytes.Repeat([]byte{2}, 16)}
+	f.update(func(tx *journal.Tx) error {
+		return storage.PutBinding(tx, vm, b, &pb.StorageBinding{Pool: "pool-a", State: pb.StorageBindingState_STORAGE_BINDING_STATE_HELD,
+			ExtraHolds: []*pb.StorageHold{{OpRef: &pb.StorageOpRef{EnrolmentId: x.EnrolmentID, OpId: x.OpID}, Reason: "extra"}}})
+	})
+	f.putOp(x, 0, bindingOp(opRes, vm, b, hold))
+	f.putOp(y, 0, bindingOp(opRes, vm, b, hold))
+	f.reenrol()
+	require.NoError(t, f.s.ConfirmFreeze(context.Background(), old))
+
+	got, ok := f.binding(vm, b)
+	require.True(t, ok)
+	require.NotNil(t, got.GetHold())
+	assert.Equal(t, x.OpID, got.GetHold().GetOpRef().GetOpId(), "the first extra hold was promoted")
+	require.Len(t, got.GetExtraHolds(), 1, "no operation appears twice")
+	assert.Equal(t, y.OpID, got.GetExtraHolds()[0].GetOpRef().GetOpId())
+}
+
 // A confirmation the discard would refuse runs no hook: a discard already
 // under way for the enrolment folds nothing again.
 func TestDiscardHook_NotRunForADiscardAlreadyUnderWay(t *testing.T) {
