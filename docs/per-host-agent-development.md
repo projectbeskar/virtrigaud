@@ -1203,7 +1203,10 @@ directory fsyncs. A binding without that evidence (a VMM holds a file, the
 leaf is populated or unreadable, an entry is not a regular file, a name is
 not a VM uid or a binding id) is skipped and reported; the pool then stays
 unregistered until the command is run again, and the re-run continues the
-same purge operation. Staging and cache entries move without evidence: no VMM
+same purge operation. An interrupted command is finished only by running the
+same command again: registration and re-registration refuse a pool whose
+adoption is incomplete, and re-registration and adoption refuse one whose
+registration is incomplete. Staging and cache entries move without evidence: no VMM
 opens them. The pool is then registered with its old pool UUID (so that the
 duplicate scan still finds clones of it) and the epoch after the marker's.
 The foreign-host rule applies as for re-registration. Every moved entry is
