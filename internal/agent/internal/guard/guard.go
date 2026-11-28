@@ -364,6 +364,11 @@ const (
 	// RetireRecheckLocked: a retire-if-unknown checks the session and the
 	// store's readiness again under the store lock, after its trace scan.
 	RetireRecheckLocked Name = "retire-recheck-locked"
+	// FencingFieldsNeverSigned: no answer that uses a shape reserved for
+	// host-scoped fencing (a fencing state, the fencing mode, a fencing
+	// version echo, a TIME or RESET challenge purpose, an authority answer's
+	// activation fields) is ever signed; fencing is not implemented.
+	FencingFieldsNeverSigned Name = "fencing-fields-never-signed"
 )
 
 // All lists every guard, in a fixed order.
@@ -390,6 +395,6 @@ func All() []Name {
 		LedgerMarkNotAhead, LedgerMarkHeadCompare, ExpectKnownRefused, ReceiptOnlyAccepted,
 		AttestRecordFirst, AttestRecordNeverRewritten, AttestRecordReported,
 		RetireTraceScan, RetireRecordLookup, RetireWitnessCheck, RetireSession, RetireEnrolmentActive, RetireAttemptMark,
-		RetireRecheckLocked,
+		RetireRecheckLocked, FencingFieldsNeverSigned,
 	}
 }
