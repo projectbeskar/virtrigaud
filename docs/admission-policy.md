@@ -41,6 +41,11 @@ manager's ServiceAccount add or change these keys. It runs inside the API
 server. It's not a webhook, so it doesn't need `webhooks.enabled` and keeps
 working while the manager is down.
 
+A second policy, `virtrigaud-authority-objects`, protects the fencing
+authority's Lease and ConfigMaps in the manager namespace. It is rendered only
+for a development manager with `experimental.fencing.enabled`; see
+[`fencing-authority.md`](fencing-authority.md#the-admission-policy).
+
 **On Kubernetes older than 1.30 there's no policy.** There, the adoption and
 clone markers above stay forgeable by anyone who can create
 `VirtualMachine`s in those namespaces. Restrict `create`/`update` on
