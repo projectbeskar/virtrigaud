@@ -31,6 +31,9 @@ var (
 	MaxAnchorBytesForTest = maxAnchorBytes
 )
 
+// CheckSchemasForTest verifies the schema table.
+func CheckSchemasForTest() error { return checkSchemas() }
+
 // SetTestBoltOptions installs f to adjust bbolt options in Open; nil removes
 // it.
 func SetTestBoltOptions(f func(*bolt.Options)) { testBoltOptions = f }

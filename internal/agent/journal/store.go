@@ -977,7 +977,7 @@ func (s *Store) initFresh() error {
 	meta := &journalpb.StoreMeta{
 		StoreId:          s.storeID[:],
 		SchemaVersion:    s.opts.SchemaVersion,
-		MinReaderVersion: MinReaderVersion,
+		MinReaderVersion: minReaderFor(s.opts.SchemaVersion, s.opts.Migrations),
 		WriterVersion:    s.opts.SchemaVersion,
 	}
 	mb, err := proto.MarshalOptions{Deterministic: true}.Marshal(meta)
