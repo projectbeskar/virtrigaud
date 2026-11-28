@@ -286,7 +286,8 @@ func refuse(format string, args ...any) error {
 // signature over AnswerSignatureInput is a low-S DER ECDSA signature that
 // verifies; the body decodes with no unknown field in it or any nested
 // message, no undefined enum value, no field reserved for the host ledger
-// protocol (CheckNoLedgerFields), and every field rule of its type; the
+// protocol (CheckNoLedgerFields) or for host-scoped fencing
+// (CheckNoFencingFields), and every field rule of its type; the
 // nonce is exp.Nonce; the Provider UID, host, installation and enrolment are
 // exp's and the certificate's record's; last, a HostAnswer's inventory passes
 // VerifyInventory for exp.InventoryVersion, and its pending renewal request,
@@ -362,6 +363,11 @@ func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedA
 	// the logged answer.
 	if canon, err := (proto.MarshalOptions{Deterministic: true}).Marshal(body); err != nil || !bytes.Equal(canon, blob.GetBody()) {
 		return VerifiedAnswer{}, refuse("the body is not canonically encoded")
+	}
+	// The fields reserved for host-scoped fencing: refused in every answer,
+	// whatever the request asked for (fencing_reserved.go).
+	if err := CheckNoFencingFields(body); err != nil {
+		return VerifiedAnswer{}, err
 	}
 	// The host ledger fields: refused when the request asked for none,
 	// checked against their rules otherwise (ledger.go).
