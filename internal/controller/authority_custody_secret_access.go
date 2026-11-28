@@ -28,11 +28,23 @@ import (
 // ErrAuthorityCustodySecretAccess is returned by
 // CheckAuthorityCustodySecretAccess when the manager may read the authority
 // custody key Secret.
-var ErrAuthorityCustodySecretAccess = errors.New("the manager may read the authority custody key Secret")
+var ErrAuthorityCustodySecretAccess = errors.New("the manager may read the authority custody key Secret, or gain that access")
 
-// authorityCustodySecretReviews lists the reads of the custody key Secret
-// the manager must not hold: get, list and watch on the Secret by name, on
-// every Secret of its namespace, and on Secrets in all namespaces.
+// authorityCustodySecretReviews lists the accesses that refuse the custody
+// signer, as hostEnrolmentSecretReviews does for the sub-CA key:
+//
+//   - get, list and watch on the custody key Secret by name, on every Secret
+//     of its namespace, and on Secrets in all namespaces;
+//   - in its namespace, update and patch on pods, and pods/exec,
+//     pods/attach and pods/ephemeralcontainers (a running pod there could
+//     read the mounted key, the authority signer sidecar's included);
+//   - get and create on nodes/proxy;
+//   - the escalation primitives that would let the manager grant itself any
+//     of the above: impersonate on users and groups, and on serviceaccounts,
+//     create on serviceaccounts/token, create, update and patch on
+//     rolebindings, and bind and escalate on roles and clusterroles (each in
+//     all namespaces and in the key's namespace); create, update and patch
+//     on clusterrolebindings.
 func authorityCustodySecretReviews(namespace, name string) []accessReview {
 	var reviews []accessReview
 	for _, verb := range ledgerKeyReadVerbs {
@@ -41,17 +53,63 @@ func authorityCustodySecretReviews(namespace, name string) []accessReview {
 			newAccessReview("", secretsResource, "", verb, namespace, ""),
 			newAccessReview("", secretsResource, "", verb, "", ""))
 	}
+	for _, sub := range []string{execSubresource, attachSubresource} {
+		for _, verb := range podExecVerbs {
+			reviews = append(reviews, newAccessReview("", podsResource, sub, verb, namespace, ""))
+		}
+	}
+	for _, verb := range ephemeralContainerVerbs {
+		reviews = append(reviews, newAccessReview("", podsResource, ephemeralSubresource, verb, namespace, ""))
+	}
+	for _, verb := range podWriteVerbs {
+		reviews = append(reviews, newAccessReview("", podsResource, "", verb, namespace, ""))
+	}
+	for _, verb := range nodeProxyVerbs {
+		reviews = append(reviews, newAccessReview("", nodesResource, proxySubresource, verb, "", ""))
+	}
+	for _, resource := range []string{usersResource, groupsResource} {
+		reviews = append(reviews, newAccessReview("", resource, "", verbImpersonate, "", ""))
+	}
+	for _, ns := range []string{"", namespace} {
+		reviews = append(reviews,
+			newAccessReview("", serviceAccountsResource, "", verbImpersonate, ns, ""),
+			newAccessReview("", serviceAccountsResource, tokenSubresource, verbCreate, ns, ""))
+		for _, verb := range objectWriteVerbs {
+			reviews = append(reviews, newAccessReview(rbacAPIGroup, roleBindingsResource, "", verb, ns, ""))
+		}
+		for _, resource := range []string{rolesResource, clusterRolesResource} {
+			for _, verb := range []string{verbBind, verbEscalate} {
+				reviews = append(reviews, newAccessReview(rbacAPIGroup, resource, "", verb, ns, ""))
+			}
+		}
+	}
+	for _, verb := range objectWriteVerbs {
+		reviews = append(reviews, newAccessReview(rbacAPIGroup, clusterRoleBindingsResource, "", verb, "", ""))
+	}
 	return reviews
+}
+
+// authorityCustodyForbiddenRules are the accesses the rules review refuses in
+// the key's namespace, whatever a rule's resourceNames: the escalation
+// primitives and nodes/proxy (forbiddenRulesFor with no key), Secret reads,
+// and the pod accesses of authorityCustodySecretReviews.
+func authorityCustodyForbiddenRules() []forbiddenRule {
+	return append(forbiddenRulesFor(&HostEnrolmentConfig{}),
+		forbiddenRule{resource: secretsResource, verbs: ledgerKeyReadVerbs},
+		forbiddenRule{resource: podsResource, subresource: execSubresource, verbs: podExecVerbs},
+		forbiddenRule{resource: podsResource, subresource: attachSubresource, verbs: podExecVerbs},
+		forbiddenRule{resource: podsResource, subresource: ephemeralSubresource, verbs: ephemeralContainerVerbs},
+		forbiddenRule{resource: podsResource, verbs: podWriteVerbs})
 }
 
 // CheckAuthorityCustodySecretAccess refuses the custody signer while the
 // manager may read the authority custody key Secret namespace/name (the
-// generation issuer keys, development builds only) through the API: the
-// Secret is mounted into the authority signer sidecar alone, so the manager
-// needs no read on it. It asks the API server, with SelfSubjectAccessReviews,
-// for get, list and watch on that Secret, on every Secret of its namespace
-// and on Secrets in all namespaces, and looks through the manager's rules in
-// that namespace (a SelfSubjectRulesReview) for grants limited by
+// generation issuer keys, development builds only) through the API, enter a
+// pod of its namespace, or grant itself either: the Secret is mounted into
+// the authority signer sidecar alone, so the manager needs none of it. It
+// asks the API server, with SelfSubjectAccessReviews, for each access
+// authorityCustodySecretReviews lists, and looks through the manager's rules
+// in that namespace (a SelfSubjectRulesReview) for grants limited by
 // resourceNames. It fails closed: a review that cannot be created or
 // evaluated, or rules that cannot be listed completely, refuse as well.
 //
@@ -67,7 +125,7 @@ func CheckAuthorityCustodySecretAccess(ctx context.Context, c client.Client, nam
 	if err != nil {
 		return err
 	}
-	inRules, rerr := reviewRulesIn(ctx, c, namespace, []forbiddenRule{{resource: secretsResource, verbs: ledgerKeyReadVerbs}})
+	inRules, rerr := reviewRulesIn(ctx, c, namespace, authorityCustodyForbiddenRules())
 	if rerr != nil && len(allowed) == 0 {
 		return rerr
 	}

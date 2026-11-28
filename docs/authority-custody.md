@@ -28,14 +28,17 @@ issuer names, and refuses a grant-key leaf valid for longer than one hour and fi
 
 `vrtg-authority-signer serve` listens on a Unix socket only. It has no network listener.
 
-- **Who may connect.** The socket has mode `0660`. With `--allowed-peer-uid`, the sidecar
-  reads the connecting process's user from the kernel (`SO_PEERCRED`, Linux only) and
-  closes every connection from another user before reading a byte. The chart passes the
-  manager's user.
+- **Who may connect.** The socket has mode `0660`. `--allowed-peer-uid` names the manager's
+  user: the sidecar reads the connecting process's user from the kernel (`SO_PEERCRED`,
+  Linux only) and closes every connection from another user before reading a byte. It is
+  required: `serve` refuses to start without it unless `--allow-any-peer` opts out of the
+  check explicitly (and refuses both together). The chart passes the manager's user.
 - **Certifying a grant key.** The request carries a generation and an ECDSA P-256 public
   key, nothing else. A request with any other field is refused, so a caller cannot ask
-  for a validity. The sidecar sets the leaf's validity from its own clock: from one minute
-  before now to one hour after. It refuses a key that is not P-256, a generation it holds
+  for a validity. The sidecar sets the leaf's validity from its own clock: from five
+  minutes before now to one hour after, so an agent whose clock is up to five minutes
+  behind accepts a fresh key, and the span is exactly the one hour and five minutes agents
+  accept. It refuses a key that is not P-256, a generation it holds
   no issuer for, and a generation whose issuer does not cover the whole new validity.
 - **Rate limit.** At most 10 certifications at once, refilled at one per minute. A leader
   asks about twice an hour.
@@ -64,11 +67,21 @@ Started with `--dev-authority-custody-socket`, `--dev-authority-custody-key-secr
    it holds, and pins that generation's anchor after checking that the issuer verifies to
    it and names the sidecar's installation and trust domain. The generation stays fixed
    until the manager restarts.
-2. **Refuses to start while it may read the custody key Secret.** It asks the API server,
-   with SelfSubjectAccessReviews, whether it may get, list or watch that Secret, any
-   Secret of its namespace, or Secrets in all namespaces, and looks through its rules in
-   that namespace for grants limited to named objects. Any allowed read refuses, and so
-   does a review that cannot be created or evaluated (fail closed). Kubernetes grants
+2. **Refuses to start while it may read the custody key Secret, or gain that access.** It
+   asks the API server, with SelfSubjectAccessReviews, whether it may:
+   - get, list or watch that Secret, any Secret of its namespace, or Secrets in all
+     namespaces;
+   - in that namespace, update or patch pods, or use `pods/exec`, `pods/attach` or
+     `pods/ephemeralcontainers` (a running pod there, the sidecar included, holds the
+     mounted key);
+   - get or create `nodes/proxy`;
+   - impersonate users, groups or ServiceAccounts, create `serviceaccounts/token`, create,
+     update or patch RoleBindings, or bind or escalate Roles and ClusterRoles (each in all
+     namespaces and in that namespace), or write ClusterRoleBindings.
+
+   It also looks through its rules in that namespace for the same accesses limited to
+   named objects. Any allowed access refuses, and so does a review that cannot be created
+   or evaluated (fail closed). Kubernetes grants
    every authenticated user these reviews (`system:basic-user`), so no rule is added.
 3. **On the leader only**, draws an ECDSA P-256 grant key in memory and has the sidecar
    certify it. Before using the certificate it checks it as an agent would: the leaf
@@ -81,7 +94,11 @@ Started with `--dev-authority-custody-socket`, `--dev-authority-custody-key-secr
    fails, the current key is used until then, and the replacement is retried with a
    back-off from 10 seconds to 2 minutes.
 5. **Repeats the Secret access check** before every round of that loop (at least every
-   five minutes). While it fails, the leader drops its grant key and signs nothing.
+   five minutes). While it fails, the leader drops its grant key and signs nothing. Each
+   check and each call to the sidecar has 30 seconds (`custody.RoundCallTimeout`, and a
+   REST client timeout of 30 seconds for the reviews): a check that does not answer in
+   time counts as failed, so a hung API server cannot keep the leader signing with a key
+   it should have dropped.
 6. **Forgets the grant key** when it loses leadership or stops (the process exits).
 
 A manager that is not the leader, or has no certified key yet, refuses to sign: nothing
@@ -114,7 +131,10 @@ go build -tags virtrigaud_dev -o vrtg-authority-signer ./cmd/vrtg-authority-sign
 `init-anchor` writes `anchor.crt` (pin it in every agent's `grant-anchors.pem`),
 `anchor.key` (mode `0600`; keep it offline) and `install-id`. `issue` writes `anchor.crt`,
 `issuer-g1.crt` and `issuer-g1.key` into the output directory: that directory is the
-custody key Secret. Create both Secrets in the release namespace:
+custody key Secret. Neither step overwrites anything: `init-anchor` needs a new directory,
+and `issue` creates each file exclusively, refuses a generation already issued there, and
+refuses a directory whose `anchor.crt` is another anchor's (run it again with another
+`--generation` to add one). Create both Secrets in the release namespace:
 
 ```bash
 kubectl -n virtrigaud-system create secret generic authority-custody \
@@ -149,8 +169,10 @@ The chart adds the `authority-signer` container to the manager pod. It runs as i
 user, with a read-only root filesystem, no capabilities and no ports. The two containers
 share only an in-memory socket directory. The custody key Secret is mounted into the
 sidecar alone (mode `0440`, readable through the pod's `fsGroup`). The intent key Secret is
-mounted into the manager alone. The chart starts the manager with the three custody flags.
-It adds no RBAC.
+mounted into the manager alone. The pod sets `automountServiceAccountToken: false`, and the
+ServiceAccount token, the cluster CA and the namespace are projected into the manager
+container alone, so the sidecar holds no API credential. The chart starts the manager with
+the three custody flags. It adds no RBAC.
 
 Rendering fails when the custody key Secret would be readable by the manager: with
 `rbac.secrets.scope: cluster`, with the release namespace in
@@ -162,6 +184,13 @@ manager image stays the manager image. The release image carries no
 `vrtg-authority-signer`, so build an image that holds `/vrtg-authority-signer`.
 
 ## What custody does not separate
+
+The manager's check (above) refuses every one of these paths it can see in the manager's
+RBAC: Secret reads; entering or changing a pod in the key's namespace (`pods/exec`,
+`pods/attach`, `pods/ephemeralcontainers`, pod update or patch); `nodes/proxy`;
+impersonation; `serviceaccounts/token`; RoleBinding and ClusterRoleBinding writes; and
+`bind` or `escalate` on roles. It reviews all namespaces and the key's namespace only, so a
+Role in a third namespace is not seen. What remains:
 
 - **The manager can still start workloads.** A manager that may create Deployments (it
   runs the Provider Deployments) can start a pod that mounts the custody key Secret, or

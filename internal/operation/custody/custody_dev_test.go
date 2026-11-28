@@ -97,8 +97,14 @@ func newFixture(t *testing.T, gens ...uint64) *fixture {
 // issue writes generation g's issuer, certified by a for installID.
 func (f *fixture) issue(t *testing.T, g uint64, a *Anchor, installID []byte) {
 	t.Helper()
+	f.issueIn(t, testTD, g, a, installID)
+}
+
+// issueIn is issue in trust domain td.
+func (f *fixture) issueIn(t *testing.T, td string, g uint64, a *Anchor, installID []byte) {
+	t.Helper()
 	now := f.clock.now()
-	c, k, err := IssueGeneration(a.Cert, a.Key, testTD, installID, g, now.Add(-24*time.Hour), now.Add(24*time.Hour))
+	c, k, err := IssueGeneration(a.Cert, a.Key, td, installID, g, now.Add(-24*time.Hour), now.Add(24*time.Hour))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(f.dir, IssuerCertFile(g)), c, 0o444))
 	require.NoError(t, os.WriteFile(filepath.Join(f.dir, IssuerKeyFile(g)), k, 0o400))
@@ -125,6 +131,10 @@ func shortSocket(t *testing.T) string {
 func serve(t *testing.T, cfg ServerConfig) string {
 	t.Helper()
 	path := shortSocket(t)
+	if cfg.AllowedPeerUID == nil && !cfg.AllowAnyPeer {
+		me := uint32(os.Getuid()) // #nosec G115 -- a Unix uid fits in uint32
+		cfg.AllowedPeerUID = &me
+	}
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	l, err := ListenUnix(path)
@@ -248,6 +258,9 @@ func TestSecretBackend_Refusals(t *testing.T) {
 		"another installation": func(t *testing.T, f *fixture) {
 			f.issue(t, 2, f.anchor, bytes.Repeat([]byte{9}, 16))
 		},
+		"another trust domain": func(t *testing.T, f *fixture) {
+			f.issueIn(t, "other.test", 2, f.anchor, f.installID)
+		},
 		"key readable by others": func(t *testing.T, f *fixture) {
 			require.NoError(t, os.Chmod(filepath.Join(f.dir, IssuerKeyFile(1)), 0o444))
 		},
@@ -291,7 +304,7 @@ func TestServer_CertifySetsValidity(t *testing.T) {
 	now := f.clock.now()
 	assert.Equal(t, now.Add(-GrantKeyBackdate), leaf.NotBefore)
 	assert.Equal(t, now.Add(GrantKeyLifetime), leaf.NotAfter)
-	assert.LessOrEqual(t, leaf.NotAfter.Sub(leaf.NotBefore), grantverify.MaxLeafLifetime)
+	assert.Equal(t, grantverify.MaxLeafLifetime, leaf.NotAfter.Sub(leaf.NotBefore), "the backdate fills the skew allowance")
 	name, err := grantverify.CertAuthorityName(leaf, grantverify.GrantRole)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), name.Generation)
@@ -516,7 +529,7 @@ func TestSigner_StartAndStop(t *testing.T) {
 // fakeSidecar answers the generations and chain calls from b and the
 // certify call with mint's leaf.
 func fakeSidecar(b *SecretBackend, mint func(req CertifyRequest) []byte) http.Handler {
-	real, _ := NewServer(ServerConfig{Backend: b})
+	real, _ := NewServer(ServerConfig{Backend: b, AllowAnyPeer: true})
 	mux := http.NewServeMux()
 	mux.Handle(PathGenerations, real.Handler())
 	mux.Handle(PathChain, real.Handler())
@@ -641,4 +654,69 @@ func TestReadIntentKeyFile(t *testing.T) {
 			assert.NotContains(t, err.Error(), "0f0f", name)
 		}
 	}
+}
+
+// The peer user check is on unless explicitly opted out of.
+func TestServer_PeerUserRequired(t *testing.T) {
+	f := newFixture(t, 1)
+	b := f.backend(t)
+	_, err := NewServer(ServerConfig{Backend: b})
+	assert.Error(t, err, "no allowed peer user and no opt-out")
+	me := uint32(0)
+	_, err = NewServer(ServerConfig{Backend: b, AllowedPeerUID: &me, AllowAnyPeer: true})
+	assert.Error(t, err, "both")
+	_, err = NewServer(ServerConfig{Backend: b, AllowAnyPeer: true})
+	assert.NoError(t, err)
+}
+
+// A preflight that never answers (a hung access review) refuses once the
+// round's call timeout passes: the grant key is dropped.
+func TestSigner_HungPreflightDropsTheKey(t *testing.T) {
+	f := newFixture(t, 1)
+	path := serve(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now})
+	s, err := NewSigner(context.Background(), SignerConfig{Client: NewClient(path), IntentAuth: testIntentAuth(t),
+		Now: f.clock.now, CallTimeout: 100 * time.Millisecond})
+	require.NoError(t, err)
+	_, err = s.Round(context.Background())
+	require.NoError(t, err)
+	require.True(t, s.HasGrantKey())
+	s.SetPreflight(func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Round(context.Background())
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the round hangs on the preflight")
+	}
+	assert.False(t, s.HasGrantKey())
+	_, err = s.Sign(context.Background(), []byte("body"), f.clock.now().Add(time.Minute))
+	assert.ErrorIs(t, err, ErrNoGrantKey)
+}
+
+// A sidecar that never answers a certification refuses within the call
+// timeout.
+func TestSigner_HungSidecarTimesOut(t *testing.T) {
+	f := newFixture(t, 1)
+	b := f.backend(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	path := serveHandler(t, fakeSidecar(b, func(CertifyRequest) []byte {
+		<-release
+		return nil
+	}))
+	s, err := NewSigner(context.Background(), SignerConfig{Client: NewClient(path), IntentAuth: testIntentAuth(t),
+		Now: f.clock.now, CallTimeout: 100 * time.Millisecond})
+	require.NoError(t, err)
+	start := time.Now()
+	_, err = s.Round(context.Background())
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.False(t, s.HasGrantKey())
 }

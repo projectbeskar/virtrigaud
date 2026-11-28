@@ -50,6 +50,11 @@ const (
 	// retryMin and retryMax bound the back-off after a failed round.
 	retryMin = 10 * time.Second
 	retryMax = 2 * time.Minute
+	// RoundCallTimeout bounds each call of a round: the preflight and the
+	// sidecar's certification. A preflight that does not answer in time
+	// refuses, so a hung access review drops the grant key instead of
+	// leaving the leader signing with it.
+	RoundCallTimeout = 30 * time.Second
 )
 
 // SignerConfig configures a Signer.
@@ -70,6 +75,8 @@ type SignerConfig struct {
 	Logger logr.Logger
 	// Now is the signer's clock; nil means time.Now.
 	Now func() time.Time
+	// CallTimeout replaces RoundCallTimeout when not 0 (tests).
+	CallTimeout time.Duration
 }
 
 // grantKey is a certified grant key and its chain.
@@ -223,7 +230,10 @@ func (s *Signer) Round(ctx context.Context) (time.Duration, error) {
 	preflight := s.cfg.Preflight
 	s.mu.Unlock()
 	if preflight != nil {
-		if err := preflight(ctx); err != nil && !mutationOff(guardPreflightRefusal) {
+		pctx, cancel := s.callContext(ctx)
+		err := preflight(pctx)
+		cancel()
+		if err != nil && !mutationOff(guardPreflightRefusal) {
 			s.drop()
 			return 0, fmt.Errorf("custody preflight: %w", err)
 		}
@@ -251,6 +261,18 @@ func (s *Signer) Round(ctx context.Context) (time.Duration, error) {
 	return min(checkInterval, cur.obtained.Add(GrantKeyRenewAfter).Sub(now)), nil
 }
 
+// callContext bounds one call of a round by the call timeout.
+func (s *Signer) callContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if mutationOff(guardRoundTimeout) {
+		return context.WithCancel(ctx)
+	}
+	d := s.cfg.CallTimeout
+	if d <= 0 {
+		d = RoundCallTimeout
+	}
+	return context.WithTimeout(ctx, d)
+}
+
 // obtain draws a grant key and has the sidecar certify it, then checks what
 // came back.
 func (s *Signer) obtain(ctx context.Context, now time.Time) (*grantKey, error) {
@@ -262,7 +284,9 @@ func (s *Signer) obtain(ctx context.Context, now time.Time) (*grantKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode the grant key: %w", err)
 	}
-	resp, err := s.cfg.Client.CertifyGrantKey(ctx, s.generation, pub)
+	cctx, cancel := s.callContext(ctx)
+	defer cancel()
+	resp, err := s.cfg.Client.CertifyGrantKey(cctx, s.generation, pub)
 	if err != nil {
 		return nil, err
 	}

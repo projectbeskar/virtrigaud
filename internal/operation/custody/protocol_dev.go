@@ -43,10 +43,10 @@ const (
 	// its own clock. The caller cannot choose it.
 	GrantKeyLifetime = time.Hour
 	// GrantKeyBackdate is how far before the sidecar's now a grant key
-	// becomes valid, to absorb clock skew between the pod and the agents.
-	// GrantKeyLifetime plus GrantKeyBackdate stays within
-	// grantverify.MaxLeafLifetime.
-	GrantKeyBackdate = time.Minute
+	// becomes valid, so that an agent whose clock is up to five minutes
+	// behind accepts a fresh key. GrantKeyLifetime plus GrantKeyBackdate is
+	// exactly grantverify.MaxLeafLifetime, which agents accept.
+	GrantKeyBackdate = 5 * time.Minute
 	// GrantKeyRenewAfter is the age at which the manager replaces its grant
 	// key: half the lifetime, so a key always has 30 minutes left when its
 	// successor is asked for.

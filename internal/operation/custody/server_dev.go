@@ -77,8 +77,13 @@ type ServerConfig struct {
 	// Backend holds the issuer keys. Required.
 	Backend Backend
 	// AllowedPeerUID, when not nil, is the only Unix user that may connect
-	// (Linux only: other platforms refuse to serve with it set).
+	// (Linux only: other platforms refuse to serve with it set). It is
+	// required unless AllowAnyPeer is set.
 	AllowedPeerUID *uint32
+	// AllowAnyPeer is the explicit opt-out of the peer user check: every
+	// user the socket's mode admits may connect. NewServer refuses a config
+	// with neither AllowedPeerUID nor AllowAnyPeer, or with both.
+	AllowAnyPeer bool
 	// Logger receives one line per call: its kind, generation and public
 	// digests, never key material or request bytes.
 	Logger logr.Logger
@@ -100,6 +105,12 @@ type Server struct {
 func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.Backend == nil {
 		return nil, errors.New("authority signer: no backend")
+	}
+	if cfg.AllowedPeerUID != nil && cfg.AllowAnyPeer {
+		return nil, errors.New("authority signer: an allowed peer user and allow-any-peer are exclusive")
+	}
+	if cfg.AllowedPeerUID == nil && !cfg.AllowAnyPeer && !mutationOff(guardPeerUIDRequired) {
+		return nil, errors.New("authority signer: no allowed peer user; name the manager's user, or opt out of the check explicitly")
 	}
 	now := cfg.Now
 	if now == nil {

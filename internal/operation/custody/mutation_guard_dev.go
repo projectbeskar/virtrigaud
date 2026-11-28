@@ -51,10 +51,17 @@ const (
 	// guardPreflightRefusal: a failing custody preflight drops the grant
 	// key.
 	guardPreflightRefusal mutationGuard = "custody-preflight-refusal"
+	// guardRoundTimeout: each preflight and sidecar call of a round is
+	// bounded by a timeout, so a hung call refuses.
+	guardRoundTimeout mutationGuard = "custody-round-timeout"
+	// guardPeerUIDRequired: the sidecar refuses to serve on Linux without
+	// an allowed peer user unless explicitly told to.
+	guardPeerUIDRequired mutationGuard = "custody-peer-uid-required"
 )
 
 // mutationGuards lists every custody mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardUnknownRequestField, guardKeyCurve, guardPeerUID, guardIssuerUnderAnchor,
-		guardLeafKeyMatch, guardLeafChainCheck, guardRenewAtHalfLife, guardPreflightRefusal}
+		guardLeafKeyMatch, guardLeafChainCheck, guardRenewAtHalfLife, guardPreflightRefusal, guardRoundTimeout,
+		guardPeerUIDRequired}
 }

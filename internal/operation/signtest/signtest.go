@@ -21,6 +21,10 @@ limitations under the License.
 // the leaf before it expires, as the manager's custody signer renews its
 // grant key, so a long soak keeps signing.
 //
+// Its issuer is valid seven days on each side of New and is never re-minted:
+// a Signer older than seven days stops signing verifiable grants, so create
+// a new one (a lab soak longer than a week restarts its caller).
+//
 // It is never linked into a production binary: only tests and the agent lab
 // tools import it.
 package signtest

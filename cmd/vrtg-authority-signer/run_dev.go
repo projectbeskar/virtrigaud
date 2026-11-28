@@ -19,6 +19,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/hex"
@@ -54,7 +55,7 @@ const defaultIssuerValidity = 90 * 24 * time.Hour
 // usage is the command's help.
 const usage = `vrtg-authority-signer (development builds only)
 
-  serve        --socket PATH --key-dir DIR [--allowed-peer-uid UID]
+  serve        --socket PATH --key-dir DIR (--allowed-peer-uid UID | --allow-any-peer)
                run the sidecar: certify the leader manager's grant keys
   init-anchor  --out-dir DIR
                offline: draw the authority anchor and an install id
@@ -101,7 +102,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := newFlags("serve", stderr)
 	socket := fs.String("socket", "", "Unix socket to listen on (its directory is shared with the manager container)")
 	keyDir := fs.String("key-dir", "", "directory of the mounted custody key Secret")
-	peerUID := fs.Int64("allowed-peer-uid", -1, "the only Unix user that may connect (Linux); -1 allows any user the socket's mode admits")
+	peerUID := fs.Int64("allowed-peer-uid", -1, "the only Unix user that may connect (Linux; the manager's user). Required unless --allow-any-peer")
+	anyPeer := fs.Bool("allow-any-peer", false, "opt out of the peer user check: every user the socket's mode admits may connect")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -113,7 +115,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg := custody.ServerConfig{Backend: backend, Logger: log}
+	cfg := custody.ServerConfig{Backend: backend, Logger: log, AllowAnyPeer: *anyPeer}
+	if *peerUID < 0 && !*anyPeer {
+		return errors.New("--allowed-peer-uid (the manager's user) is required; --allow-any-peer opts out of the check")
+	}
 	if *peerUID >= 0 {
 		if *peerUID > int64(^uint32(0)) {
 			return errors.New("--allowed-peer-uid is not a Unix user id")
@@ -168,8 +173,8 @@ func initAnchor(args []string, stdout, stderr io.Writer) error {
 		fileAnchorKey:      {key, 0o600},
 		fileInstallID:      {[]byte(hex.EncodeToString(id) + "\n"), 0o644},
 	} {
-		if err := os.WriteFile(filepath.Join(*out, name), w.data, w.mode); err != nil {
-			return fmt.Errorf("write %s: %w", name, err)
+		if err := writeNew(filepath.Join(*out, name), w.data, w.mode); err != nil {
+			return err
 		}
 	}
 	_, _ = fmt.Fprintf(stdout, "Anchor written to %s. Keep %s offline; agents pin %s.\n", *out, fileAnchorKey, custody.FileAnchor)
@@ -227,15 +232,39 @@ func issue(args []string, stdout, stderr io.Writer) error {
 	if err := os.MkdirAll(*out, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", *out, err)
 	}
-	if err := os.WriteFile(filepath.Join(*out, custody.FileAnchor), certPEM, 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", custody.FileAnchor, err)
+	// The anchor certificate may already be there from an earlier
+	// generation; it must then be this anchor's.
+	anchorOut := filepath.Join(*out, custody.FileAnchor)
+	if existing, err := os.ReadFile(anchorOut); err == nil { // #nosec G304 -- an operator-chosen directory
+		if !bytes.Equal(existing, certPEM) {
+			return fmt.Errorf("%s in %s is another anchor's", custody.FileAnchor, *out)
+		}
+	} else if err := writeNew(anchorOut, certPEM, 0o644); err != nil {
+		return err
 	}
-	if err := os.WriteFile(filepath.Join(*out, custody.IssuerCertFile(*gen)), c, 0o644); err != nil {
-		return fmt.Errorf("write the issuer certificate: %w", err)
+	if err := writeNew(filepath.Join(*out, custody.IssuerCertFile(*gen)), c, 0o644); err != nil {
+		return err
 	}
-	if err := os.WriteFile(filepath.Join(*out, custody.IssuerKeyFile(*gen)), k, 0o600); err != nil {
-		return fmt.Errorf("write the issuer key: %w", err)
+	if err := writeNew(filepath.Join(*out, custody.IssuerKeyFile(*gen)), k, 0o600); err != nil {
+		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "Generation %d's issuer written to %s.\n", *gen, *out)
+	return nil
+}
+
+// writeNew writes data to a file that must not exist yet (O_CREATE|O_EXCL),
+// so that no step ever overwrites a key or certificate.
+func writeNew(path string, data []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode) // #nosec G304 -- an operator-chosen directory
+	if err != nil {
+		return fmt.Errorf("create %s (it must not exist): %w", filepath.Base(path), err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	}
 	return nil
 }

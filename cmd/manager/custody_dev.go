@@ -68,7 +68,13 @@ func loadCustody(f custody.Flags) (*custodySetup, error) {
 		return nil, err
 	}
 	return &custodySetup{signer: s, attach: func(ctx context.Context, restConfig *rest.Config, mgr ctrl.Manager) error {
-		direct, err := client.New(restConfig, client.Options{Scheme: scheme})
+		// Every request of the check is bounded twice: by the round's call
+		// timeout (custody.RoundCallTimeout, the context) and by the REST
+		// client's own timeout, so a hung review never leaves the leader
+		// signing.
+		checkConfig := rest.CopyConfig(restConfig)
+		checkConfig.Timeout = custodyCheckTimeout
+		direct, err := client.New(checkConfig, client.Options{Scheme: scheme})
 		if err != nil {
 			return fmt.Errorf("no client for the custody Secret access check: %w", err)
 		}

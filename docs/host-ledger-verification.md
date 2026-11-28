@@ -155,7 +155,7 @@ tests.
 
 The same script switches off, one at a time, the grant verifier's generation binding
 checks (`verify-generation-binding`, `verify-leaf-authority-name`,
-`verify-leaf-lifetime-cap`), the signing custody's checks (the eight `custody-*` guards of
+`verify-leaf-lifetime-cap`), the signing custody's checks (the ten `custody-*` guards of
 `internal/operation/custody`) and the manager's custody Secret access check
 (`custody-secret-read-review`). Each must make a test of `./internal/operation/...` fail,
 in a release or a development build, or the manager's `TestAuthorityCustodySecretAccess`.

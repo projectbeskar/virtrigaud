@@ -28,7 +28,8 @@ limitations under the License.
 //	                     every 30 minutes
 //
 // The sidecar listens on a Unix socket only (no network listener), runs as
-// its own user, can refuse every peer but the manager's user, and decides the
+// its own user, refuses every peer but the manager's user (unless explicitly
+// told not to check), and decides the
 // grant key's validity from its own clock: the request carries a public key
 // and a generation and nothing else, so a caller cannot ask for a longer
 // lifetime. Agents refuse a grant-key leaf valid for longer than one hour and

@@ -86,6 +86,7 @@ func TestRBAC_AuthorityCustodyChart(t *testing.T) {
 	off, err := secretRBACRender(t)
 	require.NoError(t, err, off)
 	assert.NotContains(t, off, "authority-signer")
+	assert.NotContains(t, off, "automountServiceAccountToken")
 	assert.NotContains(t, off, "dev-authority-custody")
 
 	out, err := secretRBACRender(t, authorityCustodyChartValues...)
@@ -103,7 +104,11 @@ func TestRBAC_AuthorityCustodyChart(t *testing.T) {
 	assert.NotContains(t, mounts(mgr), "authority-custody-key", "the custody key is not mounted into the manager")
 	assert.Contains(t, mounts(mgr), "operation-intent-key")
 	assert.Contains(t, mounts(mgr), "authority-socket")
-	assert.ElementsMatch(t, []string{"authority-socket", "authority-custody-key"}, mounts(side))
+	assert.ElementsMatch(t, []string{"authority-socket", "authority-custody-key"}, mounts(side),
+		"the sidecar gets no ServiceAccount token")
+	require.NotNil(t, spec.AutomountServiceAccountToken)
+	assert.False(t, *spec.AutomountServiceAccountToken)
+	assert.Contains(t, mounts(mgr), "kube-api-access", "the token is projected into the manager only")
 	assert.Empty(t, side.Ports, "the sidecar has no network listener")
 	assert.Equal(t, []string{"/vrtg-authority-signer"}, side.Command)
 	assert.Contains(t, side.Args, "--allowed-peer-uid=65532")

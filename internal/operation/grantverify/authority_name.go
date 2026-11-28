@@ -115,10 +115,15 @@ func authorityURI(trustDomain string, installID []byte, generation uint64, role 
 }
 
 // ParseAuthorityURI parses an authority name; role is "" for an issuer and
-// GrantRole for a grant-signing leaf. Anything but the exact form (other
-// scheme, user info, port, query, fragment, escapes, upper-case hex, a
-// leading zero, a generation outside 1 to MaxAuthorityGeneration) is an
-// error.
+// GrantRole for a grant-signing leaf. It refuses another scheme, user info, a
+// port, a query, a fragment, path escapes, upper-case hexadecimal, a leading
+// zero and a generation outside 1 to MaxAuthorityGeneration, and finally
+// requires u to render exactly as the canonical name.
+//
+// u is already parsed (x509 parses a certificate's URI SANs), so what parsing
+// normalises is no longer visible here: an upper-case scheme, or an empty
+// fragment marker ("#") after an otherwise exact name, is accepted as the
+// canonical name it parses to. Both still name the same authority.
 func ParseAuthorityURI(u *url.URL, role string) (AuthorityName, error) {
 	if u == nil || u.Scheme != spiffeScheme || u.Opaque != "" || u.User != nil || u.RawQuery != "" ||
 		u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.RawPath != "" || u.Port() != "" {
@@ -146,6 +151,10 @@ func ParseAuthorityURI(u *url.URL, role string) (AuthorityName, error) {
 	g, err := parseGeneration(parts[1])
 	if err != nil {
 		return AuthorityName{}, err
+	}
+	canonical, err := authorityURI(u.Host, install, g, role)
+	if err != nil || canonical.String() != u.String() {
+		return AuthorityName{}, fmt.Errorf("%w: not the canonical form", errAuthorityName)
 	}
 	return AuthorityName{TrustDomain: u.Host, InstallID: install, Generation: g}, nil
 }
