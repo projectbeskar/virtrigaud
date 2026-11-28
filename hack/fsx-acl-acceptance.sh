@@ -291,6 +291,10 @@ label_tree() {
 	chcon -t vrtg_ch_exec_t "$CH"
 }
 
+avc_count() { # avc_count name: enforcing denials naming the file for the CH domain
+	grep -h 'type=AVC' /var/log/audit/audit.log | grep 'permissive=0' | grep -c "name=\"$1[^\"]*\".*$CH_DOMAIN" || true
+}
+
 ch_running_confined() { # ch_running_confined categories
 	start_ch setpriv --reuid="$VM_UID" --regid="$VM_UID" --clear-groups \
 		runcon -t "$CH_DOMAIN" -l "$1" --
@@ -359,23 +363,26 @@ selinux_phase() {
 	say "== enforcing: a disk with the directory's default label is denied"
 	CH_DISK="$BIND/disk-default.raw" CH_SEED="$SEED"
 	export CH_DISK CH_SEED
+	n=$(avc_count disk-default)
 	if ch_running_confined "$CATS_OWN"; then
 		bad "CH opened a disk that is not labelled for VM images"
 		stop_ch
 	else
 		ok "CH cannot open the default-labelled disk"
-		if grep -qi 'permission denied\|os error 13\|EACCES' "$OUT/ch.out"; then ok "refusal is EACCES"; else bad "refusal reason unclear: $(head -c 300 "$OUT/ch.out")"; fi
+		check "the refusal is an SELinux denial for that file" test "$(avc_count disk-default)" -gt "$n"
 	fi
 	say "AVC for the default-labelled disk:"
 	grep -h 'type=AVC' /var/log/audit/audit.log | grep 'disk-default' | tail -2 | sed 's/^/    /' || true
 
 	say "== enforcing: a disk labelled with another VM's categories ($CATS_OTHER) is denied"
 	CH_DISK="$BIND/disk-other.raw" CH_SEED="$SEED"
+	n=$(avc_count disk-other)
 	if ch_running_confined "$CATS_OWN"; then
 		bad "CH opened another VM's disk"
 		stop_ch
 	else
 		ok "CH cannot open a disk with another VM's categories"
+		check "the refusal is an SELinux denial for that file" test "$(avc_count disk-other)" -gt "$n"
 	fi
 	say "AVC for the other-category disk:"
 	grep -h 'type=AVC' /var/log/audit/audit.log | grep 'disk-other' | tail -2 | sed 's/^/    /' || true
