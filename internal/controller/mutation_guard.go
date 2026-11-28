@@ -32,9 +32,12 @@ const (
 	// guardRetireAnswerPosition: an applied retirement is closed only when
 	// its answer is not behind the store position the manager holds.
 	guardRetireAnswerPosition mutationGuard = "retire-answer-position"
+	// guardCustodySecretReadReview: the custody signer is refused while the
+	// manager may read the authority custody key Secret.
+	guardCustodySecretReadReview mutationGuard = "custody-secret-read-review"
 )
 
 // mutationGuards lists every manager mutation guard.
 func mutationGuards() []mutationGuard {
-	return []mutationGuard{guardRetireLedgerRaise, guardRetireAnswerPosition}
+	return []mutationGuard{guardRetireLedgerRaise, guardRetireAnswerPosition, guardCustodySecretReadReview}
 }
