@@ -72,11 +72,14 @@ const (
 	// guardRotateUnknownTerm: the lock rotates the nonce whenever it does
 	// not know the term it holds the Lease under.
 	guardRotateUnknownTerm mutationGuard = "fencing-rotate-unknown-term"
+	// guardPlaceholderRV: the placeholder epoch write tests the Lease's
+	// resourceVersion as read, so it never replaces an epoch written since.
+	guardPlaceholderRV mutationGuard = "fencing-placeholder-rv"
 )
 
 // mutationGuards lists every fencing mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardLeaseRenewTests, guardFloorFirst, guardInitMarkerExclusive, guardUninitialisedHold,
 		guardLogHeadCompare, guardAbsorbOnlyOne, guardRegionGuard, guardTermLocal, guardEpochTests, guardFloorTests, guardEpochPlaceholder, guardLeaseLostHold, guardFloorCoversLog,
-		guardAbsorbForeign, guardRotateUnknownTerm}
+		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV}
 }

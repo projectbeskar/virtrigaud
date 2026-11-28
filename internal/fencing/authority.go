@@ -136,6 +136,11 @@ func NewAuthority(cfg Config) (*Authority, error) {
 // when it is not, returns this term's epoch for it, acquiring one first if
 // this term has none yet. Every call reads the authority objects and the
 // authority log afresh; nothing about held is stored.
+//
+// Calls for one Provider must be serialised (the Provider controller's
+// workqueue does that); calls for different Providers may run concurrently.
+// Every write still tests what it read, so a concurrent call costs a retry,
+// never a lowered counter.
 func (a *Authority) Evaluate(ctx context.Context, providerUID string) State {
 	st := a.evaluate(ctx, providerUID)
 	st.Generation = a.generation
@@ -301,7 +306,7 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 			return held(HeldStateMissing, "a counter was reserved for the Provider but the Lease carries no epoch for it"), false
 		}
 		if !mutationOff(guardEpochPlaceholder) {
-			return a.addPlaceholder(ctx, providerUID, nonce)
+			return a.addPlaceholder(ctx, providerUID, nonce, v.lease.rv)
 		}
 	}
 	// The floor record must cover every counter the log says was reserved
@@ -594,14 +599,21 @@ func (a *Authority) createTombstone(ctx context.Context, providerUID string, at 
 // Provider's epoch lives on it, so that losing the annotation later (the
 // Lease deleted and re-created) can be told apart from an epoch never yet
 // committed. Written before any reservation, it is the only epoch write
-// that does not follow a reservation.
-func (a *Authority) addPlaceholder(ctx context.Context, providerUID, nonce string) (State, bool) {
+// that does not follow a reservation. JSON Patch "add" replaces an existing
+// key and cannot test that it is absent, so the patch also tests the
+// resourceVersion read (rv): a Lease changed since, for example by a
+// concurrent commit of this Provider's epoch, refuses the write and
+// acquisition re-reads, instead of resetting a committed epoch to 0.
+func (a *Authority) addPlaceholder(ctx context.Context, providerUID, nonce, rv string) (State, bool) {
 	if _, ok := a.cfg.Lock.Term(); !ok {
 		return held(HeldNotLeader, "the term may have ended"), false
 	}
 	p := &jsonPatch{}
 	p.testStr("/spec/holderIdentity", a.cfg.Lock.Identity())
 	p.testStr(annotationPath(TermNonceAnnotation), nonce)
+	if !mutationOff(guardPlaceholderRV) {
+		p.testStr("/metadata/resourceVersion", rv)
+	}
 	p.str(opAdd, annotationPath(EpochAnnotation(providerUID)), "0")
 	if err := a.patchLease(ctx, p); err != nil {
 		if isTestFailure(err) {

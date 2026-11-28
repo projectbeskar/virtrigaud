@@ -214,3 +214,25 @@ func TestLeaseLock_NonceChangeEndsTerm(t *testing.T) {
 	_, ok := l.Term()
 	assert.False(t, ok)
 }
+
+// A placeholder write from a stale view (another evaluation of the same
+// Provider committed its epoch since the view was read) is refused by the
+// resourceVersion test: the committed epoch stays, and acquisition re-reads.
+func TestAuthority_StalePlaceholderRefused(t *testing.T) {
+	cs, ns := testClient(t)
+	ctx := context.Background()
+	l := newTestLock(t, cs, ns, "a")
+	becomeLeader(t, l)
+	log := &DirLog{Dir: t.TempDir()}
+	a := newTestAuthority(t, cs, l, log)
+	uid := newUID()
+	nonce, _ := l.Term()
+	stale := getLease(t, cs, ns) // read before the Provider's first commit
+	require.Equal(t, uint64(2), requireEpoch(t, a, uid))
+
+	st, retry := a.addPlaceholder(ctx, uid, nonce, stale.ResourceVersion)
+	assert.False(t, st.Held, "%s: %s", st.Reason, st.Message)
+	assert.True(t, retry, "a refused write asks for a re-read")
+	assert.Equal(t, uint64(2), leaseEpoch(t, cs, ns, uid), "the committed epoch is not reset")
+	assert.Equal(t, uint64(2), requireEpoch(t, a, uid))
+}
