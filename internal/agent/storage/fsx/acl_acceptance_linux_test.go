@@ -30,7 +30,7 @@ import (
 // TestACLModelAcceptance is the agent side of the ACL-model acceptance run. It does
 // nothing unless FSX_ACCEPT_POOL names a pool root on a real filesystem, and it
 // is meant to run as an unprivileged agent user inside a disposable guest,
-// driven by hack/fsx-acc.sh, which supplies the other actors (the per-VM
+// driven by hack/fsx-acl-acceptance.sh, which supplies the other actors (the per-VM
 // uid, another uid, a real Cloud Hypervisor) and checks their side.
 //
 // Environment:

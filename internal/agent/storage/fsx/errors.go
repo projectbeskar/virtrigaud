@@ -77,6 +77,9 @@ var (
 	ErrClosed = errors.New("fsx: closed")
 	// ErrNoAttr means an extended attribute is not set.
 	ErrNoAttr = errors.New("fsx: attribute not set")
+	// ErrReservedXattr means SetXattr was given an ACL attribute name; ACLs
+	// are set only through ApplyACL, which keeps the mode and ACL order.
+	ErrReservedXattr = errors.New("fsx: attribute reserved for ApplyACL")
 	// ErrName means a directory entry name is not a single plain component.
 	ErrName = errors.New("fsx: invalid entry name")
 )

@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -289,7 +290,7 @@ func TestVerifyACLIsExact(t *testing.T) {
 
 	set := func(acl ACL) {
 		t.Helper()
-		require.NoError(t, f.SetXattr(XattrACLAccess, EncodeACL(acl)))
+		rawSetXattr(t, f, XattrACLAccess, EncodeACL(acl))
 	}
 	tests := []struct {
 		name string
@@ -344,7 +345,7 @@ func TestDefaultACLIsRefused(t *testing.T) {
 	require.NoError(t, d.VerifyACL(want))
 
 	def := ACL{{Tag: TagUserObj, Perm: 7}, {Tag: TagGroupObj, Perm: 5}, {Tag: TagOther, Perm: 5}}
-	require.NoError(t, d.SetXattr(XattrACLDefault, EncodeACL(def)))
+	rawSetXattr(t, d, XattrACLDefault, EncodeACL(def))
 	require.ErrorIs(t, d.RefuseDefaultACL(), ErrDefaultACL)
 	require.ErrorIs(t, d.VerifyACL(want), ErrDefaultACL)
 
@@ -727,4 +728,213 @@ func TestUnlinkAndMkdir(t *testing.T) {
 	require.ErrorIs(t, err, fs.ErrExist)
 	require.NoError(t, root.Unlink("d", true))
 	assert.NoDirExists(t, filepath.Join(dir, "d"))
+}
+
+// rawSetXattr sets any attribute, including the ACL ones SetXattr refuses,
+// to build deliberately wrong fixtures.
+func rawSetXattr(t *testing.T, f *File, name string, v []byte) {
+	t.Helper()
+	fd, done, err := f.use()
+	require.NoError(t, err)
+	defer done()
+	require.NoError(t, unix.Fsetxattr(fd, name, v, 0))
+}
+
+func TestSetXattrRefusesACLNames(t *testing.T) {
+	r, _, _ := newRoot(t)
+	f, err := r.CreateFile("x", 0o600)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	for _, n := range []string{XattrACLAccess, XattrACLDefault, "system.posix_acl_other"} {
+		require.ErrorIs(t, f.SetXattr(n, []byte("x")), ErrReservedXattr, n)
+	}
+}
+
+func TestOpenFileRefusesPathAndTrunc(t *testing.T) {
+	r, _, dir := newRoot(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), []byte("data"), 0o600))
+	root, err := r.Dir()
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	for _, fl := range []int{unix.O_PATH, unix.O_RDWR | unix.O_TRUNC, unix.O_RDWR | unix.O_CREAT} {
+		_, err := r.OpenFile("f", fl)
+		require.Error(t, err)
+		_, err = root.OpenFile("f", fl)
+		require.Error(t, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "f"))
+	require.NoError(t, err)
+	assert.Equal(t, "data", string(got), "nothing was truncated")
+}
+
+func TestChmodMasksSpecialBits(t *testing.T) {
+	r, _, _ := newRoot(t)
+	f, err := r.CreateFile("m", 0o600)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	require.NoError(t, f.Chmod(0o4755))
+	st, err := f.Stat()
+	require.NoError(t, err)
+	assert.Equal(t, uint32(0o755), st.Perm(), "setuid is never set")
+}
+
+func TestConcurrentSyncsCannotSucceedAfterAFault(t *testing.T) {
+	r, _, _ := newRoot(t)
+	var calls atomic.Int32
+	r.sys.fsync = func(fd int) error {
+		if calls.Add(1) == 1 {
+			time.Sleep(50 * time.Millisecond)
+			return unix.EIO
+		}
+		return nil // a kernel that reports a writeback error only once
+	}
+	f, err := r.CreateFile("c", 0o600)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = f.Sync()
+		}()
+	}
+	wg.Wait()
+	for _, e := range errs {
+		require.ErrorIs(t, e, ErrFaulted, "no caller may get a false success after the error")
+	}
+	assert.Equal(t, int32(1), calls.Load(), "the fd is not fsynced again")
+}
+
+func TestSyncFailsIfAnotherHandleLatchedDuringIt(t *testing.T) {
+	r, _, _ := newRoot(t)
+	a, err := r.CreateFile("a", 0o600)
+	require.NoError(t, err)
+	defer func() { _ = a.Close() }()
+	r.sys.fsync = func(int) error {
+		_ = r.Latch().Record("fsync", "other", unix.EIO) // a fault elsewhere meanwhile
+		return nil
+	}
+	require.ErrorIs(t, a.Sync(), ErrFaulted)
+}
+
+func TestIOFaultsOnOtherCallsLatch(t *testing.T) {
+	eio := func(string) error { return unix.EIO }
+	tests := []struct {
+		name   string
+		inject func(*Root)
+		do     func(*testing.T, *Root, *File) error
+	}{
+		{"ftruncate", func(r *Root) { r.sys.ftruncate = func(int, int64) error { return eio("") } },
+			func(_ *testing.T, _ *Root, f *File) error { return f.Truncate(10) }},
+		{"fallocate", func(r *Root) { r.sys.fallocate = func(int, uint32, int64, int64) error { return eio("") } },
+			func(_ *testing.T, _ *Root, f *File) error { return f.Allocate(0, 4096, true) }},
+		{"pwrite", func(r *Root) { r.sys.pwrite = func(int, []byte, int64) (int, error) { return 0, eio("") } },
+			func(_ *testing.T, _ *Root, f *File) error { _, err := f.WriteAt([]byte("x"), 0); return err }},
+		{"unlinkat", func(r *Root) { r.sys.unlinkat = func(int, string, int) error { return eio("") } },
+			func(t *testing.T, r *Root, f *File) error {
+				d, err := r.Dir()
+				require.NoError(t, err)
+				defer func() { _ = d.Close() }()
+				return d.Unlink("victim", false)
+			}},
+		{"renameat2", func(r *Root) {
+			r.sys.renameat2 = func(int, string, int, string, uint) error { return eio("") }
+		}, func(t *testing.T, r *Root, f *File) error {
+			d, err := r.Dir()
+			require.NoError(t, err)
+			defer func() { _ = d.Close() }()
+			return Rename(d, "victim", d, "other", RenameNoReplace)
+		}},
+		{"mkdirat", func(r *Root) { r.sys.mkdirat = func(int, string, uint32) error { return eio("") } },
+			func(t *testing.T, r *Root, f *File) error {
+				d, err := r.Dir()
+				require.NoError(t, err)
+				defer func() { _ = d.Close() }()
+				_, err = d.Mkdir("sub", 0o700)
+				return err
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, _, _ := newRoot(t)
+			f, err := r.CreateFile("victim", 0o600)
+			require.NoError(t, err)
+			defer func() { _ = f.Close() }()
+			tt.inject(r)
+			err = tt.do(t, r, f)
+			require.ErrorIs(t, err, ErrFaulted)
+			require.NotNil(t, r.Latch().Fault())
+			assert.Equal(t, tt.name, r.Latch().Fault().Op)
+			require.ErrorIs(t, f.Sync(), ErrFaulted, "once latched nothing is fsynced")
+		})
+	}
+
+	t.Run("ENOSPC does not latch", func(t *testing.T) {
+		r, _, _ := newRoot(t)
+		f, err := r.CreateFile("victim", 0o600)
+		require.NoError(t, err)
+		defer func() { _ = f.Close() }()
+		r.sys.fallocate = func(int, uint32, int64, int64) error { return unix.ENOSPC }
+		err = f.Allocate(0, 4096, true)
+		require.ErrorIs(t, err, unix.ENOSPC)
+		require.NoError(t, r.Latch().Check())
+	})
+}
+
+func TestWriteReturningZeroIsAnError(t *testing.T) {
+	r, _, _ := newRoot(t)
+	f, err := r.CreateFile("z", 0o600)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	r.sys.pwrite = func(int, []byte, int64) (int, error) { return 0, nil }
+	_, err = f.WriteAt([]byte("abc"), 0)
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	require.NoError(t, r.Latch().Check(), "a short write is not an I/O fault")
+}
+
+func TestStatxWithoutBirthTimeIsRefused(t *testing.T) {
+	r, _, _ := newRoot(t)
+	f, err := r.CreateFile("b", 0o600)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	r.sys.statx = func(dirfd int, path string, flags, mask int, st *unix.Statx_t) error {
+		if err := unix.Statx(dirfd, path, flags, mask, st); err != nil {
+			return err
+		}
+		st.Mask &^= unix.STATX_BTIME
+		return nil
+	}
+	st, err := f.Statx()
+	require.ErrorIs(t, err, ErrNoBtime)
+	assert.True(t, st.IsRegular(), "the rest of the stat is still returned")
+	assert.True(t, st.Btime.IsZero())
+}
+
+func TestRenameDurableChecksBothLatches(t *testing.T) {
+	r1, _, d1 := newRoot(t)
+	r2, _, d2 := newRoot(t)
+	require.NoError(t, os.WriteFile(filepath.Join(d1, "f"), nil, 0o600))
+	a, err := r1.Dir()
+	require.NoError(t, err)
+	defer func() { _ = a.Close() }()
+	b, err := r2.Dir()
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+	_ = r2.Latch().Record("fsync", "x", unix.EIO)
+	err = RenameDurable(a, "f", b, "f", RenameNoReplace)
+	require.ErrorIs(t, err, ErrFaulted)
+	assert.FileExists(t, filepath.Join(d1, "f"))
+	assert.NoFileExists(t, filepath.Join(d2, "f"))
+}
+
+func TestClosedRootRefusesLookups(t *testing.T) {
+	r, _, _ := newRoot(t)
+	require.NoError(t, r.Close())
+	_, err := r.OpenFile("x", unix.O_RDONLY)
+	require.ErrorIs(t, err, ErrClosed)
+	_, err = r.CreateFile("x", 0o600)
+	require.ErrorIs(t, err, ErrClosed)
 }

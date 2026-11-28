@@ -56,10 +56,21 @@ type syscalls struct {
 	openat2   func(dirfd int, path string, how *unix.OpenHow) (int, error)
 	fsync     func(fd int) error
 	fdatasync func(fd int) error
+	ftruncate func(fd int, size int64) error
+	unlinkat  func(dirfd int, path string, flags int) error
+	renameat2 func(olddirfd int, oldpath string, newdirfd int, newpath string, flags uint) error
+	statx     func(dirfd int, path string, flags, mask int, st *unix.Statx_t) error
+	fallocate func(fd int, mode uint32, off, length int64) error
+	pwrite    func(fd int, p []byte, off int64) (int, error)
+	mkdirat   func(dirfd int, path string, mode uint32) error
 }
 
 func realSyscalls() syscalls {
-	return syscalls{openat2: unix.Openat2, fsync: unix.Fsync, fdatasync: unix.Fdatasync}
+	return syscalls{
+		openat2: unix.Openat2, fsync: unix.Fsync, fdatasync: unix.Fdatasync,
+		ftruncate: unix.Ftruncate, unlinkat: unix.Unlinkat, renameat2: unix.Renameat2,
+		statx: unix.Statx, fallocate: unix.Fallocate, pwrite: unix.Pwrite, mkdirat: unix.Mkdirat,
+	}
 }
 
 // Root is a directory (a pool root or the agent's state directory) under
@@ -132,8 +143,8 @@ func (r *Root) OpenDir(rel string) (*File, error) {
 // OpenFile opens the existing file rel with flags (O_CLOEXEC and O_NOFOLLOW
 // are always added; O_CREAT is refused, use CreateFile).
 func (r *Root) OpenFile(rel string, flags int) (*File, error) {
-	if flags&unix.O_CREAT != 0 {
-		return nil, errors.New("open file: O_CREAT is refused; use CreateFile")
+	if err := checkOpenFlags(flags); err != nil {
+		return nil, err
 	}
 	return r.openFile(rel, flags, 0)
 }
@@ -143,21 +154,47 @@ func (r *Root) OpenFile(rel string, flags int) (*File, error) {
 // step 1 and 2 of the model-A order; the ACL, if any, comes next and fchmod
 // is never allowed again.
 func (r *Root) CreateFile(name string, mode uint32) (*File, error) {
-	return r.createFile(r.rootFD(), name, mode)
-}
-
-func (r *Root) rootFD() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.fd
+	if r.fd < 0 {
+		return nil, ErrClosed
+	}
+	return r.createFile(r.fd, name, mode)
+}
+
+// openAtRoot is openAt relative to the root fd. The read lock is held across
+// the system call so Close cannot close the fd, and let the number be reused,
+// while it is in use.
+func (r *Root) openAtRoot(rel string, flags int, mode uint32) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.fd < 0 {
+		return -1, ErrClosed
+	}
+	return r.openAt(r.fd, rel, flags, mode)
 }
 
 func (r *Root) openFile(rel string, flags int, mode uint32) (*File, error) {
-	fd, err := r.openAt(r.rootFD(), rel, flags, mode)
+	fd, err := r.openAtRoot(rel, flags, mode)
 	if err != nil {
 		return nil, err
 	}
 	return r.wrap(fd, rel), nil
+}
+
+// checkOpenFlags refuses flags that would change an existing inode or that
+// yield an fd the package cannot use for verify-and-mutate.
+func checkOpenFlags(flags int) error {
+	if flags&unix.O_CREAT != 0 {
+		return errors.New("open file: O_CREAT is refused; use CreateFile")
+	}
+	if flags&unix.O_TRUNC != 0 {
+		return errors.New("open file: O_TRUNC is refused; use Truncate")
+	}
+	if flags&unix.O_PATH != 0 {
+		return errors.New("open file: O_PATH is refused")
+	}
+	return nil
 }
 
 func (r *Root) wrap(fd int, rel string) *File {

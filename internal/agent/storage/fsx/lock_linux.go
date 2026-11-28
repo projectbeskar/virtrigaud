@@ -50,7 +50,7 @@ func (l *ByteLock) Release() {
 // second, independent resolution is compared by device and inode, and a
 // mismatch is ErrLockReplaced. The fd is closed on every error.
 func (r *Root) openLockFile(rel string) (int, unix.Stat_t, error) {
-	fd, err := r.openAt(r.rootFD(), rel, unix.O_RDWR, 0)
+	fd, err := r.openAtRoot(rel, unix.O_RDWR, 0)
 	if err != nil {
 		return -1, unix.Stat_t{}, fmt.Errorf("open lock file %q: %w", rel, err)
 	}
@@ -72,7 +72,7 @@ func (r *Root) sameInode(fd int, rel string, want *unix.Stat_t) (unix.Stat_t, er
 	if a.Mode&unix.S_IFMT != unix.S_IFREG {
 		return a, fmt.Errorf("%w: lock file %q", ErrNotRegular, rel)
 	}
-	pfd, err := r.openAt(r.rootFD(), rel, unix.O_PATH, 0)
+	pfd, err := r.openAtRoot(rel, unix.O_PATH, 0)
 	if err != nil {
 		return a, fmt.Errorf("re-resolve lock file %q: %w", rel, err)
 	}
@@ -110,16 +110,26 @@ func (r *Root) TryByteLock(rel string, off int64) (*ByteLock, error) {
 // takes the write lock on byte off, waiting in F_OFD_SETLKW until it is
 // granted or ctx is done. A blocked wait cannot be interrupted in the
 // kernel: when ctx ends first, the waiter is abandoned and a helper
-// goroutine closes the fd the moment the kernel returns (it ends when the
-// current holder releases), so the lock is never left held. Bound the
-// number of concurrent waiters with a Semaphore.
+// goroutine, parked in the kernel on an OS thread, closes the fd the moment
+// the kernel returns (it ends when the current holder releases), so the lock
+// is never left held. Those helpers are bounded only by the Semaphore of a
+// Locker, which keeps its slot until the helper is done; call this directly
+// only when the number of waiters is bounded some other way.
 func (r *Root) AcquireByteLock(ctx context.Context, rel string, off int64) (*ByteLock, error) {
+	bl, _, err := r.acquireByteLock(ctx, rel, off, nil)
+	return bl, err
+}
+
+// acquireByteLock is AcquireByteLock with a hand-off: when the wait is
+// abandoned and onAbandonDone is non-nil, handedOff is true and the helper
+// calls onAbandonDone after it has closed the fd.
+func (r *Root) acquireByteLock(ctx context.Context, rel string, off int64, onAbandonDone func()) (bl *ByteLock, handedOff bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("lock %q: %w", rel, err)
+		return nil, false, fmt.Errorf("lock %q: %w", rel, err)
 	}
 	fd, st, err := r.openLockFile(rel)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	r.note("fcntl-ofd-setlkw", "")
 	res := make(chan error, 1)
@@ -128,13 +138,20 @@ func (r *Root) AcquireByteLock(ctx context.Context, rel string, off int64) (*Byt
 	case err := <-res:
 		if err != nil {
 			_ = unix.Close(fd)
-			return nil, lockErr(err, rel)
+			return nil, false, lockErr(err, rel)
 		}
 	case <-ctx.Done():
-		go func() { <-res; _ = unix.Close(fd) }()
-		return nil, fmt.Errorf("lock %q: %w", rel, ctx.Err())
+		go func() {
+			<-res
+			_ = unix.Close(fd)
+			if onAbandonDone != nil {
+				onAbandonDone()
+			}
+		}()
+		return nil, onAbandonDone != nil, fmt.Errorf("lock %q: %w", rel, ctx.Err())
 	}
-	return r.finishLock(fd, rel, off, &st)
+	bl, err = r.finishLock(fd, rel, off, &st)
+	return bl, false, err
 }
 
 // finishLock re-checks the inode after the lock is held, which closes the
@@ -188,13 +205,18 @@ func (h *Held) Offsets() []int64 {
 // slot. It is idempotent.
 func (h *Held) Release() {
 	h.once.Do(func() {
-		for i := len(h.locks) - 1; i >= 0; i-- {
-			h.locks[i].Release()
-		}
+		h.releaseLocks()
 		if h.sem != nil {
 			h.sem.Release()
 		}
 	})
+}
+
+func (h *Held) releaseLocks() {
+	for i := len(h.locks) - 1; i >= 0; i-- {
+		h.locks[i].Release()
+	}
+	h.locks = nil
 }
 
 // Lock takes the semaphore slot and then the byte locks for offsets in
@@ -209,9 +231,18 @@ func (l *Locker) Lock(ctx context.Context, offsets ...int64) (*Held, error) {
 	}
 	h := &Held{sem: l.sem}
 	for _, off := range SortDedupeOffsets(offsets) {
-		bl, err := l.root.AcquireByteLock(ctx, l.rel, off)
+		var onDone func()
+		if l.sem != nil {
+			onDone = l.sem.Release
+		}
+		bl, handedOff, err := l.root.acquireByteLock(ctx, l.rel, off, onDone)
 		if err != nil {
-			h.Release()
+			// An abandoned waiter still occupies an OS thread in the
+			// kernel: its slot is released by the helper, not here.
+			h.releaseLocks()
+			if l.sem != nil && !handedOff {
+				l.sem.Release()
+			}
 			return nil, err
 		}
 		h.locks = append(h.locks, bl)

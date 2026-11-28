@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +42,8 @@ type File struct {
 	mu     sync.RWMutex
 	fd     int
 	closed bool
+
+	syncMu sync.Mutex // serialises check, fsync and record
 
 	baseModeSet atomic.Bool
 	aclSet      atomic.Bool
@@ -144,7 +147,7 @@ func (f *File) Statx() (Stat, error) {
 	defer done()
 	f.r.note("statx", "")
 	var sx unix.Statx_t
-	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS|unix.STATX_BTIME, &sx); err != nil {
+	if err := f.r.sys.statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS|unix.STATX_BTIME, &sx); err != nil {
 		return Stat{}, fmt.Errorf("statx %q: %w", f.rel, err)
 	}
 	st := Stat{
@@ -189,13 +192,9 @@ func (f *File) WriteAt(p []byte, off int64) (int, error) {
 	}
 	defer done()
 	f.r.note("pwrite", "")
-	n := 0
-	for n < len(p) {
-		m, err := retryInt(func() (int, error) { return unix.Pwrite(fd, p[n:], off+int64(n)) })
-		if err != nil {
-			return n, fmt.Errorf("pwrite %q: %w", f.rel, err)
-		}
-		n += m
+	n, err := writeFull(f.r, fd, p, off)
+	if err != nil {
+		return n, f.ioErr("pwrite", err)
 	}
 	return n, nil
 }
@@ -209,7 +208,7 @@ func (f *File) Truncate(size int64) error {
 	}
 	defer done()
 	f.r.note("ftruncate", "")
-	if err := unix.Ftruncate(fd, size); err != nil {
+	if err := f.r.sys.ftruncate(fd, size); err != nil {
 		return f.ioErr("ftruncate", err)
 	}
 	return nil
@@ -228,8 +227,8 @@ func (f *File) Allocate(off, length int64, keepSize bool) error {
 	if keepSize {
 		mode = unix.FALLOC_FL_KEEP_SIZE
 	}
-	if err := unix.Fallocate(fd, mode, off, length); err != nil {
-		return fmt.Errorf("fallocate %q: %w", f.rel, err)
+	if err := f.r.sys.fallocate(fd, mode, off, length); err != nil {
+		return f.ioErr("fallocate", err)
 	}
 	return nil
 }
@@ -260,7 +259,7 @@ func (f *File) Chmod(mode uint32) error {
 		return fmt.Errorf("probe ACL of %q before chmod: %w", f.rel, err)
 	}
 	f.r.note("fchmod", "")
-	if err := unix.Fchmod(fd, mode&0o7777); err != nil {
+	if err := unix.Fchmod(fd, mode&0o777); err != nil {
 		return fmt.Errorf("fchmod %q: %w", f.rel, err)
 	}
 	f.baseModeSet.Store(true)
@@ -278,12 +277,19 @@ func (f *File) Datasync() error {
 	return f.sync("fdatasync", func(r *Root, fd int) error { return r.sys.fdatasync(fd) })
 }
 
+// sync serialises check, fsync and record per handle, so a second caller
+// cannot pass the latch check, then get a success from the kernel after the
+// first caller's error (Linux reports a writeback error once per fd). The
+// latch is checked again after a success: a fault recorded through another
+// handle while this fsync ran still fails it.
 func (f *File) sync(op string, fn func(*Root, int) error) error {
 	fd, done, err := f.use()
 	if err != nil {
 		return err
 	}
 	defer done()
+	f.syncMu.Lock()
+	defer f.syncMu.Unlock()
 	if err := f.r.latch.Check(); err != nil {
 		return err
 	}
@@ -292,7 +298,7 @@ func (f *File) sync(op string, fn func(*Root, int) error) error {
 		fault := f.r.latch.Record(op, f.rel, err)
 		return fmt.Errorf("%w: %w", ErrFaulted, fault)
 	}
-	return nil
+	return f.r.latch.Check()
 }
 
 // GetXattr reads the attribute name with fgetxattr. ErrNoAttr is returned
@@ -308,6 +314,9 @@ func (f *File) GetXattr(name string) ([]byte, error) {
 
 // SetXattr sets the attribute name with fsetxattr on the fd.
 func (f *File) SetXattr(name string, value []byte) error {
+	if strings.HasPrefix(name, "system.posix_acl_") {
+		return fmt.Errorf("%w: %s (use ApplyACL)", ErrReservedXattr, name)
+	}
 	fd, done, err := f.use()
 	if err != nil {
 		return err
@@ -367,8 +376,8 @@ func (f *File) Mkdir(name string, mode uint32) (*File, error) {
 	}
 	defer done()
 	f.r.note("mkdirat", name)
-	if err := unix.Mkdirat(fd, name, 0o700); err != nil {
-		return nil, fmt.Errorf("mkdir %q: %w", name, err)
+	if err := f.r.sys.mkdirat(fd, name, 0o700); err != nil {
+		return nil, f.ioErr("mkdirat", err)
 	}
 	cfd, err := f.r.openAt(fd, name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
@@ -396,8 +405,8 @@ func (f *File) CreateFile(name string, mode uint32) (*File, error) {
 // OpenFile opens the existing entry rel below the directory handle f with
 // flags (O_CREAT is refused).
 func (f *File) OpenFile(rel string, flags int) (*File, error) {
-	if flags&unix.O_CREAT != 0 {
-		return nil, errors.New("open file: O_CREAT is refused; use CreateFile")
+	if err := checkOpenFlags(flags); err != nil {
+		return nil, err
 	}
 	fd, done, err := f.use()
 	if err != nil {
@@ -432,7 +441,7 @@ func (f *File) Unlink(name string, isDir bool) error {
 	if isDir {
 		flags = unix.AT_REMOVEDIR
 	}
-	if err := unix.Unlinkat(fd, name, flags); err != nil {
+	if err := f.r.sys.unlinkat(fd, name, flags); err != nil {
 		return f.ioErr("unlinkat", err)
 	}
 	return nil
@@ -487,7 +496,10 @@ func Rename(srcDir *File, src string, dstDir *File, dst string, flags RenameFlag
 		defer ddone()
 	}
 	srcDir.r.note("renameat2", src)
-	if err := unix.Renameat2(sfd, src, dfd, dst, uint(flags)); err != nil {
+	if err := srcDir.r.sys.renameat2(sfd, src, dfd, dst, uint(flags)); err != nil {
+		// EINVAL under NOREPLACE usually means the filesystem lacks the
+		// flag, but the kernel uses it for other causes too (a directory
+		// moved into itself, for one); the original errno stays wrapped.
 		if errors.Is(err, unix.EINVAL) && flags&RenameNoReplace != 0 {
 			return fmt.Errorf("rename %q to %q: %w: renameat2 NOREPLACE: %w", src, dst, ErrUnsupported, err)
 		}
@@ -501,6 +513,9 @@ func Rename(srcDir *File, src string, dstDir *File, dst string, flags RenameFlag
 // but an fsync failed, the error is a *NotDurableError.
 func RenameDurable(srcDir *File, src string, dstDir *File, dst string, flags RenameFlags) error {
 	if err := srcDir.r.latch.Check(); err != nil {
+		return err
+	}
+	if err := dstDir.r.latch.Check(); err != nil {
 		return err
 	}
 	if err := Rename(srcDir, src, dstDir, dst, flags); err != nil {
@@ -576,6 +591,15 @@ func CopySparse(ctx context.Context, dst, src *File) (int64, error) {
 		} else if h, herr := unix.Seek(sfd, data, unix.SEEK_HOLE); herr == nil {
 			hole = h
 		}
+		// The source may grow while it is copied: never go past the size
+		// measured at the start, or dst would be longer than its final
+		// truncate says.
+		if data >= size {
+			break
+		}
+		if hole > size {
+			hole = size
+		}
 		for pos := data; pos < hole; {
 			if err := ctx.Err(); err != nil {
 				return copied, fmt.Errorf("copy %q: %w", src.rel, err)
@@ -591,7 +615,7 @@ func CopySparse(ctx context.Context, dst, src *File) (int64, error) {
 			if n == 0 {
 				break
 			}
-			if _, err := writeFull(dfd, buf[:n], pos); err != nil {
+			if _, err := writeFull(dst.r, dfd, buf[:n], pos); err != nil {
 				return copied, dst.ioErr("pwrite", err)
 			}
 			pos += int64(n)
@@ -599,18 +623,23 @@ func CopySparse(ctx context.Context, dst, src *File) (int64, error) {
 		}
 		off = hole
 	}
-	if err := unix.Ftruncate(dfd, size); err != nil {
+	if err := dst.r.sys.ftruncate(dfd, size); err != nil {
 		return copied, dst.ioErr("ftruncate", err)
 	}
 	return copied, nil
 }
 
-func writeFull(fd int, p []byte, off int64) (int, error) {
+// writeFull writes all of p at off. A write that returns zero bytes without
+// an error is io.ErrShortWrite, never a loop.
+func writeFull(r *Root, fd int, p []byte, off int64) (int, error) {
 	n := 0
 	for n < len(p) {
-		m, err := retryInt(func() (int, error) { return unix.Pwrite(fd, p[n:], off+int64(n)) })
+		m, err := retryInt(func() (int, error) { return r.sys.pwrite(fd, p[n:], off+int64(n)) })
 		if err != nil {
 			return n, err
+		}
+		if m == 0 {
+			return n, io.ErrShortWrite
 		}
 		n += m
 	}

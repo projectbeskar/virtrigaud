@@ -15,7 +15,24 @@
 
 # ACL-model acceptance run for internal/agent/storage/fsx. It creates real
 # filesystems on loop devices, so it runs ONLY as root inside a disposable
-# guest, never on a shared host. It drives the agent side (the compiled fsx
+# guest, never on a shared host.
+#
+# SIDE EFFECTS (all on the guest; none are undone except where stated):
+#   - creates loop devices, a filesystem image (3 GiB, sparse) and mounts, all
+#     under WORK; the EXIT trap unmounts and detaches them;
+#   - adds the users fsxagent (61001), fsxvm (62001) and fsxother (63001),
+#     kept after the run;
+#   - sets /dev/kvm to mode 0666 so the unprivileged per-VM uid can run the
+#     VMM; the EXIT trap restores the previous mode;
+#   - with "selinux": loads the policy modules vrtg_test, vrtg_perm and
+#     vrtg_ch_harvest, disables dontaudit rules (semodule -DB), relabels files
+#     under WORK and the VMM binary, and runs a permissive domain for a while;
+#     the EXIT trap removes the vrtg_* modules and runs semodule -B.
+#
+# Guards: it refuses to run unless it is root, systemd-detect-virt reports a
+# virtual machine, FSX_ACCEPT_DISPOSABLE_GUEST=yes is set, and WORK is a new or
+# empty directory under /srv or /var/tmp (WORK defaults to a fresh, unique
+# name, so a repeat run in the same guest gets its own). It drives the agent side (the compiled fsx
 # test, run as an unprivileged agent user) and the other actors: the per-VM
 # uid, an unrelated uid and a real Cloud Hypervisor.
 #
@@ -25,7 +42,8 @@
 #   CH           cloud-hypervisor binary (default /opt/spike/cloud-hypervisor)
 #   CH_REMOTE    ch-remote binary (default /opt/spike/ch-remote)
 #   FIRMWARE     CLOUDHV.fd (default /opt/spike/CLOUDHV.fd)
-#   WORK         scratch directory (default /srv/fsx-accept)
+#   WORK         scratch directory, new or empty, under /srv or /var/tmp
+#                (default /srv/fsx-accept.<epoch>.<pid>)
 #
 # With "selinux" the guest must be enforcing; the script builds a small test
 # policy, runs Cloud Hypervisor in a confined domain with per-VM categories
@@ -39,7 +57,23 @@ FSX_TEST=${FSX_TEST:-/opt/fsx-accept/fsx.test}
 CH=${CH:-/opt/spike/cloud-hypervisor}
 CH_REMOTE=${CH_REMOTE:-/opt/spike/ch-remote}
 FIRMWARE=${FIRMWARE:-/opt/spike/CLOUDHV.fd}
-WORK=${WORK:-/srv/fsx-accept}
+WORK=${WORK:-/srv/fsx-accept.$(date +%s).$$}
+
+die() { echo "fsx-acl-acceptance: refusing to run: $*" >&2; exit 2; }
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+command -v systemd-detect-virt >/dev/null 2>&1 || die "systemd-detect-virt not found"
+systemd-detect-virt --vm -q || die "not inside a virtual machine"
+[ "${FSX_ACCEPT_DISPOSABLE_GUEST:-}" = yes ] || die "set FSX_ACCEPT_DISPOSABLE_GUEST=yes to confirm this guest is disposable"
+case "$WORK" in
+*/../* | */.. | *'
+'*) die "WORK contains a dot-dot component" ;;
+/srv/?* | /var/tmp/?*) ;;
+*) die "WORK must be under /srv or /var/tmp" ;;
+esac
+if [ -e "$WORK" ]; then
+	[ -d "$WORK" ] && [ ! -L "$WORK" ] || die "WORK exists and is not a directory"
+	[ -z "$(ls -A "$WORK")" ] || die "WORK exists and is not empty"
+fi
 
 AGENT_UID=61001
 VM_UID=62001
@@ -49,6 +83,7 @@ IMG=$WORK/$FSTYPE.img
 OUT=$WORK/out-$FSTYPE-$MODE
 CH_PID=""
 LOOP=""
+KVM_MODE=$(stat -c %a /dev/kvm 2>/dev/null || true)
 pass=0
 fail=0
 
@@ -76,6 +111,12 @@ cleanup() {
 	if [ -n "$CH_PID" ] && kill -0 "$CH_PID" 2>/dev/null; then kill "$CH_PID" 2>/dev/null || true; fi
 	mountpoint -q "$POOL" && umount "$POOL" || true
 	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
+	[ -n "$KVM_MODE" ] && chmod "$KVM_MODE" /dev/kvm 2>/dev/null || true
+	if [ "$MODE" = selinux ]; then
+		local m
+		for m in vrtg_perm vrtg_ch_harvest vrtg_test; do semodule -r "$m" >/dev/null 2>&1 || true; done
+		semodule -B >/dev/null 2>&1 || true
+	fi
 }
 trap cleanup EXIT
 

@@ -22,6 +22,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -195,15 +196,17 @@ func TestLockerSemaphoreBoundsWaitersAndFailureReleases(t *testing.T) {
 	h.Release()
 	assert.Equal(t, 0, sem.InUse())
 
-	// A byte-lock failure after the slot was taken gives the slot back.
+	// A byte-lock wait that is cancelled leaves a helper parked in the
+	// kernel on an OS thread. The slot stays taken until that helper is done.
 	held, err := r.TryByteLock(lockRel, 20)
 	require.NoError(t, err)
 	short2, cancel2 := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel2()
 	_, err = lk.Lock(short2, 19, 20)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Equal(t, 0, sem.InUse())
+	assert.Equal(t, 1, sem.InUse(), "an abandoned waiter still holds its slot")
 	held.Release()
+	eventually(t, "abandoned waiter done, slot returned", func() bool { return sem.InUse() == 0 })
 	eventually(t, "partial locks released", func() bool {
 		h, err := lk.Lock(context.Background(), 19, 20)
 		if err != nil {
@@ -277,4 +280,31 @@ func TestPinSeesReadLockFromAnotherDescription(t *testing.T) {
 	held, err := a.Probe()
 	require.NoError(t, err)
 	assert.True(t, held)
+}
+
+func TestCancelledLocksAreBoundedBySemaphore(t *testing.T) {
+	r, _ := newLockRoot(t)
+	const size = 2
+	sem := NewSemaphore(size)
+	lk := NewLocker(r, lockRel, sem)
+	held, err := r.TryByteLock(lockRel, 77)
+	require.NoError(t, err)
+
+	before := runtime.NumGoroutine()
+	for i := 0; i < 50; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		_, err := lk.Lock(ctx, 77)
+		cancel()
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	}
+	assert.Equal(t, size, sem.InUse(), "abandoned waiters count as in use")
+	// Each abandoned wait costs two goroutines (the blocked call and its
+	// closer); only `size` of them can exist however many retries happen.
+	assert.LessOrEqual(t, runtime.NumGoroutine()-before, 2*size+2, "parked waiters stay bounded")
+
+	held.Release()
+	eventually(t, "all abandoned waiters finished", func() bool { return sem.InUse() == 0 })
+	h, err := lk.Lock(context.Background(), 77)
+	require.NoError(t, err, "no lock is left held by an abandoned waiter")
+	h.Release()
 }

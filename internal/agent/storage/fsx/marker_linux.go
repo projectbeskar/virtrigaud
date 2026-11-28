@@ -31,6 +31,10 @@ const MarkerFileMode = 0o600
 // into it with WritePrealloc then needs no new allocation, so the epoch bump
 // cannot fail for lack of space. The directory entry becomes durable with
 // the later RenameDurable. A failure here is the caller's low-space signal.
+//
+// The guarantee holds on filesystems that overwrite in place (ext4, XFS
+// without a shared extent). On a copy-on-write filesystem an overwrite may
+// still allocate, which is one reason pools are limited to ext4 and XFS.
 func PreallocateMarker(dir *File, name string, size int64) (*File, error) {
 	f, err := dir.CreateFile(name, MarkerFileMode)
 	if err != nil {
