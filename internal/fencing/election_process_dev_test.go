@@ -243,9 +243,27 @@ func (h *electionHarness) start(stopAt string) *child {
 		envIdentity+"="+id, envLogDir+"="+h.logDir, envUIDs+"="+strings.Join(h.uids, ","), envStopAt+"="+stopAt)
 	out, err := cmd.StdoutPipe()
 	require.NoError(h.t, err)
-	cmd.Stderr = io.Discard
+	errPath := filepath.Join(h.logDir, id+".stderr")
+	errFile, err := os.Create(errPath) // #nosec G304 -- under the test's directory
+	require.NoError(h.t, err)
+	cmd.Stderr = errFile
 	require.NoError(h.t, cmd.Start())
+	_ = errFile.Close()
 	c := &child{identity: id, cmd: cmd, done: make(chan struct{})}
+	h.t.Cleanup(func() {
+		if !h.t.Failed() {
+			return
+		}
+		c.mu.Lock()
+		h.t.Logf("%s stdout:\n%s", id, strings.Join(c.lines, "\n"))
+		c.mu.Unlock()
+		if raw, err := os.ReadFile(errPath); err == nil { // #nosec G304 -- under the test's directory
+			if len(raw) > 4000 {
+				raw = raw[len(raw)-4000:]
+			}
+			h.t.Logf("%s stderr (tail):\n%s", id, raw)
+		}
+	})
 	go func() {
 		sc := bufio.NewScanner(out)
 		sc.Buffer(make([]byte, 64*1024), 1<<20)
