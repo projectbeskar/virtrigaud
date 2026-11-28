@@ -174,6 +174,7 @@ func TestDecideEveryRow(t *testing.T) {
 		recon  bool
 	}{
 		{"consistent", &pb.StoragePool{EpochHw: 7, LastMarker: same}, nil, RowConsistent, ReasonReady, false},
+		{"reconciled after a lost rename", &pb.StoragePool{EpochHw: 8, LastMarker: same}, nil, RowConsistent, ReasonReady, false},
 		{"same epoch, other writer", &pb.StoragePool{EpochHw: 7, LastMarker: other}, nil, RowSameEpochOther, ReasonMarkerInvalid, false},
 		{"rename lost, fault latched", &pb.StoragePool{EpochHw: 8, LastMarker: &pb.StorageMarker{Epoch: 8, Previous: same, RenameUnconfirmed: true},
 			Fault: &pb.StorageFault{Kind: pb.StorageFaultKind_STORAGE_FAULT_KIND_FSYNC_ERROR}}, nil, RowRenameLost, ReasonFsyncFault, false},

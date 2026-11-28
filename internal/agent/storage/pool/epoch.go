@@ -34,7 +34,9 @@ type Row int
 
 // The rows, in table order.
 const (
-	// RowConsistent: same epoch, same writer. The pool may be used.
+	// RowConsistent: same epoch, same writer; or the marker the store was
+	// reconciled to after a lost rename (its high-water mark stays above
+	// that marker, so the next epoch skips one). The pool may be used.
 	RowConsistent Row = iota + 1
 	// RowSameEpochOther: same epoch, another writer (a clone written by
 	// another store, or tampering): MARKER_INVALID.
@@ -93,7 +95,7 @@ func Decide(pool string, mk *Marker, rec *pb.StoragePool, lookup OpLookup) (Deci
 	hw := rec.GetEpochHw()
 	last := rec.GetLastMarker()
 	switch {
-	case mk.Epoch == hw && mk.sameWriter(last):
+	case mk.sameWriter(last) && (mk.Epoch == hw || (mk.Epoch < hw && !last.GetRenameUnconfirmed())):
 		return Decision{Row: RowConsistent, Reason: ReasonReady}, nil
 	case mk.Epoch == hw && !guard.Off(guard.PoolEpochSameEpochOther):
 		return Decision{Row: RowSameEpochOther, Reason: ReasonMarkerInvalid}, nil
