@@ -19,6 +19,7 @@ package storage_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 )
@@ -203,4 +205,45 @@ func TestCheckExecutor(t *testing.T) {
 		f.run("vm-dirty", rid(), kPowerOff)
 		require.NoError(t, check(f, storageExec))
 	})
+}
+
+// ActiveEnrolmentTx names the active enrolment and its host, and nothing
+// before enrolment.
+func TestActiveEnrolmentTx(t *testing.T) {
+	f := newFx(t)
+	var id []byte
+	var host string
+	var ok bool
+	f.view(func(tx *journal.Tx) error {
+		var err error
+		id, host, ok, err = opstore.ActiveEnrolmentTx(tx)
+		return err
+	})
+	require.True(t, ok)
+	assert.Equal(t, f.enrol, id)
+	assert.Equal(t, "host-1", host)
+
+	o := opstore.Options{Journal: storage.JournalOptions(journal.Options{Dir: journaltest.FastTempDir(t), FS: journaltest.NewMemFS(), OpenTimeout: 200 * time.Millisecond}), Executor: f.exec}
+	s, err := opstore.Open(context.Background(), o)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+	require.NoError(t, s.EstablishContinuity(context.Background()))
+	require.NoError(t, s.Journal().View(context.Background(), func(tx *journal.Tx) error {
+		var err error
+		_, _, ok, err = opstore.ActiveEnrolmentTx(tx)
+		return err
+	}))
+	assert.False(t, ok, "a store that was never enrolled has no active enrolment")
+}
+
+// AddHold keeps a second hold beside the first and is idempotent.
+func TestAddHoldExported(t *testing.T) {
+	b := &pb.StorageBinding{}
+	h1 := &pb.StorageHold{OpRef: &pb.StorageOpRef{EnrolmentId: rid(), OpId: rid()}, Reason: "a"}
+	h2 := &pb.StorageHold{Reason: "reverify"}
+	assert.True(t, storage.AddHold(b, h1))
+	assert.True(t, storage.AddHold(b, h2))
+	assert.False(t, storage.AddHold(b, h2), "the same hold is recorded once")
+	assert.Equal(t, "a", b.GetHold().GetReason())
+	require.Len(t, b.GetExtraHolds(), 1)
 }

@@ -261,6 +261,12 @@ func foldOne(tx *journal.Tx, key []byte) (string, error) {
 	return "", tx.Delete(BucketOps, key)
 }
 
+// AddHold records hold on b: as its hold when it has none, otherwise among
+// its extra holds, unless that operation is already recorded. A second hold
+// is never dropped. It reports whether b changed. Pool re-registration uses
+// it to hold every binding of the pool until it is verified again.
+func AddHold(b *pb.StorageBinding, hold *pb.StorageHold) bool { return addHold(b, hold) }
+
 // addHold records hold on b: as its hold when it has none (after promoting the
 // first extra hold, if a hold was cleared and others remain), otherwise among
 // its extra holds, unless that operation is already recorded. A second hold is
