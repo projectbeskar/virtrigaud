@@ -546,6 +546,103 @@ const (
 	// FencingStateOnlyWhenAsked: a host answer carries the fencing state
 	// only to a request that asked for it.
 	FencingStateOnlyWhenAsked Name = "fencing-state-only-when-asked"
+
+	// PoolMarkerSeal: a pool marker decodes only when its seal and canonical form verify.
+	PoolMarkerSeal Name = "pool-marker-seal"
+	// PoolEpochSameEpochOther: at start, a marker at the store's epoch written by another operation is MARKER_INVALID.
+	PoolEpochSameEpochOther Name = "pool-epoch-same-epoch-other"
+	// PoolEpochRenameLost: at start, the marker before the store's last, after a rename that was not confirmed durable, keeps the pool latched.
+	PoolEpochRenameLost Name = "pool-epoch-rename-lost"
+	// PoolEpochRepairCheck: at start, a marker one ahead is repaired forward only for an unfinished storage operation of the pool at the marker's record.
+	PoolEpochRepairCheck Name = "pool-epoch-repair-check"
+	// PoolEpochJournalLost: at start, a marker ahead of the store that no unfinished operation explains is JOURNAL_LOST.
+	PoolEpochJournalLost Name = "pool-epoch-journal-lost"
+	// PoolEpochRolledBack: at start, a marker behind the store is POOL_ROLLED_BACK.
+	PoolEpochRolledBack Name = "pool-epoch-rolled-back"
+	// PoolAdminRootOnly: the pool admin socket serves only a peer with uid 0.
+	PoolAdminRootOnly Name = "pool-admin-root-only"
+	// PoolRequiresEnrolment: a pool is registered only by an enrolled agent, bound to its host identity.
+	PoolRequiresEnrolment Name = "pool-requires-enrolment"
+	// PoolRegisterEmptyRoot: a fresh registration refuses a mount root that holds any entry.
+	PoolRegisterEmptyRoot Name = "pool-register-empty-root"
+	// PoolRootOwner: a pool root must be owned by the agent's user.
+	PoolRootOwner Name = "pool-root-owner"
+	// PoolMountRoot: a pool path must be a mount point of a filesystem's root directory.
+	PoolMountRoot Name = "pool-mount-root"
+	// PoolMountDevMatch: the opened pool root is on the device the mount table names.
+	PoolMountDevMatch Name = "pool-mount-dev-match"
+	// PoolFSType: a pool filesystem is XFS or ext4.
+	PoolFSType Name = "pool-fs-type"
+	// PoolFSUUIDRequired: a pool without a filesystem UUID is refused (no f_fsid fallback).
+	PoolFSUUIDRequired Name = "pool-fs-uuid-required"
+	// PoolUdevSingleMatch: a filesystem UUID found through the by-uuid links needs exactly one match.
+	PoolUdevSingleMatch Name = "pool-udev-single-match"
+	// PoolStableDevice: a pool on a device without a stable identity is refused.
+	PoolStableDevice Name = "pool-stable-device"
+	// PoolRegulatedEncrypted: the regulated profile refuses a pool with no dm-crypt device in its chain.
+	PoolRegulatedEncrypted Name = "pool-regulated-encrypted"
+	// PoolRegulatedPrjquota: the regulated profile refuses a pool without project quotas.
+	PoolRegulatedPrjquota Name = "pool-regulated-prjquota"
+	// PoolProbeNoDefaultACL: registration refuses a pool directory that carries a default ACL.
+	PoolProbeNoDefaultACL Name = "pool-probe-no-default-acl"
+	// PoolDuplicateScan: a pool whose UUID is on more than one mounted filesystem is DUPLICATE_POOL.
+	PoolDuplicateScan Name = "pool-duplicate-scan"
+	// PoolStartHostMatch: at start, a marker naming another host is FOREIGN_HOST.
+	PoolStartHostMatch Name = "pool-start-host-match"
+	// PoolStartIdentityMatch: at start, a filesystem or device identity that differs from the record is IDENTITY_MISMATCH.
+	PoolStartIdentityMatch Name = "pool-start-identity-match"
+	// PoolFaultSticky: a fault recorded in the pool record keeps the pool not ready at start.
+	PoolFaultSticky Name = "pool-fault-sticky"
+	// PoolFaultCommitted: a latched pool fault is committed to the pool record.
+	PoolFaultCommitted Name = "pool-fault-committed"
+	// PoolBumpReady: the marker is bumped only on a ready pool.
+	PoolBumpReady Name = "pool-bump-ready"
+	// PoolMarkerReread: every bump reads the marker again and latches MARKER_CHANGED, writing nothing, when it differs.
+	PoolMarkerReread Name = "pool-marker-reread"
+	// PoolEpochAbsorb: the commit after a marker rename, whatever its outcome, records the new epoch.
+	PoolEpochAbsorb Name = "pool-epoch-absorb"
+	// PoolEpochAbsorbRepair: the first commit of the operation repaired forward absorbs the marker.
+	PoolEpochAbsorbRepair Name = "pool-epoch-absorb-repair"
+	// PoolAckReconcile: acknowledging a fault after a lost marker rename sets the store's marker back to the one on the pool.
+	PoolAckReconcile Name = "pool-ack-reconcile"
+	// PoolTakeoverRule: re-registration and adoption refuse a marker of another host without the take-over flags.
+	PoolTakeoverRule Name = "pool-takeover-rule"
+	// PoolReregisterHoldsOps: re-registration holds every unfinished storage operation of the pool.
+	PoolReregisterHoldsOps Name = "pool-reregister-holds-ops"
+	// PoolReregisterReverify: re-registration holds every binding of the pool until it is verified again.
+	PoolReregisterReverify Name = "pool-reregister-reverify"
+	// PoolAdoptUnknownOnly: adoption runs only for a pool the store has no record of.
+	PoolAdoptUnknownOnly Name = "pool-adopt-unknown-only"
+	// PoolAdoptPopulatedRefused: adoption refuses while the VM scope is unverified or any VM leaf is populated.
+	PoolAdoptPopulatedRefused Name = "pool-adopt-populated-refused"
+	// PoolAdoptLeafEvidence: adoption moves a binding only when its VM leaf is verified empty.
+	PoolAdoptLeafEvidence Name = "pool-adopt-leaf-evidence"
+	// PoolAdoptPin: adoption holds a write pin on every file of a binding across its move.
+	PoolAdoptPin Name = "pool-adopt-pin"
+	// PoolAdoptRecheck: adoption checks the VM leaf again after the pins are taken.
+	PoolAdoptRecheck Name = "pool-adopt-recheck"
+	// PoolPurgeIntentFirst: adoption commits its purge intent before it moves any entry.
+	PoolPurgeIntentFirst Name = "pool-purge-intent-first"
+	// PoolSyncRegisterSubdirs: registration fsyncs every new pool subdirectory.
+	PoolSyncRegisterSubdirs Name = "pool-sync-register-subdirs"
+	// PoolSyncRegisterRoot: registration fsyncs the pool root after creating the subdirectories.
+	PoolSyncRegisterRoot Name = "pool-sync-register-root"
+	// PoolSyncMarker: the marker file is fsynced before its rename.
+	PoolSyncMarker Name = "pool-sync-marker"
+	// PoolSyncMarkerRoot: the pool root is fsynced after the marker rename.
+	PoolSyncMarkerRoot Name = "pool-sync-marker-root"
+	// PoolSyncMarkerPrealloc: the pre-allocated next marker is fsynced.
+	PoolSyncMarkerPrealloc Name = "pool-sync-marker-prealloc"
+	// PoolSyncPurgeSource: adoption fsyncs the directory an entry left.
+	PoolSyncPurgeSource Name = "pool-sync-purge-source"
+	// PoolSyncPurgeTrash: adoption fsyncs the trash directory an entry entered.
+	PoolSyncPurgeTrash Name = "pool-sync-purge-trash"
+	// PoolSyncPurgeTrashMkdir: adoption fsyncs the trash after creating its directory there.
+	PoolSyncPurgeTrashMkdir Name = "pool-sync-purge-trash-mkdir"
+	// PoolSyncPurgeVMs: adoption fsyncs vms/ after removing an emptied VM directory.
+	PoolSyncPurgeVMs Name = "pool-sync-purge-vms"
+	// PoolSyncAckRoot: acknowledging a fault fsyncs the pool root before reading the marker.
+	PoolSyncAckRoot Name = "pool-sync-ack-root"
 )
 
 // All lists every guard, in a fixed order.
@@ -584,5 +681,15 @@ func All() []Name {
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
+		PoolMarkerSeal, PoolEpochSameEpochOther, PoolEpochRenameLost, PoolEpochRepairCheck, PoolEpochJournalLost,
+		PoolEpochRolledBack, PoolAdminRootOnly, PoolRequiresEnrolment, PoolRegisterEmptyRoot, PoolRootOwner,
+		PoolMountRoot, PoolMountDevMatch, PoolFSType, PoolFSUUIDRequired, PoolUdevSingleMatch, PoolStableDevice,
+		PoolRegulatedEncrypted, PoolRegulatedPrjquota, PoolProbeNoDefaultACL, PoolDuplicateScan, PoolStartHostMatch,
+		PoolStartIdentityMatch, PoolFaultSticky, PoolFaultCommitted, PoolBumpReady, PoolMarkerReread, PoolEpochAbsorb,
+		PoolEpochAbsorbRepair, PoolAckReconcile, PoolTakeoverRule, PoolReregisterHoldsOps, PoolReregisterReverify,
+		PoolAdoptUnknownOnly, PoolAdoptPopulatedRefused, PoolAdoptLeafEvidence, PoolAdoptPin, PoolAdoptRecheck,
+		PoolPurgeIntentFirst, PoolSyncRegisterSubdirs, PoolSyncRegisterRoot, PoolSyncMarker, PoolSyncMarkerRoot,
+		PoolSyncMarkerPrealloc, PoolSyncPurgeSource, PoolSyncPurgeTrash, PoolSyncPurgeTrashMkdir, PoolSyncPurgeVMs,
+		PoolSyncAckRoot,
 	}
 }
