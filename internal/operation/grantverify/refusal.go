@@ -86,6 +86,10 @@ const (
 	// RulePlaceholderSet: a field set aside or reserved at version 1 (26, 28,
 	// 29, 32, 33, 34) is set.
 	RulePlaceholderSet Rule = "placeholder_set"
+	// RuleFencingReserved: a grant body field (35, 36) or a host authority
+	// request shape reserved for host-scoped fencing is used; host-scoped
+	// fencing is not yet implemented.
+	RuleFencingReserved Rule = "fencing_reserved"
 	// RuleFieldNotForKind: a field the grant kind does not use is set.
 	RuleFieldNotForKind Rule = "field_not_for_kind"
 	// RuleCounterZero: a counter the grant kind needs is 0 (counters count

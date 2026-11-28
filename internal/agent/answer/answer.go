@@ -178,6 +178,13 @@ func Sign(signer crypto.Signer, certDER []byte, body proto.Message) (*providerv1
 	if err := checkLedgerFields(body); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSign, err)
 	}
+	// Host-scoped fencing is not implemented: whatever built the answer, a
+	// field reserved for it is never signed.
+	if !guard.Off(guard.FencingFieldsNeverSigned) {
+		if err := hostidentity.CheckNoFencingFields(body); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrSign, err)
+		}
+	}
 	return signBody(signer, certDER, bodyType, body, MaxBlobBytes)
 }
 

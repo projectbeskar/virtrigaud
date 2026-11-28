@@ -99,6 +99,7 @@ func fullChallengeAnswer() *ChallengeAnswer {
 		ValidForSeconds: 300,
 		NotIssuedReason: "quarantined",
 		Ledger:          fullHostLedgerState(),
+		Fencing:         fullHostFencingState(), // reserved (round-trip coverage only)
 	}
 }
 
@@ -112,6 +113,15 @@ func fullAuthorityAnswer() *AuthorityAnswer {
 		Mark:          fullLedgerPosition(0x72),
 		OpId:          fill(0x74, 16),
 		OpState:       OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD,
+		// Reserved for host-scoped fencing (round-trip coverage only).
+		Hw:                 fullFencingEpoch(0x75),
+		MinGeneration:      3,
+		EalPosition:        &EALPosition{Generation: 3, Seq: 9},
+		EalGrant:           fill(0x76, 64),
+		Inherited:          []*InheritedOperation{fullInheritedOperation()},
+		InheritedTruncated: true,
+		HwGrant:            fill(0x77, 64),
+		AfterOpIdEcho:      fill(0x78, 16),
 	}
 }
 
@@ -126,9 +136,10 @@ func TestHostLedger_MessagesRoundTrip(t *testing.T) {
 		fullOperationReceipt(),
 		fullChallengeAnswer(),
 		fullAuthorityAnswer(),
-		&ChallengeRequest{TargetHostId: "host-a", AnswerNonce: fill(0x91, 16), Purpose: ChallengePurpose_CHALLENGE_PURPOSE_ATTEST},
+		&ChallengeRequest{TargetHostId: "host-a", AnswerNonce: fill(0x91, 16), Purpose: ChallengePurpose_CHALLENGE_PURPOSE_ATTEST,
+			FencingVersion: 1},
 		&ChallengeResponse{HostAnswer: fullSignedBlob()},
-		&AttestRequest{TargetHostId: "host-a", AnswerNonce: fill(0x92, 16), Grant: sampleOperationGrant()},
+		&AttestRequest{TargetHostId: "host-a", AnswerNonce: fill(0x92, 16), Grant: sampleOperationGrant(), AuthorityRecord: fullSignedBlob()},
 		&LedgerMarkRequest{TargetHostId: "host-a", AnswerNonce: fill(0x93, 16), Grant: sampleOperationGrant()},
 		&RetireIfUnknownRequest{TargetHostId: "host-a", AnswerNonce: fill(0x94, 16), Grant: sampleOperationGrant()},
 		&AuthorityResponse{HostAnswer: fullSignedBlob()},
@@ -187,6 +198,7 @@ func TestHostLedger_FieldNumbersPinned(t *testing.T) {
 		{"valid_for_seconds", 4, protoreflect.Uint32Kind, "", false},
 		{"not_issued_reason", 5, protoreflect.StringKind, "", false},
 		{"ledger", 6, protoreflect.MessageKind, hostLedgerStateMessageName, false},
+		{"fencing", 7, protoreflect.MessageKind, hostFencingStateMessageName, false},
 	}, true)
 	checkFields(t, (&AuthorityAnswer{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"context", 1, protoreflect.MessageKind, answerContextMessageName, false},
@@ -197,25 +209,40 @@ func TestHostLedger_FieldNumbersPinned(t *testing.T) {
 		{"mark", 6, protoreflect.MessageKind, ledgerPositionMessageName, false},
 		{"op_id", 7, protoreflect.BytesKind, "", false},
 		{"op_state", 8, protoreflect.EnumKind, operationRecordStateEnum, false},
+		{"hw", 9, protoreflect.MessageKind, fencingEpochMessageName, false},
+		{"min_generation", 10, protoreflect.Uint64Kind, "", false},
+		{"eal_position", 11, protoreflect.MessageKind, ealPositionMessageName, false},
+		{"eal_grant", 12, protoreflect.BytesKind, "", false},
+		{"inherited", 13, protoreflect.MessageKind, inheritedOperationMessageName, true},
+		{"inherited_truncated", 14, protoreflect.BoolKind, "", false},
+		{"hw_grant", 15, protoreflect.BytesKind, "", false},
+		{"after_op_id_echo", 16, protoreflect.BytesKind, "", false},
 	}, true)
 
 	checkFields(t, (&ChallengeRequest{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"target_host_id", 1, protoreflect.StringKind, "", false},
 		{"answer_nonce", 2, protoreflect.BytesKind, "", false},
 		{"purpose", 3, protoreflect.EnumKind, challengePurposeEnumName, false},
+		{"fencing_version", 4, protoreflect.Uint32Kind, "", false},
 	}, true)
 	for _, m := range []proto.Message{&ChallengeResponse{}, &AuthorityResponse{}} {
 		checkFields(t, m.ProtoReflect().Descriptor(), []fieldSpec{
 			{"host_answer", 1, protoreflect.MessageKind, signedBlobMessageName, false},
 		}, true)
 	}
-	for _, m := range []proto.Message{&AttestRequest{}, &LedgerMarkRequest{}, &RetireIfUnknownRequest{}} {
+	for _, m := range []proto.Message{&LedgerMarkRequest{}, &RetireIfUnknownRequest{}} {
 		checkFields(t, m.ProtoReflect().Descriptor(), []fieldSpec{
 			{"target_host_id", 1, protoreflect.StringKind, "", false},
 			{"answer_nonce", 2, protoreflect.BytesKind, "", false},
 			{"grant", 3, protoreflect.MessageKind, operationGrantMessageName, false},
 		}, true)
 	}
+	checkFields(t, (&AttestRequest{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"target_host_id", 1, protoreflect.StringKind, "", false},
+		{"answer_nonce", 2, protoreflect.BytesKind, "", false},
+		{"grant", 3, protoreflect.MessageKind, operationGrantMessageName, false},
+		{"authority_record", 4, protoreflect.MessageKind, signedBlobMessageName, false},
+	}, true)
 
 	// The receipts on the accept responses: each the highest number of its
 	// message, nothing else added with it.
@@ -237,10 +264,11 @@ func TestHostLedger_FieldNumbersPinned(t *testing.T) {
 		}
 	}
 
-	// GrantBody: 19 stays unassigned, 27 reserved, 32-34 the ledger fields.
+	// GrantBody: 19 stays unassigned, 27 reserved, 32-34 the ledger fields,
+	// 35-36 the reserved fencing fields.
 	body := (&GrantBody{}).ProtoReflect().Descriptor()
-	if highestFieldNumber(body) != 34 {
-		t.Errorf("GrantBody's highest field number is %d, want 34", highestFieldNumber(body))
+	if highestFieldNumber(body) != 36 {
+		t.Errorf("GrantBody's highest field number is %d, want 36", highestFieldNumber(body))
 	}
 	if fd := body.Fields().ByNumber(19); fd != nil {
 		t.Errorf("GrantBody: number 19 is used by %s, want unassigned", fd.Name())
@@ -257,6 +285,8 @@ func TestHostLedger_EnumValuesPinned(t *testing.T) {
 		"CHALLENGE_PURPOSE_UNSPECIFIED",
 		"CHALLENGE_PURPOSE_ATTEST",
 		"CHALLENGE_PURPOSE_REATTEST",
+		"CHALLENGE_PURPOSE_TIME",
+		"CHALLENGE_PURPOSE_RESET",
 	})
 	checkEnum(t, AuthorityOutcome(0).Descriptor(), []protoreflect.Name{
 		"AUTHORITY_OUTCOME_UNSPECIFIED",
@@ -269,8 +299,9 @@ func TestHostLedger_EnumValuesPinned(t *testing.T) {
 }
 
 // TestHostLedger_ServicePinned: HostAuthority is its own service in its own
-// file, with exactly its four methods and their request and response types;
-// the Provider service gained none of them.
+// file, with exactly its seven methods (the last three reserved for
+// host-scoped fencing) and their request and response types; the Provider
+// service gained none of them.
 func TestHostLedger_ServicePinned(t *testing.T) {
 	fd := File_provider_v1_authority_proto
 	if fd.Path() != authorityProtoPath || fd.Package() != "provider.v1" {
@@ -291,6 +322,9 @@ func TestHostLedger_ServicePinned(t *testing.T) {
 		{"Attest", "provider.v1.AttestRequest", "provider.v1.AuthorityResponse", HostAuthority_Attest_FullMethodName},
 		{"LedgerMark", "provider.v1.LedgerMarkRequest", "provider.v1.AuthorityResponse", HostAuthority_LedgerMark_FullMethodName},
 		{"RetireIfUnknown", "provider.v1.RetireIfUnknownRequest", "provider.v1.AuthorityResponse", HostAuthority_RetireIfUnknown_FullMethodName},
+		{"Activate", "provider.v1.ActivateRequest", "provider.v1.AuthorityResponse", HostAuthority_Activate_FullMethodName},
+		{"Admin", "provider.v1.AdminRequest", "provider.v1.AuthorityResponse", HostAuthority_Admin_FullMethodName},
+		{"TimeSync", "provider.v1.TimeSyncRequest", "provider.v1.AuthorityResponse", HostAuthority_TimeSync_FullMethodName},
 	}
 	if sd.Methods().Len() != len(want) {
 		t.Errorf("%s has %d methods, want %d", sd.FullName(), sd.Methods().Len(), len(want))
@@ -400,7 +434,7 @@ func TestHostLedger_UnsetFieldsEncodeAsBefore(t *testing.T) {
 // plainAnswerContext is fullAnswerContext without the reserved fields.
 func plainAnswerContext() *AnswerContext {
 	c := fullAnswerContext()
-	c.AttestationId, c.LedgerVersionEcho = nil, 0
+	c.AttestationId, c.LedgerVersionEcho, c.FencingVersionEcho = nil, 0, 0
 	return c
 }
 
@@ -416,7 +450,7 @@ func plainOperationAnswer() *OperationAnswer {
 func plainHostAnswer() *HostAnswer {
 	a := fullHostAnswer()
 	a.Context = plainAnswerContext()
-	a.Ledger = nil
+	a.Ledger, a.Fencing = nil, nil
 	return a
 }
 
@@ -424,5 +458,6 @@ func plainHostAnswer() *HostAnswer {
 func plainGrantBody() *GrantBody {
 	b := sampleGrantBody()
 	b.Ledger, b.LedgerCheckpoint, b.AttestationId = nil, nil, nil
+	b.IssuedFloor, b.LedgerHwAcked = 0, nil
 	return b
 }

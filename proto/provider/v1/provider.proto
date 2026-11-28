@@ -1088,6 +1088,14 @@ message GetHostInfoRequest {
   // manager never sets it, and an agent answers a request that sets it
   // exactly as one that does not (no ledger field, no echo). Additive.
   uint32 ledger_version = 7;
+  // fencing_version asks the host's per-host agent for its fencing state in
+  // the signed answer (HostAnswer.fencing): the highest version of
+  // HostFencingState the caller implements, or 0 for none. An agent that
+  // implements it echoes it in AnswerContext.fencing_version_echo. Reserved
+  // for host-scoped fencing; not yet implemented: the manager never sets
+  // it, and an agent answers a request that sets it exactly as one that does
+  // not (no fencing state, no echo). Additive.
+  uint32 fencing_version = 8;
 }
 
 // Capability check - what features does this provider support
@@ -1671,6 +1679,27 @@ message GrantPrecondition {
 // Every counter in a grant (authority_generation, Epoch.counter, attempt,
 // GrantPrecondition.seq, eal_seq) counts from 1, so 0 always means unset. A
 // verifier refuses a grant whose kind needs a counter that is 0.
+//
+// grant_version 3 is reserved for host-scoped fencing; not yet implemented:
+// no manager issues it and every verifier refuses it. Its field sets are
+// fixed here so that a later version implements it without renumbering:
+//   - GRANT_KIND_ACTIVATE: 1 to 8, 26 (eal_seq), 30, 31 and 34
+//     (attestation_id, the host's current session), and optionally 29 with
+//     the authority log record it names carried beside the grant;
+//   - GRANT_KIND_ADMIN: 1 to 8, 20 to 26, 30 and 31, and optionally 28 and
+//     29;
+//   - GRANT_KIND_TIME_SYNC: 1 to 8, 24 (the time challenge nonce), 30 and
+//     31;
+//   - GRANT_KIND_ATTEST: its version 2 fields plus 26, 35 and 36, and
+//     optionally 29 with the authority log record it names carried in
+//     AttestRequest.authority_record (a host accepts a record only when the
+//     grant names it);
+//   - GRANT_KIND_OPERATION: its version 1 fields plus 34, which becomes
+//     required (the host refuses a grant that names another session);
+//   - GRANT_KIND_LEDGER_MARK and GRANT_KIND_RETIRE_IF_UNKNOWN: their version
+//     2 fields, with an epoch equal to the epoch the host has activated.
+// At version 3 the fields 26, 28 and 29 carry the meanings given below; at
+// versions 1 and 2 they stay unset.
 message GrantBody {
   // grant_version is the version of the grant semantics. Version 1 is the
   // field set of this message as first published. 0 is never valid.
@@ -1773,6 +1802,22 @@ message GrantBody {
   // attestation_id is the 16-byte identifier of the host's attestation
   // session the grant is bound to.
   bytes attestation_id = 34;
+
+  // Fields 35 and 36 are reserved for host-scoped fencing, used only by a
+  // GRANT_KIND_ATTEST grant at grant_version 3. Reserved; not yet
+  // implemented: no manager sets them, and a verifier refuses a body that
+  // sets either (a non-zero issued_floor, or any ledger_hw_acked), at every
+  // grant_version. An explicitly encoded issued_floor of 0 decodes as unset
+  // and is not refused.
+
+  // issued_floor is the highest epoch counter the manager has recorded as
+  // issued for the Provider when it signed the attestation: the host
+  // refuses the grant when the epoch's counter is below it.
+  uint64 issued_floor = 35;
+  // ledger_hw_acked is the highest activated epoch of the host that the
+  // manager's host ledger records as acknowledged: the host quarantines its
+  // store when its own activated epoch is below it.
+  Epoch ledger_hw_acked = 36;
 }
 
 // Provider service definition.

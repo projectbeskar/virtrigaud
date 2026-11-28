@@ -170,6 +170,9 @@ breaker-exempt, and `PartAReasons` lists them after the eight above.
 | `BAD_NONCE` | The nonce is not one the host issued, or it has expired. | No |
 | `VM_BINDING_STALE` | The grant's binding is not the VM's current placement on the host. | No |
 | `CLOCK_UNCORROBORATED` | The host refused an attestation because it could not corroborate its clock. | No |
+| `EAL_BEHIND` | Reserved for host-scoped fencing (not yet implemented): the grant names a position in the manager's external authority log below the highest position the host has accepted. | No |
+| `CLOCK_PROBATION` | Reserved for host-scoped fencing (not yet implemented): the host is in clock probation and accepts only attestation, activation, time synchronisation, challenges, reads and ceremonies. | No |
+| `REQUEST_JOURNAL_FULL` | Reserved for host-scoped fencing (not yet implemented): the host's record of consumed approved requests is full, and it refuses every further one. | No |
 
 In code: `GrantUnauthenticatedReason` and the others in `internal/providers/contracts`,
 `ReasonGrantUnauthenticated` and the others in `sdk/provider/errors`.

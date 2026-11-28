@@ -86,6 +86,9 @@ func sampleGrantBody() *GrantBody {
 		Ledger:           &LedgerPosition{StoreId: bytes.Repeat([]byte{19}, 16), Seq: 20, Head: bytes.Repeat([]byte{21}, 32)},
 		LedgerCheckpoint: &LedgerPosition{StoreId: bytes.Repeat([]byte{19}, 16), Seq: 2048, Head: bytes.Repeat([]byte{22}, 32)},
 		AttestationId:    bytes.Repeat([]byte{23}, 16),
+		// Reserved for host-scoped fencing (round-trip coverage only).
+		IssuedFloor:   24,
+		LedgerHwAcked: sampleEpoch(25),
 	}
 }
 
@@ -351,6 +354,8 @@ func TestOperationIdentity_FieldNumbersPinned(t *testing.T) {
 		{"ledger", 32, protoreflect.MessageKind, ledgerPositionMessageName, false},
 		{"ledger_checkpoint", 33, protoreflect.MessageKind, ledgerPositionMessageName, false},
 		{"attestation_id", 34, protoreflect.BytesKind, "", false},
+		{"issued_floor", 35, protoreflect.Uint64Kind, "", false},
+		{"ledger_hw_acked", 36, protoreflect.MessageKind, epochMessageName, false},
 	}, true)
 	if !body.ReservedRanges().Has(27) {
 		t.Error("GrantBody: field number 27 is not reserved")

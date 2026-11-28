@@ -92,8 +92,8 @@ func TestPartAReasons_NotPerformedClassification(t *testing.T) {
 			t.Errorf("IsDefiniteNotPerformedReason(%s) = %v", r, got)
 		}
 	}
-	if len(seen) != 23 {
-		t.Fatalf("PartAReasons() has %d reasons, want 23 (8 Part A + 15 operation-grant)", len(seen))
+	if len(seen) != 26 {
+		t.Fatalf("PartAReasons() has %d reasons, want 26 (8 Part A + 18 operation-grant)", len(seen))
 	}
 	if got := PartAReasons()[7]; got != DeadlineExceededNotPerformedReason {
 		t.Fatalf("PartAReasons()[7] = %s: the Part A reasons must keep their order, new ones are appended", got)
@@ -103,6 +103,7 @@ func TestPartAReasons_NotPerformedClassification(t *testing.T) {
 		IdentityRequiredReason, FencingRequiredReason, StaleEpochReason, StaleIssuedReason,
 		EpochNotActivatedReason, JumpTooLargeReason, QuarantinedReason, OpIDConflictReason,
 		BadNonceReason, VMBindingStaleReason, ClockUncorroboratedReason,
+		EALBehindReason, ClockProbationReason, RequestJournalFullReason,
 	} {
 		if IsDefiniteNotPerformedReason(r) {
 			t.Errorf("%q must not be a definite not-performed", r)
@@ -161,6 +162,9 @@ func TestPartAReasons_MatchSDK(t *testing.T) {
 		sdkerrors.ReasonBadNonce:                     BadNonceReason,
 		sdkerrors.ReasonVMBindingStale:               VMBindingStaleReason,
 		sdkerrors.ReasonClockUncorroborated:          ClockUncorroboratedReason,
+		sdkerrors.ReasonEALBehind:                    EALBehindReason,
+		sdkerrors.ReasonClockProbation:               ClockProbationReason,
+		sdkerrors.ReasonRequestJournalFull:           RequestJournalFullReason,
 	}
 	if len(pairs) != len(PartAReasons()) {
 		t.Fatalf("the SDK has %d Part A reasons, the manager %d", len(pairs), len(PartAReasons()))

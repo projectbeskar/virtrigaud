@@ -434,6 +434,7 @@ a pin change recycles the host's connection
 | `ListHosts` | Answered by the Provider from its inventory. | Nothing; the hosts without a Hello on their current transport get one first, all at once, within 5 seconds in all. |
 | `GetCapabilities`, `Validate` | Answered by the Provider. | Nothing. |
 | `HostAuthority`: `Challenge`, `Attest`, `LedgerMark`, `RetireIfUnknown` | By `target_host_id`, to an agent of API version 5 or later (see [Host authority service](#host-authority-service)). | The request, byte for byte. |
+| `HostAuthority`: `Activate`, `Admin`, `TimeSync` (reserved for host-scoped fencing) | Not routed: `Unimplemented`, answered by the Provider. | Nothing. |
 | Every other method (`ListVMs`, snapshots, clones, disk export and import, image preparation, ...) | Not served: `Unimplemented`. | Nothing. |
 
 A mutating call without `operation_envelope` is refused `FailedPrecondition`
@@ -506,6 +507,13 @@ service. The Provider only routes it:
   is replaced by `OUTCOME_UNKNOWN_RETRY` naming the host and the code. So no
   failure of one host's host authority calls counts toward the manager's
   breaker for the other hosts.
+- `Activate`, `Admin` and `TimeSync` are reserved for host-scoped fencing, which
+  is not implemented. The Provider routes none of them: it answers each
+  `Unimplemented` itself (without the `HOST_AUTHORITY_UNSUPPORTED` reason) and no
+  agent receives them. The fencing fields of the routed requests
+  (`ChallengeRequest.fencing_version`, `AttestRequest.authority_record`) are
+  forwarded byte for byte like every other field; the agent refuses them (see
+  [Host-scoped fencing (reserved)](operation-grants-wire-shape.md#host-scoped-fencing-reserved)).
 
 ## Per-host circuit breaker
 

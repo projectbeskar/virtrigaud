@@ -74,9 +74,12 @@ func TestReasons_Literals(t *testing.T) {
 		{ReasonBadNonce, "BAD_NONCE"},
 		{ReasonVMBindingStale, "VM_BINDING_STALE"},
 		{ReasonClockUncorroborated, "CLOCK_UNCORROBORATED"},
+		{ReasonEALBehind, "EAL_BEHIND"},
+		{ReasonClockProbation, "CLOCK_PROBATION"},
+		{ReasonRequestJournalFull, "REQUEST_JOURNAL_FULL"},
 	}
-	if len(cases) != 23 {
-		t.Fatalf("%d reasons, want 23 (8 Part A + 15 operation-grant)", len(cases))
+	if len(cases) != 26 {
+		t.Fatalf("%d reasons, want 26 (8 Part A + 18 operation-grant)", len(cases))
 	}
 	seen := map[string]bool{}
 	for _, c := range cases {

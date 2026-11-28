@@ -215,6 +215,24 @@ const (
 	// ClockUncorroboratedReason: the host refused an attestation because it could
 	// not corroborate its clock. Breaker-exempt. NOT a definite not-performed.
 	ClockUncorroboratedReason = "CLOCK_UNCORROBORATED"
+
+	// EALBehindReason: the grant names a position in the manager's external
+	// authority log below the highest position the host has accepted.
+	// Reserved for host-scoped fencing; no host emits it yet. Breaker-exempt.
+	// NOT a definite not-performed.
+	EALBehindReason = "EAL_BEHIND"
+
+	// ClockProbationReason: the host is in clock probation and accepts only
+	// attestation, activation, time synchronisation, challenges, reads and
+	// ceremonies. Reserved for host-scoped fencing; no host emits it yet.
+	// Breaker-exempt. NOT a definite not-performed.
+	ClockProbationReason = "CLOCK_PROBATION"
+
+	// RequestJournalFullReason: the host's record of consumed approved
+	// requests is full, and it refuses every further one. Reserved for
+	// host-scoped fencing; no host emits it yet. Breaker-exempt. NOT a
+	// definite not-performed.
+	RequestJournalFullReason = "REQUEST_JOURNAL_FULL"
 )
 
 // PartAReasons returns every Part A ErrorInfo reason followed by every
@@ -246,6 +264,9 @@ func PartAReasons() []string {
 		BadNonceReason,
 		VMBindingStaleReason,
 		ClockUncorroboratedReason,
+		EALBehindReason,
+		ClockProbationReason,
+		RequestJournalFullReason,
 	}
 }
 

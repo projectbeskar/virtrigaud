@@ -93,14 +93,20 @@ func nonCanonical(t *testing.T, m proto.Message) []byte {
 }
 
 // TestHostAuthority_ServiceDescRaw: every method of the host authority
-// service is routed and reads its request as raw bytes; Register serves both
-// services.
+// service but the three reserved for host-scoped fencing is routed and reads
+// its request as raw bytes; the reserved ones keep the generated handler
+// (Unimplemented, fencing_reserved_test.go); Register serves both services.
 func TestHostAuthority_ServiceDescRaw(t *testing.T) {
 	d := AuthorityServiceDesc()
 	assert.Equal(t, providerv1.HostAuthority_ServiceDesc.ServiceName, d.ServiceName)
-	require.Len(t, d.Methods, len(authorityRoutes))
+	require.Len(t, d.Methods, len(authorityRoutes)+len(reservedFencingMethods))
 	for _, m := range d.Methods {
-		r, ok := authorityRoutes["/"+d.ServiceName+"/"+m.MethodName]
+		full := "/" + d.ServiceName + "/" + m.MethodName
+		r, ok := authorityRoutes[full]
+		if _, reserved := reservedFencingMethods[full]; reserved {
+			assert.False(t, ok, "%s is reserved and not routed", m.MethodName)
+			continue
+		}
 		require.True(t, ok, "%s routed", m.MethodName)
 		assert.True(t, r.authority)
 		assert.False(t, r.mutating, "no operation envelope")

@@ -78,14 +78,48 @@ func GrantDigest(g *providerv1.OperationGrant) []byte {
 
 // CheckStrictRequest refuses m, or any message reachable from it through a
 // set field, when it carries a field or an enum value its descriptor does
-// not define: the strict path of a host authority request. The error is a
-// *Refusal.
+// not define, or a request shape reserved for host-scoped fencing
+// (CheckNoFencingRequest): the strict path of a host authority request. The
+// error is a *Refusal.
 func CheckStrictRequest(m proto.Message) error {
 	if m == nil {
 		return mismatch(RuleNotMutatingRequest, "no request")
 	}
 	if r := walkMessage(m.ProtoReflect(), string(m.ProtoReflect().Descriptor().Name())); r != nil {
 		return r
+	}
+	if r := CheckNoFencingRequest(m); r != nil {
+		return r
+	}
+	return nil
+}
+
+// CheckNoFencingRequest refuses a host authority request that uses a shape
+// reserved for host-scoped fencing: a ChallengeRequest with a
+// fencing_version or a TIME or RESET purpose, an AttestRequest with an
+// authority_record, and any ActivateRequest, AdminRequest or
+// TimeSyncRequest. Presence counts, not content: an authority_record is
+// refused even when empty, but a fencing_version encoded explicitly as 0
+// decodes as unset and is accepted (an older agent refused it as an unknown
+// field). Host-scoped fencing is not yet implemented (RuleFencingReserved,
+// GRANT_MISMATCH). It returns nil for every other request.
+func CheckNoFencingRequest(m proto.Message) *Refusal {
+	const notYet = "; host-scoped fencing is not yet implemented"
+	switch r := m.(type) {
+	case *providerv1.ChallengeRequest:
+		if r.GetFencingVersion() != 0 {
+			return mismatch(RuleFencingReserved, "ChallengeRequest sets the reserved fencing_version (4)"+notYet)
+		}
+		switch r.GetPurpose() {
+		case providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET:
+			return mismatch(RuleFencingReserved, "ChallengeRequest names the reserved purpose %s"+notYet, r.GetPurpose())
+		}
+	case *providerv1.AttestRequest:
+		if r.GetAuthorityRecord() != nil {
+			return mismatch(RuleFencingReserved, "AttestRequest sets the reserved authority_record (4)"+notYet)
+		}
+	case *providerv1.ActivateRequest, *providerv1.AdminRequest, *providerv1.TimeSyncRequest:
+		return mismatch(RuleFencingReserved, "%s is reserved"+notYet, m.ProtoReflect().Descriptor().Name())
 	}
 	return nil
 }
@@ -100,8 +134,10 @@ func CheckStrictRequest(m proto.Message) error {
 //  1. the verifier is configured for LedgerGrantVersion, and fullMethod is a
 //     HostAuthority method that carries a grant with the request type of
 //     that method (else GRANT_MISMATCH);
-//  2. the grant is present and within the size caps, and the request and
-//     every message in it carry no unknown fields or enum values;
+//  2. the grant is present and within the size caps, the request and
+//     every message in it carry no unknown fields or enum values, and the
+//     request uses no shape reserved for host-scoped fencing
+//     (CheckNoFencingRequest);
 //  3. the chain and the signature verify as for an operation grant (else
 //     GRANT_UNAUTHENTICATED);
 //  4. the body decodes, at grant_version LedgerGrantVersion, and its
@@ -137,6 +173,9 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 	if refusal := walkMessage(req.ProtoReflect(), string(req.ProtoReflect().Descriptor().Name())); refusal != nil {
 		return nil, refusal
 	}
+	if refusal := CheckNoFencingRequest(req); refusal != nil {
+		return nil, refusal
+	}
 	now := clock.Now()
 	if now.IsZero() {
 		return nil, unauthenticated(RuleUntrustedClock, "the verifier's clock is not trustworthy")
@@ -152,7 +191,7 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 		return nil, r
 	}
 	if body.GetGrantVersion() != LedgerGrantVersion {
-		return nil, mismatch(RuleGrantVersion, "grant_version %d is not implemented", body.GetGrantVersion())
+		return nil, versionNotImplemented(body.GetGrantVersion())
 	}
 	// The kind first: an authority grant of another kind, or an operation
 	// grant, is refused before any field is read as if it were this kind's.
@@ -239,7 +278,7 @@ func CheckAttestBody(b *providerv1.GrantBody) *Refusal {
 		return r
 	}
 	if b.GetGrantVersion() != LedgerGrantVersion {
-		return mismatch(RuleGrantVersion, "grant_version %d is not implemented", b.GetGrantVersion())
+		return versionNotImplemented(b.GetGrantVersion())
 	}
 	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_ATTEST {
 		return mismatch(RuleGrantKind, "grant_kind %s is not an attestation grant", b.GetGrantKind())
@@ -285,7 +324,7 @@ func CheckLedgerMarkBody(b *providerv1.GrantBody) *Refusal {
 		return r
 	}
 	if b.GetGrantVersion() != LedgerGrantVersion {
-		return mismatch(RuleGrantVersion, "grant_version %d is not implemented", b.GetGrantVersion())
+		return versionNotImplemented(b.GetGrantVersion())
 	}
 	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_LEDGER_MARK {
 		return mismatch(RuleGrantKind, "grant_kind %s is not a ledger mark grant", b.GetGrantKind())
@@ -320,7 +359,7 @@ func CheckRetireBody(b *providerv1.GrantBody) *Refusal {
 		return r
 	}
 	if b.GetGrantVersion() != LedgerGrantVersion {
-		return mismatch(RuleGrantVersion, "grant_version %d is not implemented", b.GetGrantVersion())
+		return versionNotImplemented(b.GetGrantVersion())
 	}
 	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN {
 		return mismatch(RuleGrantKind, "grant_kind %s is not a retirement grant", b.GetGrantKind())
@@ -359,6 +398,9 @@ func CheckRetireBody(b *providerv1.GrantBody) *Refusal {
 		len(b.GetSpecDigest()) > 0 || len(b.GetSingleUseNonce()) > 0 || b.GetPrecondition() != nil {
 		return mismatch(RuleFieldNotForKind, "an administrative field (20-25) is set in a retirement grant")
 	}
+	if r := fencingFieldRefusal(b); r != nil {
+		return r
+	}
 	if placeholderSet(b) {
 		return mismatch(RulePlaceholderSet, "a field set aside (26, 28, 29) is set")
 	}
@@ -373,8 +415,9 @@ func CheckRetireBody(b *providerv1.GrantBody) *Refusal {
 
 // checkAuthorityCommon checks what every authority grant kind shares: the
 // common fields (1 to 8, 30 and 31), and the operation fields (10 to 18),
-// the administrative fields (20 to 23 and 25) and the fields set aside (26,
-// 28, 29) unset. what names the kind in errors.
+// the administrative fields (20 to 23 and 25), the fields set aside (26,
+// 28, 29) and the fields reserved for host-scoped fencing (35, 36) unset.
+// what names the kind in errors.
 func checkAuthorityCommon(b *providerv1.GrantBody, what string) *Refusal {
 	if r := checkCommonFields(b); r != nil {
 		return r
@@ -390,6 +433,9 @@ func checkAuthorityCommon(b *providerv1.GrantBody, what string) *Refusal {
 	if b.GetTargetNamespace() != "" || b.GetRequestUid() != "" || b.GetAction() != "" ||
 		len(b.GetSpecDigest()) > 0 || b.GetPrecondition() != nil {
 		return mismatch(RuleFieldNotForKind, "an administrative field (20-23, 25) is set in %s", what)
+	}
+	if r := fencingFieldRefusal(b); r != nil {
+		return r
 	}
 	if placeholderSet(b) {
 		return mismatch(RulePlaceholderSet, "a field set aside (26, 28, 29) is set")
