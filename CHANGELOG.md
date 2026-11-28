@@ -5,6 +5,34 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-28 14:00] - Reserve the host-scoped fencing wire shape; verifiers refuse it when set (not yet implemented)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `proto/provider/v1/provider.proto`: `GrantBody.issued_floor` (35, uint64) and `GrantBody.ledger_hw_acked` (36, `Epoch`); `GetHostInfoRequest.fencing_version` (8). The `GrantBody` comment documents the field sets of each grant kind at `grant_version` 3, the version reserved for host-scoped fencing.
+- `proto/provider/v1/host_answer.proto`: `AnswerContext.fencing_version_echo` (15); `HostAnswer.fencing` (13) and `ChallengeAnswer.fencing` (7), of the new `HostFencingState`; `AuthorityAnswer` fields 9 to 15 (`hw`, `min_generation`, `eal_position`, `eal_grant`, `inherited`, `inherited_truncated`, `hw_grant`); `AGENT_MODE_FENCING` (2); `CHALLENGE_PURPOSE_TIME` (3) and `CHALLENGE_PURPOSE_RESET` (4); new messages `FencingEpoch`, `EALPosition`, `HostFencingState` and `InheritedOperation`. The `SignedBlob.body_type` comment reserves `provider.v1.EALRecord`, signed under the authority domain separator `virtrigaud.authority-signed.v1`.
+- `proto/provider/v1/authority.proto`: `HostAuthority.Activate`, `Admin` and `TimeSync` with `ActivateRequest` (1 to 5), `AdminRequest` (1 to 4) and `TimeSyncRequest` (1 to 3); `ChallengeRequest.fencing_version` (4); `AttestRequest.authority_record` (4); the external authority log record `EALRecord` (1 to 16, `payload` oneof at 20 and 21), `EALRecordKind` (0 to 15, including `GENERATION_ADVANCE` and `CHECKPOINT`), `EALApproval`, `GenerationAdvance` and `EALCheckpoint`.
+- `proto/rpc/provider/v1/`: Regenerated bindings. `host_fencing_test.go` pins every new number, enum value, method and the payload oneof, checks that `FencingEpoch` encodes exactly as `Epoch`, and that every message without the new fields encodes byte for byte as before. The existing pins are updated for the new fields.
+- `sdk/provider/errors/reasons.go`, `internal/providers/contracts/errors.go`: Three breaker-exempt operation-grant reasons reserved for fencing, `EAL_BEHIND`, `CLOCK_PROBATION` and `REQUEST_JOURNAL_FULL`, appended to `PartAReasons`. No host emits them.
+- `internal/agent/internal/guard/guard.go`: Mutation guard `fencing-fields-never-signed`.
+- Tests: `internal/operation/verify_fencing_test.go` (each reserved field and version 3 on the operation, attestation, ledger mark and retirement paths, the minters' body checks, the reserved request shapes), `internal/hostidentity/fencing_reserved_test.go` (each reserved answer shape on every body type, the ledger path included), `internal/agent/answer/fencing_reserved_test.go` (the signer never signs one; kills the new guard), `internal/agent/server/fencing_reserved_test.go` (the agent answers a `fencing_version` as before, refuses the reserved request shapes `InvalidArgument` and the reserved methods `Unimplemented`), `internal/providers/cloudhypervisor/fencing_reserved_test.go` (the Provider forwards the fields byte for byte and routes none of the reserved methods), `internal/transport/grpc` (the manager never sends a `fencing_version`).
+
+### Changed
+- `internal/operation/grantverify/checks.go`, `authority.go`, `refusal.go`, `verify.go`: The shared body checks (the agent's verifier and every manager minter) refuse a `GrantBody` that sets field 35 or 36, at any grant version, under the new rule `fencing_reserved`. `grant_version` 3 is refused as reserved for host-scoped fencing and not yet implemented, and no verifier can be configured for it. The strict host authority request check and `VerifyAuthority` refuse a `ChallengeRequest` with a `fencing_version` or a `TIME` or `RESET` purpose, an `AttestRequest` with an `authority_record`, and every `ActivateRequest`, `AdminRequest` and `TimeSyncRequest`.
+- `internal/hostidentity/answer.go`, `fencing_reserved.go`: `VerifyAnswer` refuses, as no answer, an answer that sets any new fencing field, reports `AGENT_MODE_FENCING` or names a `TIME` or `RESET` challenge purpose, whatever the request asked for. `BodyTypeEALRecord` and `AuthorityDomainSeparator` are reserved constants; the record's body type stays outside the closed set.
+- `internal/agent/answer/answer.go`: The agent's signer never signs an answer that uses a reserved fencing shape.
+- `internal/operation/reexport.go`: Re-exports `RuleFencingReserved`.
+- `docs/operation-grants-wire-shape.md`: New section "Host-scoped fencing (reserved)" listing every reserved field, message, method and body type and what each peer does with them today; `GrantBody` row, error reason count and compatibility notes updated. `docs/clustered-agent-provider-development.md`, `docs/per-host-agent-development.md`, `docs/task-status-outcomes.md`, `docs/README.md`: The reserved methods and reasons.
+
+### Why
+Host-scoped fencing needs these fields, messages and methods. Fixing their numbers and names now, before any of it is implemented, lets the later work add the protocol without renumbering the contract. Because generated code knows the new fields, the unknown-field rule no longer refuses them, so every verifier refuses them explicitly. Agents, Providers and managers therefore behave exactly as they did before.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-28 03:00] - Host ledger: whole-protocol evidence and four liveness and safety-margin fixes (development builds only)
 **Author:** @wrkode (William Rizzo)
 
