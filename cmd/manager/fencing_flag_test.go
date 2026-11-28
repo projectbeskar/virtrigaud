@@ -19,6 +19,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -88,7 +89,21 @@ func TestFencingManagerOptions(t *testing.T) {
 	assert.Equal(t, fencing.RetryPeriod, *opts.RetryPeriod)
 	assert.Equal(t, fencing.LeaderElectionID, lock.Name())
 
-	ns, err := fencingNamespace("given")
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "none")
+	ns, err := fencingNamespace("given", missing)
 	require.NoError(t, err)
-	assert.Equal(t, "given", ns)
+	assert.Equal(t, "given", ns, "outside a pod the flag names the namespace")
+	_, err = fencingNamespace("", missing)
+	require.Error(t, err)
+	file := filepath.Join(dir, "namespace")
+	require.NoError(t, os.WriteFile(file, []byte("virtrigaud-system\n"), 0o600))
+	ns, err = fencingNamespace("", file)
+	require.NoError(t, err)
+	assert.Equal(t, "virtrigaud-system", ns)
+	ns, err = fencingNamespace("virtrigaud-system", file)
+	require.NoError(t, err)
+	assert.Equal(t, "virtrigaud-system", ns)
+	_, err = fencingNamespace("elsewhere", file)
+	require.ErrorContains(t, err, "differs from the pod's namespace")
 }

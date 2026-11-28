@@ -618,7 +618,7 @@ func main() {
 	// Lease, JSON Patch writes) and releases the Lease when it stops.
 	var fencingLock *fencing.LeaseLock
 	if devFencingAuthority {
-		ns, err := fencingNamespace(devFencingNamespace)
+		ns, err := fencingNamespace(devFencingNamespace, serviceAccountNamespaceFile)
 		if err != nil {
 			setupLog.Error(err, "unable to determine the fencing namespace")
 			os.Exit(1)
