@@ -136,6 +136,21 @@ const (
 	// ReasonClockUncorroborated: the host refused an attestation because it could
 	// not corroborate its clock. Breaker-exempt. NOT a definite not-performed.
 	ReasonClockUncorroborated = "CLOCK_UNCORROBORATED"
+	// ReasonEALBehind: the grant names a position in the manager's external
+	// authority log below the highest position the host has accepted.
+	// Reserved for host-scoped fencing; no host emits it yet. Breaker-exempt.
+	// NOT a definite not-performed.
+	ReasonEALBehind = "EAL_BEHIND"
+	// ReasonClockProbation: the host is in clock probation and accepts only
+	// attestation, activation, time synchronisation, challenges, reads and
+	// ceremonies. Reserved for host-scoped fencing; no host emits it yet.
+	// Breaker-exempt. NOT a definite not-performed.
+	ReasonClockProbation = "CLOCK_PROBATION"
+	// ReasonRequestJournalFull: the host's record of consumed approved
+	// requests is full, and it refuses every further one. Reserved for
+	// host-scoped fencing; no host emits it yet. Breaker-exempt. NOT a
+	// definite not-performed.
+	ReasonRequestJournalFull = "REQUEST_JOURNAL_FULL"
 )
 
 // WithReason returns a gRPC status error of code and message carrying a
