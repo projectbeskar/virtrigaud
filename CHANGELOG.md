@@ -5,6 +5,33 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-28 15:30] - Agent storage records: security review fixes (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/journal/store.go`: `journal.Open` refuses a store that holds a `stor_*` bucket unless the opener registered it, in every build and independent of schema numbers. Before, the storage fence was only `min_reader_version`: a store already at a higher schema skipped the storage migration, and an agent reading that schema without the storage records would open it. The error wraps `ErrSchemaTooNew`.
+- `internal/agent/opstore/executorcheck.go`, `internal/agent/daemon/daemon.go`: `Store.RefuseStorageRecords`, run in every build at start, refuses a store that holds pool, binding or storage operation records when the executor does not keep them. A check that cannot read the store refuses the start (`ExecutorUnverified`).
+- `internal/agent/journal/journalpb/journal.proto`: `StorageBinding.extra_holds`.
+- `internal/agent/internal/guard`: 6 new guards (`foreign-buckets-refused`, `before-discard-preconditions`, `storage-fold-all-holds`, `storage-fold-referenced-kept`, `storage-fold-skips-bad-records`, `storage-put-op-owner-match`).
+
+### Changed
+- `internal/agent/daemon/daemon.go`: the executor is recorded only for a run whose check passed; a check that failed to read, or a quarantined store, records nothing.
+- `internal/agent/opstore/executorcheck.go`: the before-discard hook runs only when the discard itself would start (no freeze in progress, not already being discarded, not over capacity, the enrolment frozen, another active), so a refused confirmation changes nothing.
+- `internal/agent/storage/discard.go`: a second hold on a binding is kept beside the first (`extra_holds`) instead of being dropped; a finished operation that a pool entry still references is kept by the discard, as compaction keeps it; a malformed record is skipped and reported (`FoldOptions.OnSkip`) instead of stopping the pass. `storage.BeforeDiscard` takes `FoldOptions`.
+- `internal/agent/storage/discard.go`: when a binding's hold was cleared and extra holds remain, folding promotes the first extra hold, so no operation is recorded twice. New tests assert that the before-discard hook does not run during a freeze, with discards at capacity, for an enrolment already being discarded, or with no active enrolment.
+- `internal/agent/storage/records.go`: `PutOp` validates the VM and binding against the binding key layout and refuses an operation whose owner fields name another owner than its key (empty fields are filled from the key).
+- `internal/agent/storage/compact.go`: the scans of internal operations and tombstones are paged and bounded like the operation scan; a malformed key is kept, not fatal; the `Referenced` callback must run under the pool's lock when it is wired.
+- `docs/per-host-agent-development.md`: the bucket fence, the executor check in every build, held bindings and the discard hook.
+
+### Why
+A security review found that the schema numbers alone could not keep an agent without the storage records out of a store that depends on them, that a failed executor check could still record a new executor, and that the discard hook could fold before a refusal or lose a second hold.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-28 15:10] - Agent storage: filesystem primitives and ACL-model acceptance run (development builds only)
 **Author:** @wrkode (William Rizzo)
 
@@ -60,6 +87,36 @@ Host-scoped fencing needs these fields, messages and methods. Fixing their numbe
 - [ ] Requires cluster rollout
 - [ ] Config change only
 - [ ] Documentation only
+- Development builds only for the storage records; the bucket check is in every build but a release store never holds a `stor_*` bucket.
+
+## [2026-11-28 12:00] - Agent: durable storage records and the executor check (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/journal/journalpb/journal.proto`, `journal.pb.go`: messages for storage records (pool, operation, binding, tombstone, cache entry and their enums), and `AgentMeta.executor_name` and `executor_plan_version`. The additions are new fields and messages only.
+- `internal/agent/storage`: the library for the storage records. It defines six new client buckets of the agent's store (`stor_pools`, `stor_ops`, `stor_internal`, `stor_bindings`, `stor_tombstones`, `stor_cache`) with their key layouts, typed access, the discard hook and compaction. Nothing writes these records yet and it does no file system work:
+  - `stor_ops` has reserved sub-keys (`0x4000` and up) for a later compensation of a step, and agent-internal operations live in their own bucket (`stor_internal`), so that no enrolment id aliases them;
+  - `PutPool` refuses to lower a pool's epoch high-water mark;
+  - `RemoveBinding` refuses unless the storage tombstone of the same key exists in the same transaction;
+  - `Compact` drops finished storage operations, internal operations and storage tombstones only under the rules in `docs/per-host-agent-development.md`, and never a pool, binding or cache record. It keeps tombstones until the operation store's VM tombstone exists.
+- `internal/agent/journal/schemas.go`: the one table of schema numbers (strictly increasing, no gap) and the migration to schema 3 that raises `min_reader_version`. An agent without the storage records refuses a store written with them ("needs a newer agent").
+- `internal/agent/opstore`: `OpRunnableTx` (is an operation `Executing` in the current, neither frozen nor retired, enrolment, read in the caller's own transaction), small read helpers for the storage package, `Options.BeforeDiscard` (called before the discard of a frozen enrolment is confirmed; an error postpones it; never called for an enrolment that is not frozen), and `Store.CheckExecutor` and `Store.RecordExecutor`.
+- `internal/agent/daemon`: a development build records the executor it runs with and, at the next start, refuses to start (reason `ExecutorChanged`) with another executor while the store holds a pool, binding or storage operation record or an operation is not terminal. Another plan version of the same executor is refused only while an operation is not terminal.
+- `internal/agent/internal/guard`: 22 new guards for these checks, each killed by a test (`hack/agent-mutation.sh`).
+- `docs/per-host-agent-development.md`: the storage records, the schema, the executor identity, the discard hook and compaction.
+
+### Changed
+- `internal/agent/journal/store.go`: a new store written at a schema above the base one records the `min_reader_version` of the migrations up to that schema at once, not only after a migration. Nothing in a release build passes a migration, so a release store is unchanged.
+
+### Why
+The agent's local storage layer needs durable bookkeeping that survives crashes, re-enrolment and compaction without ever losing the record that explains a remnant on a pool, and an agent without the storage layer must not be able to open a store that depends on it.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only (`virtrigaud_dev`); a release build neither opens the storage buckets, records an executor, nor changes its schema.
 
 ## [2026-11-28 03:00] - Host ledger: whole-protocol evidence and four liveness and safety-margin fixes (development builds only)
 **Author:** @wrkode (William Rizzo)

@@ -138,6 +138,16 @@ message AgentMeta {
   // a confirmed freeze. They are never activated again, and an operation
   // naming one is never answered as definitely not performed.
   repeated bytes retired_enrolment_ids = 3;
+  // executor_name names the executor the store was last started with. A
+  // development build records it at start; an agent started with another
+  // executor refuses to start while the store holds storage records or an
+  // enrolment has non-terminal operations (the other executor would answer
+  // for disks it does not know).
+  string executor_name = 4;
+  // executor_plan_version is the plan version the named executor reported.
+  // A different version under the same name is refused only while an
+  // enrolment has non-terminal operations.
+  uint32 executor_plan_version = 5;
 }
 
 // StoreMarker is the content of the store marker file. It binds the store to
@@ -315,4 +325,341 @@ message AuditEvent {
   OpState state = 7;
   // enrolment_id is the enrolment concerned, if any.
   bytes enrolment_id = 8;
+}
+
+// StorageOpKind is the kind of a storage operation.
+enum StorageOpKind {
+  // STORAGE_OP_KIND_UNSPECIFIED is never written.
+  STORAGE_OP_KIND_UNSPECIFIED = 0;
+  // STORAGE_OP_KIND_CACHE_PUBLISH publishes an image into a pool's cache.
+  STORAGE_OP_KIND_CACHE_PUBLISH = 1;
+  // STORAGE_OP_KIND_CREATE prepares the disks of a binding.
+  STORAGE_OP_KIND_CREATE = 2;
+  // STORAGE_OP_KIND_RESIZE grows a binding's disk.
+  STORAGE_OP_KIND_RESIZE = 3;
+  // STORAGE_OP_KIND_DELETE removes a binding's disks (fenced).
+  STORAGE_OP_KIND_DELETE = 4;
+  // STORAGE_OP_KIND_CACHE_EVICT evicts a cache entry.
+  STORAGE_OP_KIND_CACHE_EVICT = 5;
+  // STORAGE_OP_KIND_TRASH_GC removes a trash entry.
+  STORAGE_OP_KIND_TRASH_GC = 6;
+  // STORAGE_OP_KIND_REVERT is reserved for reverting a binding to a
+  // snapshot; nothing writes it yet.
+  STORAGE_OP_KIND_REVERT = 7;
+}
+
+// StorageSubStep is the durable sub-step of a storage operation.
+enum StorageSubStep {
+  // STORAGE_SUB_STEP_UNSPECIFIED is never written.
+  STORAGE_SUB_STEP_UNSPECIFIED = 0;
+  // STORAGE_SUB_STEP_INTENT: the intent is durable, nothing else is.
+  STORAGE_SUB_STEP_INTENT = 1;
+  // STORAGE_SUB_STEP_STAGED: the staged files are durable on the pool and
+  // their identities are recorded.
+  STORAGE_SUB_STEP_STAGED = 2;
+  // STORAGE_SUB_STEP_PUBLISHING: the publish is recorded; a roll-forward is
+  // the only safe direction.
+  STORAGE_SUB_STEP_PUBLISHING = 3;
+  // STORAGE_SUB_STEP_PUBLISHED: the effect is on the pool, the terminal
+  // record is not yet written.
+  STORAGE_SUB_STEP_PUBLISHED = 4;
+  // STORAGE_SUB_STEP_TRASHED: a deleted binding is in the trash.
+  STORAGE_SUB_STEP_TRASHED = 5;
+  // STORAGE_SUB_STEP_DONE is terminal: the goal is reached.
+  STORAGE_SUB_STEP_DONE = 6;
+  // STORAGE_SUB_STEP_NOT_PERFORMED is terminal: the effect definitely did
+  // not happen.
+  STORAGE_SUB_STEP_NOT_PERFORMED = 7;
+  // STORAGE_SUB_STEP_HOLD: the outcome is in doubt; nothing is decided
+  // until an operator or a fenced Delete resolves it.
+  STORAGE_SUB_STEP_HOLD = 8;
+}
+
+// StoragePoolState is the registration state of a pool.
+enum StoragePoolState {
+  // STORAGE_POOL_STATE_UNSPECIFIED is never written.
+  STORAGE_POOL_STATE_UNSPECIFIED = 0;
+  // STORAGE_POOL_STATE_REGISTERING: registration is in progress.
+  STORAGE_POOL_STATE_REGISTERING = 1;
+  // STORAGE_POOL_STATE_READY: the pool is registered and may be used.
+  STORAGE_POOL_STATE_READY = 2;
+  // STORAGE_POOL_STATE_REREGISTERED: the pool was registered again after
+  // its identity changed.
+  STORAGE_POOL_STATE_REREGISTERED = 3;
+}
+
+// StorageFaultKind is the kind of a latched pool fault.
+enum StorageFaultKind {
+  // STORAGE_FAULT_KIND_UNSPECIFIED is never written.
+  STORAGE_FAULT_KIND_UNSPECIFIED = 0;
+  // STORAGE_FAULT_KIND_FSYNC_ERROR: an fsync or I/O error on the pool.
+  STORAGE_FAULT_KIND_FSYNC_ERROR = 1;
+  // STORAGE_FAULT_KIND_MARKER_CHANGED: the on-pool marker differs from the
+  // one the store last wrote.
+  STORAGE_FAULT_KIND_MARKER_CHANGED = 2;
+}
+
+// StorageBindingState is the state of a binding record.
+enum StorageBindingState {
+  // STORAGE_BINDING_STATE_UNSPECIFIED is never written.
+  STORAGE_BINDING_STATE_UNSPECIFIED = 0;
+  // STORAGE_BINDING_STATE_LIVE: the binding's files exist and are in use or
+  // ready for use.
+  STORAGE_BINDING_STATE_LIVE = 1;
+  // STORAGE_BINDING_STATE_DELETING: a Delete's intent and tombstone are
+  // durable.
+  STORAGE_BINDING_STATE_DELETING = 2;
+  // STORAGE_BINDING_STATE_HELD: an operation on the binding is in doubt.
+  STORAGE_BINDING_STATE_HELD = 3;
+}
+
+// StorageFileRole is the role of one file of a binding.
+enum StorageFileRole {
+  // STORAGE_FILE_ROLE_UNSPECIFIED is never written.
+  STORAGE_FILE_ROLE_UNSPECIFIED = 0;
+  // STORAGE_FILE_ROLE_ROOT is the root disk.
+  STORAGE_FILE_ROLE_ROOT = 1;
+  // STORAGE_FILE_ROLE_DATA is a data disk.
+  STORAGE_FILE_ROLE_DATA = 2;
+  // STORAGE_FILE_ROLE_SEED is the seed image.
+  STORAGE_FILE_ROLE_SEED = 3;
+}
+
+// StorageCacheState is the state of a cache entry.
+enum StorageCacheState {
+  // STORAGE_CACHE_STATE_UNSPECIFIED is never written.
+  STORAGE_CACHE_STATE_UNSPECIFIED = 0;
+  // STORAGE_CACHE_STATE_PUBLISHING: the entry is being published.
+  STORAGE_CACHE_STATE_PUBLISHING = 1;
+  // STORAGE_CACHE_STATE_PUBLISHED: the entry is usable.
+  STORAGE_CACHE_STATE_PUBLISHED = 2;
+  // STORAGE_CACHE_STATE_EVICTING: the entry is being removed.
+  STORAGE_CACHE_STATE_EVICTING = 3;
+}
+
+// StorageOpRef names an operation of the operation store.
+message StorageOpRef {
+  // enrolment_id is the enrolment the operation belongs to.
+  bytes enrolment_id = 1;
+  // op_id is the operation identifier.
+  bytes op_id = 2;
+}
+
+// StorageDevice identifies the device a pool lives on.
+message StorageDevice {
+  // kind names the kind of identifier, for example a filesystem UUID.
+  string kind = 1;
+  // id is the identifier.
+  string id = 2;
+}
+
+// StorageMarker is the content of a pool's on-pool marker as the store last
+// wrote it.
+message StorageMarker {
+  // epoch is the marker's epoch.
+  uint64 epoch = 1;
+  // enrolment_id is the enrolment of the operation that wrote the marker.
+  bytes enrolment_id = 2;
+  // op_id is the operation that wrote the marker.
+  bytes op_id = 3;
+  // step is the storage sub-key of that operation's record.
+  uint32 step = 4;
+  // journal_seq is the chain position of the operation's last record
+  // before its terminal.
+  uint64 journal_seq = 5;
+  // previous is the marker this one replaced, kept while the rename that
+  // wrote this one is not confirmed durable.
+  StorageMarker previous = 6;
+  // rename_unconfirmed is set by a commit that follows a failed fsync of the
+  // pool root after the marker rename.
+  bool rename_unconfirmed = 7;
+}
+
+// StorageFault is a latched pool fault.
+message StorageFault {
+  // kind is the fault.
+  StorageFaultKind kind = 1;
+  // op_ref is the operation that met it.
+  StorageOpRef op_ref = 2;
+  // at_seq is the chain position at which it was recorded.
+  uint64 at_seq = 3;
+}
+
+// StoragePool is a registered pool. It is never dropped; epoch_hw only grows.
+message StoragePool {
+  // pool_uuid is the pool's identifier.
+  string pool_uuid = 1;
+  // state is the registration state.
+  StoragePoolState state = 2;
+  // fs_type is the filesystem type.
+  string fs_type = 3;
+  // fs_uuid is the filesystem UUID.
+  string fs_uuid = 4;
+  // device is the device identity.
+  StorageDevice device = 5;
+  // device_chain is the device chain, informational.
+  repeated StorageDevice device_chain = 6;
+  // mount_path is the pool's mount path.
+  string mount_path = 7;
+  // probes are the capability probes by name (reflink, btime, xattr, acl,
+  // no_default_acl, same_mount, o_direct, selinux, prjquota).
+  map<string, bool> probes = 8;
+  // journal_same_device is set when the journal lives on the pool's device.
+  bool journal_same_device = 9;
+  // epoch_hw is the highest epoch ever written. It is a field of the pool
+  // record, never derived from other records, so that compaction cannot
+  // lower it.
+  uint64 epoch_hw = 10;
+  // last_marker is the marker the store last wrote.
+  StorageMarker last_marker = 11;
+  // fault is the latched fault, if any.
+  StorageFault fault = 12;
+  // registered_seq is the chain position of the registration.
+  uint64 registered_seq = 13;
+  // cache_quota_bytes is the cache's quota.
+  uint64 cache_quota_bytes = 14;
+}
+
+// StorageFileIdentity is the identity of one file on the pool.
+message StorageFileIdentity {
+  // name is the file name inside the binding directory.
+  string name = 1;
+  // ino is the inode number.
+  uint64 ino = 2;
+  // btime_ns is the birth time in nanoseconds.
+  uint64 btime_ns = 3;
+  // stamp is the extended-attribute stamp the file carries.
+  string stamp = 4;
+  // size is the size in bytes.
+  uint64 size = 5;
+}
+
+// StorageTarget is what an operation produces or acts on.
+message StorageTarget {
+  // digest is the 32-byte source digest of an image.
+  bytes digest = 1;
+  // format is the source format, for example raw.
+  string format = 2;
+  // size_bytes is the size in bytes.
+  uint64 size_bytes = 3;
+}
+
+// StorageOp is the sub-journal of one operation-store step, or of one
+// agent-internal operation. It never holds request bytes, user data or a URL.
+message StorageOp {
+  // kind is the kind of operation.
+  StorageOpKind kind = 1;
+  // pool is the pool name.
+  string pool = 2;
+  // vm_uid is the VM, for a binding operation.
+  string vm_uid = 3;
+  // binding_id is the placement, for a binding operation.
+  bytes binding_id = 4;
+  // sub_step is the durable sub-step.
+  StorageSubStep sub_step = 5;
+  // staging_name is the staging directory name.
+  string staging_name = 6;
+  // staged_identity are the identities of the staged files.
+  repeated StorageFileIdentity staged_identity = 7;
+  // target is what the operation produces or acts on.
+  StorageTarget target = 8;
+  // ready_gen_before is the completion-marker generation before a rewrite.
+  uint64 ready_gen_before = 9;
+  // last_seq is the chain position of the operation's last record.
+  uint64 last_seq = 10;
+  // hold_reason is the closed reason of a hold.
+  string hold_reason = 11;
+  // enrolment_id is the enrolment of the owning operation, for a binding
+  // operation.
+  bytes enrolment_id = 12;
+  // op_id is the owning operation's identifier.
+  bytes op_id = 13;
+  // waiters counts the requesters waiting on an internal operation, for
+  // audit.
+  uint32 waiters = 14;
+  // reserved_bytes is the space an internal cache publish reserved.
+  uint64 reserved_bytes = 15;
+  // url_sha256 is the digest of the source URL of a cache publish; the URL
+  // itself is never stored.
+  bytes url_sha256 = 16;
+}
+
+// StorageHold records why a binding is held and by which operation.
+message StorageHold {
+  // op_ref is the operation that is in doubt.
+  StorageOpRef op_ref = 1;
+  // reason is the closed reason.
+  string reason = 2;
+}
+
+// StorageBindingFile is one file of a binding.
+message StorageBindingFile {
+  // name is the file name inside the binding directory.
+  string name = 1;
+  // role is the file's role.
+  StorageFileRole role = 2;
+  // ino is the inode number.
+  uint64 ino = 3;
+  // btime_ns is the birth time in nanoseconds.
+  uint64 btime_ns = 4;
+  // stamp is the extended-attribute stamp.
+  string stamp = 5;
+  // size_min is the smallest size the file may have.
+  uint64 size_min = 6;
+  // seed_sha256 is the digest of the seed image, for the seed file.
+  bytes seed_sha256 = 7;
+}
+
+// StorageBinding is the storage of one VM placement. It is removed only in
+// the terminal transaction of a Delete, which writes the storage tombstone.
+message StorageBinding {
+  // pool is the pool the binding lives in.
+  string pool = 1;
+  // create_op is the operation that created the binding.
+  StorageOpRef create_op = 2;
+  // create_enrolment is the enrolment the creation ran under.
+  bytes create_enrolment = 3;
+  // ready_gen is the generation of the completion marker.
+  uint64 ready_gen = 4;
+  // files are the binding's files.
+  repeated StorageBindingFile files = 5;
+  // state is the binding state.
+  StorageBindingState state = 6;
+  // hold is the operation in doubt, if any.
+  StorageHold hold = 7;
+  // last_op is the last operation that changed the binding.
+  StorageOpRef last_op = 8;
+  // extra_holds are further operations in doubt on the binding, after the
+  // first (hold). A second hold is never dropped: its record is the only
+  // explanation of what that operation may have left.
+  repeated StorageHold extra_holds = 9;
+}
+
+// StorageTombstone records that a binding's Delete began. It is written at
+// the Delete's intent, before any destruction.
+message StorageTombstone {
+  // delete_op_id is the Delete's op_id.
+  bytes delete_op_id = 1;
+  // enrolment_id is the enrolment the Delete ran under.
+  bytes enrolment_id = 2;
+  // intent_seq is the chain position of the Delete intent.
+  uint64 intent_seq = 3;
+}
+
+// StorageCacheEntry is one published (or being published) image.
+message StorageCacheEntry {
+  // state is the entry state.
+  StorageCacheState state = 1;
+  // raw_sha256 is the digest of the raw image.
+  bytes raw_sha256 = 2;
+  // raw_size is the raw image size.
+  uint64 raw_size = 3;
+  // source_size is the source image size.
+  uint64 source_size = 4;
+  // file is the identity of the image file.
+  StorageFileIdentity file = 5;
+  // publish_op is the internal operation that published it.
+  bytes publish_op = 6;
+  // last_used_unix is the last use, coarse (updated at most hourly).
+  int64 last_used_unix = 7;
 }
