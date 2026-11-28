@@ -153,6 +153,15 @@ guard off. Switching off the ledger gate in `Store.Execute` (guard `ledger-gate`
 the model on its first runs (invariant 2). It also fails the agent's ledger gate unit
 tests.
 
+The same script switches off, one at a time, the grant verifier's generation binding
+checks (`verify-generation-binding`, `verify-leaf-authority-name`,
+`verify-leaf-lifetime-cap`), the signing custody's checks (the eight `custody-*` guards of
+`internal/operation/custody`) and the manager's custody Secret access check
+(`custody-secret-read-review`). Each must make a test of `./internal/operation/...` fail,
+in a release or a development build, or the manager's `TestAuthorityCustodySecretAccess`.
+See [Generation binding](operation-grants-manager.md#generation-binding) and
+[Authority custody](authority-custody.md).
+
 ## Other evidence
 
 - **Agent tests against real agent processes** (`TestAgentIdentity_*`, in

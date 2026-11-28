@@ -224,7 +224,7 @@ func (s *Server) certify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pub, ok := pubAny.(*ecdsa.PublicKey)
-	if !mutationOff(guardP256Only) && (!ok || !isP256(pub)) {
+	if !mutationOff(guardKeyCurve) && (!ok || !isP256(pub)) {
 		refuse(w, http.StatusBadRequest, "the public key is not an ECDSA P-256 key")
 		return
 	}

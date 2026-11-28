@@ -31,8 +31,8 @@ const (
 	// guardUnknownRequestField: the sidecar refuses a certify request with
 	// a field it does not know, so a caller cannot ask for a validity.
 	guardUnknownRequestField mutationGuard = "custody-unknown-request-field"
-	// guardP256Only: the sidecar certifies ECDSA P-256 grant keys only.
-	guardP256Only mutationGuard = "custody-key-curve"
+	// guardKeyCurve: the sidecar certifies ECDSA P-256 grant keys only.
+	guardKeyCurve mutationGuard = "custody-key-curve"
 	// guardPeerUID: the sidecar closes connections from every user but the
 	// allowed one.
 	guardPeerUID mutationGuard = "custody-peer-uid"
@@ -55,6 +55,6 @@ const (
 
 // mutationGuards lists every custody mutation guard.
 func mutationGuards() []mutationGuard {
-	return []mutationGuard{guardUnknownRequestField, guardP256Only, guardPeerUID, guardIssuerUnderAnchor,
+	return []mutationGuard{guardUnknownRequestField, guardKeyCurve, guardPeerUID, guardIssuerUnderAnchor,
 		guardLeafKeyMatch, guardLeafChainCheck, guardRenewAtHalfLife, guardPreflightRefusal}
 }
