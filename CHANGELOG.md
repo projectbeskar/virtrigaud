@@ -66,6 +66,7 @@ Operation identity stops an operation from running twice, but not a deposed mana
   - Latched fsync faults and changed markers, committed and sticky across restarts; `ack-fault` with the reconciliation after a lost marker rename.
   - Re-registration with holds on the pool's open operations and bindings and the foreign-host take-over rule.
   - Adoption of a pool of a lost store: a recorded purge, refused while the VM scope is unverified or populated, moving each binding only with no-VMM evidence and write pins held across the move and its fsyncs, skipping and reporting the others.
+  - An interrupted registration, re-registration or adoption is finished only by running the same command again; the others refuse the pool meanwhile.
   - A root-only admin socket (`SO_PEERCRED` uid 0, mode `0600`) whose every command is audited with the peer's uid, pid, login uid and session; a cgroup v2 VM scope evidence source.
 - `cmd/vrtg-agent/pool.go`: `vrtg-agent pool register|reregister|adopt|ack-fault|status`, which talks to the running agent's admin socket. A release build refuses it (`pool_release.go`), and `release_test.go` checks that a release build links neither the pool package nor the filesystem primitives.
 - `internal/agent/storage/fsx/dir_linux.go`, `marker_linux.go`: `ReadDirNames`, `FSUUID`, `ProjectID`, `Latch`, and `ReserveMarker` / `WriteReserved` (the marker write without its fsync, so that the caller names each fsync).
