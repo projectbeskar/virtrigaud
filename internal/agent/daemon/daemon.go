@@ -139,6 +139,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/runner"
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/systemd"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
@@ -158,6 +159,17 @@ const ReasonIdentityInvalid = "IdentityInvalid"
 // of the host certificate. The agent cannot sign without it and starts
 // nothing.
 const ReasonSignerUnavailable = "SignerUnavailable"
+
+// ReasonExecutorChanged is the start refusal reason for a store that was last
+// started with another executor and cannot be served by this one: it holds
+// storage records, or an enrolment has an operation that is not terminal (a
+// development build only; a release build runs no executor).
+const ReasonExecutorChanged = "ExecutorChanged"
+
+// executorPlanVersion is the version of the plans the agent's executors
+// return. It changes when a plan of any executor changes in a way an
+// operation already in progress could not follow.
+const executorPlanVersion uint32 = 1
 
 // signerPollEvery is the pause between start-up attempts to reach the
 // signer. The start waits for the signer without a limit, in a not-ready
@@ -668,6 +680,15 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 			d.log.Error(err, "the operation store cannot be opened")
 		}
 		return fmt.Errorf("open the operation store: %w", err)
+	}
+	// The executor is part of the store's recorded state: another one is
+	// refused while it could answer wrongly for effects the first one made.
+	if config.DevBuild {
+		if err := d.checkExecutor(ctx, st); err != nil {
+			_ = st.Close()
+			d.log.Error(err, "start refused", "reason", ReasonExecutorChanged)
+			return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonExecutorChanged, err)
+		}
 	}
 	// A write in the key material directory that was killed leaves a
 	// temporary file that nothing else removes. The store's lock is held, so
@@ -1297,6 +1318,14 @@ func (d *daemon) establish(ctx context.Context, st *opstore.Store, floor *clockf
 		d.log.Info("recovery cancelled by a stop; the next start resumes it")
 		return nil
 	}
+	if config.DevBuild {
+		if err := st.RecordExecutor(ctx, d.executorIdentity()); err != nil {
+			if ctx.Err() == nil {
+				d.log.Error(err, "the executor cannot be recorded in the store")
+			}
+			return nil
+		}
+	}
 	refs, err := st.Recover(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1549,4 +1578,31 @@ func (d *daemon) auditEvent(ev opstore.AuditEvent) {
 	d.log.Info("operation event", "seq", ev.Seq, "event", ev.Event, "op", hex.EncodeToString(ev.Ref.OpID),
 		"enrolment", hex.EncodeToString(ev.Ref.EnrolmentID), "vm", ev.VMUID, "kind", ev.Kind.String(),
 		"actor", ev.Actor, "reason", ev.Reason, "state", ev.State.String(), "replayed", ev.Replayed)
+}
+
+// executorIdentity is the executor this agent runs with.
+func (d *daemon) executorIdentity() opstore.ExecutorIdentity {
+	return opstore.ExecutorIdentity{Name: d.o.Config.Executor, PlanVersion: executorPlanVersion}
+}
+
+// checkExecutor refuses a store that cannot be served by this agent's
+// executor (see opstore.Store.CheckExecutor). A store that is quarantined is
+// not checked: it serves reads and refuses every mutation whatever executor
+// runs.
+func (d *daemon) checkExecutor(ctx context.Context, st *opstore.Store) error {
+	if js, _ := st.Journal().State(); js == journal.StateLost {
+		return nil
+	}
+	if err := st.CheckExecutor(ctx, d.executorIdentity(), storage.HasRecords); err != nil {
+		if errors.Is(err, opstore.ErrExecutorChanged) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		// A read that failed is not a changed executor: the store's own
+		// checks report the damage.
+		d.log.Error(err, "the recorded executor cannot be read")
+	}
+	return nil
 }

@@ -160,8 +160,8 @@ func PutOp(tx *journal.Tx, ref opstore.OpRef, sub uint16, op *pb.StorageOp) erro
 	case op.GetKind() == pb.StorageOpKind_STORAGE_OP_KIND_CACHE_PUBLISH || op.GetKind() == pb.StorageOpKind_STORAGE_OP_KIND_CACHE_EVICT ||
 		op.GetKind() == pb.StorageOpKind_STORAGE_OP_KIND_TRASH_GC:
 		return fmt.Errorf("%w: kind %v is an agent-internal operation (use PutInternalOp)", ErrInvalidRecord, op.GetKind())
-	case bindingKind(op.GetKind()) && (op.GetVmUid() == "" || len(op.GetBindingId()) != idLen):
-		return fmt.Errorf("%w: a binding operation names its vm and binding", ErrInvalidRecord)
+	case bindingKind(op.GetKind()) && (op.GetVmUid() == "" || len(op.GetBindingId()) != idLen || op.GetPool() == ""):
+		return fmt.Errorf("%w: a binding operation names its pool, vm and binding", ErrInvalidRecord)
 	}
 	return put(tx, BucketOps, k, op)
 }
