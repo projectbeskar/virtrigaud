@@ -416,6 +416,14 @@ experimental:
     #   - namespace: infra
     #     name: ch
     providers: []
+    # Host-scoped fencing (development builds only): also grant each listed
+    # Provider's ServiceAccount get and watch on the manager's
+    # leader-election Lease (a Role and a RoleBinding in the manager
+    # namespace, by resourceNames), so that a manager started with the
+    # fencing authority can have the Provider stop grants below the epoch
+    # the Lease commits for it. Off by default; see
+    # docs/fencing-activation.md.
+    fencingLease: false
   # Operation-grant signing custody (development builds only): an
   # authority signer sidecar (vrtg-authority-signer) in the manager pod holds
   # the generation issuer keys and certifies the leader manager's one-hour

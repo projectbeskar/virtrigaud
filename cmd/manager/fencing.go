@@ -162,3 +162,12 @@ func fencingFloors(a controller.FencingAuthority) controller.FencingFloors {
 	}
 	return a
 }
+
+// fencingLeaseNamespace is the namespace of the fencing election Lease, or
+// "" without the fencing authority.
+func fencingLeaseNamespace(lock *fencing.LeaseLock) string {
+	if lock == nil {
+		return ""
+	}
+	return lock.Namespace()
+}

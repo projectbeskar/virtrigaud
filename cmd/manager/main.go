@@ -793,7 +793,8 @@ func main() {
 		OperationSignerLoaded: devOperationSigner != nil,
 		HostInventory:         hostInventoryPolicy,
 		// Development builds with fencing only (nil otherwise).
-		Fencing: providerFencing,
+		Fencing:               providerFencing,
+		FencingLeaseNamespace: fencingLeaseNamespace(fencingLock),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Provider")
 		os.Exit(1)

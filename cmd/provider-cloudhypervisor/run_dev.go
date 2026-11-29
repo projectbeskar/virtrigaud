@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/projectbeskar/virtrigaud/internal/clustered/hostsecret"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	obsmetrics "github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/providers/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/version"
@@ -69,6 +70,7 @@ type flags struct {
 	failClosedAfter       time.Duration
 	clientCert, clientKey string
 	providerUID           string
+	fencingLeaseNamespace string
 }
 
 // parseFlags parses args.
@@ -88,6 +90,9 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	fs.StringVar(&f.clientCert, "agent-client-cert", "", "PEM certificate the Provider presents to agents (required)")
 	fs.StringVar(&f.clientKey, "agent-client-key", "", "PEM key of --agent-client-cert (required)")
 	fs.StringVar(&f.providerUID, "provider-uid", "", "UID of the Provider resource; agents enrolled with another Provider are refused")
+	fs.StringVar(&f.fencingLeaseNamespace, "fencing-lease-namespace", "", "namespace of the manager's leader-election Lease: "+
+		"follow the epoch it commits for this Provider and relay no grant below it (host-scoped fencing; needs --provider-uid "+
+		"and get and watch on that Lease only)")
 	if err := fs.Parse(args); err != nil {
 		return flags{}, err
 	}
@@ -110,6 +115,9 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	}
 	if f.clientCert == "" || f.clientKey == "" {
 		return flags{}, errors.New("--agent-client-cert and --agent-client-key are required")
+	}
+	if f.fencingLeaseNamespace != "" && f.providerUID == "" {
+		return flags{}, errors.New("--fencing-lease-namespace needs --provider-uid")
 	}
 	return f, nil
 }
@@ -153,6 +161,19 @@ func run(ctx context.Context, f flags, log *slog.Logger) error {
 	}
 	opts := cloudhypervisor.Options{ClientCertificate: client, ProviderUID: f.providerUID, Logger: log,
 		InventoryFailClosedAfter: f.failClosedAfter}
+	if f.fencingLeaseNamespace != "" {
+		gate, err := newLeaseGate(f)
+		if err != nil {
+			return err
+		}
+		gctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); gate.Run(gctx) }()
+		defer func() { stop(); <-done }()
+		opts.LeaseGate = gate
+		log.Info("following the manager's lease: grants below the epoch it commits for this Provider are not relayed",
+			"namespace", f.fencingLeaseNamespace, "lease", fencing.LeaderElectionID)
+	}
 	var p *cloudhypervisor.Provider
 	if f.hostsSecret != "" {
 		p, err = newFromSecret(ctx, f, opts, log)
@@ -183,6 +204,21 @@ func run(ctx context.Context, f flags, log *slog.Logger) error {
 	log.Info("serving the clustered Provider for per-host agents (development build)",
 		"version", version.String(), "port", f.port, "agentAPIVersion", cloudhypervisor.APIVersion)
 	return srv.Serve(ctx)
+}
+
+// newLeaseGate returns the lease gate of --fencing-lease-namespace, with the
+// pod's in-cluster credentials.
+func newLeaseGate(f flags) (*cloudhypervisor.LeaseGate, error) {
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("--fencing-lease-namespace needs the pod's Kubernetes API credentials: %w", err)
+	}
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("build the Kubernetes client: %w", err)
+	}
+	return cloudhypervisor.NewLeaseGate(cloudhypervisor.LeaseGateConfig{Leases: cs.CoordinationV1().Leases(f.fencingLeaseNamespace),
+		Name: fencing.LeaderElectionID, ProviderUID: f.providerUID})
 }
 
 // newFromSecret returns a Provider that follows the inventory Secret through
