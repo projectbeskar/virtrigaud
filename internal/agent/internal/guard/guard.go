@@ -687,6 +687,51 @@ const (
 	PoolScanSeenAfterInspect Name = "pool-scan-seen-after-inspect"
 	// PoolAdminSocketCleanup: the admin socket removes only leftover private bind directories of the agent's user, never following symbolic links.
 	PoolAdminSocketCleanup Name = "pool-admin-socket-cleanup"
+
+	// ReadyCRC: a READY record decodes only when its CRC-32C verifies.
+	ReadyCRC Name = "ready-crc"
+	// ReadyCanonical: a READY record decodes only when it is byte-for-byte in canonical form.
+	ReadyCanonical Name = "ready-canonical"
+	// ReadyVersion: a READY record of a version other than 2 is refused.
+	ReadyVersion Name = "ready-version"
+	// ReadyRoles: a READY record has exactly one root disk and one seed.
+	ReadyRoles Name = "ready-roles"
+	// ReadyMaxData: a READY record names at most the maximum number of data disks.
+	ReadyMaxData Name = "ready-max-data"
+	// ReadyStampBinding: a file's stamp names the READY record's own binding.
+	ReadyStampBinding Name = "ready-stamp-binding"
+	// ReadyMatchPool: a READY record verifies only for the pool it names.
+	ReadyMatchPool Name = "ready-match-pool"
+	// ReadyMatchVM: a READY record verifies only for the VM it names.
+	ReadyMatchVM Name = "ready-match-vm"
+	// ReadyMatchBinding: a READY record verifies only for the binding it names.
+	ReadyMatchBinding Name = "ready-match-binding"
+	// ReadyGenAhead: a READY record newer than the store's record is journal_behind.
+	ReadyGenAhead Name = "ready-gen-ahead"
+	// ReadyGenBehind: a READY record older than the store's record is pool_behind.
+	ReadyGenBehind Name = "ready-gen-behind"
+	// ReadyBtimeMask: a file whose birth time the file system did not return is unverifiable, never a pass.
+	ReadyBtimeMask Name = "ready-btime-mask"
+	// ReadyFileSet: every file of a READY record is observed exactly once, and nothing else.
+	ReadyFileSet Name = "ready-file-set"
+	// ReadyFileIno: a file's inode number equals the READY record's.
+	ReadyFileIno Name = "ready-file-ino"
+	// ReadyFileBtime: a file's birth time equals the READY record's.
+	ReadyFileBtime Name = "ready-file-btime"
+	// ReadyFileStamp: a file's stamp equals the READY record's.
+	ReadyFileStamp Name = "ready-file-stamp"
+	// ReadySizeMin: a disk is at least the READY record's size_min.
+	ReadySizeMin Name = "ready-size-min"
+	// ReadySeedSize: the seed is exactly the READY record's size.
+	ReadySeedSize Name = "ready-seed-size"
+	// ReadySeedHash: at boot, the seed's SHA-256 equals the READY record's.
+	ReadySeedHash Name = "ready-seed-hash"
+	// SeedCapUserData: the seed ISO writer refuses user-data above its cap.
+	SeedCapUserData Name = "seed-cap-user-data"
+	// SeedCapMetaData: the seed ISO writer refuses meta-data above its cap.
+	SeedCapMetaData Name = "seed-cap-meta-data"
+	// SeedCapNetworkConfig: the seed ISO writer refuses network-config above its cap.
+	SeedCapNetworkConfig Name = "seed-cap-network-config"
 )
 
 // All lists every guard, in a fixed order.
@@ -757,5 +802,9 @@ func All() []Name {
 		PoolScanDevMatch,
 		PoolScanSeenAfterInspect,
 		PoolAdminSocketCleanup,
+		ReadyCRC, ReadyCanonical, ReadyVersion, ReadyRoles, ReadyMaxData, ReadyStampBinding, ReadyMatchPool,
+		ReadyMatchVM, ReadyMatchBinding, ReadyGenAhead, ReadyGenBehind, ReadyBtimeMask, ReadyFileSet,
+		ReadyFileIno, ReadyFileBtime, ReadyFileStamp, ReadySizeMin, ReadySeedSize, ReadySeedHash,
+		SeedCapUserData, SeedCapMetaData, SeedCapNetworkConfig,
 	}
 }
