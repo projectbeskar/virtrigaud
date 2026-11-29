@@ -235,7 +235,9 @@ func TestFencing_BodyChecksRefuse(t *testing.T) {
 	_, err = MintOperationGrant(ctx, pki, MintRequest{Identity: testIdentity(kind), DigestSalt: bytesOf(0x5A, SaltLen),
 		Request: reqBytes, IssuedAt: testEpoch, GrantVersion: grantverify.FencingGrantVersion})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), notYetImplemented)
+	if !grantverify.FencingCompiled {
+		assert.Contains(t, err.Error(), notYetImplemented)
+	}
 }
 
 // TestFencing_ExplicitZeroScalarAccepted pins the one difference from when

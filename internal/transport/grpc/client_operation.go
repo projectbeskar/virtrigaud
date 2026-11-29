@@ -323,11 +323,12 @@ func mintRequest(p contracts.PreparedOperation, kind providerv1.OperationKind, n
 			Attempt:     id.Attempt,
 			MintEpoch:   operation.Epoch{Counter: id.MintEpoch.Counter, Holder: id.MintEpoch.Holder},
 		},
-		DigestSalt:   p.DigestSalt,
-		Request:      p.RequestBytes,
-		IssuedAt:     now,
-		GrantVersion: p.GrantVersion,
-		ExpectKnown:  p.ExpectKnown,
+		DigestSalt:    p.DigestSalt,
+		Request:       p.RequestBytes,
+		IssuedAt:      now,
+		GrantVersion:  p.GrantVersion,
+		ExpectKnown:   p.ExpectKnown,
+		AttestationID: p.AttestationID,
 	}
 }
 

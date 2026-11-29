@@ -103,6 +103,10 @@ type MintRequest struct {
 	// that holds no record of the op_id must refuse it rather than accept it
 	// as new. Only a LedgerGrantVersion grant may set it.
 	ExpectKnown bool
+	// AttestationID is the 16-byte attestation session the operation is
+	// accepted into: required at FencingGrantVersion (a development build,
+	// a host enrolled in fencing mode), unset at every other version.
+	AttestationID []byte
 }
 
 // NewRandomID draws a 16-byte random identifier (op_id, binding_id, install_id,
@@ -145,9 +149,8 @@ func buildOperationBody(s Signer, r MintRequest) (*providerv1.GrantBody, error) 
 	if version == 0 {
 		version = GrantVersion
 	}
-	if version == FencingGrantVersion {
-		// The agent side of host-scoped fencing exists in development
-		// builds; the manager issues no fencing grant yet.
+	if version == FencingGrantVersion && !grantverify.FencingCompiled {
+		// A release build issues no host-scoped fencing grant.
 		return nil, fmt.Errorf("grant_version %d: host-scoped fencing grants are not yet implemented by the manager", version)
 	}
 	id := r.Identity
@@ -171,6 +174,7 @@ func buildOperationBody(s Signer, r MintRequest) (*providerv1.GrantBody, error) 
 		IssuedAt:            timestamppb.New(r.IssuedAt),
 		NotAfter:            timestamppb.New(r.IssuedAt.Add(lifetime)),
 		ExpectKnown:         r.ExpectKnown,
+		AttestationId:       append([]byte(nil), r.AttestationID...),
 	}
 	if r.ExpectKnown && version != LedgerGrantVersion {
 		return nil, fmt.Errorf("mint operation grant: expect_known is set only at grant_version %d", LedgerGrantVersion)

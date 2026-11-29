@@ -238,15 +238,68 @@ func TestFencingV3_RequestShapes(t *testing.T) {
 }
 
 // TestFencingV3_MinterRefuses: the manager mints no version 3 grant yet.
-func TestFencingV3_MinterRefuses(t *testing.T) {
+// TestFencingV3_Minter: a development build mints every version 3 grant the
+// manager sends to a host in fencing mode, and each one verifies at version
+// 3: an operation grant names its attestation session (and is refused
+// without one), an attestation carries the authority half, an activation
+// carries the log position and the session, and ledger marks and
+// retirements carry version 3.
+func TestFencingV3_Minter(t *testing.T) {
+	ctx := context.Background()
 	pki := validPKI(t)
+	v := fencingVerifier(t, pki)
 	kind := providerv1.OperationKind_OPERATION_KIND_CREATE
 	reqBytes, err := proto.Marshal(testRequest(kind))
 	require.NoError(t, err)
-	_, err = MintOperationGrant(context.Background(), pki, MintRequest{Identity: testIdentity(kind), DigestSalt: bytesOf(0x5A, SaltLen),
-		Request: reqBytes, IssuedAt: testEpoch, GrantVersion: grantverify.FencingGrantVersion})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not yet implemented")
+	id := testIdentity(kind)
+	id.Epoch.Holder = bytesOf(0xC1, IDLen)
+	mr := MintRequest{Identity: id, DigestSalt: bytesOf(0x5A, SaltLen), Request: reqBytes, IssuedAt: testEpoch,
+		GrantVersion: grantverify.FencingGrantVersion}
+	_, err = MintOperationGrant(ctx, pki, mr)
+	require.Error(t, err, "an operation grant without its session")
+	assert.Contains(t, err.Error(), "attestation_id")
+	mr.AttestationID = bytesOf(3, 16)
+	g, err := MintOperationGrant(ctx, pki, mr)
+	require.NoError(t, err)
+	b := &providerv1.GrantBody{}
+	require.NoError(t, proto.Unmarshal(g.GetBody(), b))
+	assert.Equal(t, grantverify.FencingGrantVersion, b.GetGrantVersion())
+	assert.Equal(t, bytesOf(3, 16), b.GetAttestationId())
+	require.Nil(t, grantverify.CheckOperationBodyAt(b, grantverify.FencingGrantVersion))
+	// A session is refused below version 3.
+	mr.GrantVersion = grantverify.LedgerGrantVersion
+	_, err = MintOperationGrant(ctx, pki, mr)
+	require.Error(t, err, "a session in a version 2 operation grant")
+
+	att, err := MintAttestGrant(ctx, pki, AttestMintRequest{ProviderUID: testProviderUID, HostID: testHostID, EnrolmentID: testEnrolment,
+		Epoch: Epoch{Counter: 9, Holder: bytesOf(0xC9, IDLen)}, ChallengeNonce: bytesOf(0x22, 16),
+		Ledger: LedgerPosition{StoreID: bytesOf(0x33, 16), Seq: 4, Head: bytesOf(0x44, 32)}, IssuedAt: testEpoch,
+		Fencing: &AttestFencing{EALSeq: 5, IssuedFloor: 9, HWAcked: Epoch{Counter: 7, Holder: make([]byte, IDLen)}}})
+	require.NoError(t, err)
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Attest_FullMethodName,
+		&providerv1.AttestRequest{TargetHostId: testHostID, AnswerNonce: bytesOf(0x11, 16), Grant: att}, nil)
+	require.NoError(t, err, "a minted version 3 attestation verifies")
+
+	act, err := MintActivateGrant(ctx, pki, ActivateMintRequest{ProviderUID: testProviderUID, HostID: testHostID,
+		EnrolmentID: testEnrolment, Epoch: Epoch{Counter: 9, Holder: bytesOf(0xC9, IDLen)}, EALSeq: 5,
+		AttestationID: bytesOf(0xA1, 16), IssuedAt: testEpoch})
+	require.NoError(t, err)
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Activate_FullMethodName,
+		&providerv1.ActivateRequest{TargetHostId: testHostID, AnswerNonce: bytesOf(0x11, 16), Grant: act}, nil)
+	require.NoError(t, err, "a minted activation verifies")
+	_, err = MintActivateGrant(ctx, pki, ActivateMintRequest{ProviderUID: testProviderUID, HostID: testHostID,
+		EnrolmentID: testEnrolment, Epoch: Epoch{Counter: 9, Holder: make([]byte, IDLen)}, EALSeq: 5,
+		AttestationID: bytesOf(0xA1, 16), IssuedAt: testEpoch})
+	require.Error(t, err, "an activation of the all-zero holder")
+
+	lm, err := MintLedgerMarkGrant(ctx, pki, LedgerMarkMintRequest{ProviderUID: testProviderUID, HostID: testHostID,
+		EnrolmentID: testEnrolment, Epoch: Epoch{Counter: 9, Holder: bytesOf(0xC9, IDLen)}, AttestationID: bytesOf(0xA1, 16),
+		Ledger: LedgerPosition{StoreID: bytesOf(0x33, 16), Seq: 4, Head: bytesOf(0x44, 32)}, IssuedAt: testEpoch,
+		GrantVersion: grantverify.FencingGrantVersion})
+	require.NoError(t, err)
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_LedgerMark_FullMethodName,
+		&providerv1.LedgerMarkRequest{TargetHostId: testHostID, AnswerNonce: bytesOf(0x11, 16), Grant: lm}, nil)
+	require.NoError(t, err, "a minted version 3 ledger mark verifies")
 }
 
 // TestFencingV3_EpochHolderNotZero: at grant version 3 a grant's epoch may

@@ -30,6 +30,9 @@ import (
 // Compile-time assertion that the client calls the host authority service.
 var _ contracts.HostAuthorityCaller = (*Client)(nil)
 
+// Compile-time assertion that the client delivers activation grants.
+var _ contracts.HostActivator = (*Client)(nil)
+
 // authorityCallTimeout bounds one host authority call.
 const authorityCallTimeout = 30 * time.Second
 
@@ -60,7 +63,8 @@ func (c *Client) Challenge(ctx context.Context, q contracts.ChallengeQuery) (con
 	read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce}}
 	ctx, cancel := context.WithTimeout(ctx, authorityCallTimeout)
 	defer cancel()
-	resp, err := ha.Challenge(ctx, &providerv1.ChallengeRequest{TargetHostId: q.HostID, AnswerNonce: nonce, Purpose: q.Purpose})
+	resp, err := ha.Challenge(ctx, &providerv1.ChallengeRequest{TargetHostId: q.HostID, AnswerNonce: nonce, Purpose: q.Purpose,
+		FencingVersion: q.FencingVersion})
 	if err != nil {
 		read.Answer = answerFromStatus(err)
 		return read, c.mapGRPCError("challenge", err)
@@ -86,6 +90,10 @@ func (c *Client) Attest(ctx context.Context, o contracts.AttestOrder) (contracts
 	if o.Checkpoint != nil {
 		cp := ledgerPosition(*o.Checkpoint)
 		req.Checkpoint = &cp
+	}
+	if f := o.Fencing; f != nil {
+		req.Fencing = &operation.AttestFencing{EALSeq: f.EALSeq, IssuedFloor: f.IssuedFloor,
+			HWAcked: operation.Epoch{Counter: f.HWAcked.Counter, Holder: f.HWAcked.Holder}}
 	}
 	grant, err := operation.MintAttestGrant(ctx, c.opSigner, req)
 	if err != nil {
@@ -116,7 +124,7 @@ func (c *Client) LedgerMark(ctx context.Context, o contracts.LedgerMarkOrder) (c
 	}
 	grant, err := operation.MintLedgerMarkGrant(ctx, c.opSigner, operation.LedgerMarkMintRequest{ProviderUID: o.ProviderUID,
 		HostID: o.HostID, EnrolmentID: o.EnrolmentID, Epoch: operation.Epoch{Counter: o.Epoch.Counter, Holder: o.Epoch.Holder},
-		AttestationID: o.AttestationID, Ledger: ledgerPosition(o.Ledger), IssuedAt: time.Now()})
+		AttestationID: o.AttestationID, Ledger: ledgerPosition(o.Ledger), IssuedAt: time.Now(), GrantVersion: o.GrantVersion})
 	if err != nil {
 		return contracts.AuthorityRead{}, fmt.Errorf("ledger mark: %w", err)
 	}
@@ -149,7 +157,7 @@ func (c *Client) RetireIfUnknown(ctx context.Context, o contracts.RetireOrder) (
 			Epoch: operation.Epoch{Counter: id.Epoch.Counter, Holder: id.Epoch.Holder}, VMUID: id.VMUID, BindingID: id.BindingID,
 			OpID: id.OpID, Kind: o.Kind, Attempt: id.Attempt,
 			MintEpoch: operation.Epoch{Counter: id.MintEpoch.Counter, Holder: id.MintEpoch.Holder}},
-		IntentDigest: o.IntentDigest, AttestationID: o.AttestationID, IssuedAt: time.Now()})
+		IntentDigest: o.IntentDigest, AttestationID: o.AttestationID, IssuedAt: time.Now(), GrantVersion: o.GrantVersion})
 	if err != nil {
 		return contracts.AuthorityRead{}, fmt.Errorf("retire-if-unknown: %w", err)
 	}
@@ -160,6 +168,37 @@ func (c *Client) RetireIfUnknown(ctx context.Context, o contracts.RetireOrder) (
 	if err != nil {
 		read.Answer = answerFromStatus(err)
 		return read, c.mapGRPCError("retireIfUnknown", err)
+	}
+	read.Answer = answerFromField(resp.GetHostAnswer())
+	return read, nil
+}
+
+// Activate implements contracts.HostActivator: it mints an activation grant
+// over exactly what o names and delivers it with the inherited operations
+// cursor.
+func (c *Client) Activate(ctx context.Context, o contracts.ActivateOrder) (contracts.AuthorityRead, error) {
+	ha, err := c.authorityClient("activate")
+	if err != nil {
+		return contracts.AuthorityRead{}, err
+	}
+	nonce, err := drawAnswerNonce()
+	if err != nil {
+		return contracts.AuthorityRead{}, err
+	}
+	grant, err := operation.MintActivateGrant(ctx, c.opSigner, operation.ActivateMintRequest{ProviderUID: o.ProviderUID,
+		HostID: o.HostID, EnrolmentID: o.EnrolmentID, Epoch: operation.Epoch{Counter: o.Epoch.Counter, Holder: o.Epoch.Holder},
+		EALSeq: o.EALSeq, AttestationID: o.AttestationID, IssuedAt: time.Now()})
+	if err != nil {
+		return contracts.AuthorityRead{}, fmt.Errorf("activate: %w", err)
+	}
+	read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce}, GrantDigest: grantverify.GrantDigest(grant)}
+	ctx, cancel := context.WithTimeout(ctx, authorityCallTimeout)
+	defer cancel()
+	resp, err := ha.Activate(ctx, &providerv1.ActivateRequest{TargetHostId: o.HostID, AnswerNonce: nonce, Grant: grant,
+		AfterOpId: append([]byte(nil), o.AfterOpID...)})
+	if err != nil {
+		read.Answer = answerFromStatus(err)
+		return read, c.mapGRPCError("activate", err)
 	}
 	read.Answer = answerFromField(resp.GetHostAnswer())
 	return read, nil

@@ -40,6 +40,9 @@ type ChallengeQuery struct {
 	// Purpose is ATTEST (the agent awaits its first attestation) or
 	// REATTEST (it is attested in a session the manager does not hold).
 	Purpose providerv1.ChallengePurpose
+	// FencingVersion, when not 0, asks a host in fencing mode for its
+	// signed fencing state in the challenge answer (development builds).
+	FencingVersion uint32
 }
 
 // AttestOrder is what an attestation grant names. The caller builds it
@@ -58,6 +61,55 @@ type AttestOrder struct {
 	Ledger LedgerPosition
 	// Checkpoint is the ledger checkpoint (nil: none).
 	Checkpoint *LedgerPosition
+	// Fencing, when set, makes the grant a grant version 3 attestation
+	// (host-scoped fencing, development builds) carrying the authority
+	// half; nil keeps grant version 2.
+	Fencing *AttestFencingOrder
+}
+
+// AttestFencingOrder is the authority half of a grant version 3
+// attestation.
+type AttestFencingOrder struct {
+	// EALSeq is the sequence number of the external authority log head the
+	// manager verified while preparing the grant.
+	EALSeq uint64
+	// IssuedFloor is the Provider's floor record counter.
+	IssuedFloor uint64
+	// HWAcked is the activated epoch the host ledger acknowledges for the
+	// grant's enrolment.
+	HWAcked OperationEpoch
+}
+
+// ActivateOrder is what an activation grant names (host-scoped fencing,
+// development builds): the host's active enrolment, the manager term's
+// epoch for the Provider, the authority log position and the host's current
+// attestation session; AfterOpID asks for the page of inherited operations
+// after that op_id (not covered by the grant).
+type ActivateOrder struct {
+	// HostID, ProviderUID and EnrolmentID name the host and its active
+	// enrolment.
+	HostID      string
+	ProviderUID string
+	EnrolmentID []byte
+	// Epoch is the term's epoch the host is asked to activate.
+	Epoch OperationEpoch
+	// EALSeq is the sequence number of the external authority log head the
+	// manager verified while preparing the grant.
+	EALSeq uint64
+	// AttestationID is the host's current attestation session.
+	AttestationID []byte
+	// AfterOpID is the cursor of the inherited operations page (empty for
+	// the first page).
+	AfterOpID []byte
+}
+
+// HostActivator is an optional capability of a Provider client: the
+// activation call of host-scoped fencing (development builds). A release
+// build, or a client with no signer, refuses and sends nothing.
+type HostActivator interface {
+	// Activate delivers an activation grant minted over exactly what o
+	// names.
+	Activate(ctx context.Context, o ActivateOrder) (AuthorityRead, error)
 }
 
 // LedgerMarkOrder is what a ledger mark grant names. The caller builds it
@@ -74,6 +126,9 @@ type LedgerMarkOrder struct {
 	AttestationID []byte
 	// Ledger is the position the host's mark is raised to.
 	Ledger LedgerPosition
+	// GrantVersion is the grant version (0: grant version 2; 3 for a host
+	// in fencing mode, development builds).
+	GrantVersion uint32
 }
 
 // RetireOrder is what a retire-if-unknown grant names: the identity of the
@@ -91,6 +146,9 @@ type RetireOrder struct {
 	IntentDigest []byte
 	// AttestationID is the session the retirement is for.
 	AttestationID []byte
+	// GrantVersion is the grant version (0: grant version 2; 3 for a host
+	// in fencing mode, development builds).
+	GrantVersion uint32
 }
 
 // AuthorityRead is the result of one host authority call: the signed read
