@@ -21,6 +21,7 @@ package cloudhypervisor
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"sync"
 	"time"
@@ -37,6 +38,7 @@ import (
 	coordinationv1client "k8s.io/client-go/kubernetes/typed/coordination/v1"
 
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
+	obsmetrics "github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -53,7 +55,9 @@ import (
 // body without verifying anything: it is a filter, never a check (the agent
 // verifies every grant and is the fence). While it cannot follow the Lease
 // for longer than LeaseGateUnarmAfter, or the Lease names no epoch for it, it
-// is unarmed and relays every grant.
+// is unarmed and relays every grant. Only grants at grant version 3 carry the
+// fencing epoch: a grant of any other version (a host in identity mode) is
+// always relayed.
 
 // LeaseGateUnarmAfter is how long the gate stays armed without a successful
 // read or watch event of the Lease.
@@ -66,6 +70,12 @@ const (
 	leaseGateRetryMax = 10 * time.Second
 	// leaseGateWatchTimeout bounds one watch cycle.
 	leaseGateWatchTimeout = 5 * time.Minute
+	// leaseGateErrorLogEvery bounds how often a failed read or watch is
+	// logged.
+	leaseGateErrorLogEvery = time.Minute
+	// fencingGrantVersion is the grant version whose epoch is the fencing
+	// epoch the gate compares.
+	fencingGrantVersion = 3
 )
 
 // StaleEpochReason is the ErrorInfo reason of a grant the lease gate stops:
@@ -83,6 +93,9 @@ type LeaseGateConfig struct {
 	ProviderUID string
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
+	// Logger receives the gate's arm and unarm transitions and, at most
+	// once a minute, its read and watch failures (nil: slog.Default()).
+	Logger *slog.Logger
 }
 
 // LeaseGate follows the manager's leader-election Lease and stops grants
@@ -98,6 +111,12 @@ type LeaseGate struct {
 	armed bool
 	// lastOK is when the Lease was last read or seen by watch.
 	lastOK time.Time
+	// reason is the state last observed (an obsmetrics.LeaseGate* value),
+	// reported is the state last logged and recorded, and errLoggedAt is
+	// when a failure was last logged.
+	reason      string
+	reported    string
+	errLoggedAt time.Time
 }
 
 // NewLeaseGate returns an unarmed gate for cfg.
@@ -105,7 +124,10 @@ func NewLeaseGate(cfg LeaseGateConfig) (*LeaseGate, error) {
 	if cfg.Leases == nil || cfg.Name == "" || cfg.ProviderUID == "" {
 		return nil, errors.New("lease gate: the lease client, the Lease name and the Provider uid are required")
 	}
-	return &LeaseGate{cfg: cfg}, nil
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	return &LeaseGate{cfg: cfg, reason: obsmetrics.LeaseGateUnread}, nil
 }
 
 // now returns the clock.
@@ -122,21 +144,66 @@ func (g *LeaseGate) now() time.Time {
 func (g *LeaseGate) Armed() (uint64, string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.armed || g.now().Sub(g.lastOK) > LeaseGateUnarmAfter {
+	if !g.armedLocked() {
 		return 0, "", false
 	}
 	return g.epoch, g.nonce, true
+}
+
+// armedLocked reports whether the gate is armed now. g.mu is held.
+func (g *LeaseGate) armedLocked() bool {
+	return g.armed && g.now().Sub(g.lastOK) <= LeaseGateUnarmAfter
+}
+
+// stateLocked is the gate's state reason now. g.mu is held.
+func (g *LeaseGate) stateLocked() string {
+	switch {
+	case g.armedLocked():
+		return obsmetrics.LeaseGateArmed
+	case g.now().Sub(g.lastOK) > LeaseGateUnarmAfter && g.reason == obsmetrics.LeaseGateArmed:
+		return obsmetrics.LeaseGateUnread
+	default:
+		return g.reason
+	}
+}
+
+// report logs and records a change of the gate's state. g.mu is held.
+func (g *LeaseGate) report() {
+	st := g.stateLocked()
+	if st == g.reported {
+		return
+	}
+	prev := g.reported
+	g.reported = st
+	obsmetrics.SetProviderLeaseGateState(ProviderType, st)
+	if st == obsmetrics.LeaseGateArmed {
+		g.cfg.Logger.Info("lease gate armed: grants below the epoch the manager's lease commits for this Provider are not relayed",
+			"epoch", g.epoch, "previous", prev)
+		return
+	}
+	g.cfg.Logger.Warn("lease gate unarmed: every grant is relayed (the agents remain the fence)", "reason", st, "previous", prev)
+}
+
+// Refresh records the gate's state now (it unarms on time alone, so the
+// caller refreshes it periodically).
+func (g *LeaseGate) Refresh() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.report()
 }
 
 // observe arms the gate from lease (nil: the Lease is gone, which unarms).
 func (g *LeaseGate) observe(lease *coordinationv1.Lease) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	defer g.report()
 	g.lastOK = g.now()
 	g.armed = false
 	if lease == nil {
+		g.reason = obsmetrics.LeaseGateLeaseMissing
 		return
 	}
+	g.reason = obsmetrics.LeaseGateNoEpoch
 	raw, ok := lease.Annotations[fencing.EpochAnnotation(g.cfg.ProviderUID)]
 	if !ok {
 		return
@@ -145,23 +212,52 @@ func (g *LeaseGate) observe(lease *coordinationv1.Lease) {
 	if err != nil || n == 0 {
 		return
 	}
-	g.epoch, g.nonce, g.armed = n, lease.Annotations[fencing.TermNonceAnnotation], true
+	g.epoch, g.nonce, g.armed, g.reason = n, lease.Annotations[fencing.TermNonceAnnotation], true, obsmetrics.LeaseGateArmed
+}
+
+// failed records a failed read or watch of the Lease: logged at most once
+// per leaseGateErrorLogEvery (a Forbidden named as such: the Provider lacks
+// the grant); the gate unarms when it has not seen the Lease for
+// LeaseGateUnarmAfter.
+func (g *LeaseGate) failed(op string, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	defer g.report()
+	forbidden := apierrors.IsForbidden(err)
+	if forbidden {
+		g.armed, g.reason = false, obsmetrics.LeaseGateForbidden
+	} else if !g.armedLocked() {
+		g.reason = obsmetrics.LeaseGateUnread
+	}
+	if now := g.now(); now.Sub(g.errLoggedAt) >= leaseGateErrorLogEvery {
+		g.errLoggedAt = now
+		if forbidden {
+			g.cfg.Logger.Warn("lease gate: this Provider may not read the manager's lease (no get and watch grant on it); the gate stays unarmed",
+				"op", op, "lease", g.cfg.Name)
+			return
+		}
+		g.cfg.Logger.Warn("lease gate: the manager's lease could not be followed", "op", op, "lease", g.cfg.Name, "error", err.Error())
+	}
 }
 
 // alive records a watch bookmark: the Lease is followed, unchanged.
 func (g *LeaseGate) alive() {
 	g.mu.Lock()
 	g.lastOK = g.now()
+	g.report()
 	g.mu.Unlock()
 }
 
-// Allow reports whether grant may be relayed: always while unarmed; while
-// armed, only when its body decodes and names an epoch counter at least the
-// armed one. Nothing about the grant is verified.
+// Allow reports whether grant may be relayed: always for a grant whose body
+// does not decode or names another grant version than 3 (identity mode),
+// and always while the gate is unarmed; while armed, a version 3 grant only
+// when its epoch counter is at least the armed one. Nothing about the grant
+// is verified.
 func (g *LeaseGate) Allow(grant *providerv1.OperationGrant) error {
 	if g == nil || grant == nil {
 		return nil
 	}
+	g.Refresh()
 	armed, _, ok := g.Armed()
 	if !ok {
 		return nil
@@ -169,6 +265,10 @@ func (g *LeaseGate) Allow(grant *providerv1.OperationGrant) error {
 	var b providerv1.GrantBody
 	if err := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(grant.GetBody(), &b); err != nil {
 		// Not this gate's to judge: the agent refuses it.
+		return nil
+	}
+	if b.GetGrantVersion() != fencingGrantVersion && !mutationOff(guardLeaseGateFencingOnly) {
+		// An identity-mode grant carries no fencing epoch.
 		return nil
 	}
 	if b.GetEpoch().GetCounter() >= armed {
@@ -195,12 +295,15 @@ func staleEpoch(got, armed uint64) error {
 func (g *LeaseGate) Run(ctx context.Context) {
 	wait := leaseGateRetryMin
 	for ctx.Err() == nil {
+		g.Refresh()
 		rv, err := g.read(ctx)
 		if err == nil {
 			if g.watch(ctx, rv) {
 				wait = leaseGateRetryMin
 				continue
 			}
+		} else if ctx.Err() == nil {
+			g.failed("read", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -242,13 +345,20 @@ func (g *LeaseGate) watch(ctx context.Context, rv string) bool {
 		AllowWatchBookmarks: true,
 	})
 	if err != nil {
+		if ctx.Err() == nil {
+			g.failed("watch", err)
+		}
 		return false
 	}
 	defer w.Stop()
+	refresh := time.NewTicker(LeaseGateUnarmAfter / 2)
+	defer refresh.Stop()
 	for {
 		select {
 		case <-wctx.Done():
 			return true
+		case <-refresh.C:
+			g.Refresh()
 		case ev, open := <-w.ResultChan():
 			if !open {
 				return true
@@ -263,6 +373,7 @@ func (g *LeaseGate) watch(ctx context.Context, rv string) bool {
 			case watch.Bookmark:
 				g.alive()
 			case watch.Error:
+				g.failed("watch", apierrors.FromObject(ev.Object))
 				return false
 			}
 		}

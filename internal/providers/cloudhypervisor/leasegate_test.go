@@ -20,6 +20,7 @@ package cloudhypervisor
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -29,18 +30,27 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
+	obsmetrics "github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
-// grantAt is an unsigned grant whose body names epoch counter c.
+// grantAt is an unsigned version 3 grant whose body names epoch counter c.
 func grantAt(t *testing.T, c uint64) *providerv1.OperationGrant {
 	t.Helper()
-	b, err := proto.Marshal(&providerv1.GrantBody{GrantVersion: 3, Epoch: &providerv1.Epoch{Counter: c, Holder: make([]byte, 16)}})
+	return grantAtVersion(t, 3, c)
+}
+
+// grantAtVersion is an unsigned grant of version v naming epoch counter c.
+func grantAtVersion(t *testing.T, v uint32, c uint64) *providerv1.OperationGrant {
+	t.Helper()
+	b, err := proto.Marshal(&providerv1.GrantBody{GrantVersion: v, Epoch: &providerv1.Epoch{Counter: c, Holder: make([]byte, 16)}})
 	require.NoError(t, err)
 	return &providerv1.OperationGrant{Body: b, Signature: []byte("sig"), SignerCertChain: [][]byte{[]byte("leaf")}}
 }
@@ -145,4 +155,44 @@ func TestFencingRoutes_ActivateRouted(t *testing.T) {
 	got := a.received()
 	require.Len(t, got, 1)
 	assert.Equal(t, raw, got[0].raw)
+}
+
+// TestLeaseGate_IdentityGrantsRelayed: an armed gate relays a grant of another
+// version than 3 (a host in identity mode) whatever its epoch counter (guard
+// lease-gate-fencing-grants-only).
+func TestLeaseGate_IdentityGrantsRelayed(t *testing.T) {
+	cs := k8sfake.NewClientset(leaseWith("p-uid", "7"))
+	g, err := NewLeaseGate(LeaseGateConfig{Leases: cs.CoordinationV1().Leases("mgr"), Name: fencing.LeaderElectionID, ProviderUID: "p-uid"})
+	require.NoError(t, err)
+	_, err = g.read(context.Background())
+	require.NoError(t, err)
+	_, _, armed := g.Armed()
+	require.True(t, armed)
+	require.NoError(t, g.Allow(grantAtVersion(t, 2, 1)), "a version 2 grant below the armed epoch")
+	require.NoError(t, g.Allow(grantAtVersion(t, 1, 1)), "a version 1 grant below the armed epoch")
+	require.Error(t, g.Allow(grantAtVersion(t, 3, 1)))
+}
+
+// TestLeaseGate_StateReasons: the gate reports why it is unarmed: forbidden
+// (no grant on the Lease), no epoch for the Provider, the Lease missing, or
+// not read recently.
+func TestLeaseGate_StateReasons(t *testing.T) {
+	now := time.Now()
+	g, err := NewLeaseGate(LeaseGateConfig{Leases: k8sfake.NewClientset().CoordinationV1().Leases("mgr"), Name: fencing.LeaderElectionID,
+		ProviderUID: "p-uid", Now: func() time.Time { return now }})
+	require.NoError(t, err)
+	state := func() string { g.mu.Lock(); defer g.mu.Unlock(); return g.stateLocked() }
+	assert.Equal(t, obsmetrics.LeaseGateUnread, state())
+	g.failed("read", apierrors.NewForbidden(schema.GroupResource{Group: "coordination.k8s.io", Resource: "leases"}, "x", errors.New("no")))
+	assert.Equal(t, obsmetrics.LeaseGateForbidden, state())
+	g.observe(leaseWith("p-uid", "4"))
+	assert.Equal(t, obsmetrics.LeaseGateArmed, state())
+	now = now.Add(LeaseGateUnarmAfter + time.Second)
+	assert.Equal(t, obsmetrics.LeaseGateUnread, state(), "armed state expires")
+	g.observe(leaseWith("other", "4"))
+	assert.Equal(t, obsmetrics.LeaseGateNoEpoch, state())
+	g.observe(nil)
+	assert.Equal(t, obsmetrics.LeaseGateLeaseMissing, state())
+	g.failed("watch", errors.New("connection refused"))
+	assert.Equal(t, obsmetrics.LeaseGateUnread, state())
 }

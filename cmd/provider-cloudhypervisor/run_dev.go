@@ -162,7 +162,7 @@ func run(ctx context.Context, f flags, log *slog.Logger) error {
 	opts := cloudhypervisor.Options{ClientCertificate: client, ProviderUID: f.providerUID, Logger: log,
 		InventoryFailClosedAfter: f.failClosedAfter}
 	if f.fencingLeaseNamespace != "" {
-		gate, err := newLeaseGate(f)
+		gate, err := newLeaseGate(f, log)
 		if err != nil {
 			return err
 		}
@@ -208,7 +208,7 @@ func run(ctx context.Context, f flags, log *slog.Logger) error {
 
 // newLeaseGate returns the lease gate of --fencing-lease-namespace, with the
 // pod's in-cluster credentials.
-func newLeaseGate(f flags) (*cloudhypervisor.LeaseGate, error) {
+func newLeaseGate(f flags, log *slog.Logger) (*cloudhypervisor.LeaseGate, error) {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, fmt.Errorf("--fencing-lease-namespace needs the pod's Kubernetes API credentials: %w", err)
@@ -218,7 +218,7 @@ func newLeaseGate(f flags) (*cloudhypervisor.LeaseGate, error) {
 		return nil, fmt.Errorf("build the Kubernetes client: %w", err)
 	}
 	return cloudhypervisor.NewLeaseGate(cloudhypervisor.LeaseGateConfig{Leases: cs.CoordinationV1().Leases(f.fencingLeaseNamespace),
-		Name: fencing.LeaderElectionID, ProviderUID: f.providerUID})
+		Name: fencing.LeaderElectionID, ProviderUID: f.providerUID, Logger: log})
 }
 
 // newFromSecret returns a Provider that follows the inventory Secret through
