@@ -42,6 +42,15 @@ package controller
 //     epoch rule, adoption, and the step-start epoch rule), with an in-process
 //     executor whose effects are the ground truth.
 //
+// What it does not drive: the attestation driver's glue (HostAnswers.activate,
+// the paged activation answers, classifyInherited, adoption and holds,
+// sendVersion and prepareFencingSend); the model calls the trust,
+// acknowledgement and floor functions and the agent store directly. Focused
+// driver tests (host_fencing_dev_test.go, host_fencing_test.go) cover that
+// glue: two pages, an empty truncated page, a failed second page, the page
+// bound, the completeness gate on version 3 sends, adoption until a verified
+// receipt, the marker read and its failure, and the reset on re-enrolment.
+//
 // What is modelled: the external authority log (in memory, append-only with
 // conditional create), the wire (a grant reaches the store as the order it
 // names; signing and verification are tested on their own), and delayed

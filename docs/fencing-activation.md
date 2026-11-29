@@ -74,7 +74,14 @@ a new host or a re-key needs no new acquisition and moves no other host's epoch.
   the Lease epoch, uncached. If a newer term reserved or committed an epoch since the
   draw, the record is retired, the request is denied `FenceFloorStale` and a new record
   is drawn (the agent builds a new request from `status.agent.requestURIs`). If the
-  counters cannot be read, nothing is approved.
+  counters cannot be read, nothing is approved. A reservation above the committed epoch
+  that no term committed (a term deposed between its reservation and its commit) keeps
+  denying approvals until the next term acquires an epoch for the Provider: this fails
+  closed.
+- **No downgrade.** A manager started without the fencing authority draws no
+  identity-mode record for a host enrolled in fencing mode: the re-key is refused with an
+  `AgentRekeyDowngradeRefused` Warning event. There is no override in this release;
+  start the manager with the fencing authority to re-key such a host.
 
 Start epochs keep their per-host meaning and bound.
 
@@ -116,20 +123,38 @@ of the operations the host holds that the new epoch has not adopted (the inherit
 operations).
 
 The manager pages through the inherited list (re-sending the activation, which is
-idempotent, with the cursor of the last entry) and decides on each operation:
+idempotent, with the cursor of the last entry). The **activation run** at an epoch is
+complete only once a page says nothing more follows:
 
-- **Adopt**: an attempt marker on the operation's VM that is not closed names its op_id.
-  The VM controller re-sends the attempt, same op_id and mint epoch, under the term's
-  epoch; the agent adopts it and it resumes at its next step boundary (a step already
-  started resumes forward; nothing re-runs).
-- **Hold**: no open attempt marker names it (a deleted marker, an etcd regression, a
-  deposed term's send the new term never recorded). Nothing new is sent for that VM:
-  its operations are held with the `OrphanOperation` reason until an operator resolves
-  them. The hold is scoped to the VM; the host and the Provider keep running.
+- an empty page that says more follows (the host has nothing to list right now, or its
+  scan bound was reached) is not the end: the same cursor is asked again at the next
+  drive;
+- a failed page, or the bound of 64 pages per drive, leaves the run incomplete with its
+  cursor; the next drive resumes from it;
+- until the run is complete, nothing is sent to the host at grant version 3, and the
+  driver keeps activating.
+
+The markers are read uncached; when they cannot be read, the page is not classified and
+the run is retried. The manager decides on each operation:
+
+- **Adopt**: an attempt marker on the operation's VM that is not closed names its op_id
+  with the same kind, attempt and binding. The VM controller re-sends the attempt, same
+  op_id and mint epoch, under the term's epoch; the agent adopts it and it resumes at
+  its next step boundary (a step already started resumes forward; nothing re-runs). The
+  adoption request stays until a verified receipt of a delivery at grant version 3 shows
+  the host took the operation; a failed re-send is retried.
+- **Hold**: no matching open attempt marker names it (a deleted marker, an etcd
+  regression, a deposed term's send the new term never recorded, or a marker of another
+  attempt). Nothing new is sent for that VM: its operations are held with the
+  `OrphanOperation` reason. The hold is scoped to the VM; the host and the Provider keep
+  running.
 - **Cancel** is not implemented: an operation that would need it is held.
 
-Orphan holds are kept in the manager's memory and rediscovered at the next activation
-(every new term activates every host).
+Each complete run rebuilds the orphan set and the adoption requests. They are kept in
+the manager's memory, scoped to the host's enrolment (a new enrolment starts afresh),
+and dropped when the Host is deleted. Until a resolution workflow exists, an orphan hold
+is lifted by resolving the operation at the host and restarting the manager (every new
+term activates every host again and rebuilds the set).
 
 ## Operation grants
 
@@ -141,8 +166,11 @@ An operation grant to a host in fencing mode is signed at grant version 3 only w
 
 It names the ledger's adopted attestation session (`attestation_id`, 34), so an
 operation is never accepted into a session the manager did not adopt, and its `epoch`
-is the term's epoch, re-minted at every send. Ledger marks are signed at grant version 3
-under the activated epoch too. Otherwise nothing is sent (the VM's operation waits with
+is the term's epoch, re-minted at every send. Which version a host gets is decided from
+the manager's own record of the host's enrolment mode; the agent advertising grant
+version 3 is an extra condition. Ledger marks and retire-if-unknown grants are signed at
+grant version 3 under the term's epoch too (a retirement only once the activation run is
+complete). Otherwise nothing is sent (the VM's operation waits with
 `OperationHostAnswerUnavailable`).
 
 ## Answers of a host in fencing mode
@@ -175,8 +203,14 @@ fence.
   then follows it by watch. While armed it answers a grant whose epoch counter is below
   the armed one itself (`FailedPrecondition`, reason `STALE_EPOCH`) and relays nothing;
   it reads the epoch from the grant body without verifying anything.
+- Only grants at grant version 3 carry the fencing epoch: a grant of any other version
+  (a host in identity mode) is always relayed.
 - It is unarmed, and relays every grant, while the Lease names no epoch for it or it has
   not read the Lease for 30 seconds (including when it may not read it).
+- It logs every arm and unarm transition and, at most once a minute, a failed read or
+  watch (a `Forbidden` is reported as the missing grant), and records the gauge
+  `virtrigaud_provider_lease_gate_armed{provider_type, reason}`: 1 for the current state,
+  with `reason` one of `armed`, `no_epoch`, `lease_missing`, `forbidden`, `unread`.
 - The Provider routes `Activate` to the addressed host's agent byte for byte.
 
 RBAC, rendered by the chart only with
@@ -189,7 +223,10 @@ RBAC, rendered by the chart only with
 - a RoleBinding of the same name in the manager namespace whose subject is the
   Provider's ServiceAccount in the Provider's namespace.
 
-The Lease shows every fencing Provider's counter and the term nonce; neither is secret.
+The chart renders the Role and RoleBinding in the release namespace
+(`.Release.Namespace`): the manager must run in that namespace (its election Lease lives
+there), or the Provider's reads are refused and its gate stays unarmed. The Lease shows
+every fencing Provider's counter and the term nonce; neither is secret.
 The kustomize configuration renders no per-Provider grant (it has no list of
 Providers); use the chart.
 
@@ -201,13 +238,20 @@ Providers); use the chart.
 | `--fencing-lease-namespace` (Provider) | empty | Follow the manager's election Lease in that namespace and stop grants below the epoch it commits for this Provider. Needs `--provider-uid`. Rendered by the manager. |
 | `experimental.agentProviderInventoryWatch.fencingLease` (chart) | `false` | Grant each listed Provider `get` and `watch` on the election Lease. |
 
-Manager mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
-`mint-epoch-is-start-epoch`, `grant-epoch-is-term-epoch`, `intent-check-mint-epoch`,
-`hw-acked-reset-on-reenrolment`, `fence-floor-recheck-at-approval`,
-`inherited-orphan-hold`, `operation-grant-session`; fencing authority:
-`fencing-log-grace-bound`, `fencing-log-grace-applied`, `fencing-floor-draw-committed`;
-host answer verifier: `answer-fencing-mode`, `answer-fencing-echo`,
-`answer-cursor-echo`.
+Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
+
+- manager: `mint-epoch-is-start-epoch`, `grant-epoch-is-term-epoch`,
+  `intent-check-mint-epoch`, `hw-acked-reset-on-reenrolment`,
+  `fence-floor-recheck-at-approval`, `inherited-orphan-hold`, `operation-grant-session`,
+  `activation-run-complete`, `fencing-state-enrolment-scope`,
+  `inherited-marker-list-fail-closed`, `inherited-marker-identity`,
+  `adoption-until-receipt`, `ack-never-lowered`, `ack-current-enrolment`,
+  `rekey-no-mode-downgrade`, `fencing-no-epoch-hold`, `fencing-authority-grants-v3`;
+- fencing authority: `fencing-log-grace-bound`, `fencing-log-grace-applied`,
+  `fencing-floor-draw-committed`, `fencing-no-acquire-in-grace`;
+- host answer verifier: `answer-fencing-mode`, `answer-fencing-echo`,
+  `answer-cursor-echo`, `answer-fencing-reasons-scope`, `answer-fencing-state-presence`;
+- Provider: `lease-gate-fencing-grants-only`.
 
 ## How it is tested
 
@@ -230,6 +274,14 @@ host answer verifier: `answer-fencing-mode`, `answer-fencing-echo`,
   the end that the current term brings every host to a running operation. Run size:
   `VIRTRIGAUD_FENCING_MODEL_SEEDS` (default 500); one seed:
   `VIRTRIGAUD_FENCING_MODEL_SEED`.
+- What the model does not drive: the attestation driver's glue (`HostAnswers.activate`,
+  the paged activation answers, `classifyInherited`, adoption and holds, `sendVersion`,
+  `prepareFencingSend`). The model calls the trust, acknowledgement and floor functions
+  and the agent store directly. That glue is covered by focused driver tests with answers
+  signed by the agent's answer code: two pages, an empty page that says more follows, a
+  failed second page, the page bound, the run-completeness gate on every version 3 send,
+  adoption until a verified receipt, the uncached marker read and its failure, marker
+  identity, and the reset on a new enrolment.
 
 ## Not implemented yet
 
