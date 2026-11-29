@@ -1303,6 +1303,73 @@ root inside a disposable guest only: it refuses to run unless it is root in a
 virtual machine with `POOL_ACCEPT_DISPOSABLE_GUEST=yes` set and a new, empty
 work directory under `/srv` or `/var/tmp`.
 
+### Binding codecs (development builds)
+
+Two pure packages hold the formats a pool's per-VM binding directory will be
+written in. Neither does file system work and nothing in the agent calls them
+yet (the binding operations come later); a release build has no Go file of
+either, which `cmd/vrtg-agent`'s release test checks.
+
+**READY v2** (`internal/agent/storage/ready`). The sealed record beside a
+binding's disks, `vms/<vm>/<binding>/READY` (written as `READY.part`, then
+renamed). It mirrors the file identities of the binding: for each file its
+inode number, birth time and stamp, plus `size_min` for a disk and the exact
+size and SHA-256 for the seed ISO. It is a mirror, not the authority: the
+store's binding record is.
+
+- The encoding is canonical JSON: members in a fixed order (`v` first, `crc`
+  last), no white space, and every 64-bit integer and the VM's unix uid a
+  decimal string. The seal is the CRC-32C of the encoding without `crc`; it
+  detects torn and damaged writes and is not a MAC.
+- A decoder accepts only what the encoder writes, byte for byte: unknown
+  members, duplicate members, other letter case, escapes, white space,
+  leading zeros, trailing data, a record over 64 KiB and any version other
+  than 2 are refused. Files are listed root disk, data disks by name, seed,
+  and a record in any other order is refused even with a valid seal; exactly
+  one root disk and one seed; a birth time is positive; at most 64 data disks; every stamp is
+  `<binding>/<operation>` and names the record's own binding.
+- `Verify` decodes a record and compares it with what the caller observed
+  through one open descriptor per file, in this order: pool, VM and binding
+  match (`ready_mismatch`); generation equal to the store's (newer is
+  `journal_behind`, older `pool_behind`); every file observed exactly once
+  (`file_set`) with a birth time (a file system that returns none makes the
+  file `unverifiable`, never a pass); inode, birth time and stamp equal
+  (`file_identity`); a disk at least `size_min` and the seed exactly its
+  size (`file_size`); at boot the seed's SHA-256 (`seed_hash`). A record that
+  does not decode, or is handed to `Check` already broken, is `unverifiable`.
+  The caller must always pass the store's file identities (inode, birth time,
+  stamp, seed hash), and the record must equal them (`store_mismatch`; an
+  empty list or a missing seed hash never verifies): the store is the
+  authority and the record its mirror. Every outcome other than
+  verified is a hold of the binding. `Verify` does **not** check that a file
+  is a regular file with link count 1, its owner, the exact ACL entry set, the
+  SELinux label or the absence of a default ACL on the directory: those are
+  the caller's job, made on the same descriptor the observations come from.
+
+**Seed ISO** (`internal/agent/storage/seed`). A deterministic ISO 9660 image
+for cloud-init's NoCloud datasource, built in process and streamed to any
+`io.Writer` (the caller hashes it on its way into `seed.iso.part`). No
+plaintext copy of the user data is written anywhere and no external tool runs.
+
+- Volume label `cidata` in a primary and a Joliet volume descriptor, Rock
+  Ridge names on the primary tree; files `user-data` and `meta-data` always
+  and `network-config` when it is not empty, each starting on a 2048-byte
+  sector. The layout is in the package documentation.
+- Caps: `user-data` 1 MiB, `meta-data` 64 KiB, `network-config` 256 KiB; the
+  names are fixed, so the file count and name lengths are too. An input above
+  a cap is refused, and the error carries sizes, never content.
+- The same input gives the same bytes (every date is 2000-01-01 00:00 UTC,
+  every owner zero), so the hash can be recomputed from a request.
+- The tests read the image back with a small reader of their own, in both
+  trees, compare it byte for byte with golden images, and, when `isoinfo`,
+  `xorriso` or `blkid` is installed, with their reading of it (skipped when
+  absent).
+
+**Fuzzing.** Every decoder has a `testing.F` target with seed corpora checked
+in (`FuzzDecode` and `FuzzVerify` in `ready`; `FuzzWrite` and `FuzzReadISO`
+in `seed`). Run one for a while with, for example,
+`go test -tags virtrigaud_dev -run XXX -fuzz '^FuzzDecode$' -fuzztime 60s ./internal/agent/storage/ready`.
+
 ## Host inventory
 
 The agent reports what it observes of the components the host runs virtual
