@@ -24,7 +24,8 @@
 #     named vrtgacc<pid> with its logical volumes and one snapshot, two
 #     dm-crypt mappings (vrtgacc<pid>-c1, -c2, keyed by a random key file
 #     under WORK) and mounts under WORK/mnt; the trap unmounts, closes,
-#     removes the volume group and detaches the loop devices;
+#     removes the key file and the volume group and detaches the loop
+#     devices;
 #   - creates the cgroup /sys/fs/cgroup/vrtg-accept-<pid> and its VM leaves,
 #     and briefly runs a sleep process inside one leaf; the trap kills it by
 #     exact pid and removes the cgroups;
@@ -54,7 +55,9 @@
 # or a file-level copy of the marker, the foreign-host rule of reregister, an
 # adoption of a pool of a lost store (refused while a VM leaf is populated,
 # a binding skipped while a process holds an OFD lock on its disk, then
-# completed), and the root-only admin socket with its audit record.
+# completed), and the root-only admin socket with its audit record and the
+# command's check of the server's uid. Markers are written 0600, owned by
+# the agent's user.
 set -euo pipefail
 
 POOL_TEST=${POOL_TEST:-/opt/pool-accept/pool.test}
@@ -106,8 +109,14 @@ cleanup() {
 	local p m
 	for p in "${BG_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
 	for p in "${BG_PIDS[@]}"; do wait "$p" 2>/dev/null || true; done
-	findmnt -rno TARGET | grep "^$WORK/mnt/" | sort -r | while read -r m; do umount "$m" || true; done
+	# A fixed-string prefix match: WORK is a path, not a pattern.
+	findmnt -rno TARGET | sort -r | while read -r m; do
+		case "$m" in
+		"$WORK/mnt/"*) umount "$m" || true ;;
+		esac
+	done
 	for m in "${CRYPTS[@]}"; do cryptsetup close "$m" 2>/dev/null || true; done
+	rm -f "$WORK/luks.key"
 	vgremove -f "$VG" >/dev/null 2>&1 || true
 	for p in "${LOOPS[@]}"; do losetup -d "$p" 2>/dev/null || true; done
 	if [ -d "$SCOPE" ]; then
