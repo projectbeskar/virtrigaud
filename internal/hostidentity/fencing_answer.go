@@ -91,7 +91,7 @@ func checkFencingAnswer(body proto.Message, rec Record, exp AnswerExpectation) e
 	switch {
 	case echo != exp.FencingVersion && !mutationOff(guardAnswerFencingEcho):
 		return refuse("the answer echoes fencing version %d, not the requested %d", echo, exp.FencingVersion)
-	case (st != nil) != (echo != 0):
+	case (st != nil) != (echo != 0) && !mutationOff(guardAnswerFencingStatePresence):
 		return refuse("a fencing state %v for a request whose fencing version is %d", st != nil, echo)
 	case st == nil:
 		return nil

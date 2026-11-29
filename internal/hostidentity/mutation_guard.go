@@ -35,9 +35,17 @@ const (
 	// guardAnswerCursorEcho: an activation answer echoes the request's
 	// inherited operations cursor.
 	guardAnswerCursorEcho mutationGuard = "answer-cursor-echo"
+	// guardAnswerFencingReasons: the upper-case outcome reasons of grant
+	// version 3 are accepted only from a host in fencing mode.
+	guardAnswerFencingReasons mutationGuard = "answer-fencing-reasons-scope"
+	// guardAnswerFencingStatePresence: a host or challenge answer of a host
+	// in fencing mode carries its fencing state exactly when it echoes a
+	// fencing version.
+	guardAnswerFencingStatePresence mutationGuard = "answer-fencing-state-presence"
 )
 
 // mutationGuards lists every host answer verifier mutation guard.
 func mutationGuards() []mutationGuard {
-	return []mutationGuard{guardAnswerFencingMode, guardAnswerFencingEcho, guardAnswerCursorEcho}
+	return []mutationGuard{guardAnswerFencingMode, guardAnswerFencingEcho, guardAnswerCursorEcho, guardAnswerFencingReasons,
+		guardAnswerFencingStatePresence}
 }

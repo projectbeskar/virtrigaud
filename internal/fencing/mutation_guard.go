@@ -84,11 +84,15 @@ const (
 	// guardFloorDrawCommitted: a fencing floor is drawn only from an epoch
 	// committed on the Lease in the manager's current term.
 	guardFloorDrawCommitted mutationGuard = "fencing-floor-draw-committed"
+	// guardNoAcquireInGrace: while the outage grace stands in for an
+	// unreadable log, no epoch is acquired (holds before any write).
+	guardNoAcquireInGrace mutationGuard = "fencing-no-acquire-in-grace"
 )
 
 // mutationGuards lists every fencing mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardLeaseRenewTests, guardFloorFirst, guardInitMarkerExclusive, guardUninitialisedHold,
 		guardLogHeadCompare, guardAbsorbOnlyOne, guardRegionGuard, guardTermLocal, guardEpochTests, guardFloorTests, guardEpochPlaceholder, guardLeaseLostHold, guardFloorCoversLog,
-		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV, guardLogGraceBound, guardLogGraceApplied, guardFloorDrawCommitted}
+		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV, guardLogGraceBound, guardLogGraceApplied, guardFloorDrawCommitted,
+		guardNoAcquireInGrace}
 }

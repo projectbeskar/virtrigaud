@@ -260,7 +260,7 @@ func checkAuthorityAnswer(a *providerv1.AuthorityAnswer, exp AnswerExpectation, 
 	fencing := fencingRecord(rec)
 	knownKind := slices.Contains(authorityGrantKinds, kind) || (fencing && kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE)
 	knownReason := slices.Contains(AuthorityReasons, a.GetOutcomeReason()) ||
-		(fencing && slices.Contains(FencingAuthorityReasons, a.GetOutcomeReason()))
+		((fencing || mutationOff(guardAnswerFencingReasons)) && slices.Contains(FencingAuthorityReasons, a.GetOutcomeReason()))
 	switch {
 	case !knownKind || kind != exp.GrantKind:
 		return refuse("the authority answer names another grant kind than the request's")

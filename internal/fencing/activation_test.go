@@ -180,3 +180,27 @@ func TestAuthority_DrawFloor(t *testing.T) {
 	_, err = a.DrawFloor(ctx, uid)
 	require.ErrorIs(t, err, ErrFloorUnavailable)
 }
+
+// While the outage grace stands in for an unreadable log, a term that holds
+// no epoch for the Provider (here the Lease moved past the term's epoch)
+// holds before any write, never trying to acquire one (guard
+// fencing-no-acquire-in-grace): the floor record is left as it was.
+func TestAuthority_NoAcquisitionUnderGrace(t *testing.T) {
+	cs, ns := testClient(t)
+	log := &DirLog{Dir: t.TempDir()}
+	l := newTestLock(t, cs, ns, "a")
+	becomeLeader(t, l)
+	clock := time.Hour
+	a := graceAuthority(t, cs, l, log, 5*time.Minute, &clock)
+	uid := newUID()
+	e := requireEpoch(t, a, uid)
+	setLeaseEpoch(t, cs, ns, uid, e+1)
+	before := floorOf(t, cs, ns, uid)
+	require.NoError(t, log.SetUnavailable(true))
+	st := a.Evaluate(context.Background(), uid)
+	require.True(t, st.Held)
+	assert.Equal(t, HeldLogUnreadable, st.Reason)
+	assert.Contains(t, st.Message, "holds no epoch")
+	after := floorOf(t, cs, ns, uid)
+	assert.Equal(t, before.writeCounter, after.writeCounter, "nothing written")
+}

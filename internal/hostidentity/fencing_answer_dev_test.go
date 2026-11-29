@@ -140,3 +140,29 @@ func TestFencingAnswer_IdentityCertificateRefusedInFencingMode(t *testing.T) {
 	_, err = hostidentity.VerifyAnswer(blob, e)
 	require.ErrorIs(t, err, hostidentity.ErrAnswer)
 }
+
+// TestFencingAnswer_StateComesWithEcho: a host answer of a host in fencing
+// mode that echoes a fencing version must carry its fencing state (guard
+// answer-fencing-state-presence).
+func TestFencingAnswer_StateComesWithEcho(t *testing.T) {
+	f := fencingFixture(t)
+	v := opstore.HostView{
+		Enrolment: &opstore.ActiveEnrolment{ProviderUID: trusttest.ProviderUID, HostID: trusttest.HostName, StartEpoch: 1,
+			ID: f.pki.Record.EnrolmentID, InstallID: f.pki.Record.InstallID},
+		Position: journal.Position{Seq: 7},
+	}
+	v.Position.StoreID[0], v.Position.Head[0] = 1, 2
+	ha, err := answer.HostAnswer(answer.Host{Nonce: f.nonce, View: v, HostID: trusttest.HostName, Record: f.pki.Record,
+		State: providerv1.AgentState_AGENT_STATE_READY, AgentVersion: "test", JournalSchemaVersion: 4,
+		ClockFloor: time.Unix(1700000000, 0), Now: time.Now(), FencingRequested: 1})
+	require.NoError(t, err)
+	ha.Fencing = nil
+	ha.Context.FencingVersionEcho = 1
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(ha)
+	require.NoError(t, err)
+	blob := signRaw(t, f.pki.HostKey, f.cert, hostidentity.BodyTypeHostAnswer, raw)
+	e := f.exp(hostidentity.BodyTypeHostAnswer)
+	e.FencingMode, e.FencingVersion = true, 1
+	_, err = hostidentity.VerifyAnswer(blob, e)
+	require.ErrorIs(t, err, hostidentity.ErrAnswer)
+}

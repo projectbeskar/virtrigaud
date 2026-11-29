@@ -464,7 +464,7 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	if have && te.nonce == nonce && v.lease.hasEpoch && v.lease.epoch == te.epoch.Counter {
 		return State{Epoch: copyEpoch(te.epoch), LogHead: head.Position, IssuedFloor: v.floor.issued, LogGrace: v.grace}, false
 	}
-	if v.grace {
+	if v.grace && !mutationOff(guardNoAcquireInGrace) {
 		// No acquisition without the log.
 		return held(HeldLogUnreadable, "the authority log cannot be read and this term holds no epoch for the Provider"), false
 	}

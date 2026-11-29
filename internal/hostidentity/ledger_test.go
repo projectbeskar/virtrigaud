@@ -270,6 +270,7 @@ func TestVerifyAnswer_AuthorityAnswer(t *testing.T) {
 		"other grant":       func(a *providerv1.AuthorityAnswer) { a.GrantDigest = bytes.Repeat([]byte{5}, 32) },
 		"no grant, applied": func(a *providerv1.AuthorityAnswer) { a.GrantDigest = nil },
 		"unknown reason":    func(a *providerv1.AuthorityAnswer) { a.OutcomeReason = "nope" },
+		"fencing reason":    func(a *providerv1.AuthorityAnswer) { a.OutcomeReason = "STALE_EPOCH" },
 		"op in attest":      func(a *providerv1.AuthorityAnswer) { a.OpId = bytes.Repeat([]byte{1}, 16) },
 		"mark other store":  func(a *providerv1.AuthorityAnswer) { a.Mark.StoreId = bytes.Repeat([]byte{1}, 16) },
 	}
