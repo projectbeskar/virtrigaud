@@ -645,6 +645,8 @@ const (
 	PoolSyncAckRoot Name = "pool-sync-ack-root"
 	// PoolQuotaEnforced: project quotas count only when enforced (pqnoenforce does not).
 	PoolQuotaEnforced Name = "pool-quota-enforced"
+	// PoolAdoptResumeIdentity: an interrupted adoption resumes only on the filesystem and device it started on.
+	PoolAdoptResumeIdentity Name = "pool-adopt-resume-identity"
 )
 
 // All lists every guard, in a fixed order.
@@ -694,5 +696,6 @@ func All() []Name {
 		PoolSyncMarkerPrealloc, PoolSyncPurgeSource, PoolSyncPurgeTrash, PoolSyncPurgeTrashMkdir, PoolSyncPurgeVMs,
 		PoolSyncAckRoot,
 		PoolQuotaEnforced,
+		PoolAdoptResumeIdentity,
 	}
 }

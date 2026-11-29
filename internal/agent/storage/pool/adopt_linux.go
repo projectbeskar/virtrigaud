@@ -105,6 +105,13 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 		if err != nil {
 			return "", err
 		}
+		if resume && !guard.Off(guard.PoolAdoptResumeIdentity) {
+			// An interrupted adoption continues only on the filesystem it
+			// started on.
+			if f := identityMismatch(rec, id, s.marker); f != "" {
+				return "", refused(name, ReasonIdentityMismatch, f)
+			}
+		}
 		if n, err := m.duplicates(s.marker.PoolUUID); err != nil {
 			return "", err
 		} else if n > 1 && !guard.Off(guard.PoolDuplicateScan) {
@@ -175,7 +182,7 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 			}
 		}
 		if len(rep.Skipped) > 0 {
-			return fmt.Sprintf("moved=%d entries=%d skipped=%v", rep.Moved, rep.Entries, rep.Skipped), errIncomplete
+			return fmt.Sprintf("moved=%d entries=%d skipped=%d", rep.Moved, rep.Entries, len(rep.Skipped)), errIncomplete
 		}
 		e := next.GetEpochHw() + 1
 		mk := markerFor(next, name, host, e, opstore.OpRef{}, 0, 0)
@@ -278,7 +285,7 @@ func (g *purge) moveInto(dir *fsx.File, name, prefix string) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", fmt.Errorf("move %s to the trash: %w", name, err)
+			return "", fmt.Errorf("move %q to the trash: %w", name, err)
 		}
 		if err := g.m.syncPoint(dir, guard.PoolSyncPurgeSource); err != nil {
 			return "", err
@@ -307,7 +314,7 @@ func (g *purge) entries(rel string, rep *AdoptReport) error {
 			return err
 		}
 		rep.Entries++
-		g.m.audit(AuditEvent{Event: "purge-entry", Pool: g.p.cfg.Name, Result: resultOK, Detail: rel + "/" + n + " -> trash/" + dst})
+		g.m.audit(AuditEvent{Event: "purge-entry", Pool: g.p.cfg.Name, Result: resultOK, Detail: strconv.Quote(rel+"/"+n) + " -> " + strconv.Quote("trash/"+dst)})
 	}
 	return nil
 }
@@ -322,12 +329,12 @@ func (g *purge) bindings(ctx context.Context, ev VMMEvidence, rep *AdoptReport) 
 	}
 	for _, vm := range vms {
 		if !vmUIDRE.MatchString(vm) {
-			rep.Skipped = append(rep.Skipped, vm+": "+skipName)
+			rep.Skipped = append(rep.Skipped, strconv.Quote(vm)+": "+skipName)
 			continue
 		}
 		vmDir, err := g.vms.OpenDir(vm)
 		if err != nil {
-			rep.Skipped = append(rep.Skipped, vm+": "+skipObject)
+			rep.Skipped = append(rep.Skipped, strconv.Quote(vm)+": "+skipObject)
 			continue
 		}
 		bs, err := vmDir.ReadDirNames()
@@ -344,17 +351,17 @@ func (g *purge) bindings(ctx context.Context, ev VMMEvidence, rep *AdoptReport) 
 			}
 			if reason != "" {
 				left++
-				rep.Skipped = append(rep.Skipped, vm+"/"+b+": "+reason)
-				g.m.audit(AuditEvent{Event: "purge-skip", Pool: g.p.cfg.Name, Result: resultIncomplete, Detail: vm + "/" + b + ": " + reason})
+				rep.Skipped = append(rep.Skipped, strconv.Quote(vm+"/"+b)+": "+reason)
+				g.m.audit(AuditEvent{Event: "purge-skip", Pool: g.p.cfg.Name, Result: resultIncomplete, Detail: strconv.Quote(vm+"/"+b) + ": " + reason})
 				continue
 			}
 			rep.Moved++
-			g.m.audit(AuditEvent{Event: "purge-entry", Pool: g.p.cfg.Name, Result: resultOK, Detail: "vms/" + vm + "/" + b + " -> trash"})
+			g.m.audit(AuditEvent{Event: "purge-entry", Pool: g.p.cfg.Name, Result: resultOK, Detail: strconv.Quote("vms/"+vm+"/"+b) + " -> trash"})
 		}
 		_ = vmDir.Close()
 		if left == 0 {
 			if err := g.vms.Unlink(vm, true); err != nil {
-				return fmt.Errorf("remove vms/%s: %w", vm, err)
+				return fmt.Errorf("remove %q: %w", "vms/"+vm, err)
 			}
 			if err := g.m.syncPoint(g.vms, guard.PoolSyncPurgeVMs); err != nil {
 				return err
@@ -404,7 +411,7 @@ func (g *purge) binding(ctx context.Context, ev VMMEvidence, vmDir *fsx.File, vm
 		}
 	}()
 	for _, n := range names {
-		f, err := bdir.OpenFile(n, unix.O_RDWR|unix.O_NOFOLLOW)
+		f, err := bdir.OpenFile(n, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY)
 		if err != nil {
 			return skipObject, nil
 		}

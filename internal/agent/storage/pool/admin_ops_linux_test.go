@@ -341,7 +341,7 @@ func TestAdoptSkipsBindingWithoutEvidence(t *testing.T) {
 	}
 	rep, err := h.m.Adopt(context.Background(), testPeer, testPool, true, TakeOver{})
 	assert.Equal(t, ReasonNotRegistered, ReasonOf(err))
-	assert.Equal(t, []string{"vm-b/" + bindB + ": " + skipUnknown}, rep.Skipped)
+	assert.Equal(t, []string{`"vm-b/` + bindB + `": ` + skipUnknown}, rep.Skipped)
 	assert.Equal(t, 1, rep.Moved)
 	_, err = os.Stat(filepath.Join(h.dir, "vms", "vm-b", bindB, "disk.raw"))
 	require.NoError(t, err, "the skipped binding stays in place")
@@ -375,7 +375,7 @@ func TestAdoptPinRefusedByARunningVMM(t *testing.T) {
 	require.NoError(t, unix.FcntlFlock(uintptr(fd), unix.F_OFD_SETLK, &lk), "the stand-in VMM's shared lock")
 	rep, err := h.m.Adopt(context.Background(), testPeer, testPool, true, TakeOver{})
 	assert.Equal(t, ReasonNotRegistered, ReasonOf(err))
-	assert.Equal(t, []string{"vm-a/" + bindA + ": " + skipPresent}, rep.Skipped)
+	assert.Equal(t, []string{`"vm-a/` + bindA + `": ` + skipPresent}, rep.Skipped)
 	_, err = os.Stat(filepath.Join(h.dir, "vms", "vm-a", bindA, "disk.raw"))
 	require.NoError(t, err)
 }
@@ -387,7 +387,7 @@ func TestAdoptRechecksLeafAfterPins(t *testing.T) {
 	ev.leaf = func(_ string, call int) (bool, error) { return call == 1, nil }
 	rep, err := h.m.Adopt(context.Background(), testPeer, testPool, true, TakeOver{})
 	assert.Equal(t, ReasonNotRegistered, ReasonOf(err))
-	assert.Equal(t, []string{"vm-a/" + bindA + ": " + skipPresent}, rep.Skipped)
+	assert.Equal(t, []string{`"vm-a/` + bindA + `": ` + skipPresent}, rep.Skipped)
 }
 
 // Names that cannot be a VM uid or a binding are never moved.
@@ -396,7 +396,7 @@ func TestAdoptSkipsUnexpectedNames(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(h.dir, "vms", "Bad_VM"), 0o700))
 	rep, err := h.m.Adopt(context.Background(), testPeer, testPool, true, TakeOver{})
 	assert.Equal(t, ReasonNotRegistered, ReasonOf(err))
-	assert.ElementsMatch(t, []string{"Bad_VM: " + skipName, "vm-a/not-a-binding: " + skipName}, rep.Skipped)
+	assert.ElementsMatch(t, []string{`"Bad_VM": ` + skipName, `"vm-a/not-a-binding": ` + skipName}, rep.Skipped)
 }
 
 // An interrupted command is finished only by the same command: an
@@ -431,4 +431,33 @@ func TestInterruptedCommandsAreFinishedByThemselves(t *testing.T) {
 	_, err = h2.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})
 	assert.Equal(t, ReasonRefused, ReasonOf(err))
 	h2.register()
+}
+
+// An interrupted adoption resumes only on the filesystem it started on
+// (guard pool-adopt-resume-identity).
+func TestAdoptResumeChecksIdentity(t *testing.T) {
+	h, ev := adoptFx(t, map[string][]string{"vm-a": {bindA}})
+	ev.leaf = func(string, int) (bool, error) { return false, nil }
+	_, err := h.m.Adopt(context.Background(), testPeer, testPool, true, TakeOver{})
+	require.Equal(t, ReasonNotRegistered, ReasonOf(err))
+	ev.leaf = nil
+	h.sys.udev(fmt.Sprintf("%d:%d", h.maj, h.min), map[string]string{"ID_FS_UUID": "ffffffff-0000-4000-8000-000000000000"})
+	_, err = h.m.Adopt(context.Background(), testPeer, testPool, true, TakeOver{})
+	assert.Equal(t, ReasonIdentityMismatch, ReasonOf(err))
+	_, err = os.Stat(filepath.Join(h.dir, "vms", "vm-a", bindA))
+	require.NoError(t, err, "nothing moved on another filesystem")
+}
+
+// Pool-derived names are quoted in reports and audit details, so a name
+// with control characters cannot forge a log line.
+func TestAdoptQuotesNames(t *testing.T) {
+	h, _ := adoptFx(t, map[string][]string{})
+	require.NoError(t, os.Mkdir(filepath.Join(h.dir, "vms", "bad\nresult=ok"), 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(h.dir, "staging", "x\ny"), 0o700))
+	rep, err := h.m.Adopt(context.Background(), testPeer, testPool, true, TakeOver{})
+	require.Error(t, err)
+	assert.Equal(t, []string{`"bad\nresult=ok": ` + skipName}, rep.Skipped)
+	for _, ev := range h.auditEvents() {
+		assert.NotContains(t, ev.Detail, "\n", "audit detail %q", ev.Detail)
+	}
 }
