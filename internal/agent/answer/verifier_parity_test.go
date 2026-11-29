@@ -66,3 +66,12 @@ func TestAuthorityReasonsMatchVerifier(t *testing.T) {
 		}
 	}
 }
+
+// TestFencingAuthorityReasonsMatchVerifier: the upper-case outcome reasons a
+// host in fencing mode signs are exactly the ones the manager's verifier
+// accepts from such a host.
+func TestFencingAuthorityReasonsMatchVerifier(t *testing.T) {
+	if !slices.Equal(fencingOutcomeReasons, hostidentity.FencingAuthorityReasons) {
+		t.Fatalf("agent reasons %v, verifier reasons %v", fencingOutcomeReasons, hostidentity.FencingAuthorityReasons)
+	}
+}
