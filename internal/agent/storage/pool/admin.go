@@ -115,14 +115,17 @@ func CallAdmin(ctx context.Context, socket string, req AdminRequest, agentUID ui
 	} else {
 		_ = c.SetDeadline(time.Now().Add(10 * time.Minute))
 	}
-	if err := json.NewEncoder(c).Encode(req); err != nil {
-		return AdminResponse{}, fmt.Errorf("send the command: %w", err)
-	}
+	// A server that refuses before reading may close its side while the
+	// request is still being written: its answer is read even then.
+	sendErr := json.NewEncoder(c).Encode(req)
 	if uc, ok := c.(*net.UnixConn); ok {
 		_ = uc.CloseWrite()
 	}
 	var resp AdminResponse
 	if err := json.NewDecoder(io.LimitReader(c, maxAdminMessage)).Decode(&resp); err != nil {
+		if sendErr != nil {
+			return AdminResponse{}, fmt.Errorf("send the command: %w", sendErr)
+		}
 		return AdminResponse{}, fmt.Errorf("read the response: %w", err)
 	}
 	return resp, nil

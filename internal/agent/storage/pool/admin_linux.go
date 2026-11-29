@@ -246,6 +246,10 @@ func (s *AdminServer) handle(ctx context.Context, c *net.UnixConn) {
 	}
 	if uint32(peer.UID) != s.requiredUID && !guard.Off(guard.PoolAdminRootOnly) { // #nosec G115 -- uids fit
 		s.m.audit(AuditEvent{Event: "admin", Peer: peer, Result: resultRefused, Reason: ReasonRefused, Detail: "the peer is not root"})
+		// The request is drained unread (bounded), so the refusal reaches a
+		// client still writing instead of breaking its pipe.
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		_, _ = io.Copy(io.Discard, io.LimitReader(c, maxAdminMessage))
 		write(AdminResponse{Error: "the pool admin socket serves root only", Reason: ReasonRefused})
 		return
 	}
