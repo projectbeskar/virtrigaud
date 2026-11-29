@@ -377,6 +377,33 @@ fresh Host retires a pending record
 drawn at a lower epoch (a request built from that record is then denied, and
 a new one is needed); it never lowers an epoch.
 
+### Host-scoped fencing records (development builds)
+
+A development build of the agent also accepts a **fencing-mode** record: the mode URI
+names `fencing`, and one more record URI carries the **fencing floor**:
+
+```
+spiffe://<trust domain>/virtrigaud/record/mode/fencing
+spiffe://<trust domain>/virtrigaud/record/fencefloor/<n>
+```
+
+The floor is a decimal counter from 1 without leading zeros: the Provider's committed
+manager epoch counter when the record was drawn. A fencing-mode record carries exactly
+one floor URI after the mode URI (six URIs in all, or seven with a start epoch, which
+stays last); an identity-mode record carries none. The agent starts the enrolment's
+activated epoch at the floor with an all-zero holder, and refuses a record whose floor
+is at or above 2^63 (an absolute ceiling, beyond the epoch range of any authority
+generation, so a wrong or poisoned record cannot start the epoch near 2^64). Start
+epochs keep their meaning and their bound: they order a host's enrolments, the floor
+orders manager terms, and the two are never compared. See
+[Host-scoped fencing](per-host-agent-development.md#host-scoped-fencing-development-builds)
+for what the agent does with it.
+
+A release build, and every older agent, refuses both the `fencing` mode and the
+`fencefloor` URI, which is the safe direction. The manager does not draw fencing-mode
+records yet: the draw, its re-check when the request is approved, and the change from
+identity to fencing mode by re-keying are part of a later manager change.
+
 ### Refused certificates
 
 When the manager refuses to pin an issued certificate (it does not match the

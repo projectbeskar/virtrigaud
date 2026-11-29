@@ -401,7 +401,8 @@ and a client may not send keepalive pings more often than every 15 seconds
 |--------|--------|
 | `provider.v1.Provider/GetHostInfo` | `HostInfo` with `id` (the Host name) and `health` (`READY` once the agent is ready). With `answer_nonce`, a signed `HostAnswer` in `host_answer`; with `inventory_version` of at least 1 as well, that answer carries the host inventory (see [Host inventory](#host-inventory)); with `renewal_version` of at least 1, a development build puts its pending renewal request in it (see [Certificate renewal](#certificate-renewal)). `host_id` naming another host, a nonce that is not 16 bytes, or `continuity_seq`, `inventory_version` or `renewal_version` without a nonce: `InvalidArgument`. |
 | `provider.v1.HostAuthority/Challenge`, `Attest`, `LedgerMark`, `RetireIfUnknown` | Development builds: attestation against the manager's host ledger, ledger marks and the retirement of operations the store never received (see [Host ledger attestation](#host-ledger-attestation)). Release builds: every method `Unimplemented`. |
-| `provider.v1.HostAuthority/Activate`, `Admin`, `TimeSync` | Reserved for host-scoped fencing, not implemented: `Unimplemented` in every build (see [Host-scoped fencing (reserved)](operation-grants-wire-shape.md#host-scoped-fencing-reserved)). |
+| `provider.v1.HostAuthority/Activate` | Development builds, for a host enrolled in fencing mode: applies an activation grant (see [Host-scoped fencing](#host-scoped-fencing-development-builds)). A host in identity mode, and every release build: `Unimplemented`. |
+| `provider.v1.HostAuthority/Admin`, `TimeSync` | Reserved for host-scoped fencing, not implemented: `Unimplemented` in every build (see [Host-scoped fencing (reserved)](operation-grants-wire-shape.md#host-scoped-fencing-reserved)). |
 | `agent.v1.AgentService/Hello` | A signed `HostAnswer`. The nonce (16 bytes) and `caller_api_version` (at least 1) are required. |
 | `agent.v1.AgentService/AgentStatus` | A signed `HostAnswer`. The nonce is required. A freeze confirmation it carries is applied first, and the outcome for each confirmed id is returned in `freeze_results` (see [Freeze confirmation](#freeze-confirmation)). |
 | `agent.v1.AgentService/InstallRenewedCertificate` | Development builds: stages a renewed certificate (`activate` false) or puts the staged one in use (`activate` true), and answers with a signed `HostAnswer` (see [Certificate renewal](#certificate-renewal)). The nonce and a certificate are required. Release builds: `Unimplemented`. |
@@ -414,8 +415,8 @@ A signed answer is made only for a request with a nonce, and only while the
 store's active enrolment is the one the host certificate names; otherwise the
 read answers without `host_answer`. Its body carries the nonce, the enrolment,
 the store's chain position, newest checkpoint and trust state (read together),
-the agent's API version (6), grant versions (`[2]`), mode (`identity`), store
-schema version, clock floor and, in a development build, the digest of a
+the agent's API version (6), grant versions (`[2]`, or `[3]` for a host enrolled
+in fencing mode), mode (`identity`, or `fencing`), store schema version, clock floor and, in a development build, the digest of a
 staged renewed certificate (`staged_certificate_sha256`). It is signed with the host key, by the signer process, over
 `"virtrigaud.host-signed.v1" 0x00 ‖ be16(len(body_type)) ‖ body_type ‖ be32(len(body)) ‖ body`
 (ECDSA P-256, SHA-256, low-S), as defined in
@@ -512,6 +513,73 @@ it and holds the host.
   `inconsistent_store`. A retirement for another session, another enrolment or an
   agent that is not ready is refused and changes nothing. The exact rules are in
   [the wire shape](operation-grants-wire-shape.md#agent-attestation-development-builds).
+
+## Host-scoped fencing (development builds)
+
+Development builds only, and only for a host whose certificate carries a
+fencing-mode enrolment record (see [The enrolment record](#the-enrolment-record)). A
+release build loads no such certificate, and a host in identity mode behaves exactly as
+before. No manager draws a fencing-mode record or signs a fencing grant yet: the manager
+side (activation, adoption of inherited operations, the leader epoch and the external
+authority log) is a later change, so today only tests drive this path.
+
+The agent keeps, durably in its store and for the enrolment, the fencing state:
+
+| Field | Meaning |
+|-------|---------|
+| activated epoch | The manager epoch (counter, holder) the host accepts mutations under. It starts at the record's fencing floor with an all-zero holder, written in the transaction that activates the enrolment, and only an activation raises it. The grant that set it is kept with it. |
+| minimum generation | The lowest authority generation the host accepts: 0 until the first activation, then the highest activated generation. A grant whose generation is below it is refused, and one that exceeds it by more than 16 is refused `JUMP_TOO_LARGE`. |
+| authority log position | The highest position (generation, sequence) of the manager's external authority log the host has accepted, with the exact manager-signed grant that set it. The grant is the evidence: a position without it would be a bare claim. |
+| consumed requests | A bounded journal (1024) of approved requests executed under the enrolment; a full journal refuses every further one. No grant kind of this build executes an approved request yet. |
+
+A host in fencing mode verifies grants at grant version 3 only, and applies, under the
+store lock every activation takes:
+
+- **Activation** (`HostAuthority/Activate`, an `ACTIVATE` grant): the grant must name the
+  current attestation session (`stale_attestation` otherwise, `not_attested` before the
+  first attestation), its generation must pass the minimum and its jump, and its log
+  position must not be below the host's (`EAL_BEHIND`). Then the epoch: below the
+  activated one `STALE_EPOCH`, equal `ALREADY_APPLIED`, above it by more than 2^20
+  `JUMP_TOO_LARGE` (a larger jump needs a ceremony, which is not implemented), otherwise
+  `APPLIED`. The new state is committed before the answer. The signed answer carries the
+  activated epoch and its grant, the minimum generation, the log position and its grant,
+  and one page (at most 1024, ascending `op_id`) of the operations the new epoch has not
+  adopted, with `after_op_id` echoed for the next page.
+- **Attestation** at grant version 3: before the ledger position is acted on, an
+  acknowledged epoch (`ledger_hw_acked`) above the store's activated epoch quarantines
+  the store (`hw_regressed`; the answer says `HW_REGRESSED`), an epoch below the
+  manager's issued floor is refused `STALE_ISSUED`, and then the activation rules apply;
+  an accepted attestation commits its fencing state in the same transaction as the
+  store's attestation record. Its answer carries the same fencing fields and the first
+  page of inherited operations.
+- **Operations**: the grant's epoch must be the activated one (`STALE_EPOCH` below,
+  `EPOCH_NOT_ACTIVATED` above; neither is a definite not-performed). A new operation's
+  grant must name the current attestation session (`GRANT_MISMATCH`, cause
+  `stale_attestation`, definite: the store holds no trace of the `op_id`). A known
+  operation is answered from its record; one still running that was accepted under an
+  earlier epoch is adopted when it is re-sent under the activated epoch with the same
+  identity fields.
+- **Steps**: each step of an operation starts only while the operation was accepted or
+  adopted at the activated epoch. Otherwise the step waits (nothing is committed, the
+  operation does not fail) until a re-delivery adopts it.
+- **Ledger marks and retirements**: the grant's epoch must be the activated one.
+
+A `Challenge` or `GetHostInfo` that asks for a `fencing_version` gets the host's signed
+fencing state (`HostFencingState`, version 1): the activated epoch and its grant, the
+minimum generation, the log position and its grant, and the clock floor. A request that
+asks for none gets none, and the host answer always reports the fencing mode and grant
+version 3.
+
+The store schema is 4 for a development agent (the fencing bucket and the accepted and
+adopted epochs of operation records). It does not raise the minimum reader version: an
+agent without fencing cannot load a fencing-mode certificate, so it never serves these
+records.
+
+Not implemented yet: ceremonies (a grant or request that names a ceremony record is
+refused, so a jump beyond the bounds always needs a re-enrolment), administrative and
+time synchronisation grants, the clock-floor reset, the manager's verifier of fencing
+answers (it still refuses them), the Cloud Hypervisor Provider's routing of `Activate`,
+and the whole manager side.
 
 ## Operations
 
@@ -1837,7 +1905,10 @@ separate enrolment file. At start (step 6) and on reload it
 derives its enrolment record from the host certificate: the enrolment id, the
 Provider UID, the install id, the mode and the start epoch (from 2; a record
 without it is epoch 1) are in the URI subject alternative names the sub-CA
-signed, so they are as authentic as the certificate. The
+signed, so they are as authentic as the certificate. A fencing-mode record
+(development builds) also carries a fencing floor, at which the enrolment's
+activated epoch starts; a floor at or above 2^63 is refused (see
+[Host-scoped fencing](#host-scoped-fencing-development-builds)). The
 store's active enrolment is then brought to it:
 
 - The store's active enrolment is the certificate's: nothing happens.

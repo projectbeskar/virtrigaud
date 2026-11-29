@@ -5,6 +5,37 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-29 12:00] - Host-scoped fencing at the per-host agent (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/hostidentity/record.go`, `fencing_record_dev.go`, `fencing_record_release.go`: Fencing-mode enrolment records (development builds only): the mode `fencing` and the record kind `fencefloor/<n>`, the Provider's committed epoch counter when the record was drawn (from 1, decimal without leading zeros). A fencing-mode record carries exactly one fencing floor URI; an identity-mode record carries none. Start epochs keep their meaning and bound. A release build refuses both.
+- `internal/operation/grantverify/fencing.go`, `fencing_dev.go`, `fencing_release.go`: Grant version 3 field rules (development builds only, a verifier configured for it): operation grants name their attestation session; attestation grants carry the authority log position, the issued floor and the acknowledged activated epoch; activation grants (`HostAuthority/Activate`) carry the authority log position and the current session. A grant or request that names a ceremony record is refused. `CheckStrictRequestAt` is the strict request check of a host in fencing mode. `CheckActivateBody`, `CheckAttestBodyAt`, `CheckLedgerMarkBodyAt`, `CheckRetireBodyAt`.
+- `internal/agent/opstore/fencing.go`: The durable fencing state of a fencing-mode enrolment: the activated epoch (starting at the fencing floor with an all-zero holder) and the grant that set it, the minimum authority generation, the external authority log position and the manager-signed grant that set it, and a bounded consumed request journal. `Activate` (session, minimum generation and its jump bound of 16, log position, then the epoch with a jump bound of 2^20; committed before it returns; lists the operations the epoch has not adopted, 1024 per page), the authority half of an attestation at grant version 3 (an acknowledged epoch above the store's quarantines it, `hw_regressed`; an epoch below the issued floor is refused `STALE_ISSUED`), `Inherited`, `ConsumeRequest`, `Fencing`. A fencing floor at or above 2^63 is refused.
+- `internal/agent/server/fencing.go`: `HostAuthority/Activate` for a host enrolled in fencing mode, with the activated epoch and its grant, the minimum generation, the log position and its grant, one page of inherited operations and the cursor in the signed answer.
+- `internal/agent/answer/fencing.go`: `HostFencingState` (version 1) in the host and challenge answers of a request that asks for a `fencing_version`, the fencing mode and grant version 3 in the host answer, the activation fields of authority answers, and the signing rules of fencing fields (`SignAs`).
+- `internal/agent/journal/schemas.go`, `journalpb/journal.proto`: Journal schema 4, host-scoped fencing state (`FencingState`, and the accepted and adopted epochs of operation records). It does not raise `min_reader_version`: an agent without fencing cannot load a fencing-mode certificate, so it never serves these records. `journal.LostHWRegressed` (`hw_regressed`, a ledger quarantine reason).
+- Mutation guards: `fence-floor-bound`, `fence-floor-init`, `fencing-epoch-equals-hw`, `activate-jump-bound`, `hw-durable-before-ack`, `min-generation`, `generation-jump-bound`, `eal-position`, `eal-grant-kept`, `activate-session`, `issued-floor`, `hw-acked-at-attest`, `step-start-epoch`, `consumed-request`, `request-journal-bound`, `operation-session-v3`, `fencing-mode-grant-version`, `fencing-state-only-when-asked` (`internal/agent`); `verify-operation-session-v3`, `verify-attest-v3-fields`, `verify-activate-fields`, `verify-ceremony-digest-refused`, `verify-ceremony-record-refused` (`internal/operation/grantverify`). Each is killed by a behavioural test.
+- Tests: `internal/operation/verify_fencing_v3_test.go` and its release counterpart, `internal/hostidentity/record_fencing_dev_test.go` and its release counterpart, `internal/agent/opstore/fencing_test.go`, `internal/agent/server/fencing_dev_test.go`, `internal/agent/server/fencing_release_test.go`; `trusttest.NewWithRecord`.
+
+### Changed
+- `internal/agent/opstore/admit.go`, `steps.go`, `attest.go`, `ledger.go`, `retire.go`, `store.go`, `hostview.go`, `reenrol.go`: Under host-scoped fencing (`Options.Fencing`, a fencing-mode enrolment) admission requires the activated epoch (`STALE_EPOCH`, `EPOCH_NOT_ACTIVATED`; not definite) and, for a new operation, the current attestation session (definite), records the accepted epoch and adopts a known runnable operation re-sent under the activated epoch; each step starts only while the operation was accepted or adopted at the activated epoch (`ErrAwaitingEpoch`), checked in the step-start gate under the store lock; ledger marks and retirements require the activated epoch. Identity-mode enrolments are unchanged.
+- `internal/agent/runner/runner.go`: A run whose next step waits for an adoption parks, keeping its request bytes, and is never counted as a failure.
+- `internal/agent/server/authority.go`, `operation.go`, `server.go`, `services.go`: A host in fencing mode verifies grant version 3 only, accepts a `fencing_version` on `Challenge` and `GetHostInfo`, runs the attestation authority half, passes the epoch and session of every grant to the store, and answers the fencing refusals (`GRANT_MISMATCH` with the cause `stale_attestation` for a new operation in another session).
+- `internal/agent/daemon/daemon.go`: A development agent opens its store with host-scoped fencing and enrols a fencing-mode record at its fencing floor.
+- `internal/hostidentity/answer.go`: `hw_regressed` joins the ledger quarantine reasons the manager accepts in a state reason.
+- `internal/operation/grant.go`, `reexport.go`: The manager's minter refuses grant version 3 explicitly.
+- `docs/per-host-agent-development.md` (new "Host-scoped fencing (development builds)" section), `docs/operation-grants-wire-shape.md`, `docs/host-agent-enrolment.md` (new "Host-scoped fencing records" section), `docs/README.md`.
+
+### Why
+Operation identity stops an operation from running twice, but not a deposed manager from mutating a host after a newer one took over. Host-scoped fencing puts the fence at the host: the agent accepts mutations only under the manager epoch it has durably activated on a manager-signed grant, raises it only within bounds, keeps manager-signed evidence of the authority log position, and lets an operation from an earlier term continue only once the current term adopts it. This change is the agent side only; the manager draws no fencing-mode record and signs no fencing grant yet, and release builds keep refusing every fencing shape.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-28 22:00] - Fencing authority: lease lock, per-Provider epochs, authority objects and their admission policy (development builds only)
 **Author:** @wrkode (William Rizzo)
 
