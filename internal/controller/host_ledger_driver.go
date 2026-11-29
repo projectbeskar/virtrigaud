@@ -521,32 +521,9 @@ func (h *HostAnswers) sendAttest(ctx context.Context, provider *infravirtrigaudi
 	if cur.WriteCounter != rec.WriteCounter || cur.StoreID != rec.StoreID || !cur.HasPendingSession(nonce) {
 		return contracts.AuthorityRead{}, operation.Epoch{}, fmt.Errorf("the ledger changed since its session was begun: %w", errNotAttestable)
 	}
-	o, epoch, err := h.attestOrder(ctx, provider, hostID, t, rec, cur, nonce)
+	epoch, fo, err := h.attestEpoch(ctx, provider, t, cur)
 	if err != nil {
 		return contracts.AuthorityRead{}, operation.Epoch{}, err
-	}
-	ar, err := auth.Attest(ctx, o)
-	return ar, epoch, err
-}
-
-// attestOrder is the attestation grant sendAttest has signed for the host of
-// trust t, from the ledger record rec its own write returned and the record
-// cur re-read before signing: for a host in fencing mode, at grant version 3
-// with the authority half from a fresh evaluation (an error while the
-// Provider is held); otherwise at grant version 2. It returns the epoch the
-// grant names.
-func (h *HostAnswers) attestOrder(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, hostID string, t HostTrust,
-	rec, cur *HostLedgerRecord, nonce [16]byte) (contracts.AttestOrder, operation.Epoch, error) {
-	epoch := t.Enrolment.Epoch
-	var fo *contracts.AttestFencingOrder
-	if t.FencingMode && !mutationOff(guardFencingSendVersion) {
-		// Read after the challenge answer: the Provider's floor record, the
-		// log head and the term's epoch (a fresh evaluation), and the
-		// acknowledged activated epoch from the ledger just re-read.
-		var ok bool
-		if epoch, fo, ok = h.attestFencing(ctx, provider, t, cur); !ok {
-			return contracts.AttestOrder{}, operation.Epoch{}, fmt.Errorf("the Provider's fencing authority is held: %w", errNotAttestable)
-		}
 	}
 	o := contracts.AttestOrder{HostID: hostID, ProviderUID: string(provider.UID), EnrolmentID: bytes.Clone(t.Enrolment.EnrolmentID),
 		Epoch: contracts.OperationEpoch{Counter: epoch.Counter, Holder: bytes.Clone(epoch.Holder)}, Fencing: fo,
@@ -556,7 +533,29 @@ func (h *HostAnswers) attestOrder(ctx context.Context, provider *infravirtrigaud
 		o.Checkpoint = &contracts.LedgerPosition{StoreID: bytes.Clone(rec.StoreID[:]), Seq: rec.Checkpoint.Seq,
 			Head: bytes.Clone(rec.Checkpoint.Head[:])}
 	}
-	return o, epoch, nil
+	ar, err := auth.Attest(ctx, o)
+	return ar, epoch, err
+}
+
+// attestEpoch is the epoch and the authority half of the attestation grant
+// sendAttest has signed for the host of trust t, from the ledger record cur
+// re-read before signing: for a host in fencing mode, the term's epoch and
+// the authority half from a fresh evaluation (grant version 3; an error
+// while the Provider is held); otherwise the enrolment's epoch and no
+// authority half (grant version 2).
+func (h *HostAnswers) attestEpoch(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, t HostTrust,
+	cur *HostLedgerRecord) (operation.Epoch, *contracts.AttestFencingOrder, error) {
+	if !t.FencingMode || mutationOff(guardFencingSendVersion) {
+		return t.Enrolment.Epoch, nil, nil
+	}
+	// Read after the challenge answer: the Provider's floor record, the log
+	// head and the term's epoch (a fresh evaluation), and the acknowledged
+	// activated epoch from the ledger just re-read.
+	epoch, fo, ok := h.attestFencing(ctx, provider, t, cur)
+	if !ok {
+		return operation.Epoch{}, nil, fmt.Errorf("the Provider's fencing authority is held: %w", errNotAttestable)
+	}
+	return epoch, fo, nil
 }
 
 // errNotMarkable: sendLedgerMark's refusal of a record it may not sign a

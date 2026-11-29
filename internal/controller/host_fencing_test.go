@@ -454,20 +454,20 @@ func TestFencingManager_AuthorityGrantsV3(t *testing.T) {
 	tr := HostTrust{FencingMode: true, FenceFloor: 4, Enrolment: operation.Enrolment{EnrolmentID: enrol, Epoch: term}}
 
 	rec := &HostLedgerRecord{StoreID: [16]byte{1}, Position: HostLedgerPosition{Seq: 9}}
-	o, e, err := h.attestOrder(ctx, provider, "h1", tr, rec, rec, [16]byte{7})
+	e, fo, err := h.attestEpoch(ctx, provider, tr, rec)
 	require.NoError(t, err)
 	assert.Equal(t, term, e)
-	require.NotNil(t, o.Fencing, "a version 3 attestation")
-	assert.Equal(t, uint64(3), o.Fencing.EALSeq)
-	assert.Equal(t, term.Counter, o.Fencing.IssuedFloor)
-	assert.Equal(t, contracts.OperationEpoch{Counter: 4, Holder: make([]byte, 16)}, o.Fencing.HWAcked)
+	require.NotNil(t, fo, "a version 3 attestation")
+	assert.Equal(t, uint64(3), fo.EALSeq)
+	assert.Equal(t, term.Counter, fo.IssuedFloor)
+	assert.Equal(t, contracts.OperationEpoch{Counter: 4, Holder: make([]byte, 16)}, fo.HWAcked)
 	held := fencingHostAnswers(provider, term, enrol)
 	held.Fencing = &fakeFencingAuthority{}
-	_, _, err = held.attestOrder(ctx, provider, "h1", tr, rec, rec, [16]byte{7})
+	_, _, err = held.attestEpoch(ctx, provider, tr, rec)
 	require.ErrorIs(t, err, errNotAttestable, "held: no attestation")
-	o, _, err = h.attestOrder(ctx, provider, "h1", HostTrust{Enrolment: tr.Enrolment}, rec, rec, [16]byte{7})
+	_, fo, err = h.attestEpoch(ctx, provider, HostTrust{Enrolment: tr.Enrolment}, rec)
 	require.NoError(t, err)
-	assert.Nil(t, o.Fencing, "a host in identity mode: grant version 2")
+	assert.Nil(t, fo, "a host in identity mode: grant version 2")
 	if !grantverify.FencingCompiled {
 		// A release build never holds a host in fencing mode.
 		return
