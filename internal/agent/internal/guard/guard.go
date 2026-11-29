@@ -507,9 +507,9 @@ const (
 	// RequestJournalBound: a full consumed request journal refuses every
 	// further request.
 	RequestJournalBound Name = "request-journal-bound"
-	// OperationSessionV3: a new operation of a fencing-mode enrolment is
+	// OperationSessionCurrent: a new operation of a fencing-mode enrolment is
 	// accepted only into the current attestation session.
-	OperationSessionV3 Name = "operation-session-v3"
+	OperationSessionCurrent Name = "operation-session-current"
 	// FencingModeGrantVersion: a fencing-mode host verifies grants at grant
 	// version 3 only, an identity-mode host never at it.
 	FencingModeGrantVersion Name = "fencing-mode-grant-version"
@@ -553,6 +553,6 @@ func All() []Name {
 		StoragePutOpOwnerMatch,
 		FenceFloorBound, FenceFloorInit, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
-		ConsumedRequest, RequestJournalBound, OperationSessionV3, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
+		ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 	}
 }

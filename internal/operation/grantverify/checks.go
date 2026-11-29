@@ -278,7 +278,7 @@ func CheckOperationBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	// At version 3 an OPERATION grant names the attestation session it is
 	// for (34); the other ledger fields stay unset.
 	if version == FencingGrantVersion {
-		if len(b.GetAttestationId()) != AttestationIDLen && !mutationOff(guardOperationSessionV3) {
+		if len(b.GetAttestationId()) != AttestationIDLen && !mutationOff(guardOperationSessionRequired) {
 			return mismatch(RuleMalformedField, "attestation_id is %d bytes, not %d", len(b.GetAttestationId()), AttestationIDLen)
 		}
 		if b.GetLedger() != nil || b.GetLedgerCheckpoint() != nil {

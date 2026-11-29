@@ -519,7 +519,7 @@ func decideIdentity(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd
 	if d, done, err := enrolmentCheck(); err != nil || done {
 		return d, false, err
 	}
-	if fd.state != nil && (len(fd.session) != idLen || !bytes.Equal(fd.session, r.Session)) && !guard.Off(guard.OperationSessionV3) {
+	if fd.state != nil && (len(fd.session) != idLen || !bytes.Equal(fd.session, r.Session)) && !guard.Off(guard.OperationSessionCurrent) {
 		// A new operation is accepted only into the session the manager
 		// adopted: the grant names the session it was minted for.
 		return refused(RefusalStaleAttestation), false, nil

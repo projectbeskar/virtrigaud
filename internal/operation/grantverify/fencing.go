@@ -125,7 +125,7 @@ func checkAuthorityCommonV3(b *providerv1.GrantBody, what string) *Refusal {
 // 1, and ledger_hw_acked (36) set with a counter of at least 1 and a 16-byte
 // holder (all zero for an epoch initialised at enrolment).
 func checkAttestFencingFields(b *providerv1.GrantBody) *Refusal {
-	if mutationOff(guardAttestV3Fields) {
+	if mutationOff(guardAttestFencingFields) {
 		return nil
 	}
 	if b.GetEalSeq() == 0 {

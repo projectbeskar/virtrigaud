@@ -35,12 +35,12 @@ const (
 	// guardLeafLifetimeCap: a grant-signing leaf is valid for at most
 	// MaxLeafLifetime.
 	guardLeafLifetimeCap mutationGuard = "verify-leaf-lifetime-cap"
-	// guardOperationSessionV3: an OPERATION grant at grant_version 3 names a
+	// guardOperationSessionRequired: an OPERATION grant at grant_version 3 names a
 	// 16-byte attestation session.
-	guardOperationSessionV3 mutationGuard = "verify-operation-session-v3"
-	// guardAttestV3Fields: an attestation grant at grant_version 3 carries
+	guardOperationSessionRequired mutationGuard = "verify-operation-session-required"
+	// guardAttestFencingFields: an attestation grant at grant_version 3 carries
 	// eal_seq, issued_floor and ledger_hw_acked.
-	guardAttestV3Fields mutationGuard = "verify-attest-v3-fields"
+	guardAttestFencingFields mutationGuard = "verify-attest-fencing-fields"
 	// guardActivateFields: an activation grant carries eal_seq and a 16-byte
 	// attestation session.
 	guardActivateFields mutationGuard = "verify-activate-fields"
@@ -54,6 +54,6 @@ const (
 
 // mutationGuards lists every verifier mutation guard.
 func mutationGuards() []mutationGuard {
-	return []mutationGuard{guardGenerationBinding, guardLeafAuthorityName, guardLeafLifetimeCap, guardOperationSessionV3,
-		guardAttestV3Fields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordRefused}
+	return []mutationGuard{guardGenerationBinding, guardLeafAuthorityName, guardLeafLifetimeCap, guardOperationSessionRequired,
+		guardAttestFencingFields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordRefused}
 }
