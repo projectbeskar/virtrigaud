@@ -140,3 +140,20 @@ func (f *File) MountRoot() (bool, error) {
 	}
 	return st.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0, nil
 }
+
+// Space reports the filesystem's free space available to the agent and its
+// total size, in bytes (fstatfs on the handle).
+func (f *File) Space() (free, total uint64, err error) {
+	fd, done, err := f.use()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer done()
+	f.r.note("fstatfs", "")
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(fd, &st); err != nil {
+		return 0, 0, fmt.Errorf("fstatfs %q: %w", f.rel, err)
+	}
+	bs := uint64(st.Bsize) // #nosec G115 -- a block size is positive
+	return st.Bavail * bs, st.Blocks * bs, nil
+}

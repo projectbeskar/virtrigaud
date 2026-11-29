@@ -1,0 +1,679 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cache
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"path"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
+)
+
+// Image is a verified, published cache image, opened read-only for the
+// requester to clone or copy. The entry cannot be evicted while it is open.
+// Close it.
+type Image struct {
+	// File is the image, opened read-only and verified against its record.
+	File *fsx.File
+	// Size is the image's size in bytes.
+	Size uint64
+	// Digest is the source digest.
+	Digest [sha256.Size]byte
+	// Format is the source format.
+	Format Format
+
+	release func()
+}
+
+// Close closes the file and drops the image's eviction pin.
+func (i *Image) Close() error {
+	if i.release != nil {
+		i.release()
+		i.release = nil
+	}
+	if err := i.File.Close(); err != nil {
+		return fmt.Errorf("close cache image: %w", err)
+	}
+	return nil
+}
+
+// Acquire returns the image req names from the pool's cache, downloading
+// and publishing it first when it is not there. A hit is verified against
+// the entry's recorded identity; an entry that does not verify is moved to
+// the trash and fetched again.
+//
+// A download is an agent-internal operation, not the requester's: concurrent
+// requesters of one image join the same download, a requester's deadline or
+// cancellation never stops it (the download is abandoned only when nobody
+// has waited for it for the grace period), and its records belong to the
+// cache. While it waits, the requester releases what it holds through w and
+// takes it back afterwards (w may be nil for a requester holding nothing).
+//
+// Every error is a *Error with a closed reason, definite for the requester;
+// when w's Reacquire fails its error is joined.
+func (c *Cache) Acquire(ctx context.Context, req Request, w Waiter) (*Image, error) {
+	fc, ok := req.Format.code()
+	if !ok || !req.Format.supported() {
+		return nil, fail(ReasonFormatUnsupported, "")
+	}
+	m, err := c.o.Fetcher.Match(req.URL)
+	if err != nil {
+		return nil, err
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		img, fl, err := c.hitOrJoin(ctx, req, fc, m)
+		if err != nil || img != nil {
+			return img, err
+		}
+		released := false
+		if w != nil && !guard.Off(guard.CacheWaiterReleases) {
+			w.Release()
+			released = true
+		}
+		if c.h.waiting != nil {
+			c.h.waiting()
+		}
+		var werr error
+		select {
+		case <-fl.done:
+			werr = fl.err
+		case <-ctx.Done():
+			werr = fail(ReasonDeadline, "")
+		}
+		c.leave(fl)
+		if released {
+			if rerr := w.Reacquire(ctx); rerr != nil {
+				return nil, errors.Join(werr, fmt.Errorf("take back the requester's slot and lock: %w", rerr))
+			}
+		}
+		if werr != nil {
+			return nil, werr
+		}
+	}
+	// Published twice and still no verified hit.
+	return nil, fail(ReasonInternal, "")
+}
+
+// hitOrJoin serves a verified hit, or joins (starting it when needed) the
+// download of the entry. It runs under the entry mutex.
+func (c *Cache) hitOrJoin(ctx context.Context, req Request, fc byte, m *Match) (*Image, *flight, error) {
+	name := entryName(req.Digest[:], req.Format)
+	key := entryKey(req.Pool, name)
+	unlock := c.locks.lock(key)
+	defer unlock()
+	root, err := c.o.Pools.Root(req.Pool, false)
+	if err != nil {
+		return nil, nil, fail(ReasonStorageNotReady, "")
+	}
+	var rec *pb.StorageCacheEntry
+	var ok bool
+	if err := c.o.Journal.View(ctx, func(tx *journal.Tx) error {
+		var err error
+		rec, ok, err = storage.GetCache(tx, req.Pool, req.Digest[:], fc)
+		return err
+	}); err != nil {
+		return nil, nil, fail(ReasonInternal, "")
+	}
+	if ok && rec.GetState() == pb.StorageCacheState_STORAGE_CACHE_STATE_EVICTING {
+		// An eviction stopped after its intent: finish it before anything
+		// else may use the name.
+		if err := c.finishEvictionOf(ctx, root, req.Pool, name); err != nil {
+			return nil, nil, fail(ReasonInternal, "")
+		}
+		ok = false
+	}
+	if ok && rec.GetState() == pb.StorageCacheState_STORAGE_CACHE_STATE_PUBLISHED {
+		f, verr := c.openVerified(root, name, rec)
+		if verr == nil {
+			c.touch(ctx, req.Pool, req.Digest[:], fc, rec)
+			c.audit(AuditEvent{Event: evHit, Pool: req.Pool, Digest: fmt.Sprintf("%x", req.Digest), Format: string(req.Format)})
+			return c.pin(key, f, rec, req), nil, nil
+		}
+		if !errors.Is(verr, errMismatch) && !notExist(verr) {
+			c.recordFault(ctx, req.Pool, verr)
+			return nil, nil, fail(ReasonInternal, "")
+		}
+		if err := c.evictLocked(ctx, root, req.Pool, name, true, true); err != nil {
+			return nil, nil, fail(ReasonInternal, "")
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fl := c.flights[key]
+	if fl == nil {
+		fctx, cancel := context.WithCancelCause(c.ctx)
+		fl = &flight{key: key, req: req, match: m, done: make(chan struct{}), cancel: cancel}
+		c.flights[key] = fl
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			err := c.runFlight(fctx, fl)
+			c.mu.Lock()
+			fl.err = err
+			fl.req.URL, fl.match = "", nil
+			delete(c.flights, key)
+			c.mu.Unlock()
+			close(fl.done)
+			cancel(nil)
+		}()
+	}
+	fl.waiters++
+	return nil, fl, nil
+}
+
+// pin hands out a verified image and pins its entry until it is closed.
+func (c *Cache) pin(key string, f *fsx.File, rec *pb.StorageCacheEntry, req Request) *Image {
+	c.mu.Lock()
+	c.pins[key]++
+	c.mu.Unlock()
+	return &Image{File: f, Size: rec.GetRawSize(), Digest: req.Digest, Format: req.Format, release: func() {
+		c.mu.Lock()
+		c.pins[key]--
+		if c.pins[key] <= 0 {
+			delete(c.pins, key)
+		}
+		c.mu.Unlock()
+	}}
+}
+
+// leave drops a waiter. When the last one leaves a download that still
+// runs, the abandonment check is scheduled after the grace period.
+func (c *Cache) leave(fl *flight) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fl.waiters--
+	if fl.waiters > 0 {
+		return
+	}
+	select {
+	case <-fl.done:
+		return
+	default:
+	}
+	time.AfterFunc(c.o.AbandonGrace, func() { c.checkAbandon(fl) })
+}
+
+// checkAbandon stops a download that has had no waiter for the grace
+// period.
+func (c *Cache) checkAbandon(fl *flight) {
+	c.mu.Lock()
+	idle := fl.waiters == 0 || guard.Off(guard.CacheAbandonOnlyUnwaited)
+	if idle && !guard.Off(guard.CacheAbandon) {
+		fl.cancel(errAbandoned)
+	}
+	c.mu.Unlock()
+	if c.h.abandonChecked != nil {
+		c.h.abandonChecked()
+	}
+}
+
+// touch refreshes an entry's last use, at most hourly; a failure only
+// skews eviction order.
+func (c *Cache) touch(ctx context.Context, pool string, digest []byte, fc byte, rec *pb.StorageCacheEntry) {
+	now := c.o.Now()
+	if now.Sub(time.Unix(rec.GetLastUsedUnix(), 0)) < lastUsedEvery {
+		return
+	}
+	err := c.commitIndex(ctx, pool, "cache-touch", func(tx *journal.Tx) error {
+		cur, ok, err := storage.GetCache(tx, pool, digest, fc)
+		if err != nil || !ok || cur.GetState() != pb.StorageCacheState_STORAGE_CACHE_STATE_PUBLISHED {
+			return err
+		}
+		cur.LastUsedUnix = now.Unix()
+		return storage.PutCache(tx, pool, digest, fc, cur)
+	})
+	if err != nil {
+		c.o.Log.Error(err, "refresh a cache entry's last use", "pool", pool)
+	}
+}
+
+// openVerified opens an entry's image and verifies it against its record:
+// a regular file, owned by the agent, mode 0400, one link, the recorded
+// inode and birth time, the recorded stamp and size. It returns errMismatch
+// for a file that does not verify.
+func (c *Cache) openVerified(root *fsx.Root, name string, rec *pb.StorageCacheEntry) (*fsx.File, error) {
+	f, err := root.OpenFile(path.Join(dirSha256, name, imageName), unix.O_RDONLY)
+	if err != nil {
+		if notExist(err) || errors.Is(err, unix.ELOOP) || errors.Is(err, fsx.ErrEscape) {
+			return nil, fmt.Errorf("%w: %w", errMismatch, err)
+		}
+		return nil, err
+	}
+	if err := c.verifyFile(f, rec.GetFile(), rec.GetRawSize()); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// verifyFile checks f against the recorded identity id and size.
+func (c *Cache) verifyFile(f *fsx.File, id *pb.StorageFileIdentity, size uint64) error {
+	st, err := f.Statx()
+	if errors.Is(err, fsx.ErrNoBtime) {
+		return fmt.Errorf("%w: no birth time", errMismatch)
+	}
+	if err != nil {
+		return err
+	}
+	switch {
+	case !st.IsRegular():
+		return fmt.Errorf("%w: not a regular file", errMismatch)
+	case (st.Ino != id.GetIno() || uint64(st.Btime.UnixNano()) != id.GetBtimeNs()) && !guard.Off(guard.CacheHitIdentity): // #nosec G115 -- a birth time is after 1970
+		return fmt.Errorf("%w: another inode", errMismatch)
+	case uint64(st.Size) != size && !guard.Off(guard.CacheHitSize): // #nosec G115 -- a size is not negative
+		return fmt.Errorf("%w: size", errMismatch)
+	case st.Perm() != imageMode && !guard.Off(guard.CacheHitMode):
+		return fmt.Errorf("%w: mode", errMismatch)
+	case int(st.UID) != c.o.AgentUID:
+		return fmt.Errorf("%w: owner", errMismatch)
+	case st.Nlink != 1 && !guard.Off(guard.CacheHitNlink):
+		return fmt.Errorf("%w: link count", errMismatch)
+	}
+	stamp, err := f.GetXattr(StampXattr)
+	if errors.Is(err, fsx.ErrNoAttr) {
+		stamp = nil
+	} else if err != nil {
+		return err
+	}
+	if string(stamp) != id.GetStamp() && !guard.Off(guard.CacheHitStamp) {
+		return fmt.Errorf("%w: stamp", errMismatch)
+	}
+	return nil
+}
+
+// runFlight runs one internal publish within the pool's download limit and
+// the publish deadline.
+func (c *Cache) runFlight(ctx context.Context, fl *flight) error {
+	if !guard.Off(guard.CacheFetchLimit) {
+		sem := c.semFor(fl.req.Pool)
+		if err := sem.Acquire(ctx); err != nil {
+			return ctxFailure(ctx)
+		}
+		defer sem.Release()
+	}
+	pctx, stop := context.WithTimeout(ctx, c.o.PublishDeadline)
+	defer stop()
+	err := c.publish(pctx, fl)
+	var ce *Error
+	if err != nil && !errors.As(err, &ce) {
+		c.o.Log.Error(err, "image cache publish stopped", "pool", fl.req.Pool)
+		return fail(ReasonInternal, "")
+	}
+	return err
+}
+
+// ctxFailure maps the end of a publish's context to a closed reason.
+func ctxFailure(ctx context.Context) *Error {
+	cause := context.Cause(ctx)
+	switch {
+	case errors.Is(cause, errAbandoned):
+		return fail(ReasonFetchFailed, SubAbandoned)
+	case errors.Is(cause, context.DeadlineExceeded):
+		return fail(ReasonFetchFailed, SubTimeout)
+	}
+	return fail(ReasonInternal, "")
+}
+
+// shutdown reports whether ctx ended because the cache is closing: the
+// operation then stops where it is, for recovery to finish.
+func (c *Cache) shutdown(ctx context.Context) bool {
+	return ctx.Err() != nil && c.ctx.Err() != nil
+}
+
+// pub is the state of one internal publish.
+type pub struct {
+	pool  string
+	name  string
+	key   string
+	fc    byte
+	id    []byte
+	op    string
+	rec   *pb.StorageOp
+	match *Match
+	req   Request
+}
+
+// publish downloads, verifies and publishes one image (the internal cache
+// publish operation).
+func (c *Cache) publish(ctx context.Context, fl *flight) error {
+	req := fl.req
+	fc, _ := req.Format.code()
+	root, err := c.o.Pools.Root(req.Pool, false)
+	if err != nil {
+		return fail(ReasonStorageNotReady, "")
+	}
+	resp, err := c.o.Fetcher.Open(ctx, fl.match)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctxFailure(ctx)
+		}
+		return err
+	}
+	defer resp.Close()
+	expected := c.o.Fetcher.MaxBytes()
+	if resp.Length >= 0 && uint64(resp.Length) <= expected {
+		expected = uint64(resp.Length)
+	}
+	need := expected + c.o.HeadroomBytes
+	release, err := c.reserve(req.Pool, need)
+	if err != nil {
+		return err
+	}
+	defer release()
+	id, err := newID()
+	if err != nil {
+		return fail(ReasonInternal, "")
+	}
+	p := &pub{pool: req.Pool, name: entryName(req.Digest[:], req.Format), fc: fc, id: id, op: opName(id), match: fl.match, req: req}
+	p.key = entryKey(p.pool, p.name)
+	defer c.markBusy(p.op)()
+	c.mu.Lock()
+	waiters := fl.waiters
+	c.mu.Unlock()
+	urlSum := sha256.Sum256([]byte(req.URL))
+	p.rec = &pb.StorageOp{Kind: pb.StorageOpKind_STORAGE_OP_KIND_CACHE_PUBLISH, Pool: p.pool,
+		SubStep: pb.StorageSubStep_STORAGE_SUB_STEP_INTENT, StagingName: p.op,
+		Target:    &pb.StorageTarget{Digest: req.Digest[:], Format: string(req.Format), SizeBytes: expected},
+		UrlSha256: urlSum[:], ReservedBytes: need, Waiters: uint32(waiters), OpId: id} // #nosec G115 -- a waiter count fits
+	if !guard.Off(guard.CacheIntentFirst) {
+		if err := c.commit(ctx, "publish-intent", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, id, p.rec) }); err != nil {
+			return fail(ReasonInternal, "")
+		}
+	}
+	if c.crashAt("publish-intent") {
+		return errCrashed
+	}
+	tmp, err := root.OpenDir(dirTmp)
+	if err != nil {
+		return c.failBeforePublishing(ctx, p, nil, err)
+	}
+	defer func() { _ = tmp.Close() }()
+	dir, err := tmp.Mkdir(p.op, 0o700)
+	if err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	defer func() { _ = dir.Close() }()
+	if err := c.syncPoint(tmp, guard.CacheSyncTmpMkdir); err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	part, err := dir.CreateFile(partName, 0o600)
+	if err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	defer func() { _ = part.Close() }()
+	n, err := resp.Stream(part, req.Digest)
+	if err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	if c.crashAt("publish-streamed") {
+		return errCrashed
+	}
+	if err := fsx.Rename(dir, partName, dir, imageName, fsx.RenameNoReplace); err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	stamp := stampPrefix + p.op
+	// The stamp first: setting a user attribute needs write permission on
+	// the inode, which the read-only mode takes away.
+	if err := part.SetXattr(StampXattr, []byte(stamp)); err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	if err := part.Chmod(imageMode); err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	if err := c.syncPoint(part, guard.CacheSyncImage); err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	if err := c.syncPoint(dir, guard.CacheSyncTmpOp); err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	st, err := part.Statx()
+	if err != nil {
+		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	p.rec.SubStep = pb.StorageSubStep_STORAGE_SUB_STEP_PUBLISHING
+	p.rec.Target.SizeBytes = n
+	p.rec.StagedIdentity = []*pb.StorageFileIdentity{{Name: imageName, Ino: st.Ino, BtimeNs: uint64(st.Btime.UnixNano()), Stamp: stamp, Size: n}} // #nosec G115 -- after 1970
+	if err := c.commit(ctx, "publish-publishing", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, id, p.rec) }); err != nil {
+		return fail(ReasonInternal, "")
+	}
+	if c.crashAt("publish-publishing") {
+		return errCrashed
+	}
+	unlock := c.locks.lock(p.key)
+	defer unlock()
+	return c.finishPublish(ctx, root, tmp, p)
+}
+
+// finishPublish runs the publish rename and the terminal commit (under the
+// entry mutex). From the publishing record on, the only direction is
+// forward: a failure leaves the record for recovery.
+func (c *Cache) finishPublish(ctx context.Context, root *fsx.Root, tmp *fsx.File, p *pub) error {
+	exists, err := c.entryRecorded(ctx, p.pool, p.req.Digest[:], p.fc)
+	if err != nil {
+		return fail(ReasonInternal, "")
+	}
+	if exists {
+		// Another operation's entry holds the name: this copy is not needed.
+		return c.discardStaged(ctx, root, tmp, p, npExists)
+	}
+	if err := c.publishRename(ctx, root, tmp, p); err != nil {
+		if c.recordFault(ctx, p.pool, err) {
+			return c.hold(ctx, p)
+		}
+		return fail(ReasonInternal, "")
+	}
+	if c.crashAt("publish-renamed") {
+		return errCrashed
+	}
+	if err := c.commitDone(ctx, p); err != nil {
+		return fail(ReasonInternal, "")
+	}
+	c.audit(AuditEvent{Event: evPublished, Pool: p.pool, Op: p.op, Digest: fmt.Sprintf("%x", p.req.Digest), Format: string(p.req.Format), Source: p.match.SourceID})
+	return nil
+}
+
+// entryRecorded reports whether the cache index has an entry for the key.
+func (c *Cache) entryRecorded(ctx context.Context, pool string, digest []byte, fc byte) (bool, error) {
+	var ok bool
+	err := c.o.Journal.View(ctx, func(tx *journal.Tx) error {
+		var err error
+		_, ok, err = storage.GetCache(tx, pool, digest, fc)
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read the cache index: %w", err)
+	}
+	return ok, nil
+}
+
+// publishRename moves cache/tmp/<op> to cache/sha256/<digest>.<format>. A
+// name that is already taken has no record (the caller checked, under the
+// entry mutex): it is quarantined to the trash and the rename retried once.
+func (c *Cache) publishRename(ctx context.Context, root *fsx.Root, tmp *fsx.File, p *pub) error {
+	sha, err := root.OpenDir(dirSha256)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sha.Close() }()
+	err = fsx.Rename(tmp, p.op, sha, p.name, fsx.RenameNoReplace)
+	if (errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY)) && !guard.Off(guard.CachePublishQuarantineStale) {
+		trash, terr := root.OpenDir(dirTrash)
+		if terr != nil {
+			return terr
+		}
+		defer func() { _ = trash.Close() }()
+		if err := fsx.Rename(sha, p.name, trash, p.op+quarantineSuffix, fsx.RenameNoReplace); err != nil {
+			return err
+		}
+		if err := c.syncPoint(sha, guard.CacheSyncQuarantineSha256); err != nil {
+			return err
+		}
+		if err := c.syncPoint(trash, guard.CacheSyncQuarantineTrash); err != nil {
+			return err
+		}
+		c.audit(AuditEvent{Event: evUnexplained, Pool: p.pool, Op: p.op, Digest: fmt.Sprintf("%x", p.req.Digest), Format: string(p.req.Format), Detail: "quarantined before publish"})
+		err = fsx.Rename(tmp, p.op, sha, p.name, fsx.RenameNoReplace)
+	}
+	if err != nil {
+		return err
+	}
+	if err := c.syncPoint(sha, guard.CacheSyncSha256Publish); err != nil {
+		return err
+	}
+	return c.syncPoint(tmp, guard.CacheSyncTmpPublish)
+}
+
+// commitDone ends a publish: the operation done and the entry published,
+// one transaction under the pool mutex (no marker bump: cache content is
+// verified on use).
+func (c *Cache) commitDone(ctx context.Context, p *pub) error {
+	id := p.rec.GetStagedIdentity()[0]
+	entry := &pb.StorageCacheEntry{State: pb.StorageCacheState_STORAGE_CACHE_STATE_PUBLISHED,
+		RawSha256: p.rec.GetTarget().GetDigest(), RawSize: id.GetSize(), SourceSize: id.GetSize(),
+		File:      &pb.StorageFileIdentity{Name: imageName, Ino: id.GetIno(), BtimeNs: id.GetBtimeNs(), Stamp: id.GetStamp(), Size: id.GetSize()},
+		PublishOp: p.id, LastUsedUnix: c.o.Now().Unix()}
+	p.rec.SubStep = pb.StorageSubStep_STORAGE_SUB_STEP_DONE
+	return c.commitIndex(ctx, p.pool, "publish-done", func(tx *journal.Tx) error {
+		if err := storage.PutInternalOp(tx, p.id, p.rec); err != nil {
+			return err
+		}
+		return storage.PutCache(tx, p.pool, p.rec.GetTarget().GetDigest(), p.fc, entry)
+	})
+}
+
+// failBeforePublishing ends a publish that failed before its publishing
+// record: an fsync or I/O fault holds it (and the pool), a shutdown leaves
+// it for recovery, anything else discards the staging and ends it not
+// performed with a closed reason.
+func (c *Cache) failBeforePublishing(ctx context.Context, p *pub, tmp *fsx.File, cause error) error {
+	if c.recordFault(ctx, p.pool, cause) {
+		return c.hold(ctx, p)
+	}
+	if errors.Is(cause, errCrashed) || c.shutdown(ctx) {
+		return fail(ReasonInternal, "")
+	}
+	reason := fail(ReasonInternal, "")
+	var ce *Error
+	var se *SinkError
+	switch {
+	case errors.As(cause, &ce):
+		reason = ce
+	case errors.As(cause, &se) && noSpace(se.Err), noSpace(cause):
+		reason = fail(ReasonInsufficientSpace, "")
+	default:
+		// A local error: its text names pool entries, never the source.
+		c.o.Log.Error(cause, "image cache publish failed", "pool", p.pool, "op", p.op)
+	}
+	if ctx.Err() != nil {
+		reason = ctxFailure(ctx)
+	}
+	np := string(reason.Reason)
+	if reason.Sub != "" {
+		np += "{" + reason.Sub + "}"
+	}
+	if reason.Sub == SubAbandoned {
+		np = npAbandoned
+	}
+	dctx, cancel := detached(ctx)
+	defer cancel()
+	if tmp == nil {
+		root, err := c.o.Pools.Root(p.pool, false)
+		if err != nil {
+			return reason
+		}
+		if tmp, err = root.OpenDir(dirTmp); err != nil {
+			return reason
+		}
+		defer func() { _ = tmp.Close() }()
+	}
+	if err := c.removeStaging(dctx, p.pool, tmp, p.op); err != nil {
+		if c.recordFault(dctx, p.pool, err) {
+			return c.hold(dctx, p)
+		}
+		return reason
+	}
+	if err := c.endNotPerformed(dctx, p, np); err != nil {
+		return reason
+	}
+	return reason
+}
+
+// removeStaging removes cache/tmp/<op> and makes the removal durable.
+func (c *Cache) removeStaging(_ context.Context, _ string, tmp *fsx.File, op string) error {
+	if err := c.rmtree(tmp, op, 0); err != nil {
+		return err
+	}
+	return c.syncPoint(tmp, guard.CacheSyncDiscardTmp)
+}
+
+// discardStaged ends a publish whose staged image is not needed.
+func (c *Cache) discardStaged(ctx context.Context, _ *fsx.Root, tmp *fsx.File, p *pub, why string) error {
+	if err := c.removeStaging(ctx, p.pool, tmp, p.op); err != nil {
+		if c.recordFault(ctx, p.pool, err) {
+			return c.hold(ctx, p)
+		}
+		return fail(ReasonInternal, "")
+	}
+	if err := c.endNotPerformed(ctx, p, why); err != nil {
+		return fail(ReasonInternal, "")
+	}
+	return nil
+}
+
+// endNotPerformed commits the publish's terminal not-performed record.
+func (c *Cache) endNotPerformed(ctx context.Context, p *pub, why string) error {
+	p.rec.SubStep = pb.StorageSubStep_STORAGE_SUB_STEP_NOT_PERFORMED
+	p.rec.HoldReason = why
+	if err := c.commit(ctx, "publish-not-performed", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, p.id, p.rec) }); err != nil {
+		return err
+	}
+	c.audit(AuditEvent{Event: evNotPerformed, Pool: p.pool, Op: p.op, Digest: fmt.Sprintf("%x", p.rec.GetTarget().GetDigest()), Format: p.rec.GetTarget().GetFormat(), Reason: why})
+	return nil
+}
+
+// hold records a publish in doubt after an fsync or I/O fault. The pool is
+// latched; recovery decides the operation once an operator acknowledged the
+// fault.
+func (c *Cache) hold(ctx context.Context, p *pub) error {
+	p.rec.SubStep = pb.StorageSubStep_STORAGE_SUB_STEP_HOLD
+	p.rec.HoldReason = holdFsync
+	dctx, cancel := detached(ctx)
+	defer cancel()
+	if err := c.commit(dctx, "publish-hold", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, p.id, p.rec) }); err != nil {
+		c.o.Log.Error(err, "record a held cache publish", "pool", p.pool, "op", p.op)
+	}
+	c.audit(AuditEvent{Event: evHeld, Pool: p.pool, Op: p.op, Reason: holdFsync})
+	return fail(ReasonStorageNotReady, "")
+}
+
+// sameDigest reports whether an operation targets the digest and format.
+func sameDigest(op *pb.StorageOp, digest []byte, f Format) bool {
+	return bytes.Equal(op.GetTarget().GetDigest(), digest) && op.GetTarget().GetFormat() == string(f)
+}
