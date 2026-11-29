@@ -59,6 +59,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -359,6 +360,13 @@ func (h *HostAnswers) inSession(ctx context.Context, provider *infravirtrigaudio
 			logger.Info("The host's ledger mark was not raised", "error", err.Error())
 		}
 	}
+	if t.FencingMode && auth != nil && !h.activatedAtTerm(provider, hostID) {
+		// A host in fencing mode runs nothing until it has activated the
+		// term's epoch (a new term, or a restarted manager).
+		if err := h.activate(ctx, provider, auth, hostID, t, rec); err != nil {
+			logger.Info("The term's epoch was not activated at the host", "error", err.Error())
+		}
+	}
 	h.markReady(ctx, provider, hostID, rec.StoreID, v)
 }
 
@@ -394,13 +402,17 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 	if !h.buckets.allow(trafficAttest, h.now()) {
 		return
 	}
-	read, err := auth.Challenge(ctx, contracts.ChallengeQuery{HostID: hostID, Purpose: purpose})
+	q := contracts.ChallengeQuery{HostID: hostID, Purpose: purpose}
+	if t.FencingMode {
+		q.FencingVersion = hostFencingStateVersion
+	}
+	read, err := auth.Challenge(ctx, q)
 	if read.Answer == nil {
 		logger.Info("No signed attestation challenge from the host", "error", errString(err))
 		return
 	}
 	exp := t.expectation(provider, hostID, hostidentity.BodyTypeChallengeAnswer, read.Nonce, h.now())
-	exp.ChallengePurpose = purpose
+	exp.ChallengePurpose, exp.FencingVersion = purpose, q.FencingVersion
 	vc, err := hostidentity.VerifyAnswer(blobOf(read.Answer), exp)
 	if err != nil {
 		logger.Info("The host's attestation challenge did not verify; nothing is signed", "check", err.Error())
@@ -447,7 +459,7 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 		logger.Info("The attestation session was not begun in the host's ledger; nothing is signed", "error", err.Error())
 		return
 	}
-	ar, err := h.sendAttest(ctx, provider, auth, hostID, t, begun, nonce)
+	ar, fe, err := h.sendAttest(ctx, provider, auth, hostID, t, begun, nonce)
 	if ar.Answer == nil {
 		logger.Info("No signed answer to the attestation", "error", errString(err))
 		return
@@ -464,6 +476,17 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 		if s, ok := sessionOf(va.Context); ok && s == nonce {
 			if _, err := l.Adopt(ctx, provider, hostID, rec.StoreID, s, LedgerEvidenceAuthorityAnswer); err != nil {
 				logger.Info("The host's attestation session was not adopted", "error", err.Error())
+				return
+			}
+			if t.FencingMode {
+				// A version 3 attestation activated the term's epoch in the
+				// same commit: acknowledge it and read the inherited
+				// operations (the next pages by activation).
+				if _, more, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, s, fe, va); err != nil {
+					logger.Info("The attestation's activation was not recorded", "error", err.Error())
+				} else if more {
+					h.updateFencing(provider, hostID, func(st *hostFencingState) { st.activated = operation.Epoch{} })
+				}
 			}
 		}
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED:
@@ -486,26 +509,38 @@ var errNotAttestable = errors.New("no ledger object of the store holds this atte
 // after re-reading that ledger object and finding it unchanged since. No
 // ledger object for the store: no grant.
 func (h *HostAnswers) sendAttest(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, auth contracts.HostAuthorityCaller,
-	hostID string, t HostTrust, rec *HostLedgerRecord, nonce [16]byte) (contracts.AuthorityRead, error) {
+	hostID string, t HostTrust, rec *HostLedgerRecord, nonce [16]byte) (contracts.AuthorityRead, operation.Epoch, error) {
 	if h.Ledger == nil || rec == nil || rec.resourceVersion == "" || rec.Archived || !rec.HasPendingSession(nonce) {
-		return contracts.AuthorityRead{}, errNotAttestable
+		return contracts.AuthorityRead{}, operation.Epoch{}, errNotAttestable
 	}
 	cur, err := h.Ledger.Load(ctx, provider, hostID, rec.StoreID)
 	if err != nil {
-		return contracts.AuthorityRead{}, fmt.Errorf("%w: %w", errNotAttestable, err)
+		return contracts.AuthorityRead{}, operation.Epoch{}, fmt.Errorf("%w: %w", errNotAttestable, err)
 	}
 	if cur.WriteCounter != rec.WriteCounter || cur.StoreID != rec.StoreID || !cur.HasPendingSession(nonce) {
-		return contracts.AuthorityRead{}, fmt.Errorf("the ledger changed since its session was begun: %w", errNotAttestable)
+		return contracts.AuthorityRead{}, operation.Epoch{}, fmt.Errorf("the ledger changed since its session was begun: %w", errNotAttestable)
+	}
+	epoch := t.Enrolment.Epoch
+	var fo *contracts.AttestFencingOrder
+	if t.FencingMode {
+		// Read after the challenge answer: the Provider's floor record, the
+		// log head and the term's epoch (a fresh evaluation), and the
+		// acknowledged activated epoch from the ledger just re-read.
+		var ok bool
+		if epoch, fo, ok = h.attestFencing(ctx, provider, t, cur); !ok {
+			return contracts.AuthorityRead{}, operation.Epoch{}, fmt.Errorf("the Provider's fencing authority is held: %w", errNotAttestable)
+		}
 	}
 	o := contracts.AttestOrder{HostID: hostID, ProviderUID: string(provider.UID), EnrolmentID: bytes.Clone(t.Enrolment.EnrolmentID),
-		Epoch:          contracts.OperationEpoch{Counter: t.Enrolment.Epoch.Counter, Holder: bytes.Clone(t.Enrolment.Epoch.Holder)},
+		Epoch: contracts.OperationEpoch{Counter: epoch.Counter, Holder: bytes.Clone(epoch.Holder)}, Fencing: fo,
 		ChallengeNonce: bytes.Clone(nonce[:]), Ledger: contracts.LedgerPosition{StoreID: bytes.Clone(rec.StoreID[:]),
 			Seq: rec.Position.Seq, Head: bytes.Clone(rec.Position.Head[:])}}
 	if rec.Checkpoint.Seq > 0 {
 		o.Checkpoint = &contracts.LedgerPosition{StoreID: bytes.Clone(rec.StoreID[:]), Seq: rec.Checkpoint.Seq,
 			Head: bytes.Clone(rec.Checkpoint.Head[:])}
 	}
-	return auth.Attest(ctx, o)
+	ar, err := auth.Attest(ctx, o)
+	return ar, epoch, err
 }
 
 // errNotMarkable: sendLedgerMark's refusal of a record it may not sign a
@@ -592,6 +627,15 @@ func (h *HostAnswers) sendLedgerMark(ctx context.Context, provider *infravirtrig
 		Epoch:         contracts.OperationEpoch{Counter: t.Enrolment.Epoch.Counter, Holder: bytes.Clone(t.Enrolment.Epoch.Holder)},
 		AttestationID: bytes.Clone(own.AttestationID[:]), Ledger: contracts.LedgerPosition{StoreID: bytes.Clone(own.StoreID[:]),
 			Seq: own.Position.Seq, Head: bytes.Clone(own.Position.Head[:])}}
+	if t.FencingMode {
+		// A host in fencing mode takes a ledger mark only at grant version
+		// 3, under the epoch it has activated.
+		e, ok := h.fencingEpochFor(provider)
+		if !ok || !h.activatedAtTerm(provider, hostID) {
+			return contracts.AuthorityRead{}, errNotMarkable
+		}
+		o.Epoch, o.GrantVersion = e, grantverify.FencingGrantVersion
+	}
 	return auth.LedgerMark(ctx, o)
 }
 
@@ -634,6 +678,15 @@ func (h *HostAnswers) sendVersion(provider *infravirtrigaudiov1beta1.Provider, h
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.hosts[hostAnswerKey(provider, hostID)]
+	if fencingHost(s) {
+		// A host in fencing mode takes grant version 3 only, once it is
+		// attested in the ledger's session and has activated the term's
+		// epoch; nothing is sent to it otherwise.
+		if h.ledgerGrantReady(provider, hostID, s) != nil || !h.activatedAtTerm(provider, hostID) {
+			return 0, false
+		}
+		return grantverify.FencingGrantVersion, true
+	}
 	if s == nil || s.hostAPIVersion < ledgerAgentAPIVersion || !slices.Contains(s.hostGrantVersions, grantverify.LedgerGrantVersion) {
 		return 0, true
 	}

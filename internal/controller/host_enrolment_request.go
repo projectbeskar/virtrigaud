@@ -90,6 +90,10 @@ const (
 	reasonEnrolKeyPreviouslyPinned = "KeyPreviouslyPinned"
 	// reasonEnrolAuthorised is the Approved condition reason.
 	reasonEnrolAuthorised = "VirtRigaudHostEnrolmentAuthorised"
+	// reasonEnrolFenceFloorStale: the fencing floor of the fencing-mode
+	// record is below an epoch reserved or committed since it was drawn;
+	// the record is retired and drawn again.
+	reasonEnrolFenceFloorStale = "FenceFloorStale"
 )
 
 // HostEnrolmentRequestReconciler decides enrolment CertificateRequests
@@ -111,6 +115,10 @@ type HostEnrolmentRequestReconciler struct {
 	// server, so a renewal is never denied or withdrawn on a stale cache
 	// (nil: the Client; tests only).
 	APIReader client.Reader
+	// Fencing re-checks the fencing floor of a fencing-mode record before
+	// the request for it is approved (development builds started with the
+	// fencing authority; nil: a fencing-mode record is never approved).
+	Fencing FencingFloors
 }
 
 // liveReader returns the APIReader, or the Client when none is set.
@@ -383,6 +391,21 @@ func (r *HostEnrolmentRequestReconciler) decide(ctx context.Context, cr *unstruc
 	rec, err := l.state.Pending.toRecord()
 	if err != nil {
 		return fmt.Errorf("pending record of Host %s/%s: %w", ns, name, err)
+	}
+	if l.state.Pending.fencing() {
+		// The fencing floor was copied when the record was drawn: a term
+		// that reserved or committed a newer epoch since makes the record
+		// stale, and it is drawn again before anything is approved.
+		stale, err := r.fenceFloorStale(ctx, l.state.Pending)
+		if err != nil {
+			return err
+		}
+		if stale {
+			l.state.retireOpenRecords()
+			return r.deny(ctx, cr, host, &l, reasonEnrolFenceFloorStale,
+				"a newer epoch was committed for the Provider since the enrolment record was drawn; build a new request from "+
+					"status.agent.requestURIs")
+		}
 	}
 	hostURI, err := hostidentity.HostURI(r.Config.TrustDomain, host.Namespace, host.Name)
 	if err != nil {
@@ -678,4 +701,20 @@ func (r *HostEnrolmentRequestReconciler) requestsOwnedBy(ctx context.Context, ob
 		}
 	}
 	return out
+}
+
+// fenceFloorStale reports whether the fencing floor of the fencing-mode
+// record rec is below the highest counter reserved or committed for its
+// Provider, read uncached now. It fails closed: without a fencing authority,
+// or when the counters cannot be read, the request is not approved (an
+// error, retried).
+func (r *HostEnrolmentRequestReconciler) fenceFloorStale(ctx context.Context, rec *enrolmentRecord) (bool, error) {
+	if r.Fencing == nil {
+		return false, errors.New("a fencing-mode enrolment record cannot be approved without the fencing authority")
+	}
+	cur, err := r.Fencing.CurrentFloor(ctx, rec.ProviderUID)
+	if err != nil {
+		return false, fmt.Errorf("re-check the fencing floor of enrolment record %s: %w", rec.EnrolmentID, err)
+	}
+	return cur > rec.FenceFloor && !mutationOff(guardFenceFloorRecheck), nil
 }

@@ -726,6 +726,11 @@ const (
 	// signed host answer (or the manager cannot verify its answers), so
 	// nothing new is signed for it (development builds).
 	ReasonOperationHostAnswerUnavailable = "OperationHostAnswerUnavailable"
+	// ReasonOperationOrphan: the VM's host holds an operation for it from an
+	// earlier manager term that no open attempt marker names (host-scoped
+	// fencing, development builds); nothing new is sent for the VM until an
+	// operator resolves it.
+	ReasonOperationOrphan = "OrphanOperation"
 	// ReasonOperationAnswerUnverified: the host gave no verified signed
 	// answer about an attempt in flight; nothing is concluded and the host
 	// is asked again (development builds).

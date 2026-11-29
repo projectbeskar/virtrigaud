@@ -35,9 +35,36 @@ const (
 	// guardCustodySecretReadReview: the custody signer is refused while the
 	// manager may read the authority custody key Secret.
 	guardCustodySecretReadReview mutationGuard = "custody-secret-read-review"
+	// guardFenceFloorRecheck: a fencing-mode enrolment record is approved
+	// only while its fencing floor is not below the counters reserved or
+	// committed for its Provider, read at approval.
+	guardFenceFloorRecheck mutationGuard = "fence-floor-recheck-at-approval"
+	// guardMintEpochIsStartEpoch: in fencing mode an op_id is minted at the
+	// enrolment's start epoch, never at the term's fencing epoch (off: the
+	// mint epoch is taken from the current epoch).
+	guardMintEpochIsStartEpoch mutationGuard = "mint-epoch-is-start-epoch"
+	// guardGrantEpochIsTermEpoch: in fencing mode a grant carries the
+	// term's fencing epoch, never the enrolment's start epoch (off: the
+	// grant epoch is taken from the start epoch).
+	guardGrantEpochIsTermEpoch mutationGuard = "grant-epoch-is-term-epoch"
+	// guardIntentMintEpoch: in fencing mode a stored attempt is re-sent
+	// only when its enrolment and mint epoch are the current enrolment's.
+	guardIntentMintEpoch mutationGuard = "intent-check-mint-epoch"
+	// guardHWAckedReset: the acknowledged activated epoch of an
+	// attestation is the one recorded for the grant's enrolment; a new
+	// enrolment starts at its fencing floor with the all-zero holder.
+	guardHWAckedReset mutationGuard = "hw-acked-reset-on-reenrolment"
+	// guardOrphanHold: an inherited operation that no attempt marker names
+	// holds its VM instead of being adopted.
+	guardOrphanHold mutationGuard = "inherited-orphan-hold"
+	// guardOperationSession: an operation grant to a host in fencing mode
+	// names the host's current attestation session.
+	guardOperationSession mutationGuard = "operation-grant-session"
 )
 
 // mutationGuards lists every manager mutation guard.
 func mutationGuards() []mutationGuard {
-	return []mutationGuard{guardRetireLedgerRaise, guardRetireAnswerPosition, guardCustodySecretReadReview}
+	return []mutationGuard{guardRetireLedgerRaise, guardRetireAnswerPosition, guardCustodySecretReadReview, guardFenceFloorRecheck,
+		guardMintEpochIsStartEpoch, guardGrantEpochIsTermEpoch, guardIntentMintEpoch, guardHWAckedReset, guardOrphanHold,
+		guardOperationSession}
 }

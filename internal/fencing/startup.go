@@ -30,6 +30,9 @@ const (
 	DevFencingAuthorityFlagName = "dev-fencing-authority"
 	// DevAuthorityHoldFlagName holds every fencing Provider.
 	DevAuthorityHoldFlagName = "dev-authority-hold"
+	// DevAuthorityLogOutageGraceFlagName sets the authority log outage
+	// grace (Config.LogOutageGrace; default 0, strict).
+	DevAuthorityLogOutageGraceFlagName = "dev-authority-log-outage-grace"
 	// DevFencingNamespaceFlagName names the manager namespace (default: the
 	// pod's ServiceAccount namespace).
 	DevFencingNamespaceFlagName = "dev-fencing-namespace"
@@ -75,6 +78,18 @@ func CheckStartup(enabled, hold bool, namespace string, leaderElect, signerLoade
 	if !signerLoaded {
 		return errors.New("--" + DevFencingAuthorityFlagName + " needs the development operation signer " +
 			"(the install id and the authority generation come from it)")
+	}
+	return nil
+}
+
+// CheckLogOutageGrace refuses an authority log outage grace without fencing,
+// below 0 or above MaxLogOutageGrace.
+func CheckLogOutageGrace(enabled bool, grace time.Duration) error {
+	switch {
+	case grace != 0 && !enabled:
+		return fmt.Errorf("--%s needs --%s", DevAuthorityLogOutageGraceFlagName, DevFencingAuthorityFlagName)
+	case grace < 0 || grace > MaxLogOutageGrace:
+		return fmt.Errorf("--%s %s is outside 0..%s", DevAuthorityLogOutageGraceFlagName, grace, MaxLogOutageGrace)
 	}
 	return nil
 }

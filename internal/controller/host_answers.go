@@ -93,6 +93,15 @@ type HostTrust struct {
 	// uses them.
 	RenewalCertificate []byte
 	RenewalKeyPin      string
+	// FencingMode reports that the host's current enrolment record is in
+	// fencing mode (host-scoped fencing, development builds): its answers
+	// are signed with a fencing-mode certificate, Enrolment.Epoch is the
+	// manager term's fencing epoch for the Provider (zero while the
+	// manager holds none, so nothing is signed) and Enrolment.MintEpoch
+	// the enrolment's start epoch.
+	FencingMode bool
+	// FenceFloor is the fencing floor of a fencing-mode enrolment record.
+	FenceFloor uint64
 }
 
 // expectation is the verifier's expectation of an answer of bodyType for a
@@ -102,6 +111,7 @@ func (t HostTrust) expectation(provider *infravirtrigaudiov1beta1.Provider, host
 	return hostidentity.AnswerExpectation{
 		BodyType: bodyType, Anchors: t.Anchors, HostURI: t.HostURI, HostName: t.HostName, HostID: hostID, Pins: t.Pins,
 		ProviderUID: string(provider.UID), InstallID: t.InstallID, EnrolmentID: t.Enrolment.EnrolmentID, Nonce: nonce, Now: now,
+		FencingMode: t.FencingMode,
 	}
 }
 
@@ -176,6 +186,11 @@ type PinsHostTrust struct {
 	Config *HostEnrolmentConfig
 	// Epoch is the epoch grants are issued under (identity only).
 	Epoch operation.Epoch
+	// Fencing gives the manager term's fencing epoch of a Provider, for a
+	// host whose enrolment record is in fencing mode (development builds
+	// started with the fencing authority; nil: such a host gets no epoch,
+	// and nothing is signed for it).
+	Fencing FencingTerms
 
 	once    sync.Once
 	anchors *x509.CertPool
@@ -241,14 +256,10 @@ func (p *PinsHostTrust) HostTrust(ctx context.Context, provider *infravirtrigaud
 	if err != nil {
 		return HostTrust{}, fmt.Errorf("Host %s/%s: %w", h.Namespace, h.Name, err)
 	}
-	// Grants under a re-keyed enrolment carry its own, later epoch counter
-	// (the host starts each new enrolment at the next start epoch).
-	counter := max(p.Epoch.Counter, cur.mintEpoch())
 	t := HostTrust{
-		Enrolment: operation.Enrolment{EnrolmentID: rec.EnrolmentID,
-			Epoch: operation.Epoch{Counter: counter, Holder: bytes.Clone(p.Epoch.Holder)}},
+		Enrolment: p.enrolment(string(provider.UID), rec, cur),
 		InstallID: bytes.Clone(p.Config.InstallID), Pins: slices.Clone(cur.KeyPins), Anchors: anchors, HostURI: uri, HostName: h.Name,
-		HostUID: string(h.UID),
+		HostUID: string(h.UID), FencingMode: cur.Record.fencing(), FenceFloor: cur.Record.FenceFloor,
 	}
 	for _, s := range l.state.PredecessorEnrolmentIDs {
 		if id, err := hostidentity.DecodeID(s); err == nil {
@@ -264,6 +275,42 @@ func (p *PinsHostTrust) HostTrust(ctx context.Context, provider *infravirtrigaud
 		}
 	}
 	return t, nil
+}
+
+// enrolment is the operation enrolment of the host's current enrolment cur
+// (record rec) of Provider providerUID.
+//
+// Identity mode: grants under a re-keyed enrolment carry its own, later
+// epoch counter (the host starts each new enrolment at the next start
+// epoch), so one counter, the higher of the identity epoch and the start
+// epoch, is both the grant epoch and the mint epoch.
+//
+// Fencing mode keeps the two apart and never compares them: the grant epoch
+// is the manager term's fencing epoch for the Provider (zero while the
+// manager holds none: nothing is signed), and op_ids are minted at the
+// enrolment's start epoch, with the enrolment id as the holder (stable
+// across terms, so a re-send under a newer term keeps the mint epoch the
+// stored intent names).
+func (p *PinsHostTrust) enrolment(providerUID string, rec hostidentity.Record, cur *currentEnrolment) operation.Enrolment {
+	if !cur.Record.fencing() {
+		counter := max(p.Epoch.Counter, cur.mintEpoch())
+		return operation.Enrolment{EnrolmentID: rec.EnrolmentID, Epoch: operation.Epoch{Counter: counter, Holder: bytes.Clone(p.Epoch.Holder)}}
+	}
+	start := operation.Epoch{Counter: cur.mintEpoch(), Holder: bytes.Clone(rec.EnrolmentID)}
+	var term operation.Epoch
+	if p.Fencing != nil {
+		if e, _, ok := p.Fencing.TermEpoch(providerUID); ok {
+			term = e
+		}
+	}
+	out := operation.Enrolment{EnrolmentID: rec.EnrolmentID, Epoch: term, MintEpoch: start}
+	if mutationOff(guardMintEpochIsStartEpoch) {
+		out.MintEpoch = term
+	}
+	if mutationOff(guardGrantEpochIsTermEpoch) {
+		out.Epoch = operation.Epoch{Counter: start.Counter, Holder: term.Holder}
+	}
+	return out
 }
 
 // storeRecordJSON is the JSON form of a hostidentity.StoreRecord.
@@ -589,6 +636,19 @@ type HostAnswers struct {
 	ledgers map[string]hostLedgerState
 	// buckets are the host ledger's split token buckets.
 	buckets ledgerBuckets
+
+	// Fencing is the manager's fencing authority (development builds
+	// started with it; nil: no host is driven in fencing mode and nothing
+	// is signed at grant version 3).
+	Fencing FencingAuthority
+	// VMs lists VirtualMachines, to find the attempt markers that name a
+	// host's inherited operations (nil: every inherited operation holds its
+	// VM).
+	VMs client.Reader
+	// fmu guards fencingHosts, the fencing state of each host
+	// (host_fencing.go).
+	fmu          sync.Mutex
+	fencingHosts map[string]*hostFencingState
 }
 
 // hostWriter serialises the store-state writes of one host and paces them

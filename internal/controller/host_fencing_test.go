@@ -1,0 +1,300 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+)
+
+// fakeFencingAuthority is a FencingAuthority with a fixed term epoch per Provider.
+type fakeFencingAuthority struct {
+	epochs  map[string]operation.Epoch
+	head    fencing.LogPosition
+	floor   uint64
+	current uint64
+	err     error
+}
+
+func (f *fakeFencingAuthority) Evaluate(_ context.Context, uid string) fencing.State {
+	e, ok := f.epochs[uid]
+	if !ok {
+		return fencing.State{Held: true, Reason: fencing.HeldNotLeader}
+	}
+	return fencing.State{Epoch: e, LogHead: f.head, IssuedFloor: e.Counter, TermNonce: "n"}
+}
+
+func (f *fakeFencingAuthority) DrawFloor(context.Context, string) (uint64, error) {
+	return f.floor, f.err
+}
+
+func (f *fakeFencingAuthority) CurrentFloor(context.Context, string) (uint64, error) {
+	return f.current, f.err
+}
+
+func (f *fakeFencingAuthority) TermEpoch(uid string) (operation.Epoch, fencing.LogPosition, bool) {
+	e, ok := f.epochs[uid]
+	return e, f.head, ok
+}
+
+// fid is a 16-byte id filled with b.
+func fid(b byte) []byte { return bytes.Repeat([]byte{b}, 16) }
+
+// fencingRecordOf is a fencing-mode pinned enrolment of enrolment id e with
+// start epoch start and fencing floor floor.
+func fencingRecordOf(e []byte, start, floor uint64) *currentEnrolment {
+	return &currentEnrolment{Record: enrolmentRecord{EnrolmentID: hex.EncodeToString(e), ProviderUID: "p-uid",
+		InstallID: hex.EncodeToString(fid(0x1a)), StartEpoch: start, Mode: hostidentity.ModeFencing, FenceFloor: floor}}
+}
+
+// TestFencingManager_CX11_SameTermRekey: in fencing mode the grant epoch is
+// the term's epoch E and the mint epoch the enrolment's start epoch, never
+// the higher of the two (guard mint-epoch-is-start-epoch): a host re-keyed
+// several times on a fresh Provider has a start epoch above E, and a re-key
+// in the same term moves the mint epoch, not the grant epoch. An attempt
+// minted under the earlier enrolment of the same term is not the current
+// enrolment's.
+func TestFencingManager_CX11_SameTermRekey(t *testing.T) {
+	term := operation.Epoch{Counter: 2, Holder: fid(0xE1)}
+	p := &PinsHostTrust{Epoch: operation.Epoch{Counter: 1, Holder: fid(0x1a)},
+		Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}}
+	e1, e2 := fid(0x01), fid(0x02)
+	en1 := p.enrolment("p-uid", hostidentity.Record{EnrolmentID: e1}, fencingRecordOf(e1, 4, 2))
+	assert.Equal(t, term, en1.Epoch, "the grant epoch is the term's")
+	assert.Equal(t, uint64(4), en1.Mint().Counter, "the mint epoch is the start epoch, above the term's counter")
+	assert.Equal(t, e1, en1.Mint().Holder)
+
+	en2 := p.enrolment("p-uid", hostidentity.Record{EnrolmentID: e2}, fencingRecordOf(e2, 5, 2))
+	assert.Equal(t, term, en2.Epoch, "a re-key in the same term keeps the term's epoch")
+	assert.Equal(t, uint64(5), en2.Mint().Counter)
+
+	minted := contracts.OperationAttemptIdentity{EnrolmentID: e1, Epoch: contracts.OperationEpoch{Counter: term.Counter, Holder: term.Holder},
+		MintEpoch: contracts.OperationEpoch{Counter: en1.Mint().Counter, Holder: en1.Mint().Holder}}
+	assert.True(t, intentEnrolmentCurrent(HostTrust{Enrolment: en1, FencingMode: true}, minted))
+	assert.False(t, intentEnrolmentCurrent(HostTrust{Enrolment: en2, FencingMode: true}, minted),
+		"an attempt minted under the earlier enrolment of the term is not the current enrolment's")
+
+	// Identity mode keeps one counter for both.
+	idm := p.enrolment("p-uid", hostidentity.Record{EnrolmentID: e1}, &currentEnrolment{Record: enrolmentRecord{StartEpoch: 4}})
+	assert.Equal(t, uint64(4), idm.Epoch.Counter)
+	assert.Equal(t, idm.Epoch, idm.Mint())
+}
+
+// TestFencingManager_EpochIsE: the grant epoch of a fencing-mode enrolment is
+// exactly the term's epoch (guard grant-epoch-is-term-epoch), never the start
+// epoch: the agent runs an operation only at the epoch it activated, which
+// is E. Without a term epoch (held, deposed, no authority) the epoch is
+// zero, so nothing can be minted.
+func TestFencingManager_EpochIsE(t *testing.T) {
+	term := operation.Epoch{Counter: 9, Holder: fid(0xE2)}
+	p := &PinsHostTrust{Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}}
+	e1 := fid(0x01)
+	en := p.enrolment("p-uid", hostidentity.Record{EnrolmentID: e1}, fencingRecordOf(e1, 3, 9))
+	require.Equal(t, uint64(9), en.Epoch.Counter)
+	assert.Equal(t, term.Holder, en.Epoch.Holder)
+
+	held := &PinsHostTrust{Fencing: &fakeFencingAuthority{}}
+	en = held.enrolment("p-uid", hostidentity.Record{EnrolmentID: e1}, fencingRecordOf(e1, 3, 9))
+	assert.Zero(t, en.Epoch.Counter, "no term epoch, nothing to mint at")
+	none := &PinsHostTrust{}
+	en = none.enrolment("p-uid", hostidentity.Record{EnrolmentID: e1}, fencingRecordOf(e1, 3, 9))
+	assert.Zero(t, en.Epoch.Counter, "no fencing authority, nothing to mint at")
+}
+
+// TestFencingManager_IntentCheckMintEpoch: in fencing mode a stored attempt
+// is the current enrolment's when its enrolment and mint epoch match, under
+// any grant epoch (a re-send under a newer term), and not when its mint
+// epoch differs (guard intent-check-mint-epoch).
+func TestFencingManager_IntentCheckMintEpoch(t *testing.T) {
+	e1 := fid(0x01)
+	trust := HostTrust{FencingMode: true, Enrolment: operation.Enrolment{EnrolmentID: e1,
+		Epoch: operation.Epoch{Counter: 30, Holder: fid(0xE3)}, MintEpoch: operation.Epoch{Counter: 4, Holder: e1}}}
+	id := contracts.OperationAttemptIdentity{EnrolmentID: e1, Epoch: contracts.OperationEpoch{Counter: 7, Holder: fid(0xE0)},
+		MintEpoch: contracts.OperationEpoch{Counter: 4, Holder: e1}}
+	assert.True(t, intentEnrolmentCurrent(trust, id), "a re-send under a newer term")
+	id.MintEpoch.Counter = 3
+	assert.False(t, intentEnrolmentCurrent(trust, id), "another mint epoch")
+	id.MintEpoch.Counter, id.MintEpoch.Holder = 4, fid(0x09)
+	assert.False(t, intentEnrolmentCurrent(trust, id), "another mint holder")
+}
+
+// TestFencingManager_HWAckedResetOnReenrolment pins the contract of
+// ledger_hw_acked: the acknowledgement is for the grant's enrolment only. The
+// ledger's acknowledgement is used for that enrolment; a new enrolment starts
+// acknowledged at its fencing floor with the all-zero holder (guard
+// hw-acked-reset-on-reenrolment), even when the earlier enrolment's
+// acknowledgement has the same counter.
+func TestFencingManager_HWAckedResetOnReenrolment(t *testing.T) {
+	e1, e2 := fid(0x01), fid(0x02)
+	rec := &HostLedgerRecord{}
+	assert.Equal(t, operation.Epoch{Counter: 5, Holder: make([]byte, 16)}, hwAckedFor(rec, e1, 5), "nothing acknowledged yet")
+	require.NoError(t, rec.setHWAcked(HostLedgerHWAcked{EnrolmentID: e1, Epoch: operation.Epoch{Counter: 7, Holder: fid(0xA7)}}))
+	got, ok := rec.HWAcked()
+	require.True(t, ok)
+	assert.Equal(t, e1, got.EnrolmentID)
+	assert.Equal(t, operation.Epoch{Counter: 7, Holder: fid(0xA7)}, hwAckedFor(rec, e1, 5), "the enrolment's own acknowledgement")
+	assert.Equal(t, operation.Epoch{Counter: 7, Holder: make([]byte, 16)}, hwAckedFor(rec, e2, 7),
+		"a new enrolment starts at its floor with the all-zero holder, though the earlier one was acknowledged at the same counter")
+	assert.Equal(t, operation.Epoch{Counter: 9, Holder: make([]byte, 16)}, hwAckedFor(rec, e2, 9))
+	assert.Equal(t, operation.Epoch{Counter: 9, Holder: make([]byte, 16)}, hwAckedFor(nil, e2, 9))
+
+	// The member is copied, never shared with a clone.
+	c := rec.clone()
+	require.NoError(t, c.setHWAcked(HostLedgerHWAcked{EnrolmentID: e2, Epoch: operation.Epoch{Counter: 8, Holder: fid(0xA8)}}))
+	got, _ = rec.HWAcked()
+	assert.Equal(t, e1, got.EnrolmentID, "the original record is unchanged")
+	// It is covered by the ledger tag like any member.
+	assert.Contains(t, string(c.tagInput()), ledgerMemberHWAcked)
+}
+
+// TestFencingManager_FenceFloorRecheck: a fencing-mode record is approved
+// only while its fencing floor is not below the counters read at approval
+// (guard fence-floor-recheck-at-approval); without the authority, or when
+// the counters cannot be read, nothing is approved.
+func TestFencingManager_FenceFloorRecheck(t *testing.T) {
+	ctx := context.Background()
+	rec := &enrolmentRecord{EnrolmentID: hex.EncodeToString(fid(1)), ProviderUID: "p-uid", Mode: hostidentity.ModeFencing, FenceFloor: 4}
+	r := &HostEnrolmentRequestReconciler{Fencing: &fakeFencingAuthority{current: 4}}
+	stale, err := r.fenceFloorStale(ctx, rec)
+	require.NoError(t, err)
+	assert.False(t, stale)
+	r.Fencing = &fakeFencingAuthority{current: 5}
+	stale, err = r.fenceFloorStale(ctx, rec)
+	require.NoError(t, err)
+	assert.True(t, stale, "a term committed or reserved since the draw")
+	r.Fencing = &fakeFencingAuthority{err: fencing.ErrFloorUnavailable}
+	_, err = r.fenceFloorStale(ctx, rec)
+	require.ErrorIs(t, err, fencing.ErrFloorUnavailable)
+	r.Fencing = nil
+	_, err = r.fenceFloorStale(ctx, rec)
+	require.Error(t, err)
+}
+
+// TestFencingManager_RecordMode: a fencing-mode record carries its mode and
+// floor into the enrolment record (in a development build) and two records
+// differing only in them are not the same.
+func TestFencingManager_RecordMode(t *testing.T) {
+	a := enrolmentRecord{EnrolmentID: hex.EncodeToString(fid(1)), ProviderUID: "0f9e5a52-3c1b-4c55-9e43-6a3b1f0c2d11", InstallID: hex.EncodeToString(fid(0x1a)),
+		Mode: hostidentity.ModeFencing, FenceFloor: 3}
+	b := a
+	b.FenceFloor = 4
+	assert.False(t, a.same(b))
+	rec, err := a.toRecord()
+	if !hostidentity.FencingRecordsCompiled {
+		require.Error(t, err, "a release build has no fencing-mode record")
+		return
+	}
+	require.NoError(t, err)
+	assert.Equal(t, hostidentity.ModeFencing, rec.Mode)
+	assert.Equal(t, uint64(3), rec.FenceFloor)
+}
+
+// TestFencingManager_InheritedOrphanHold: an inherited operation an open
+// attempt marker names is adopted (re-sent once at the term's epoch); one no
+// open marker names holds its VM (guard inherited-orphan-hold), and a closed
+// marker does not count.
+func TestFencingManager_InheritedOrphanHold(t *testing.T) {
+	ctx := context.Background()
+	scheme := cloudInitScheme(t)
+	opOpen, opClosed, opNone := fid(0x0a), fid(0x0b), fid(0x0c)
+	vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "ns", UID: types.UID("vm-uid")},
+		Status: infravirtrigaudiov1beta1.VirtualMachineStatus{OperationAttempts: []infravirtrigaudiov1beta1.OperationAttempt{
+			{OpID: hex.EncodeToString(opOpen), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseSent},
+			{OpID: hex.EncodeToString(opClosed), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal},
+		}}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(vm).WithStatusSubresource(vm).Build()
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	h := &HostAnswers{VMs: c, Fencing: &fakeFencingAuthority{}}
+	op := func(id []byte) *providerv1.InheritedOperation {
+		return &providerv1.InheritedOperation{OpId: id, VmUid: "vm-uid", Attempt: 1, BindingId: fid(2),
+			Kind: int32(providerv1.OperationKind_OPERATION_KIND_CREATE)}
+	}
+	h.classifyInherited(ctx, provider, "h1", []*providerv1.InheritedOperation{op(opOpen), op(opClosed), op(opNone)})
+	assert.ElementsMatch(t, []string{hex.EncodeToString(opClosed), hex.EncodeToString(opNone)}, h.orphanHold(provider, "h1", "vm-uid"))
+	assert.True(t, h.takeAdoption(provider, "h1", hex.EncodeToString(opOpen)))
+	assert.False(t, h.takeAdoption(provider, "h1", hex.EncodeToString(opOpen)), "re-sent once")
+	assert.Empty(t, h.orphanHold(provider, "h1", "other-vm"))
+	assert.Equal(t, inheritedOrphan, judgeInherited(op(opNone), false))
+}
+
+// TestFencingManager_OperationSession: an operation grant to a host in
+// fencing mode is prepared only once the host has activated the term's
+// epoch; it then names the ledger's adopted session (guard
+// operation-grant-session) and the term's epoch, whatever epoch the attempt
+// was minted under.
+func TestFencingManager_OperationSession(t *testing.T) {
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	term := operation.Epoch{Counter: 11, Holder: fid(0xE5)}
+	h := &HostAnswers{Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}}
+	session := [16]byte{1, 2, 3}
+	h.updateLedger(provider, "h1", func(st *hostLedgerState) { st.ready, st.session = true, session })
+	p := &contracts.PreparedOperation{Identity: contracts.OperationAttemptIdentity{Epoch: contracts.OperationEpoch{Counter: 3,
+		Holder: fid(0xE0)}, MintEpoch: contracts.OperationEpoch{Counter: 2, Holder: fid(1)}}}
+	require.ErrorIs(t, h.prepareFencingSend(provider, "h1", p), errLedgerNotAttested, "not activated")
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.activated = operation.Epoch{Counter: 10, Holder: fid(0xE4)} })
+	require.ErrorIs(t, h.prepareFencingSend(provider, "h1", p), errLedgerNotAttested, "activated at an older epoch")
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.activated = term })
+	require.NoError(t, h.prepareFencingSend(provider, "h1", p))
+	assert.Equal(t, session[:], p.AttestationID)
+	assert.Equal(t, contracts.OperationEpoch{Counter: 11, Holder: fid(0xE5)}, p.Identity.Epoch)
+	assert.Equal(t, uint64(2), p.Identity.MintEpoch.Counter, "the mint epoch is kept")
+}
+
+// TestFencingManager_SendVersion: a host whose agent accepts grant version 3
+// is sent nothing until it is attested in the ledger's session and has
+// activated the term's epoch, then grant version 3; a release build never
+// sends grant version 3.
+func TestFencingManager_SendVersion(t *testing.T) {
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	term := operation.Epoch{Counter: 11, Holder: fid(0xE5)}
+	h := &HostAnswers{Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}, Ledger: &HostLedger{}}
+	session, store := [16]byte{1}, [16]byte{2}
+	h.hosts = map[string]*hostAnswerState{hostAnswerKey(provider, "h1"): {hostGrantVersions: []uint32{grantverify.FencingGrantVersion},
+		hostAPIVersion: ledgerAgentAPIVersion, hostSession: session, hostAnswerStore: store}}
+	v, ok := h.sendVersion(provider, "h1")
+	if !grantverify.FencingCompiled {
+		assert.NotEqual(t, grantverify.FencingGrantVersion, v, "a release build never sends grant version 3")
+		return
+	}
+	assert.False(t, ok, "not attested")
+	h.updateLedger(provider, "h1", func(st *hostLedgerState) { st.ready, st.session, st.store = true, session, store })
+	_, ok = h.sendVersion(provider, "h1")
+	assert.False(t, ok, "attested, not activated")
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.activated = term })
+	v, ok = h.sendVersion(provider, "h1")
+	assert.True(t, ok)
+	assert.Equal(t, grantverify.FencingGrantVersion, v)
+	h.Fencing = &fakeFencingAuthority{}
+	_, ok = h.sendVersion(provider, "h1")
+	assert.False(t, ok, "held: nothing is sent")
+}

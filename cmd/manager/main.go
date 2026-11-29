@@ -258,6 +258,7 @@ func main() {
 	var custodyFlags custody.Flags
 	registerCustodyFlags(flag.CommandLine, &custodyFlags)
 	var devFencingAuthority, devAuthorityHold bool
+	var devAuthorityLogOutageGrace time.Duration
 	var devFencingNamespace string
 	flag.BoolVar(&devFencingAuthority, fencing.DevFencingAuthorityFlagName, false,
 		devOnly+"Enable the host-scoped fencing authority: the leader-election Lease carries one epoch counter per "+
@@ -266,6 +267,9 @@ func main() {
 			"authority log every fencing Provider is held.")
 	flag.BoolVar(&devAuthorityHold, fencing.DevAuthorityHoldFlagName, false,
 		devOnly+"Hold every fencing Provider (no epoch is acquired). Needs --"+fencing.DevFencingAuthorityFlagName+".")
+	flag.DurationVar(&devAuthorityLogOutageGrace, fencing.DevAuthorityLogOutageGraceFlagName, 0,
+		devOnly+"How long attestation and activation may use the external authority log head the term last verified while the "+
+			"log cannot be read (0, the default, is strict; at most 15m). Needs --"+fencing.DevFencingAuthorityFlagName+".")
 	flag.StringVar(&devFencingNamespace, fencing.DevFencingNamespaceFlagName, "",
 		devOnly+"Namespace of the leader-election Lease and the fencing authority objects (empty: the pod's namespace). "+
 			"Needs --"+fencing.DevFencingAuthorityFlagName+".")
@@ -446,6 +450,10 @@ func main() {
 	// release build, and without leader election or the signer.
 	if err := fencing.CheckStartup(devFencingAuthority, devAuthorityHold, devFencingNamespace, enableLeaderElection,
 		devOperationSigner != nil); err != nil {
+		setupLog.Error(err, "invalid fencing authority flags")
+		os.Exit(1)
+	}
+	if err := fencing.CheckLogOutageGrace(devFencingAuthority, devAuthorityLogOutageGrace); err != nil {
 		setupLog.Error(err, "invalid fencing authority flags")
 		os.Exit(1)
 	}
@@ -716,15 +724,25 @@ func main() {
 	// The fencing authority evaluates fencing Providers (held without an
 	// external authority log, which has no backend yet).
 	var providerFencing controller.ProviderFencing
+	var fencingAuthority controller.FencingAuthority
 	if fencingLock != nil {
 		authority, err := newFencingAuthority(context.Background(), restConfig, fencingLock, mgr.GetAPIReader(),
-			devOperationSigner.InstallID(), devAuthorityHold)
+			devOperationSigner.InstallID(), devAuthorityHold, devAuthorityLogOutageGrace)
 		if err != nil {
 			setupLog.Error(err, "unable to build the fencing authority")
 			os.Exit(1)
 		}
-		providerFencing = authority
+		providerFencing, fencingAuthority = authority, authority
 		setupLog.Info("WARNING: no external authority log is configured; every fencing Provider is held")
+		// Hosts enrolled in fencing mode are attested and activated under
+		// the term's epoch, and their operation grants are signed at grant
+		// version 3.
+		if hostAnswers != nil {
+			hostAnswers.Fencing, hostAnswers.VMs = authority, mgr.GetClient()
+			if pins, ok := hostAnswers.Trust.(*controller.PinsHostTrust); ok {
+				pins.Fencing = authority
+			}
+		}
 	}
 
 	vmReconciler := &controller.VirtualMachineReconciler{
@@ -978,6 +996,7 @@ func main() {
 			Config:     hostEnrolment,
 			Recorder:   mgr.GetEventRecorderFor("host-enrolment-controller"),
 			IntentAuth: operation.IntentAuthenticatorOf(devOperationSigner),
+			Fencing:    fencingFloors(fencingAuthority),
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "HostEnrolment")
 			os.Exit(1)
@@ -988,6 +1007,7 @@ func main() {
 			Config:    hostEnrolment,
 			Admission: admissionGate,
 			Recorder:  mgr.GetEventRecorderFor("host-enrolment-controller"),
+			Fencing:   fencingFloors(fencingAuthority),
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "HostEnrolmentRequest")
 			os.Exit(1)
