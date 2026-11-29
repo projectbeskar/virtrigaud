@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -410,4 +411,127 @@ func TestFencingManager_SendVersion(t *testing.T) {
 	h.Fencing = &fakeFencingAuthority{}
 	_, ok = h.sendVersion(provider, "h1")
 	assert.False(t, ok, "held: nothing is sent")
+}
+
+// recordingAuthority records the orders of the grants it was asked for.
+type recordingAuthority struct {
+	countingAuthority
+	attestOrders []contracts.AttestOrder
+	markOrders   []contracts.LedgerMarkOrder
+	retireOrders []contracts.RetireOrder
+}
+
+func (r *recordingAuthority) LedgerMark(_ context.Context, o contracts.LedgerMarkOrder) (contracts.AuthorityRead, error) {
+	r.markOrders = append(r.markOrders, o)
+	return contracts.AuthorityRead{}, nil
+}
+
+func (r *recordingAuthority) RetireIfUnknown(_ context.Context, o contracts.RetireOrder) (contracts.AuthorityRead, error) {
+	r.retireOrders = append(r.retireOrders, o)
+	return contracts.AuthorityRead{}, nil
+}
+
+// fencingHostAnswers is a HostAnswers holding host h1 of provider in
+// fencing mode, attested and ready at term under enrolment.
+func fencingHostAnswers(provider *infravirtrigaudiov1beta1.Provider, term operation.Epoch, enrolment []byte) *HostAnswers {
+	h := &HostAnswers{Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(provider.UID): term},
+		head: fencing.LogPosition{Incarnation: 1, Seq: 3}}, Ledger: &HostLedger{}}
+	h.hosts = map[string]*hostAnswerState{hostAnswerKey(provider, "h1"): {fencingMode: true, hostAnswerEnrol: enrolment,
+		hostGrantVersions: []uint32{grantverify.FencingGrantVersion}}}
+	readyFencingHost(h, provider, "h1", enrolment, term)
+	return h
+}
+
+// TestFencingManager_AuthorityGrantsV3: an attestation, a ledger mark and a
+// retirement to a host in fencing mode go at grant version 3 under the
+// term's epoch (guard fencing-authority-grants-v3); a ledger mark or a
+// retirement is not sent before the host activated the term's epoch.
+func TestFencingManager_AuthorityGrantsV3(t *testing.T) {
+	ctx := context.Background()
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	term := operation.Epoch{Counter: 11, Holder: fid(0xE5)}
+	enrol := fid(1)
+	h := fencingHostAnswers(provider, term, enrol)
+	tr := HostTrust{FencingMode: true, FenceFloor: 4, Enrolment: operation.Enrolment{EnrolmentID: enrol, Epoch: term}}
+
+	rec := &HostLedgerRecord{StoreID: [16]byte{1}, Position: HostLedgerPosition{Seq: 9}}
+	o, e, err := h.attestOrder(ctx, provider, "h1", tr, rec, rec, [16]byte{7})
+	require.NoError(t, err)
+	assert.Equal(t, term, e)
+	require.NotNil(t, o.Fencing, "a version 3 attestation")
+	assert.Equal(t, uint64(3), o.Fencing.EALSeq)
+	assert.Equal(t, term.Counter, o.Fencing.IssuedFloor)
+	assert.Equal(t, contracts.OperationEpoch{Counter: 4, Holder: make([]byte, 16)}, o.Fencing.HWAcked)
+	held := fencingHostAnswers(provider, term, enrol)
+	held.Fencing = &fakeFencingAuthority{}
+	_, _, err = held.attestOrder(ctx, provider, "h1", tr, rec, rec, [16]byte{7})
+	require.ErrorIs(t, err, errNotAttestable, "held: no attestation")
+	o, _, err = h.attestOrder(ctx, provider, "h1", HostTrust{Enrolment: tr.Enrolment}, rec, rec, [16]byte{7})
+	require.NoError(t, err)
+	assert.Nil(t, o.Fencing, "a host in identity mode: grant version 2")
+	if !grantverify.FencingCompiled {
+		// A release build never holds a host in fencing mode.
+		return
+	}
+
+	auth := &recordingAuthority{}
+	store := [16]byte{1}
+	own := &HostLedgerRecord{StoreID: store, WriteCounter: 4, AttestationID: [16]byte{5},
+		AttestationState: infravirtrigaudiov1beta1.HostAgentLedgerAttestationAttested, Position: HostLedgerPosition{Seq: 10}}
+	h.Ledger.own = map[[16]byte]*HostLedgerRecord{store: own.clone()}
+	_, err = h.sendLedgerMark(ctx, provider, auth, "h1", tr, own)
+	require.NoError(t, err)
+	require.Len(t, auth.markOrders, 1)
+	assert.Equal(t, grantverify.FencingGrantVersion, auth.markOrders[0].GrantVersion)
+	assert.Equal(t, term.Counter, auth.markOrders[0].Epoch.Counter)
+
+	e2 := retireFixture()
+	e2.prepared.Kind = contracts.OperationKindCreate
+	e2.prepared.Identity.ProviderUID, e2.prepared.Identity.HostID, e2.prepared.Identity.EnrolmentID = "p-uid", "h1", enrol
+	e2.ledger.GenerationEnrolments = append(e2.ledger.GenerationEnrolments, enrol)
+	_, err = h.sendRetire(ctx, auth, e2.ledger, e2.prepared, retireSession)
+	require.NoError(t, err)
+	require.Len(t, auth.retireOrders, 1)
+	assert.Equal(t, grantverify.FencingGrantVersion, auth.retireOrders[0].GrantVersion)
+	assert.Equal(t, term.Counter, auth.retireOrders[0].Identity.Epoch.Counter)
+
+	// Not activated at the term's epoch: neither is sent.
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.activated = operation.Epoch{} })
+	_, err = h.sendLedgerMark(ctx, provider, auth, "h1", tr, own)
+	require.ErrorIs(t, err, errNotMarkable)
+	_, err = h.sendRetire(ctx, auth, e2.ledger, e2.prepared, retireSession)
+	require.ErrorIs(t, err, errNotRetirable)
+	assert.Len(t, auth.markOrders, 1)
+	assert.Len(t, auth.retireOrders, 1)
+}
+
+// TestFencingManager_RekeyNoDowngrade: no identity-mode record is drawn for a
+// host enrolled in fencing mode (guard rekey-no-mode-downgrade).
+func TestFencingManager_RekeyNoDowngrade(t *testing.T) {
+	fencingCur := fencingRecordOf(fid(1), 2, 5)
+	assert.True(t, rekeyDowngradeRefused(fencingCur, false))
+	assert.False(t, rekeyDowngradeRefused(fencingCur, true))
+	assert.False(t, rekeyDowngradeRefused(&currentEnrolment{}, false), "identity to identity")
+	assert.False(t, rekeyDowngradeRefused(nil, false), "a first enrolment")
+}
+
+// TestFencingManager_NoEpochHoldsVM: a VM on a host in fencing mode is held,
+// with no attempt marker written, while the manager holds no epoch for the
+// Provider (guard fencing-no-epoch-hold).
+func TestFencingManager_NoEpochHoldsVM(t *testing.T) {
+	ctx := context.Background()
+	vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "ns", UID: "vm-uid"}}
+	c := fake.NewClientBuilder().WithScheme(cloudInitScheme(t)).WithObjects(vm).WithStatusSubresource(vm).Build()
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	trust := &staticTrust{trusts: map[string]HostTrust{"h1": {FencingMode: true, Enrolment: operation.Enrolment{EnrolmentID: fid(1)}}}}
+	r := &VirtualMachineReconciler{Client: c, HostAnswers: &HostAnswers{Trust: trust}}
+	got := &infravirtrigaudiov1beta1.VirtualMachine{}
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Namespace: "ns", Name: "vm"}, got))
+	_, step, _, ok := r.grantEnrolment(ctx, got, identityAttempt{providerCR: provider}, "h1")
+	require.False(t, ok)
+	assert.Equal(t, stepHeld, step)
+	cond := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+	require.NotNil(t, cond)
+	assert.Contains(t, cond.Message, "fencing mode")
+	assert.Empty(t, got.Status.OperationAttempts, "no marker")
 }

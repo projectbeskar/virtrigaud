@@ -303,6 +303,15 @@ func fencingHost(s *hostAnswerState) bool {
 	return grantverify.FencingCompiled && s != nil && s.fencingMode
 }
 
+// fencingModeOf reports whether the manager held the host's enrolment in
+// fencing mode at its last verified host answer, in a build that implements
+// it.
+func (h *HostAnswers) fencingModeOf(provider *infravirtrigaudiov1beta1.Provider, hostID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return fencingHost(h.hosts[hostAnswerKey(provider, hostID)])
+}
+
 // termEpoch returns the term's epoch for provider, or false while the
 // manager holds none (no fencing authority, held, or deposed).
 func (h *HostAnswers) termEpoch(provider *infravirtrigaudiov1beta1.Provider) (operation.Epoch, bool) {

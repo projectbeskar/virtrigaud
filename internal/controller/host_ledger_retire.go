@@ -89,6 +89,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -96,6 +97,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -274,8 +276,23 @@ func (h *HostAnswers) sendRetire(ctx context.Context, auth contracts.HostAuthori
 	if !ok {
 		return contracts.AuthorityRead{}, fmt.Errorf("%w: kind %s", errNotRetirable, p.Kind)
 	}
-	return auth.RetireIfUnknown(ctx, contracts.RetireOrder{Identity: p.Identity, Kind: wire,
-		IntentDigest: operation.IntentDigest(p.DigestSalt, p.RequestBytes), AttestationID: bytes.Clone(session[:])})
+	o := contracts.RetireOrder{Identity: p.Identity, Kind: wire,
+		IntentDigest: operation.IntentDigest(p.DigestSalt, p.RequestBytes), AttestationID: bytes.Clone(session[:])}
+	provider := &infravirtrigaudiov1beta1.Provider{}
+	provider.UID = types.UID(p.Identity.ProviderUID)
+	if h.fencingModeOf(provider, p.Identity.HostID) {
+		// A host in fencing mode takes a retirement only at grant version 3,
+		// under the term's epoch, once it has completed its activation of it.
+		e, ok := h.fencingEpochFor(provider)
+		if !ok || !h.readyAtTerm(provider, p.Identity.HostID, p.Identity.EnrolmentID) {
+			return contracts.AuthorityRead{}, fmt.Errorf("%w: the host has not completed its activation of the term's epoch", errNotRetirable)
+		}
+		o.Identity.Epoch = e
+		if !mutationOff(guardFencingSendVersion) {
+			o.GrantVersion = grantverify.FencingGrantVersion
+		}
+	}
+	return auth.RetireIfUnknown(ctx, o)
 }
 
 // retireAnswer acts on the host's answer to the retirement of attempt a
