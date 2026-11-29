@@ -488,3 +488,24 @@ func TestAdoptQuotesNames(t *testing.T) {
 		assert.NotContains(t, ev.Detail, "\n", "audit detail %q", ev.Detail)
 	}
 }
+
+// An adoption resumes when the lost store's marker names another device and
+// filesystem UUID than the probe: only the probe is compared with the record
+// the first run wrote, and of the marker only its pool UUID.
+func TestAdoptResumesWithAnOldMarkerOfAnotherDevice(t *testing.T) {
+	h, ev := adoptFx(t, map[string][]string{"vm-a": {bindA}})
+	mk := h.markerOnDisk()
+	mk.Device = Device{Kind: "wwn-part", ID: "naa.old/p1"}
+	mk.FSUUID = "eeeeeeee-0000-4000-8000-000000000000"
+	h.writeMarkerFile(mk)
+	ev.leaf = func(string, int) (bool, error) { return false, nil }
+	_, err := h.m.Adopt(context.Background(), testPeer, testPool, true, TakeOver{})
+	require.Equal(t, ReasonNotRegistered, ReasonOf(err), "the held binding leaves the adoption incomplete")
+	ev.leaf = nil
+	rep, err := h.m.Adopt(context.Background(), testPeer, testPool, true, TakeOver{})
+	require.NoError(t, err, "the re-run is not locked out by the old marker's identity")
+	assert.Equal(t, 1, rep.Moved)
+	h.m.RecoveryDone()
+	assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
+	assert.Equal(t, testFSUUID, h.markerOnDisk().FSUUID, "the new marker carries the probed identity")
+}

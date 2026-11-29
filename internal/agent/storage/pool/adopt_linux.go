@@ -119,8 +119,12 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 		}
 		if resume && !guard.Off(guard.PoolAdoptResumeIdentity) {
 			// An interrupted adoption continues only on the filesystem it
-			// started on.
-			if f := identityMismatch(rec, id, s.marker); f != "" {
+			// started on. The record's identity came from the first run's
+			// probe; the marker is still the lost store's (perhaps written
+			// on another device) until the adoption replaces it, so only the
+			// probe is compared with the record, and of the marker only its
+			// pool UUID (checked by the resume condition above).
+			if f := identityMismatch(rec, id, recordMarker(rec)); f != "" {
 				return "", refused(name, ReasonIdentityMismatch, f)
 			}
 		}

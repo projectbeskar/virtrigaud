@@ -304,8 +304,7 @@ func (m *Manager) Register(ctx context.Context, peer *Peer, name, path string) e
 			return "", err
 		}
 		if resume && rec.GetFsUuid() != "" {
-			if f := identityMismatch(rec, id, &Marker{PoolUUID: rec.GetPoolUuid(), FSType: rec.GetFsType(), FSUUID: rec.GetFsUuid(),
-				Device: Device{Kind: rec.GetDevice().GetKind(), ID: rec.GetDevice().GetId()}}); f != "" {
+			if f := identityMismatch(rec, id, recordMarker(rec)); f != "" {
 				return "", refused(name, ReasonIdentityMismatch, f)
 			}
 		}
@@ -350,6 +349,14 @@ func (m *Manager) Register(ctx context.Context, peer *Peer, name, path string) e
 		}
 		return fmt.Sprintf("pool_uuid=%s fs=%s device=%s:%s reflink=%t", uuid, id.FSType, id.Device.Kind, id.Device.ID, probes[probeReflink]), nil
 	})
+}
+
+// recordMarker is a marker carrying the record's own identity, for
+// comparing a probe with the record alone (identityMismatch also compares
+// the marker it is given).
+func recordMarker(rec *pb.StoragePool) *Marker {
+	return &Marker{PoolUUID: rec.GetPoolUuid(), FSType: rec.GetFsType(), FSUUID: rec.GetFsUuid(),
+		Device: Device{Kind: rec.GetDevice().GetKind(), ID: rec.GetDevice().GetId()}}
 }
 
 // faultOnSyncError commits an fsync fault met by an administration command
