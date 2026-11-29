@@ -1196,9 +1196,14 @@ ext4 filesystem. It opens markers without blocking, so a FIFO or a device
 node in a marker's place cannot stall it, and counts only a regular file
 owned by the agent's user or root, in a mount root that no group or other
 user can write: anyone else could plant a marker to make a pool
-`DUPLICATE_POOL`. The scan is bounded in time (one walk at a time in the
-agent; a walk stuck on an unresponsive mount holds that slot until it
-returns), and a scan that does not finish leaves the pool `DUPLICATE_POOL`
+`DUPLICATE_POOL`. It reads a mount only when the opened directory is that
+mount's root on that mount's device, so a path something else was mounted
+over since the mount table was read is skipped. The scan is bounded in time:
+one walk runs at a time in the agent (a walk stuck on an unresponsive mount
+holds that slot until it returns); a scan waits at most 10 seconds for the
+slot and then at most 10 seconds for its own walk. A scan that does not get
+the slot leaves the pool `DUPLICATE_POOL` (`another duplicate-pool scan is
+still in flight`), and one that does not finish leaves it `DUPLICATE_POOL`
 (`the duplicate-pool scan did not finish`).
 
 **Shared storage.** A filesystem mounted read-write by two hosts is corrupted
@@ -1224,7 +1229,10 @@ per VM) cannot be verified or its own `cgroup.events` reports a process
 anywhere under it. The scope is verified by its filesystem (cgroup v2) and by
 the inode recorded when it was created: the agent must pass that inode
 (`CgroupScope.Ino`), so that a scope removed and created again is never taken
-for the recorded one. Each
+for the recorded one. The scope must be a cgroup dedicated to VMs, with no
+process of its own and no other process below it (not the agent's own service
+cgroup, for one): any other process there makes adoption always report the
+scope busy. Each
 binding `vms/<vm>/<binding>` moves only when its VM's leaf is verified empty,
 with a write pin on every file of the binding taken in inode order, the leaf
 checked again after the pins, and the pins held across the move and both
@@ -1236,7 +1244,10 @@ same purge operation. An interrupted command is finished only by running the
 same command again: registration and re-registration refuse a pool whose
 adoption is incomplete, and re-registration and adoption refuse one whose
 registration is incomplete. A resumed adoption continues only on the
-filesystem and device it started on. Staging and cache entries move without
+filesystem and device it started on: the probe is compared with the record
+the first run wrote, while the old marker (the lost store's, perhaps written
+on another device) is checked only by its pool UUID until the adoption
+replaces it. Staging and cache entries move without
 evidence: no VMM opens them. The pool is then registered with its old pool UUID (so that the
 duplicate scan still finds clones of it) and the epoch after the marker's.
 The foreign-host rule applies as for re-registration. Every moved entry is
@@ -1244,8 +1255,10 @@ audited.
 
 **Administration socket.** `vrtg-agent pool <command>` sends one command to the
 running agent over `/run/virtrigaud-agent/admin.sock` (`--socket` to change
-it). The agent binds the socket under umask `0177`, so it is mode `0600` from
-the start, in a directory that must be owned by the agent's user or root and
+it). The agent binds the socket inside a private `0700` directory next to
+it, sets it to mode `0600` there and renames it into place, so it is never
+reachable with a wider mode and the process umask is never changed. Its
+directory that must be owned by the agent's user or root and
 not group- or world-writable; the unit provides it with
 `RuntimeDirectory=virtrigaud-agent`, `RuntimeDirectoryMode=0700` (or `0750`)
 and `RuntimeDirectoryPreserve=yes`. The agent serves a peer only when its uid,

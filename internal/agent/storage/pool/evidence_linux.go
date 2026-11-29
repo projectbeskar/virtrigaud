@@ -36,8 +36,16 @@ import (
 // CgroupScope is the VMMEvidence of a cgroup v2 VM scope: VM leaves are the
 // directories <Path>/vms/<vm-uid>, and a leaf is quiet when its
 // cgroup.events reports "populated 0".
+//
+// Wiring requirements: Path must be a cgroup dedicated to VMs, with no
+// process of its own and none other than VMs below it (not the agent's own
+// service cgroup, for one): the scope is quiet only when its own
+// cgroup.events counts no process at all, so any other process in it makes
+// adoption always report the scope busy. Ino must be the inode recorded when
+// the scope was created.
 type CgroupScope struct {
-	// Path is the scope directory in the cgroup v2 hierarchy.
+	// Path is the scope directory in the cgroup v2 hierarchy: a cgroup
+	// dedicated to VMs, holding no other process.
 	Path string
 	// Ino is the scope directory's inode, recorded when the scope was
 	// created; another inode is unverifiable. Zero skips the check, which
