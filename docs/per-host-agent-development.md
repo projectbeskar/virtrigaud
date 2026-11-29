@@ -1198,7 +1198,8 @@ owned by the agent's user or root, in a mount root that no group or other
 user can write: anyone else could plant a marker to make a pool
 `DUPLICATE_POOL`. It reads a mount only when the opened directory is that
 mount's root on that mount's device, so a path something else was mounted
-over since the mount table was read is skipped. The scan is bounded in time:
+over since the mount table was read is skipped, and that device is read
+through its next visible entry instead. The scan is bounded in time:
 one walk runs at a time in the agent (a walk stuck on an unresponsive mount
 holds that slot until it returns); a scan waits at most 10 seconds for the
 slot and then at most 10 seconds for its own walk. A scan that does not get
@@ -1257,7 +1258,8 @@ audited.
 running agent over `/run/virtrigaud-agent/admin.sock` (`--socket` to change
 it). The agent binds the socket inside a private `0700` directory next to
 it, sets it to mode `0600` there and renames it into place, so it is never
-reachable with a wider mode and the process umask is never changed. Its
+reachable with a wider mode and the process umask is never changed. A
+private directory left by a crash is removed at the next start. Its
 directory that must be owned by the agent's user or root and
 not group- or world-writable; the unit provides it with
 `RuntimeDirectory=virtrigaud-agent`, `RuntimeDirectoryMode=0700` (or `0750`)
