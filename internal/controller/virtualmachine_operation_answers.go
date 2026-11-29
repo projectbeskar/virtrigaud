@@ -89,6 +89,14 @@ func (r *VirtualMachineReconciler) grantEnrolment(ctx context.Context, vm *infra
 		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationEnrolmentUnavailable,
 			fmt.Sprintf("no operation-identity enrolment is configured for host %s; nothing is sent", host), operationHoldRecheckInterval), false
 	}
+	if hr.trust.FencingMode && hr.trust.Enrolment.Epoch.Counter == 0 {
+		// A host in fencing mode takes grants only under the manager term's
+		// epoch, and the manager holds none for the Provider now (held,
+		// deposed, or no fencing authority): nothing is minted.
+		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable, fmt.Sprintf(
+			"host %s is in fencing mode and the manager holds no epoch for its Provider (see the Provider's %s condition); "+
+				"nothing new is signed for it", host, ProviderConditionFencingAuthorityHeld), operationHoldRecheckInterval), false
+	}
 	if orphans := r.HostAnswers.orphanHold(ia.providerCR, host, string(vm.UID)); len(orphans) > 0 {
 		// The host holds an operation for this VM from an earlier epoch that
 		// no open attempt names: nothing new is sent for the VM until an

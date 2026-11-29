@@ -303,7 +303,10 @@ func (h *HostAnswers) activationAnswer(ctx context.Context, provider *infravirtr
 	switch a.GetOutcome() {
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED:
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED:
-		h.holdQuarantined(ctx, provider, hostID, store)
+		if h.Ledger != nil {
+			h.holdQuarantined(ctx, provider, hostID, store)
+		}
+		h.updateFencing(provider, hostID, func(st *hostFencingState) { st.activated = operation.Epoch{} })
 		return nil, false, errors.New("the host's agent quarantined its store on the activation")
 	default:
 		return nil, false, fmt.Errorf("the host refused the activation (%s, %s)", a.GetOutcome(), a.GetOutcomeReason())
