@@ -687,6 +687,160 @@ const (
 	PoolScanSeenAfterInspect Name = "pool-scan-seen-after-inspect"
 	// PoolAdminSocketCleanup: the admin socket removes only leftover private bind directories of the agent's user, never following symbolic links.
 	PoolAdminSocketCleanup Name = "pool-admin-socket-cleanup"
+	// CacheURLNoUserinfo: an image URL with userinfo is refused before matching.
+	CacheURLNoUserinfo Name = "cache-url-no-userinfo"
+	// CacheURLNoFragment: an image URL with a fragment is refused before matching.
+	CacheURLNoFragment Name = "cache-url-no-fragment"
+	// CacheURLNoEncodedSlash: an image URL whose path has an encoded slash or backslash is refused.
+	CacheURLNoEncodedSlash Name = "cache-url-no-encoded-slash"
+	// CacheURLNoDotSegments: an image URL whose decoded path has a dot segment is refused.
+	CacheURLNoDotSegments Name = "cache-url-no-dot-segments"
+	// CacheURLHostCanonical: an image URL whose host differs from its canonical IDNA form (other than in case) is refused.
+	CacheURLHostCanonical Name = "cache-url-host-canonical"
+	// CacheAllowScheme: an allow-list entry matches only its own scheme.
+	CacheAllowScheme Name = "cache-allow-scheme"
+	// CacheAllowHost: an allow-list entry matches only its exact host.
+	CacheAllowHost Name = "cache-allow-host"
+	// CacheAllowPort: an allow-list entry matches only its port.
+	CacheAllowPort Name = "cache-allow-port"
+	// CacheAllowPathPrefix: an allow-list entry matches only paths under its prefix.
+	CacheAllowPathPrefix Name = "cache-allow-path-prefix"
+	// CacheAllowDefaultDeny: an image URL no allow-list entry matches is refused.
+	CacheAllowDefaultDeny Name = "cache-allow-default-deny"
+	// CacheIPAllowedCIDRs: an entry with address ranges admits only addresses in them.
+	CacheIPAllowedCIDRs Name = "cache-ip-allowed-cidrs"
+	// CacheIPRefuseSpecial: an image download never dials a loopback, link-local, unspecified or multicast address an entry does not name.
+	CacheIPRefuseSpecial Name = "cache-ip-refuse-special"
+	// CacheIPRefuseOwn: an image download never dials the agent's own address unless an entry names it.
+	CacheIPRefuseOwn Name = "cache-ip-refuse-own"
+	// CacheDialPinned: an image download dials the address it checked, never the host name again.
+	CacheDialPinned Name = "cache-dial-pinned"
+	// CacheRedirectLimit: an image download follows at most three redirects.
+	CacheRedirectLimit Name = "cache-redirect-limit"
+	// CacheRedirectRecheck: every redirect of an image download is checked against the allow-list.
+	CacheRedirectRecheck Name = "cache-redirect-recheck"
+	// CacheNoProxyEnv: an image download never uses a proxy from the environment.
+	CacheNoProxyEnv Name = "cache-no-proxy-env"
+	// CacheTotalTimeout: an image download is bounded in total time.
+	CacheTotalTimeout Name = "cache-total-timeout"
+	// CacheIdleTimeout: an image download that makes no progress for the idle timeout is stopped.
+	CacheIdleTimeout Name = "cache-idle-timeout"
+	// CacheDisableCompression: an image download never asks for, or transparently decodes, a compressed body.
+	CacheDisableCompression Name = "cache-disable-compression"
+	// CacheRefuseContentEncoding: an image response with a content encoding other than identity is refused.
+	CacheRefuseContentEncoding Name = "cache-refuse-content-encoding"
+	// CacheContentLengthCap: an image response declaring more than the size cap is refused before its body is read.
+	CacheContentLengthCap Name = "cache-content-length-cap"
+	// CacheSizeCap: an image body beyond the size cap is refused.
+	CacheSizeCap Name = "cache-size-cap"
+	// CacheDigestVerify: an image whose bytes do not have the requested digest is never published.
+	CacheDigestVerify Name = "cache-digest-verify"
+	// CacheFormatCheck: only raw images are published (qcow2 needs the conversion helper).
+	CacheFormatCheck Name = "cache-format-check"
+	// CacheWaiterReleases: a requester waiting for an image download releases its slot and binding lock while it waits.
+	CacheWaiterReleases Name = "cache-waiter-releases"
+	// CacheFetchLimit: image downloads per pool are bounded by the fetch limit.
+	CacheFetchLimit Name = "cache-fetch-limit"
+	// CacheSpacePrecheck: an image download starts only when the pool has its expected size plus headroom free.
+	CacheSpacePrecheck Name = "cache-space-precheck"
+	// CacheSpaceReservation: the free-space check of an image download subtracts every running download's reservation.
+	CacheSpaceReservation Name = "cache-space-reservation"
+	// CacheAbandon: an image download nobody waited for during the grace period is abandoned.
+	CacheAbandon Name = "cache-abandon"
+	// CacheAbandonOnlyUnwaited: an image download that has a waiter again is not abandoned.
+	CacheAbandonOnlyUnwaited Name = "cache-abandon-only-unwaited"
+	// CacheIntentFirst: a cache publish commits its intent before creating its scratch directory.
+	CacheIntentFirst Name = "cache-intent-first"
+	// CachePublishQuarantineStale: a cache publish meeting an unrecorded directory at its entry name moves it to the trash instead of failing.
+	CachePublishQuarantineStale Name = "cache-publish-quarantine-stale"
+	// CacheHitIdentity: a cache hit is served only from the recorded inode and birth time.
+	CacheHitIdentity Name = "cache-hit-identity"
+	// CacheHitSize: a cache hit is served only at the recorded size.
+	CacheHitSize Name = "cache-hit-size"
+	// CacheHitMode: a cache hit is served only from a mode 0400 file.
+	CacheHitMode Name = "cache-hit-mode"
+	// CacheHitNlink: a cache hit is served only from a file with one link.
+	CacheHitNlink Name = "cache-hit-nlink"
+	// CacheHitStamp: a cache hit is served only from a file carrying its recorded stamp.
+	CacheHitStamp Name = "cache-hit-stamp"
+	// CacheFsyncFaultRecorded: an fsync or I/O fault met by the cache is recorded with the pool layer.
+	CacheFsyncFaultRecorded Name = "cache-fsync-fault-recorded"
+	// CacheEvictIntentFirst: an eviction commits its intent and the evicting state before moving the entry.
+	CacheEvictIntentFirst Name = "cache-evict-intent-first"
+	// CachePinHandle: an entry with an open image is never evicted.
+	CachePinHandle Name = "cache-pin-handle"
+	// CachePinIntent: an entry a non-terminal storage operation names is never evicted.
+	CachePinIntent Name = "cache-pin-intent"
+	// CacheGCOpenOpKept: trash collection keeps an entry of a cache operation that is still open.
+	CacheGCOpenOpKept Name = "cache-gc-open-op-kept"
+	// CacheScrubEvicts: the deep scrub quarantines an entry whose content no longer has its digest.
+	CacheScrubEvicts Name = "cache-scrub-evicts"
+	// CacheRecoverVerify: recovery rolls a cache publish forward only from a file that verifies against its staged identity.
+	CacheRecoverVerify Name = "cache-recover-verify"
+	// CacheRecoverTmpGarbage: recovery removes download scratch that no open operation owns.
+	CacheRecoverTmpGarbage Name = "cache-recover-tmp-garbage"
+	// CacheRecoverUnexplained: recovery quarantines cache entries that have no record.
+	CacheRecoverUnexplained Name = "cache-recover-unexplained"
+	// CacheSyncTmpMkdir: durability point: fsync of cache/tmp after the download directory is created.
+	CacheSyncTmpMkdir Name = "cache-sync-tmp-mkdir"
+	// CacheSyncImage: durability point: fsync of the downloaded image.
+	CacheSyncImage Name = "cache-sync-image"
+	// CacheSyncTmpOp: durability point: fsync of the download directory after the image rename.
+	CacheSyncTmpOp Name = "cache-sync-tmp-op"
+	// CacheSyncSha256Publish: durability point: fsync of cache/sha256 after the publish rename.
+	CacheSyncSha256Publish Name = "cache-sync-sha256-publish"
+	// CacheSyncTmpPublish: durability point: fsync of cache/tmp after the publish rename.
+	CacheSyncTmpPublish Name = "cache-sync-tmp-publish"
+	// CacheSyncQuarantineSha256: durability point: fsync of cache/sha256 after a stale entry is quarantined.
+	CacheSyncQuarantineSha256 Name = "cache-sync-quarantine-sha256"
+	// CacheSyncQuarantineTrash: durability point: fsync of cache/trash after a stale entry is quarantined before a publish.
+	CacheSyncQuarantineTrash Name = "cache-sync-quarantine-trash"
+	// CacheSyncDiscardTmp: durability point: fsync of cache/tmp after a failed download's directory is removed.
+	CacheSyncDiscardTmp Name = "cache-sync-discard-tmp"
+	// CacheSyncEvictSha256: durability point: fsync of cache/sha256 after an eviction move.
+	CacheSyncEvictSha256 Name = "cache-sync-evict-sha256"
+	// CacheSyncEvictTrash: durability point: fsync of cache/trash after an eviction move.
+	CacheSyncEvictTrash Name = "cache-sync-evict-trash"
+	// CacheSyncEvictRmtree: durability point: fsync of cache/trash after an evicted entry is removed.
+	CacheSyncEvictRmtree Name = "cache-sync-evict-rmtree"
+	// CacheSyncGCTrash: durability point: fsync of cache/trash after trash collection removes an entry.
+	CacheSyncGCTrash Name = "cache-sync-gc-trash"
+	// CacheSyncRecoverTmp: durability point: fsync of cache/tmp after recovery removes scratch no operation owns.
+	CacheSyncRecoverTmp Name = "cache-sync-recover-tmp"
+	// CacheAllowCIDRsConsistent: allow-list entries for one host and port name the same address ranges.
+	CacheAllowCIDRsConsistent Name = "cache-allow-cidrs-consistent"
+	// CacheIPRefuseNonGlobal: an image download never dials a private, shared, reserved or translated address an entry does not name.
+	CacheIPRefuseNonGlobal Name = "cache-ip-refuse-non-global"
+	// CacheIPUnmap: an IPv4-mapped answer is checked as the IPv4 address it carries.
+	CacheIPUnmap Name = "cache-ip-unmap"
+	// CacheTruncatedBody: a body that ends early is a connection failure.
+	CacheTruncatedBody Name = "cache-truncated-body"
+	// CacheFlightPerURL: requesters share an image download only when they name the same URL.
+	CacheFlightPerURL Name = "cache-flight-per-url"
+	// CachePublishDetached: once its body is complete, a cache publish finishes on a context of its own and is not abandoned.
+	CachePublishDetached Name = "cache-publish-detached"
+	// CachePublishingCommitCleanup: a cache publish whose publishing commit fails discards its staged image at once.
+	CachePublishingCommitCleanup Name = "cache-publishing-commit-cleanup"
+	// CacheRenameFailureDiscards: a cache publish whose rename fails (not a fault) discards its staged image at once.
+	CacheRenameFailureDiscards Name = "cache-rename-failure-discards"
+	// CacheClosedRefuses: a closing cache starts no download.
+	CacheClosedRefuses Name = "cache-closed-refuses"
+	// CacheCloseWaits: closing the cache waits for every running download.
+	CacheCloseWaits Name = "cache-close-waits"
+	// CacheReservationWritten: a download's reservation counts only the bytes it has not written yet.
+	CacheReservationWritten Name = "cache-reservation-written"
+	// CacheHitOwner: a cache hit is served only from a file the agent owns.
+	CacheHitOwner Name = "cache-hit-owner"
+	// CacheAbandonFullGrace: a download is abandoned only after the whole grace period without a waiter.
+	CacheAbandonFullGrace Name = "cache-abandon-full-grace"
+	// CacheEvictSameEntry: eviction skips an entry replaced since it was listed.
+	CacheEvictSameEntry Name = "cache-evict-same-entry"
+	// CacheScrubSameEntry: the scrub quarantines only the entry it checked, not one that replaced it.
+	CacheScrubSameEntry Name = "cache-scrub-same-entry"
+	// CacheSyncRecoverQuarantineTmp: durability point: fsync of cache/tmp after recovery quarantines a download directory.
+	CacheSyncRecoverQuarantineTmp Name = "cache-sync-recover-quarantine-tmp"
+	// CacheSyncRecoverQuarantineTrash: durability point: fsync of cache/trash after recovery quarantines a download directory.
+	CacheSyncRecoverQuarantineTrash Name = "cache-sync-recover-quarantine-trash"
 
 	// ReadyCRC: a READY record decodes only when its CRC-32C verifies.
 	ReadyCRC Name = "ready-crc"
@@ -808,6 +962,83 @@ func All() []Name {
 		PoolScanDevMatch,
 		PoolScanSeenAfterInspect,
 		PoolAdminSocketCleanup,
+		CacheURLNoUserinfo,
+		CacheURLNoFragment,
+		CacheURLNoEncodedSlash,
+		CacheURLNoDotSegments,
+		CacheURLHostCanonical,
+		CacheAllowScheme,
+		CacheAllowHost,
+		CacheAllowPort,
+		CacheAllowPathPrefix,
+		CacheAllowDefaultDeny,
+		CacheIPAllowedCIDRs,
+		CacheIPRefuseSpecial,
+		CacheIPRefuseOwn,
+		CacheDialPinned,
+		CacheRedirectLimit,
+		CacheRedirectRecheck,
+		CacheNoProxyEnv,
+		CacheTotalTimeout,
+		CacheIdleTimeout,
+		CacheDisableCompression,
+		CacheRefuseContentEncoding,
+		CacheContentLengthCap,
+		CacheSizeCap,
+		CacheDigestVerify,
+		CacheFormatCheck,
+		CacheWaiterReleases,
+		CacheFetchLimit,
+		CacheSpacePrecheck,
+		CacheSpaceReservation,
+		CacheAbandon,
+		CacheAbandonOnlyUnwaited,
+		CacheIntentFirst,
+		CachePublishQuarantineStale,
+		CacheHitIdentity,
+		CacheHitSize,
+		CacheHitMode,
+		CacheHitNlink,
+		CacheHitStamp,
+		CacheFsyncFaultRecorded,
+		CacheEvictIntentFirst,
+		CachePinHandle,
+		CachePinIntent,
+		CacheGCOpenOpKept,
+		CacheScrubEvicts,
+		CacheRecoverVerify,
+		CacheRecoverTmpGarbage,
+		CacheRecoverUnexplained,
+		CacheSyncTmpMkdir,
+		CacheSyncImage,
+		CacheSyncTmpOp,
+		CacheSyncSha256Publish,
+		CacheSyncTmpPublish,
+		CacheSyncQuarantineSha256,
+		CacheSyncQuarantineTrash,
+		CacheSyncDiscardTmp,
+		CacheSyncEvictSha256,
+		CacheSyncEvictTrash,
+		CacheSyncEvictRmtree,
+		CacheSyncGCTrash,
+		CacheSyncRecoverTmp,
+		CacheAllowCIDRsConsistent,
+		CacheIPRefuseNonGlobal,
+		CacheIPUnmap,
+		CacheTruncatedBody,
+		CacheFlightPerURL,
+		CachePublishDetached,
+		CachePublishingCommitCleanup,
+		CacheRenameFailureDiscards,
+		CacheClosedRefuses,
+		CacheCloseWaits,
+		CacheReservationWritten,
+		CacheHitOwner,
+		CacheAbandonFullGrace,
+		CacheEvictSameEntry,
+		CacheScrubSameEntry,
+		CacheSyncRecoverQuarantineTmp,
+		CacheSyncRecoverQuarantineTrash,
 		ReadyCRC, ReadyCanonical, ReadyVersion, ReadyRoles, ReadyMaxData, ReadyStampBinding, ReadyMatchPool,
 		ReadyMatchVM, ReadyMatchBinding, ReadyGenAhead, ReadyGenBehind, ReadyBtimeMask, ReadyFileSet,
 		ReadyFileIno, ReadyFileBtime, ReadyFileStamp, ReadySizeMin, ReadySeedSize, ReadySeedHash,
