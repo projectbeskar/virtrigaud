@@ -77,7 +77,8 @@ func TestDurabilityPointsAreDocumented(t *testing.T) {
 	require.NoError(t, err)
 	for _, g := range []string{"cache-sync-tmp-mkdir", "cache-sync-image", "cache-sync-tmp-op", "cache-sync-sha256-publish",
 		"cache-sync-tmp-publish", "cache-sync-quarantine-sha256", "cache-sync-quarantine-trash", "cache-sync-discard-tmp",
-		"cache-sync-evict-sha256", "cache-sync-evict-trash", "cache-sync-evict-rmtree", "cache-sync-gc-trash", "cache-sync-recover-tmp"} {
+		"cache-sync-evict-sha256", "cache-sync-evict-trash", "cache-sync-evict-rmtree", "cache-sync-gc-trash", "cache-sync-recover-tmp",
+		"cache-sync-recover-quarantine-tmp", "cache-sync-recover-quarantine-trash"} {
 		require.Contains(t, string(b), g)
 	}
 }

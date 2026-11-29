@@ -274,7 +274,7 @@ func TestAbandonOnlyWithoutWaiter(t *testing.T) {
 	waitingCh := make(chan struct{}, 2)
 	x.h.waiting = func() { waitingCh <- struct{}{} }
 	checked := make(chan struct{}, 4)
-	x.h.abandonChecked = func() { checked <- struct{}{} }
+	x.h.abandonChecked = func(bool) { checked <- struct{}{} }
 	x.o.AbandonGrace = 300 * time.Millisecond
 	x.open()
 	r := x.req("/img/a.raw", img)
@@ -728,6 +728,8 @@ func TestRecoverPublishUnverifiable(t *testing.T) {
 	assert.False(t, ok)
 	assert.Empty(t, x.names(dirTmp))
 	assert.Empty(t, x.names(dirTrash), "the quarantined scratch is collected once its operation ended")
+	requireOrder(t, x.trace(), []string{"sync:" + string(guard.CacheSyncRecoverQuarantineTmp),
+		"sync:" + string(guard.CacheSyncRecoverQuarantineTrash), "commit:publish-not-performed"})
 }
 
 // Recovery removes scratch no open operation owns and quarantines entries

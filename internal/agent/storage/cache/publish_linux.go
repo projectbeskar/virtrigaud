@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
@@ -87,10 +88,16 @@ func (c *Cache) Acquire(ctx context.Context, req Request, w Waiter) (*Image, err
 	if err != nil {
 		return nil, err
 	}
-	for attempt := 0; attempt < 2; attempt++ {
-		img, fl, err := c.hitOrJoin(ctx, req, fc, m)
+	urlSum := sha256.Sum256([]byte(req.URL))
+	for joins := 0; ; joins++ {
+		img, fl, err := c.hitOrJoin(ctx, req, fc, m, urlSum, joins < maxJoins)
 		if err != nil || img != nil {
 			return img, err
+		}
+		if fl == nil {
+			// Joined maxJoins downloads that all ended well, and still no
+			// verified hit (each time evicted or replaced in between).
+			return nil, fail(ReasonInternal, "")
 		}
 		released := false
 		if w != nil && !guard.Off(guard.CacheWaiterReleases) {
@@ -116,14 +123,29 @@ func (c *Cache) Acquire(ctx context.Context, req Request, w Waiter) (*Image, err
 		if werr != nil {
 			return nil, werr
 		}
+		if c.h.afterWait != nil {
+			c.h.afterWait()
+		}
 	}
-	// Published twice and still no verified hit.
-	return nil, fail(ReasonInternal, "")
 }
 
+// maxJoins bounds the downloads one request waits for: an entry evicted (or
+// quarantined) between a download's end and the requester's hit check is
+// fetched again, a few times at most.
+const maxJoins = 3
+
 // hitOrJoin serves a verified hit, or joins (starting it when needed) the
-// download of the entry. It runs under the entry mutex.
-func (c *Cache) hitOrJoin(ctx context.Context, req Request, fc byte, m *Match) (*Image, *flight, error) {
+// download of the entry from the requester's own URL; with join false it
+// only checks for a hit and returns neither image nor download when there is
+// none. It runs under the entry mutex.
+//
+// Downloads are keyed by the entry and the digest of the URL: requesters of
+// one image through the same URL share a download, and a requester never
+// inherits another's source (a wrong or slow URL another tenant chose).
+// Different URLs of one image download in parallel, within the per-pool
+// limit, and the first to publish wins the name; the others find the entry
+// recorded and discard their copy.
+func (c *Cache) hitOrJoin(ctx context.Context, req Request, fc byte, m *Match, urlSum [sha256.Size]byte, join bool) (*Image, *flight, error) {
 	name := entryName(req.Digest[:], req.Format)
 	key := entryKey(req.Pool, name)
 	unlock := c.locks.lock(key)
@@ -164,13 +186,24 @@ func (c *Cache) hitOrJoin(ctx context.Context, req Request, fc byte, m *Match) (
 			return nil, nil, fail(ReasonInternal, "")
 		}
 	}
+	if !join {
+		return nil, nil, nil
+	}
+	fkey := key
+	if !guard.Off(guard.CacheFlightPerURL) {
+		fkey = key + "#" + hex.EncodeToString(urlSum[:])
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	fl := c.flights[key]
+	if c.closed && !guard.Off(guard.CacheClosedRefuses) {
+		// Closing: no new download (Close may already be waiting).
+		return nil, nil, fail(ReasonStorageNotReady, "")
+	}
+	fl := c.flights[fkey]
 	if fl == nil {
 		fctx, cancel := context.WithCancelCause(c.ctx)
-		fl = &flight{key: key, req: req, match: m, done: make(chan struct{}), cancel: cancel}
-		c.flights[key] = fl
+		fl = &flight{key: fkey, entry: key, req: req, match: m, done: make(chan struct{}), cancel: cancel}
+		c.flights[fkey] = fl
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
@@ -178,10 +211,13 @@ func (c *Cache) hitOrJoin(ctx context.Context, req Request, fc byte, m *Match) (
 			c.mu.Lock()
 			fl.err = err
 			fl.req.URL, fl.match = "", nil
-			delete(c.flights, key)
+			delete(c.flights, fkey)
 			c.mu.Unlock()
 			close(fl.done)
 			cancel(nil)
+			if c.h.flightExit != nil {
+				c.h.flightExit()
+			}
 		}()
 	}
 	fl.waiters++
@@ -227,13 +263,15 @@ func (c *Cache) leave(fl *flight) {
 // period (a waiter that joined and left again restarted it).
 func (c *Cache) checkAbandon(fl *flight) {
 	c.mu.Lock()
-	idle := (fl.waiters == 0 && time.Since(fl.idleSince) >= c.o.AbandonGrace) || guard.Off(guard.CacheAbandonOnlyUnwaited)
-	if idle && !guard.Off(guard.CacheAbandon) {
+	fullGrace := time.Since(fl.idleSince) >= c.o.AbandonGrace || guard.Off(guard.CacheAbandonFullGrace)
+	idle := (fl.waiters == 0 && fullGrace) || guard.Off(guard.CacheAbandonOnlyUnwaited)
+	abandon := idle && !guard.Off(guard.CacheAbandon)
+	if abandon {
 		fl.cancel(errAbandoned)
 	}
 	c.mu.Unlock()
 	if c.h.abandonChecked != nil {
-		c.h.abandonChecked()
+		c.h.abandonChecked(abandon)
 	}
 }
 
@@ -262,7 +300,9 @@ func (c *Cache) touch(ctx context.Context, pool string, digest []byte, fc byte, 
 // inode and birth time, the recorded stamp and size. It returns errMismatch
 // for a file that does not verify.
 func (c *Cache) openVerified(root *fsx.Root, name string, rec *pb.StorageCacheEntry) (*fsx.File, error) {
-	f, err := root.OpenFile(path.Join(dirSha256, name, imageName), unix.O_RDONLY)
+	// Non-blocking: a FIFO planted in the image's place must not block the
+	// open under the entry mutex; the type is checked before any read.
+	f, err := root.OpenFile(path.Join(dirSha256, name, imageName), unix.O_RDONLY|unix.O_NONBLOCK)
 	if err != nil {
 		if notExist(err) || errors.Is(err, unix.ELOOP) || errors.Is(err, fsx.ErrEscape) {
 			return nil, fmt.Errorf("%w: %w", errMismatch, err)
@@ -294,7 +334,7 @@ func (c *Cache) verifyFile(f *fsx.File, id *pb.StorageFileIdentity, size uint64)
 		return fmt.Errorf("%w: size", errMismatch)
 	case st.Perm() != imageMode && !guard.Off(guard.CacheHitMode):
 		return fmt.Errorf("%w: mode", errMismatch)
-	case int(st.UID) != c.o.AgentUID:
+	case int(st.UID) != c.o.AgentUID && !guard.Off(guard.CacheHitOwner):
 		return fmt.Errorf("%w: owner", errMismatch)
 	case st.Nlink != 1 && !guard.Off(guard.CacheHitNlink):
 		return fmt.Errorf("%w: link count", errMismatch)
@@ -385,7 +425,7 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 		expected = uint64(resp.Length)
 	}
 	need := expected + c.o.HeadroomBytes
-	release, err := c.reserve(req.Pool, need)
+	res, release, err := c.reserve(req.Pool, need)
 	if err != nil {
 		return err
 	}
@@ -431,9 +471,22 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 		return c.failBeforePublishing(ctx, p, tmp, err)
 	}
 	defer func() { _ = part.Close() }()
-	n, err := resp.Stream(part, req.Digest)
+	n, err := resp.Stream(countingSink{f: part, res: res}, req.Digest)
 	if err != nil {
 		return c.failBeforePublishing(ctx, p, tmp, err)
+	}
+	// The body is complete and verified: from here on the publish is not
+	// abandoned and finishes on a bounded context of its own. A
+	// cancellation now would strand a complete image in cache/tmp with its
+	// intent open until the next start, and from the publishing record on
+	// the only direction is forward.
+	if !guard.Off(guard.CachePublishDetached) {
+		var cancel context.CancelFunc
+		ctx, cancel = detached(ctx)
+		defer cancel()
+	}
+	if c.h.afterStream != nil {
+		c.h.afterStream(func() { fl.cancel(errAbandoned) })
 	}
 	if c.crashAt("publish-streamed") {
 		return errCrashed
@@ -464,7 +517,13 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 	p.rec.Target.SizeBytes = n
 	p.rec.StagedIdentity = []*pb.StorageFileIdentity{{Name: imageName, Ino: st.Ino, BtimeNs: uint64(st.Btime.UnixNano()), Stamp: stamp, Size: n}} // #nosec G115 -- after 1970
 	if err := c.commit(ctx, "publish-publishing", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, id, p.rec) }); err != nil {
-		return fail(ReasonInternal, "")
+		if guard.Off(guard.CachePublishingCommitCleanup) {
+			return fail(ReasonInternal, "")
+		}
+		// Nothing was published: discard the staged image now rather than
+		// leave it (and the intent) to the next start.
+		p.rec.SubStep, p.rec.StagedIdentity = pb.StorageSubStep_STORAGE_SUB_STEP_INTENT, nil
+		return c.failBeforePublishing(ctx, p, tmp, err)
 	}
 	if c.crashAt("publish-publishing") {
 		return errCrashed
@@ -489,6 +548,16 @@ func (c *Cache) finishPublish(ctx context.Context, root *fsx.Root, tmp *fsx.File
 	if err := c.publishRename(ctx, root, tmp, p); err != nil {
 		if c.recordFault(ctx, p.pool, err) {
 			return c.hold(ctx, p)
+		}
+		if guard.Off(guard.CacheRenameFailureDiscards) {
+			return fail(ReasonInternal, "")
+		}
+		// A failure that is not a fault comes before the rename took effect
+		// (every fsync error is a fault): the staged image is still in
+		// cache/tmp and is discarded now.
+		c.o.Log.Error(err, "image cache publish rename failed", "pool", p.pool, "op", p.op)
+		if derr := c.discardStaged(ctx, root, tmp, p, npRenameFailed); derr != nil {
+			return derr
 		}
 		return fail(ReasonInternal, "")
 	}

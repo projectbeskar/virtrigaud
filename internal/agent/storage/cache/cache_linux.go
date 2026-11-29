@@ -28,6 +28,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -74,10 +75,13 @@ const (
 
 // Not-performed reasons recorded on an internal publish.
 const (
-	npAbandoned = "abandoned"
-	npLost      = "lost_staged"
-	npRecovered = "recovered"
-	npExists    = "entry_exists"
+	npAbandoned    = "abandoned"
+	npLost         = "lost_staged"
+	npRecovered    = "recovered"
+	npExists       = "entry_exists"
+	npRenameFailed = "rename_failed"
+	// reasonQuarantine marks an eviction that quarantines its entry.
+	reasonQuarantine = "quarantine"
 )
 
 // Audit events.
@@ -113,8 +117,23 @@ type hooks struct {
 	// waiting is called once a requester has joined a download and
 	// released what it holds.
 	waiting func()
-	// abandonChecked is called after each abandonment check.
-	abandonChecked func()
+	// abandonChecked is called after each abandonment check with whether
+	// it abandoned the download.
+	abandonChecked func(abandoned bool)
+	// afterStream is called once a download's body is complete, with a
+	// function that abandons the download.
+	afterStream func(abandon func())
+	// afterWait is called after a requester's wait ended without error,
+	// before its next hit check.
+	afterWait func()
+	// flightExit is called at the end of a download's goroutine.
+	flightExit func()
+	// afterList is called by Evict after it listed the entries.
+	afterList func()
+	// afterHash is called by the scrub after it hashed an entry.
+	afterHash func()
+	// failCommit makes the named commit fail before it is attempted.
+	failCommit map[string]error
 }
 
 // Cache is the image cache of the agent's pools.
@@ -127,16 +146,52 @@ type Cache struct {
 	locks keyedLocks
 
 	mu       sync.Mutex
+	closed   bool
 	flights  map[string]*flight
 	pins     map[string]int
-	reserved map[string]uint64
+	reserved map[string]map[*reservation]struct{}
 	sems     map[string]*fsx.Semaphore
 	busy     map[string]bool
 }
 
+// reservation is the space one download reserved: its expected size plus
+// headroom, less what it has written so far (the written bytes are already
+// gone from the filesystem's free space).
+type reservation struct {
+	need    uint64
+	written atomic.Uint64
+}
+
+// outstanding is the part of the reservation not yet written.
+func (r *reservation) outstanding() uint64 {
+	if guard.Off(guard.CacheReservationWritten) {
+		return r.need
+	}
+	return sat(r.need, r.written.Load())
+}
+
+// countingSink counts the bytes a download writes into its reservation.
+type countingSink struct {
+	f   Sink
+	res *reservation
+}
+
+func (s countingSink) WriteAt(p []byte, off int64) (int, error) {
+	n, err := s.f.WriteAt(p, off)
+	if n > 0 {
+		s.res.written.Add(uint64(n)) // #nosec G115 -- n > 0
+	}
+	return n, err
+}
+
+func (s countingSink) Truncate(size int64) error { return s.f.Truncate(size) }
+
 // flight is one running internal publish, joined by its waiters.
 type flight struct {
+	// key is the download's key (the entry and the URL's digest); entry is
+	// the entry's key.
 	key     string
+	entry   string
 	req     Request
 	match   *Match
 	waiters int
@@ -181,15 +236,20 @@ func openWith(o Options, h hooks) (*Cache, error) {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	return &Cache{o: o, h: h, ctx: ctx, stop: stop, flights: map[string]*flight{}, pins: map[string]int{},
-		reserved: map[string]uint64{}, sems: map[string]*fsx.Semaphore{}, busy: map[string]bool{}}, nil
+		reserved: map[string]map[*reservation]struct{}{}, sems: map[string]*fsx.Semaphore{}, busy: map[string]bool{}}, nil
 }
 
 // Close stops every running download and waits for it. A download stopped
 // this way leaves its records at their last durable step; recovery at the
 // next start finishes or discards it.
 func (c *Cache) Close() {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
 	c.stop()
-	c.wg.Wait()
+	if !guard.Off(guard.CacheCloseWaits) {
+		c.wg.Wait()
+	}
 }
 
 // keyedLocks is a mutex per cache entry.
@@ -316,6 +376,9 @@ func (c *Cache) syncPoint(f *fsx.File, g guard.Name) error {
 
 // commit commits fn and traces it as "commit:<what>".
 func (c *Cache) commit(ctx context.Context, what string, fn func(tx *journal.Tx) error) error {
+	if err, ok := c.h.failCommit[what]; ok && err != nil {
+		return fmt.Errorf("commit %s: %w", what, err)
+	}
 	if _, err := c.o.Journal.Update(ctx, fn); err != nil {
 		return fmt.Errorf("commit %s: %w", what, err)
 	}
@@ -374,7 +437,9 @@ func (c *Cache) isBusy(op string) bool {
 
 // rmtree removes the entry name below dir and everything in it, fd-relative
 // and never following a link: an entry that is not a directory is unlinked,
-// a directory is emptied and removed. A missing entry is not an error.
+// a directory is emptied and removed. A missing entry is not an error. It
+// never opens anything but directories (with O_DIRECTORY), so a planted FIFO
+// or device is unlinked, never opened.
 func (c *Cache) rmtree(dir *fsx.File, name string, depth int) error {
 	err := dir.Unlink(name, false)
 	switch {
@@ -440,7 +505,16 @@ func (c *Cache) Available(pool string) (uint64, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return sat(free, c.reserved[pool]), nil
+	return sat(free, c.outstandingLocked(pool)), nil
+}
+
+// outstandingLocked sums the unwritten part of the pool's reservations.
+func (c *Cache) outstandingLocked(pool string) uint64 {
+	var n uint64
+	for r := range c.reserved[pool] {
+		n += r.outstanding()
+	}
+	return n
 }
 
 func sat(a, b uint64) uint64 {
@@ -453,24 +527,28 @@ func sat(a, b uint64) uint64 {
 // reserve checks that need bytes are free beyond every other running
 // download's reservation and reserves them. The returned release gives them
 // back.
-func (c *Cache) reserve(pool string, need uint64) (func(), error) {
+func (c *Cache) reserve(pool string, need uint64) (*reservation, func(), error) {
 	free, _, err := c.o.Pools.Space(pool)
 	if err != nil {
-		return nil, fail(ReasonStorageNotReady, "")
+		return nil, nil, fail(ReasonStorageNotReady, "")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	avail := free
 	if !guard.Off(guard.CacheSpaceReservation) {
-		avail = sat(free, c.reserved[pool])
+		avail = sat(free, c.outstandingLocked(pool))
 	}
 	if avail < need && !guard.Off(guard.CacheSpacePrecheck) {
-		return nil, fail(ReasonInsufficientSpace, "")
+		return nil, nil, fail(ReasonInsufficientSpace, "")
 	}
-	c.reserved[pool] += need
-	return func() {
+	r := &reservation{need: need}
+	if c.reserved[pool] == nil {
+		c.reserved[pool] = map[*reservation]struct{}{}
+	}
+	c.reserved[pool][r] = struct{}{}
+	return r, func() {
 		c.mu.Lock()
-		c.reserved[pool] -= need
+		delete(c.reserved[pool], r)
 		c.mu.Unlock()
 	}, nil
 }

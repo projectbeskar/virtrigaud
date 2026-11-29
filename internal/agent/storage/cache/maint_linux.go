@@ -84,6 +84,9 @@ func (c *Cache) evictLocked(ctx context.Context, root *fsx.Root, pool, name stri
 	e := newEv(pool, name, id, rec)
 	e.trashName, e.event = e.op, evEvicted
 	if quarantine {
+		// The reason is recorded so that a resumed eviction moves the entry
+		// to the quarantine name too.
+		rec.HoldReason = reasonQuarantine
 		e.trashName = e.op + quarantineSuffix
 		e.event = evCorrupt
 		if !recorded {
@@ -164,6 +167,7 @@ func (c *Cache) rollEvictSteps(ctx context.Context, root *fsx.Root, e *ev) error
 			ours = !ok || rec.GetState() == pb.StorageCacheState_STORAGE_CACHE_STATE_EVICTING
 		}
 		if ours {
+			c.trace("evict-trash:" + e.trashName)
 			if err := fsx.Rename(sha, e.name, trash, e.trashName, fsx.RenameNoReplace); err != nil {
 				return err
 			}
@@ -303,7 +307,7 @@ func (c *Cache) resumeEvict(ctx context.Context, root *fsx.Root, o internalOp) e
 		if err != nil {
 			return err
 		}
-		if ok && rec.GetState() == pb.StorageCacheState_STORAGE_CACHE_STATE_EVICTING {
+		if ok && rec.GetState() == pb.StorageCacheState_STORAGE_CACHE_STATE_EVICTING && o.op.GetHoldReason() != reasonQuarantine {
 			e.trashName = e.op
 		}
 	}
@@ -421,6 +425,9 @@ func (c *Cache) Evict(ctx context.Context, pool string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if c.h.afterList != nil {
+		c.h.afterList()
+	}
 	var size uint64
 	var live []cacheEntry
 	for _, e := range es {
@@ -453,8 +460,12 @@ func (c *Cache) evictOne(ctx context.Context, root *fsx.Root, pool string, e cac
 	unlock := c.locks.lock(entryKey(pool, e.name))
 	defer unlock()
 	cur, ok, err := c.cacheRecord(ctx, pool, e.digest, e.fc)
-	if err != nil || !ok || cur.GetState() != pb.StorageCacheState_STORAGE_CACHE_STATE_PUBLISHED || !bytes.Equal(cur.GetPublishOp(), e.rec.GetPublishOp()) {
+	if err != nil || !ok || cur.GetState() != pb.StorageCacheState_STORAGE_CACHE_STATE_PUBLISHED {
 		return false, err
+	}
+	if !bytes.Equal(cur.GetPublishOp(), e.rec.GetPublishOp()) && !guard.Off(guard.CacheEvictSameEntry) {
+		// Replaced since the listing: another entry, maybe just used.
+		return false, nil
 	}
 	pin, err := c.pinned(ctx, pool, e.name, e.digest)
 	if err != nil || pin {
@@ -601,6 +612,9 @@ func (c *Cache) scrubOne(ctx context.Context, root *fsx.Root, pool string, e cac
 		c.recordFault(ctx, pool, herr)
 		return false, herr
 	}
+	if c.h.afterHash != nil {
+		c.h.afterHash()
+	}
 	if bytes.Equal(sum, e.rec.GetRawSha256()) || guard.Off(guard.CacheScrubEvicts) {
 		return false, nil
 	}
@@ -613,8 +627,12 @@ func (c *Cache) scrubOne(ctx context.Context, root *fsx.Root, pool string, e cac
 // that was checked. The caller holds the entry mutex.
 func (c *Cache) quarantineIfSame(ctx context.Context, root *fsx.Root, pool string, e cacheEntry) error {
 	cur, ok, err := c.cacheRecord(ctx, pool, e.digest, e.fc)
-	if err != nil || !ok || !bytes.Equal(cur.GetPublishOp(), e.rec.GetPublishOp()) || cur.GetState() != pb.StorageCacheState_STORAGE_CACHE_STATE_PUBLISHED {
+	if err != nil || !ok || cur.GetState() != pb.StorageCacheState_STORAGE_CACHE_STATE_PUBLISHED {
 		return err
+	}
+	if !bytes.Equal(cur.GetPublishOp(), e.rec.GetPublishOp()) && !guard.Off(guard.CacheScrubSameEntry) {
+		// Replaced since it was checked: the new entry was not.
+		return nil
 	}
 	return c.evictLocked(ctx, root, pool, e.name, true, true)
 }
@@ -782,7 +800,7 @@ func (c *Cache) verifyAt(root *fsx.Root, rel string, id *pb.StorageFileIdentity)
 	if guard.Off(guard.CacheRecoverVerify) {
 		return true, nil
 	}
-	f, err := root.OpenFile(rel, unix.O_RDONLY)
+	f, err := root.OpenFile(rel, unix.O_RDONLY|unix.O_NONBLOCK)
 	if err != nil {
 		if notExist(err) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
 			return false, nil
@@ -814,10 +832,10 @@ func (c *Cache) quarantineStaging(_ context.Context, root *fsx.Root, tmp *fsx.Fi
 	if err := fsx.Rename(tmp, p.op, trash, p.op+quarantineSuffix, fsx.RenameNoReplace); err != nil {
 		return err
 	}
-	if err := c.syncPoint(tmp, guard.CacheSyncRecoverTmp); err != nil {
+	if err := c.syncPoint(tmp, guard.CacheSyncRecoverQuarantineTmp); err != nil {
 		return err
 	}
-	return c.syncPoint(trash, guard.CacheSyncQuarantineTrash)
+	return c.syncPoint(trash, guard.CacheSyncRecoverQuarantineTrash)
 }
 
 // removeTmpGarbage removes cache/tmp entries no open operation owns (the
