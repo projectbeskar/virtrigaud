@@ -31,6 +31,9 @@ import (
 
 const testFloor = 100
 
+// testInstall is the installation of the fencing harness's enrolments.
+var testInstall = bytes.Repeat([]byte{0x1a}, 16)
+
 // holderOf is a 16-byte holder filled with b.
 func holderOf(b byte) []byte { return bytes.Repeat([]byte{b}, 16) }
 
@@ -44,7 +47,7 @@ func fencingHarness(t *testing.T) (*harness, []byte) {
 	h := newHarness(t)
 	h.opts = func(o *opstore.Options) { o.Fencing = true }
 	h.boot()
-	if err := h.s.Enrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: h.enrol, ProviderUID: h.provider, InstallID: rid(),
+	if err := h.s.Enrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: h.enrol, ProviderUID: h.provider, InstallID: testInstall,
 		StartEpoch: h.start, FenceFloor: testFloor}); err != nil {
 		t.Fatalf("enrol: %v", err)
 	}
@@ -171,14 +174,30 @@ func TestFencing_MinGenerationCarriedToNewEnrolment(t *testing.T) {
 	if _, err := activate(t, h, c, grant(h, testFloor+1, holderOf(1), 6, 2)); err != nil {
 		t.Fatal(err)
 	}
-	next := rid()
-	if err := h.s.Reenrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: next, ProviderUID: h.provider, InstallID: rid(),
-		StartEpoch: h.start + 1, FenceFloor: testFloor + 1}); err != nil {
-		t.Fatal(err)
+	reenrol := func(install []byte, floor uint64) {
+		t.Helper()
+		next := rid()
+		if err := h.s.Reenrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: next, ProviderUID: h.provider, InstallID: install,
+			StartEpoch: h.start + floor - testFloor, FenceFloor: floor}); err != nil {
+			t.Fatal(err)
+		}
+		h.enrol = next
 	}
-	h.enrol = next
+	// The same installation: the minimum generation is carried.
+	reenrol(testInstall, testFloor+1)
 	if st := fencingState(t, h); st.MinGeneration != 6 || st.HW.Counter != testFloor+1 {
-		t.Fatalf("new enrolment %+v, want minimum generation 6", st)
+		t.Fatalf("same installation %+v, want minimum generation 6", st)
+	}
+	// A reinstalled manager (a new installation, whose generations start
+	// again at 1) for the same Provider: nothing is carried, and the new
+	// installation's generation 1 activates.
+	reenrol(bytes.Repeat([]byte{0x2b}, 16), testFloor+2)
+	if st := fencingState(t, h); st.MinGeneration != 0 {
+		t.Fatalf("new installation %+v, want no minimum generation", st)
+	}
+	c = fencingAttest(t, h, nil)
+	if _, err := activate(t, h, c, grant(h, testFloor+3, holderOf(3), 1, 2)); err != nil {
+		t.Fatalf("generation 1 of the new installation: %v", err)
 	}
 }
 

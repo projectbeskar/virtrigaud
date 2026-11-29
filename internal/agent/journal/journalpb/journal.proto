@@ -715,4 +715,9 @@ message FencingState {
   // consumed_request_uids are the approved requests the host has executed
   // under this enrolment, at most a bounded number; each is accepted once.
   repeated string consumed_request_uids = 9;
+  // install_id is the 16-byte installation of the enrolment. Authority
+  // generations belong to one installation, so a new enrolment carries the
+  // minimum generation forward only from one of the same Provider and
+  // installation.
+  bytes install_id = 10;
 }

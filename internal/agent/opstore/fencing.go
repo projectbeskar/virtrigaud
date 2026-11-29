@@ -242,11 +242,14 @@ func zeroHolder() []byte { return make([]byte, idLen) }
 
 // initialFencingState is the fencing state of the fencing-mode enrolment e,
 // in tx: the activated epoch is (fencing floor, all-zero holder); the minimum
-// generation is the highest any earlier enrolment of the same Provider held
-// in this store (never lower, so a re-enrolment does not reopen generations
-// a previous enrolment had retired); nothing else is set yet.
+// generation is the highest any earlier enrolment of the same Provider and
+// installation held in this store (never lower, so a re-enrolment does not
+// reopen generations a previous enrolment had retired; authority generations
+// belong to one installation, so after a reinstall, whose generations start
+// again at 1, nothing is carried); nothing else is set yet.
 func initialFencingState(tx *journal.Tx, e Enrolment) (*pb.FencingState, error) {
-	st := &pb.FencingState{EnrolmentId: bytes.Clone(e.ID), ProviderUid: e.ProviderUID, FenceFloor: e.FenceFloor}
+	st := &pb.FencingState{EnrolmentId: bytes.Clone(e.ID), ProviderUid: e.ProviderUID, InstallId: bytes.Clone(e.InstallID),
+		FenceFloor: e.FenceFloor}
 	if !guard.Off(guard.FenceFloorInit) {
 		st.Hw = &pb.Epoch{Counter: e.FenceFloor, Holder: zeroHolder()}
 	}
@@ -258,7 +261,8 @@ func initialFencingState(tx *journal.Tx, e Enrolment) (*pb.FencingState, error) 
 		if err := unmarshalRecord(raw, prev); err != nil {
 			return err
 		}
-		if prev.GetProviderUid() == e.ProviderUID && prev.GetMinGeneration() > st.GetMinGeneration() {
+		sameInstall := bytes.Equal(prev.GetInstallId(), e.InstallID) || guard.Off(guard.MinGenerationSameInstall)
+		if prev.GetProviderUid() == e.ProviderUID && sameInstall && prev.GetMinGeneration() > st.GetMinGeneration() {
 			st.MinGeneration = prev.GetMinGeneration()
 		}
 		return nil

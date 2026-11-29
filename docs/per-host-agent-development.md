@@ -599,9 +599,11 @@ alone, so a store with identity-mode enrolments only stays readable by older age
 transaction that first writes a fencing-mode enrolment raises the minimum reader version
 to 4, so from then on an agent without fencing refuses the store.
 
-A new fencing-mode enrolment of the same Provider starts at the highest minimum
-generation an earlier enrolment held in the store, never lower, so a re-enrolment does not
-reopen authority generations the previous enrolment had retired (a store that was lost or
+A new fencing-mode enrolment of the same Provider and installation starts at the highest
+minimum generation an earlier enrolment of both held in the store, never lower, so a
+re-enrolment does not reopen authority generations the previous enrolment had retired.
+Authority generations belong to one installation: after a manager reinstall (a new
+install id, whose generations start again at 1) nothing is carried (a store that was lost or
 replaced starts from none: the minimum then comes back with the first activation).
 
 Not implemented yet: ceremonies (a grant or request that names a ceremony record is
