@@ -19,6 +19,7 @@ package opstore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 
 	"google.golang.org/protobuf/proto"
@@ -96,6 +97,15 @@ const (
 	// RefusalEpochNotActivated: under host-scoped fencing, the grant's epoch
 	// is above the epoch the host has activated. Not definite.
 	RefusalEpochNotActivated
+	// RefusalGenerationBelowMinimum: under host-scoped fencing, the grant's
+	// authority generation is below the host's minimum. Not definite
+	// (decided before the op_id is looked up); the agent's server answers
+	// STALE_EPOCH with the cause generation_below_minimum.
+	RefusalGenerationBelowMinimum
+	// RefusalGenerationJump: under host-scoped fencing, the grant's
+	// authority generation exceeds the host's minimum by more than the
+	// generation jump bound. Not definite; JUMP_TOO_LARGE.
+	RefusalGenerationJump
 	// RefusalStaleAttestation: under host-scoped fencing, a new operation's
 	// grant names another attestation session than the host's current one.
 	// Definite (the op_id is not known, as known op_ids are answered
@@ -155,8 +165,10 @@ func (r Refusal) Reason() string {
 		return ReasonVMNotOwned
 	case RefusalUnknownToAgent, RefusalExpectKnownUnknown:
 		return ReasonUnknownToAgent
-	case RefusalStaleEpoch:
+	case RefusalStaleEpoch, RefusalGenerationBelowMinimum:
 		return ReasonStaleEpoch
+	case RefusalGenerationJump:
+		return ReasonJumpTooLarge
 	case RefusalEpochNotActivated:
 		return ReasonEpochNotActivated
 	case RefusalStaleAttestation:
@@ -176,6 +188,8 @@ func (r Refusal) String() string {
 		return AuditExpectKnownUnknown
 	case RefusalStaleAttestation:
 		return AuditStaleAttestation
+	case RefusalGenerationBelowMinimum:
+		return AuditGenerationBelowMinimum
 	}
 	if r == RefusalNone {
 		return "NONE"
@@ -202,6 +216,10 @@ const AuditExpectKnownUnknown = "expect_known_unknown"
 
 // AuditStaleAttestation is the audit reason of RefusalStaleAttestation.
 const AuditStaleAttestation = "stale_attestation"
+
+// AuditGenerationBelowMinimum is the audit reason of
+// RefusalGenerationBelowMinimum.
+const AuditGenerationBelowMinimum = "generation_below_minimum"
 
 // Decision is the answer to an admission.
 type Decision struct {
@@ -421,8 +439,13 @@ type fencingDecision struct {
 // RefusalStaleAttestation, definite).
 func decide(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd fencingDecision) (d Decision, accept, adopt bool, err error) {
 	if fd.state != nil {
-		if err := checkEpochEqualsHW(fd.state, r.FencingEpoch); err != nil {
-			if FencingReason(err) == ReasonEpochNotActivated {
+		if err := checkGrantAgainstState(fd.state, r.FencingEpoch, r.FencingGeneration); err != nil {
+			switch {
+			case errors.Is(err, ErrGenerationBelowMinimum):
+				return refused(RefusalGenerationBelowMinimum), false, false, nil
+			case FencingReason(err) == ReasonJumpTooLarge:
+				return refused(RefusalGenerationJump), false, false, nil
+			case FencingReason(err) == ReasonEpochNotActivated:
 				return refused(RefusalEpochNotActivated), false, false, nil
 			}
 			return refused(RefusalStaleEpoch), false, false, nil

@@ -102,6 +102,10 @@ type RetireRequest struct {
 	// host-scoped fencing it must be the activated epoch (a *FencingRefusal
 	// otherwise, nothing changed).
 	Epoch *Epoch
+	// Generation is the grant's authority generation, for a grant at grant
+	// version 3; under host-scoped fencing it must pass the host's minimum
+	// generation and its jump bound.
+	Generation uint64
 }
 
 // RetireResult is the outcome of a retire-if-unknown.
@@ -160,7 +164,7 @@ func (s *Store) RetireIfUnknown(ctx context.Context, r RetireRequest) (RetireRes
 	if err := s.retireAllowed(r); err != nil {
 		return RetireResult{}, fmt.Errorf("retire: %w", err)
 	}
-	if err := s.checkActiveEpoch(ctx, r.Epoch); err != nil {
+	if err := s.checkActiveGrant(ctx, r.Epoch, r.Generation); err != nil {
 		return RetireResult{}, fmt.Errorf("retire: %w", err)
 	}
 	if res, done, err := s.retireTraceScan(ctx, r.Op); err != nil || done {
@@ -173,7 +177,7 @@ func (s *Store) RetireIfUnknown(ctx context.Context, r RetireRequest) (RetireRes
 		return RetireResult{}, fmt.Errorf("retire: %w", err)
 	}
 	// The epoch again under the lock every activation takes.
-	if err := s.checkActiveEpoch(ctx, r.Epoch); err != nil {
+	if err := s.checkActiveGrant(ctx, r.Epoch, r.Generation); err != nil {
 		return RetireResult{}, fmt.Errorf("retire: %w", err)
 	}
 	return s.retireLocked(ctx, r)

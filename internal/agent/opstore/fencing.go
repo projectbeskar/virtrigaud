@@ -289,6 +289,33 @@ func (s *Store) Fencing(ctx context.Context) (st FencingState, ok bool, err erro
 	return st, ok, nil
 }
 
+// checkGeneration is the authority generation rule of every grant at grant
+// version 3: below the host's minimum generation ErrGenerationBelowMinimum;
+// above it by more than GenerationJumpBound JUMP_TOO_LARGE (once the host has
+// a minimum). Neither changes anything.
+func checkGeneration(f *pb.FencingState, gen uint64) error {
+	if gen < f.GetMinGeneration() && !guard.Off(guard.MinGeneration) {
+		return ErrGenerationBelowMinimum
+	}
+	if minGen := f.GetMinGeneration(); minGen != 0 && gen > minGen && gen-minGen > GenerationJumpBound &&
+		!guard.Off(guard.GenerationJumpBound) {
+		return fencingRefused(ReasonJumpTooLarge)
+	}
+	return nil
+}
+
+// checkGrantAgainstState applies, to a grant at grant version 3 that is not an
+// activation, the generation rule (checkGeneration) and then the epoch rule
+// (checkEpochEqualsHW).
+func checkGrantAgainstState(f *pb.FencingState, epoch *Epoch, gen uint64) error {
+	if !guard.Off(guard.GenerationEveryGrant) {
+		if err := checkGeneration(f, gen); err != nil {
+			return err
+		}
+	}
+	return checkEpochEqualsHW(f, epoch)
+}
+
 // checkEpochEqualsHW is the epoch rule of every grant that is not an
 // activation at grant version 3 (OPERATION, LEDGER_MARK,
 // RETIRE_IF_UNKNOWN): the grant's epoch must be the activated one, else
@@ -310,9 +337,9 @@ func checkEpochEqualsHW(f *pb.FencingState, epoch *Epoch) error {
 	return nil
 }
 
-// checkActiveEpoch applies checkEpochEqualsHW to the active enrolment when
-// it is in fencing mode; nil otherwise.
-func (s *Store) checkActiveEpoch(ctx context.Context, epoch *Epoch) error {
+// checkActiveGrant applies checkGrantAgainstState to the active enrolment
+// when it is in fencing mode; nil otherwise.
+func (s *Store) checkActiveGrant(ctx context.Context, epoch *Epoch, gen uint64) error {
 	if !s.opts.Fencing {
 		return nil
 	}
@@ -321,7 +348,7 @@ func (s *Store) checkActiveEpoch(ctx context.Context, epoch *Epoch) error {
 		if err != nil || f == nil {
 			return err
 		}
-		return checkEpochEqualsHW(f, epoch)
+		return checkGrantAgainstState(f, epoch, gen)
 	})
 }
 
@@ -366,12 +393,8 @@ func (g AuthorityGrant) validate() error {
 // ActivationJumpBound JUMP_TOO_LARGE). raise reports whether g raises the
 // activated epoch. Nothing is changed.
 func activationVerdict(f *pb.FencingState, g AuthorityGrant) (raise bool, err error) {
-	if g.Generation < f.GetMinGeneration() && !guard.Off(guard.MinGeneration) {
-		return false, ErrGenerationBelowMinimum
-	}
-	if minGen := f.GetMinGeneration(); minGen != 0 && g.Generation > minGen && g.Generation-minGen > GenerationJumpBound &&
-		!guard.Off(guard.GenerationJumpBound) {
-		return false, fencingRefused(ReasonJumpTooLarge)
+	if err := checkGeneration(f, g.Generation); err != nil {
+		return false, err
 	}
 	if p := f.GetEalPosition(); p != nil && !guard.Off(guard.EALPosition) {
 		if g.position().less(EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}) {

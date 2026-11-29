@@ -482,6 +482,10 @@ const (
 	// GenerationJumpBound: a grant's authority generation exceeds the
 	// host's minimum by at most the generation jump bound.
 	GenerationJumpBound Name = "generation-jump-bound"
+	// GenerationEveryGrant: an operation, ledger mark or retirement grant of a
+	// fencing-mode enrolment passes the minimum generation and its jump
+	// bound too, not only an activation.
+	GenerationEveryGrant Name = "generation-every-grant"
 	// EALPosition: an activation or attestation whose authority log
 	// position is below the host's is refused.
 	EALPosition Name = "eal-position"
@@ -556,7 +560,7 @@ func All() []Name {
 		StorageHeldBindingCreated, StorageFoldAllHolds, StorageFoldReferencedKept, StorageFoldSkipsBadRecords,
 		StoragePutOpOwnerMatch,
 		FenceFloorBound, FenceFloorInit, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
-		GenerationJumpBound, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
+		GenerationJumpBound, GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 	}
 }

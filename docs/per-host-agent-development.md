@@ -552,6 +552,11 @@ store lock every activation takes:
   an accepted attestation commits its fencing state in the same transaction as the
   store's attestation record. Its answer carries the same fencing fields and the first
   page of inherited operations.
+- **Every grant** (operations, ledger marks and retirements as well as activations and
+  attestations): the authority generation must not be below the minimum (an operation is
+  refused `STALE_EPOCH` with the cause `generation_below_minimum`, an authority grant
+  `grant_invalid`) nor above it by more than 16 (`JUMP_TOO_LARGE`), checked under the
+  store lock before anything else; neither is a definite not-performed.
 - **Operations**: the grant's epoch must be the activated one (`STALE_EPOCH` below,
   `EPOCH_NOT_ACTIVATED` above; neither is a definite not-performed). A new operation's
   grant must name the current attestation session (`GRANT_MISMATCH`, cause

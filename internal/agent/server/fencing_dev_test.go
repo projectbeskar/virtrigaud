@@ -36,6 +36,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
+	"github.com/projectbeskar/virtrigaud/internal/operation/signtest"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -260,4 +261,33 @@ func TestFencingServer_IdentityHostRefusesFencing(t *testing.T) {
 	b.EalSeq, b.IssuedFloor, b.LedgerHwAcked = 1, 1, floorEpoch()
 	wantOutcome(t, e.attest(t, signV3(t, e, b)), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, answer.ReasonGrantInvalid)
 	assert.Equal(t, hostidentity.ModeIdentity, e.pki.Record.Mode)
+}
+
+// TestFencingServer_GenerationOnOperations: after an activation at authority
+// generation 2, an operation grant of generation 1 is refused STALE_EPOCH
+// (not definite) with the cause generation_below_minimum.
+func TestFencingServer_GenerationOnOperations(t *testing.T) {
+	e := newFencingEnv(t)
+	_, c := e.attestV3(t, pAttest, floorEpoch(), 1, nil)
+	g2, err := signtest.New(e.pki.GrantCA.Cert, e.pki.GrantCA.Key, e.pki.Record.InstallID, signtest.Options{Generation: 2})
+	require.NoError(t, err)
+	e2 := &providerv1.Epoch{Counter: serverFloor + 1, Holder: nonce(2)}
+	b := commonV3(e, providerv1.GrantKind_GRANT_KIND_ACTIVATE, e2)
+	b.AuthorityGeneration, b.EalSeq, b.AttestationId = 2, 1, c
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(b)
+	require.NoError(t, err)
+	sig, err := g2.Sign(context.Background(), raw, b.GetNotAfter().AsTime())
+	require.NoError(t, err)
+	resp, err := e.ha.Activate(ctx(t), &providerv1.ActivateRequest{TargetHostId: trusttest.HostName, AnswerNonce: nonce(0x35),
+		Grant: &providerv1.OperationGrant{Body: raw, Signature: sig.Signature, SignerCertChain: sig.Chain}})
+	require.NoError(t, err)
+	a := &providerv1.AuthorityAnswer{}
+	verifyBlob(t, e.opsEnv, resp.GetHostAnswer(), answer.BodyTypeAuthorityAnswer, a)
+	wantOutcome(t, a, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, "")
+	require.Equal(t, uint64(2), a.GetMinGeneration())
+
+	o := e.newOp(kCreate, "vm-g", randID(), 1, createReq("vm-g", nil))
+	err = e.sendV3(t, o, e2, c) // signed by the generation 1 signer
+	assert.Equal(t, opstore.ReasonStaleEpoch, reasonOf(err), "%v", err)
+	assert.Contains(t, err.Error(), "authority generation")
 }

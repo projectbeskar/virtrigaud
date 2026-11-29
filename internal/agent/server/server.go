@@ -242,6 +242,10 @@ const (
 	// host in fencing mode, of a new operation whose grant names another
 	// attestation session than the host's current one (development builds).
 	CauseStaleAttestation = "stale_attestation"
+	// CauseGenerationBelowMinimum is the cause, in a STALE_EPOCH refusal of
+	// a host in fencing mode, of a grant whose authority generation is below
+	// the lowest the host accepts (development builds).
+	CauseGenerationBelowMinimum = "generation_below_minimum"
 )
 
 // ReasonLedgerBehind is the ErrorInfo reason (in ErrorInfoDomain) of an

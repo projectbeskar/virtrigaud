@@ -93,6 +93,10 @@ type LedgerMarkRequest struct {
 	// host-scoped fencing it must be the activated epoch (a *FencingRefusal
 	// otherwise, nothing changed).
 	Epoch *Epoch
+	// Generation is the grant's authority generation, for a grant at grant
+	// version 3; under host-scoped fencing it must pass the host's minimum
+	// generation and its jump bound.
+	Generation uint64
 }
 
 // LedgerMarkResult is the outcome of a ledger mark.
@@ -425,7 +429,7 @@ func (s *Store) LedgerMark(ctx context.Context, r LedgerMarkRequest) (LedgerMark
 	if !bytes.Equal(cur.Session, r.Session) && !guard.Off(guard.LedgerMarkSession) {
 		return LedgerMarkResult{}, fmt.Errorf("ledger mark: %w", ErrStaleAttestation)
 	}
-	if err := s.checkActiveEpoch(ctx, r.Epoch); err != nil {
+	if err := s.checkActiveGrant(ctx, r.Epoch, r.Generation); err != nil {
 		return LedgerMarkResult{}, fmt.Errorf("ledger mark: %w", err)
 	}
 	var verdict journal.LostReason

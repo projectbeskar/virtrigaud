@@ -112,7 +112,7 @@ func fencingState(t *testing.T, h *harness) opstore.FencingState {
 // fencedReq is h.req carrying the fencing epoch and session.
 func fencedReq(h *harness, vm string, e opstore.Epoch, c []byte) opstore.Request {
 	r := h.req(vm, rid(), kCreate, 1)
-	r.FencingEpoch, r.Session = &e, c
+	r.FencingEpoch, r.Session, r.FencingGeneration = &e, c, 1
 	return r
 }
 
@@ -359,14 +359,14 @@ func TestFencing_AttestAuthorityHalf(t *testing.T) {
 func TestFencing_LedgerMarkAndRetireEpoch(t *testing.T) {
 	h, c := fencingHarness(t)
 	stale := opstore.Epoch{Counter: testFloor - 1, Holder: holderOf(1)}
-	_, err := h.s.LedgerMark(t.Context(), opstore.LedgerMarkRequest{Session: c, Ledger: h.s.Position(), Epoch: &stale})
+	_, err := h.s.LedgerMark(t.Context(), opstore.LedgerMarkRequest{Session: c, Ledger: h.s.Position(), Epoch: &stale, Generation: 1})
 	wantFencingRefusal(t, err, opstore.ReasonStaleEpoch)
 	hw := opstore.Epoch{Counter: testFloor, Holder: zeroH()}
-	if _, err := h.s.LedgerMark(t.Context(), opstore.LedgerMarkRequest{Session: c, Ledger: h.s.Position(), Epoch: &hw}); err != nil {
+	if _, err := h.s.LedgerMark(t.Context(), opstore.LedgerMarkRequest{Session: c, Ledger: h.s.Position(), Epoch: &hw, Generation: 1}); err != nil {
 		t.Fatalf("ledger mark at the activated epoch: %v", err)
 	}
 	ahead := opstore.Epoch{Counter: testFloor + 1, Holder: holderOf(1)}
-	_, err = h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: h.req("vm-r", rid(), kCreate, 1), Epoch: &ahead})
+	_, err = h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: h.req("vm-r", rid(), kCreate, 1), Epoch: &ahead, Generation: 1})
 	wantFencingRefusal(t, err, opstore.ReasonEpochNotActivated)
 }
 
@@ -443,5 +443,49 @@ func TestFencing_ResumedStepWaitsForAdoption(t *testing.T) {
 	}
 	if v := h.run(r); v.State != opstore.StateCompleted {
 		t.Fatalf("after the adoption: %+v", v)
+	}
+}
+
+// TestFencing_GenerationOnEveryGrant: operation, ledger mark and retirement
+// grants pass the minimum generation and its jump bound too, before the
+// op_id is looked up (neither refusal is definite).
+func TestFencing_GenerationOnEveryGrant(t *testing.T) {
+	h, c := fencingHarness(t)
+	g := grant(h, testFloor+1, holderOf(1), 5, 1)
+	if _, err := activate(t, h, c, g); err != nil {
+		t.Fatal(err)
+	}
+	hw := g.Epoch
+	op := func(gen uint64) opstore.Decision {
+		r := fencedReq(h, "vm-g", hw, c)
+		r.FencingGeneration = gen
+		return h.admit(r)
+	}
+	if d := op(4); !d.IsRefusal(opstore.RefusalGenerationBelowMinimum) || d.Refusal.DefiniteNotPerformed() ||
+		d.Refusal.Reason() != opstore.ReasonStaleEpoch {
+		t.Fatalf("operation below the minimum: %+v", d)
+	}
+	if d := op(5 + opstore.GenerationJumpBound + 1); !d.IsRefusal(opstore.RefusalGenerationJump) || d.Refusal.DefiniteNotPerformed() {
+		t.Fatalf("operation beyond the jump: %+v", d)
+	}
+	r := fencedReq(h, "vm-ok", hw, c)
+	r.FencingGeneration = 5
+	h.do(r)
+	// A known operation is refused on its generation too (the rule comes
+	// before the lookup).
+	r.FencingGeneration = 4
+	if d := h.admit(r); !d.IsRefusal(opstore.RefusalGenerationBelowMinimum) {
+		t.Fatalf("known operation below the minimum: %+v", d)
+	}
+	_, err := h.s.LedgerMark(t.Context(), opstore.LedgerMarkRequest{Session: c, Ledger: h.s.Position(), Epoch: &hw, Generation: 4})
+	if !errors.Is(err, opstore.ErrGenerationBelowMinimum) {
+		t.Fatalf("ledger mark below the minimum: %v", err)
+	}
+	_, err = h.s.LedgerMark(t.Context(), opstore.LedgerMarkRequest{Session: c, Ledger: h.s.Position(), Epoch: &hw,
+		Generation: 5 + opstore.GenerationJumpBound + 1})
+	wantFencingRefusal(t, err, opstore.ReasonJumpTooLarge)
+	_, err = h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: h.req("vm-r", rid(), kCreate, 1), Epoch: &hw, Generation: 4})
+	if !errors.Is(err, opstore.ErrGenerationBelowMinimum) {
+		t.Fatalf("retirement below the minimum: %v", err)
 	}
 }

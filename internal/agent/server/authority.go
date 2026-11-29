@@ -332,7 +332,7 @@ func (s *Server) ledgerMark(ctx context.Context, req *providerv1.LedgerMarkReque
 		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""
 	}
 	res, err := s.opts.Authority.LedgerMark(ctx, opstore.LedgerMarkRequest{Session: bytes.Clone(got.Body.GetAttestationId()),
-		Ledger: position(got.Body.GetLedger()), Epoch: s.fencingEpochOf(got.Body)})
+		Ledger: position(got.Body.GetLedger()), Epoch: s.fencingEpochOf(got.Body), Generation: got.Body.GetAuthorityGeneration()})
 	if o, reason, ok := fencingOutcome(err); ok {
 		return o, reason
 	}
@@ -460,7 +460,7 @@ func (s *Server) retireVerified(ctx context.Context, b *providerv1.GrantBody) re
 		Op: opstore.Request{ProviderUID: b.GetProviderUid(), EnrolmentID: b.GetEnrolmentId(), OpID: b.GetOpId(), VMUID: b.GetVmUid(),
 			BindingID: b.GetBindingId(), Kind: b.GetKind(), Attempt: b.GetAttempt(), IntentDigest: b.GetIntentDigest(),
 			MintEpoch: opstore.Epoch{Counter: b.GetMintEpoch().GetCounter(), Holder: b.GetMintEpoch().GetHolder()}},
-		Epoch: s.fencingEpochOf(b)})
+		Epoch: s.fencingEpochOf(b), Generation: b.GetAuthorityGeneration()})
 	if o, reason, ok := fencingOutcome(err); ok {
 		return retireDecision{outcome: o, reason: reason}
 	}

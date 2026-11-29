@@ -252,6 +252,7 @@ func (s *Server) operate(ctx context.Context, method string, req any) (any, erro
 		// Host-scoped fencing: the store accepts only under the activated
 		// epoch, and a new operation only into the current session.
 		r.FencingEpoch, r.Session = s.fencingEpochOf(body), bytes.Clone(body.GetAttestationId())
+		r.FencingGeneration = body.GetAuthorityGeneration()
 	}
 	d, err := s.opts.Operations.Admit(ctx, r)
 	if errors.Is(err, opstore.ErrInvalidRequest) {
@@ -442,6 +443,12 @@ func admissionRefusal(r opstore.Refusal) error {
 	case opstore.RefusalStaleEpoch:
 		return refusal(codes.FailedPrecondition, opstore.ReasonStaleEpoch, "the grant's epoch is older than the epoch this host has "+
 			"activated: nothing was decided for the op_id")
+	case opstore.RefusalGenerationBelowMinimum:
+		return refusalWith(codes.FailedPrecondition, opstore.ReasonStaleEpoch, "the grant's authority generation is below the "+
+			"lowest this host accepts: nothing was decided for the op_id", map[string]string{MetadataCause: CauseGenerationBelowMinimum})
+	case opstore.RefusalGenerationJump:
+		return refusal(codes.FailedPrecondition, opstore.ReasonJumpTooLarge, "the grant's authority generation is further above "+
+			"the lowest this host accepts than its bound: nothing was decided for the op_id")
 	case opstore.RefusalEpochNotActivated:
 		return refusal(codes.FailedPrecondition, opstore.ReasonEpochNotActivated, "the grant's epoch is not activated on this host: "+
 			"nothing was decided for the op_id; activate it first")

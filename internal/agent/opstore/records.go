@@ -228,6 +228,10 @@ type Request struct {
 	// version 3; a new operation of a fencing-mode enrolment is accepted
 	// only into the current session. It is not an identity field.
 	Session []byte
+	// FencingGeneration is the grant's authority generation, for a grant at
+	// grant version 3 to a fencing-mode enrolment: it must pass the host's
+	// minimum generation and its jump bound. It is not an identity field.
+	FencingGeneration uint64
 }
 
 // ErrInvalidRequest reports a Request with a malformed field.
