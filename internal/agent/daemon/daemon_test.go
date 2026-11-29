@@ -187,9 +187,12 @@ func TestStoreNeedsNewerAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A newer agent migrates the store to a schema that needs readers newer
-	// than this binary.
+	// than this binary: one above every schema this binary knows (a
+	// development build writes the newest of them already).
+	schemas := journal.Schemas()
+	newer := schemas[len(schemas)-1].Version + 1
 	st, err := opstore.Open(context.Background(), opstore.Options{Executor: none.Executor{}, Journal: journal.Options{
-		Dir: h.stateDir, SchemaVersion: journal.SchemaVersion + 1, Migrations: []journal.Migration{{ToVersion: journal.SchemaVersion + 1, MinReader: journal.ReaderMax + 1}}}})
+		Dir: h.stateDir, SchemaVersion: newer, Migrations: []journal.Migration{{ToVersion: newer, MinReader: journal.ReaderMax + 1}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

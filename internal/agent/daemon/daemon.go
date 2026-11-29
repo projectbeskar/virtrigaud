@@ -686,7 +686,12 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		ReplayAudit:   config.DevBuild,
 		// A development build speaks the host ledger protocol: no accepted
 		// operation starts before the ledger mark covers its acceptance.
-		LedgerGate:        config.DevBuild,
+		LedgerGate: config.DevBuild,
+		// A development build implements host-scoped fencing: the store
+		// keeps the fencing state of a fencing-mode enrolment (journal
+		// schema 4). A release build cannot load a fencing-mode
+		// certificate at all.
+		Fencing:           config.DevBuild,
 		AuditRetainEvents: d.o.Config.AuditRetainEvents,
 		AuditRetainBytes:  d.o.Config.AuditRetainBytes,
 	})
@@ -1461,6 +1466,9 @@ func (d *daemon) syncEnrolment(ctx context.Context, st *opstore.Store, id *trust
 	}
 	e := opstore.Enrolment{
 		ID: id.Record.EnrolmentID, ProviderUID: id.Record.ProviderUID, HostID: id.HostID(), InstallID: id.Record.InstallID,
+		// A fencing-mode record (development builds) starts the
+		// enrolment's activated epoch at its fencing floor.
+		FenceFloor: id.Record.FenceFloor,
 	}
 	// Whose store is it? The active enrolment names its host; with none
 	// active, the store marker and the newest enrolment record still held
