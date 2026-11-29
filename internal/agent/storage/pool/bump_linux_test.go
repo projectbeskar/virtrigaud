@@ -35,6 +35,7 @@ import (
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
 )
 
 // A bump writes the next epoch's marker, naming the operation, its step and
@@ -348,4 +349,73 @@ func TestMarkerChangedFaultIsSticky(t *testing.T) {
 	h.open()
 	h.m.RecoveryDone()
 	assert.Equal(t, ReasonMarkerChanged, h.status().Reason)
+}
+
+// An fsync error during registration, re-registration or adoption is
+// committed as a pool fault: the command is refused until the fault is
+// acknowledged, then finishes (guard pool-admin-fault-committed).
+func TestAdminCommandFsyncFaultIsRecorded(t *testing.T) {
+	ctx := context.Background()
+	t.Run("register", func(t *testing.T) {
+		h := newHx(t)
+		h.h.failSync = map[guard.Name]error{guard.PoolSyncRegisterSubdirs: syscall.EIO}
+		h.open()
+		require.ErrorIs(t, h.m.Register(ctx, testPeer, testPool, h.dir), fsx.ErrFaulted)
+		assert.Equal(t, pb.StorageFaultKind_STORAGE_FAULT_KIND_FSYNC_ERROR, h.rec().GetFault().GetKind())
+		h.h.failSync = nil
+		h.open()
+		assert.Equal(t, ReasonFsyncFault, ReasonOf(h.m.Register(ctx, testPeer, testPool, h.dir)))
+		require.NoError(t, h.m.AckFault(ctx, testPeer, testPool))
+		h.register()
+	})
+	t.Run("reregister", func(t *testing.T) {
+		h := newHx(t)
+		h.register()
+		h.h.failSync = map[guard.Name]error{guard.PoolSyncMarker: syscall.EIO}
+		h.open()
+		require.ErrorIs(t, h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true}), fsx.ErrFaulted)
+		assert.NotNil(t, h.rec().GetFault())
+		h.h.failSync = nil
+		h.open()
+		assert.Equal(t, ReasonFsyncFault, ReasonOf(h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true})))
+		require.NoError(t, h.m.AckFault(ctx, testPeer, testPool))
+		require.NoError(t, h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true}))
+		h.m.RecoveryDone()
+		assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
+	})
+	t.Run("adopt", func(t *testing.T) {
+		h, _ := adoptFx(t, map[string][]string{"vm-a": {bindA}})
+		h.h.failSync = map[guard.Name]error{guard.PoolSyncPurgeTrash: syscall.EIO}
+		h.open()
+		_, err := h.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})
+		require.ErrorIs(t, err, fsx.ErrFaulted)
+		assert.NotNil(t, h.rec().GetFault())
+		h.h.failSync = nil
+		h.open()
+		_, err = h.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})
+		assert.Equal(t, ReasonFsyncFault, ReasonOf(err))
+		require.NoError(t, h.m.AckFault(ctx, testPeer, testPool))
+		_, err = h.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})
+		require.NoError(t, err)
+		h.m.RecoveryDone()
+		assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
+	})
+	t.Run("adopt before its intent", func(t *testing.T) {
+		h, _ := adoptFx(t, map[string][]string{"vm-a": {bindA}})
+		require.NoError(t, os.RemoveAll(filepath.Join(h.dir, "snaps")))
+		h.h.failSync = map[guard.Name]error{guard.PoolSyncRegisterSubdirs: syscall.EIO}
+		h.open()
+		_, err := h.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})
+		require.ErrorIs(t, err, fsx.ErrFaulted)
+		assert.NotNil(t, h.rec().GetFault(), "a placeholder record carries the fault")
+		h.h.failSync = nil
+		h.open()
+		err = h.m.Register(ctx, testPeer, testPool, h.dir)
+		assert.Equal(t, ReasonFsyncFault, ReasonOf(err))
+		require.NoError(t, h.m.AckFault(ctx, testPeer, testPool))
+		err = h.m.Register(ctx, testPeer, testPool, h.dir)
+		assert.Equal(t, ReasonRefused, ReasonOf(err), "a registration does not overwrite another store's marker")
+		_, err = h.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})
+		require.NoError(t, err)
+	})
 }

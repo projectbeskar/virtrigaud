@@ -60,7 +60,7 @@ const (
 // host needs the take-over rule.
 func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool, to TakeOver) (AdoptReport, error) {
 	var rep AdoptReport
-	err := m.admin("adopt", name, peer, func() (string, error) {
+	err := m.admin("adopt", name, peer, func() (detail string, err error) {
 		if !purge {
 			return "", refused(name, ReasonRefused, "--purge is required")
 		}
@@ -71,6 +71,8 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		defer func() { _ = m.refreshLocked(ctx, p) }()
+		var uuid string
+		defer func() { m.faultOnSyncError(ctx, p, uuid, err) }()
 		host, err := m.requireHost(ctx, name)
 		if err != nil {
 			return "", err
@@ -88,6 +90,13 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 		if s.marker == nil {
 			return "", refused(name, ReasonMarkerInvalid, "nothing to adopt: "+errText(s.markerErr))
 		}
+		uuid = s.marker.PoolUUID
+		if ok && placeholder(rec) {
+			if rec.GetFault() != nil {
+				return "", refused(name, ReasonFsyncFault, "acknowledge the fault first (ack-fault)")
+			}
+			ok = false // a record made only to carry a fault
+		}
 		// Only an adoption resumes an adoption: its purge operation is
 		// recorded, and the record names the marker's pool.
 		pending, err := pendingAdopt(ctx, m.o.Journal, name)
@@ -97,6 +106,9 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 		resume := ok && pending != nil && rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING && rec.GetPoolUuid() == s.marker.PoolUUID
 		if ok && !resume && !guard.Off(guard.PoolAdoptUnknownOnly) {
 			return "", refused(name, ReasonRefused, "the store has a record of this pool (use reregister)")
+		}
+		if resume && rec.GetFault() != nil {
+			return "", refused(name, ReasonFsyncFault, "acknowledge the fault first (ack-fault)")
 		}
 		if err := m.checkTakeover(ctx, name, host, s.marker, to.FromHost, to.ConfirmHostDown); err != nil {
 			return "", err

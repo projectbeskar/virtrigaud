@@ -243,7 +243,7 @@ func (m *Manager) sameDevice(s *site) bool {
 // record ready. Every step is idempotent: an interrupted registration is run
 // again and resumes.
 func (m *Manager) Register(ctx context.Context, peer *Peer, name, path string) error {
-	return m.admin("register", name, peer, func() (string, error) {
+	return m.admin("register", name, peer, func() (detail string, err error) {
 		p, err := m.pool(name)
 		if err != nil {
 			return "", err
@@ -254,6 +254,8 @@ func (m *Manager) Register(ctx context.Context, peer *Peer, name, path string) e
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		defer func() { _ = m.refreshLocked(ctx, p) }()
+		var uuid string
+		defer func() { m.faultOnSyncError(ctx, p, uuid, err) }()
 		host, err := m.requireHost(ctx, name)
 		if err != nil {
 			return "", err
@@ -266,6 +268,9 @@ func (m *Manager) Register(ctx context.Context, peer *Peer, name, path string) e
 		// re-registration or adoption has recorded a marker and is finished
 		// by its own command.
 		resume := ok && rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING && rec.GetLastMarker() == nil
+		if resume && rec.GetFault() != nil {
+			return "", refused(name, ReasonFsyncFault, "acknowledge the fault first (ack-fault)")
+		}
 		if ok && !resume {
 			if rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING {
 				return "", refused(name, ReasonRefused, "a re-registration or adoption is incomplete (run it again)")
@@ -291,29 +296,32 @@ func (m *Manager) Register(ctx context.Context, peer *Peer, name, path string) e
 				return "", refused(name, ReasonRefused, "the mount root is not empty")
 			}
 		}
+		if resume && s.marker != nil && (rec.GetFsUuid() == "" || s.marker.PoolUUID != rec.GetPoolUuid()) && !guard.Off(guard.PoolRegisterOwnMarker) {
+			return "", refused(name, ReasonRefused, "the pool holds a marker this registration did not write (adopt it)")
+		}
 		id, err := m.identify(name, s)
 		if err != nil {
 			return "", err
 		}
-		if resume {
+		if resume && rec.GetFsUuid() != "" {
 			if f := identityMismatch(rec, id, &Marker{PoolUUID: rec.GetPoolUuid(), FSType: rec.GetFsType(), FSUUID: rec.GetFsUuid(),
 				Device: Device{Kind: rec.GetDevice().GetKind(), ID: rec.GetDevice().GetId()}}); f != "" {
 				return "", refused(name, ReasonIdentityMismatch, f)
 			}
+		}
+		uuid = rec.GetPoolUuid()
+		if uuid == "" {
+			if uuid, err = newPoolUUID(); err != nil {
+				return "", err
+			}
+		} else if err := m.checkDuplicates(name, uuid); err != nil {
+			return "", err
 		}
 		if err := m.ensureLayout(s); err != nil {
 			return "", err
 		}
 		probes, err := m.probe(name, s)
 		if err != nil {
-			return "", err
-		}
-		uuid := rec.GetPoolUuid()
-		if !resume {
-			if uuid, err = newPoolUUID(); err != nil {
-				return "", err
-			}
-		} else if err := m.checkDuplicates(name, uuid); err != nil {
 			return "", err
 		}
 		next := &pb.StoragePool{PoolUuid: uuid, State: pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING}
@@ -342,6 +350,37 @@ func (m *Manager) Register(ctx context.Context, peer *Peer, name, path string) e
 		}
 		return fmt.Sprintf("pool_uuid=%s fs=%s device=%s:%s reflink=%t", uuid, id.FSType, id.Device.Kind, id.Device.ID, probes[probeReflink]), nil
 	})
+}
+
+// faultOnSyncError commits an fsync fault met by an administration command
+// (err wraps fsx.ErrFaulted) to the pool record, creating a registering
+// placeholder record with poolUUID when there is none yet, so that the pool
+// must go through ack-fault before the command is run again.
+func (m *Manager) faultOnSyncError(ctx context.Context, p *pool, poolUUID string, err error) {
+	if err == nil || !errors.Is(err, fsx.ErrFaulted) || guard.Off(guard.PoolAdminFaultCommitted) {
+		return
+	}
+	rec, ok, rerr := m.readRecord(ctx, p.cfg.Name)
+	if rerr != nil {
+		m.o.Log.Error(rerr, "pool fault not recorded", "pool", p.cfg.Name)
+		return
+	}
+	if !ok {
+		if poolUUID == "" {
+			m.o.Log.Error(err, "pool fault not recorded: no pool identifier yet", "pool", p.cfg.Name)
+			return
+		}
+		rec = &pb.StoragePool{PoolUuid: poolUUID, State: pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING, MountPath: p.cfg.Path}
+	}
+	if cerr := m.commitFault(ctx, p, rec, pb.StorageFaultKind_STORAGE_FAULT_KIND_FSYNC_ERROR, opstore.OpRef{}, nil, nil, ""); cerr != nil {
+		m.o.Log.Error(cerr, "pool fault not recorded", "pool", p.cfg.Name)
+	}
+}
+
+// placeholder reports whether rec is a registering record that holds no
+// identity yet (made only to carry a fault): adoption treats it as no record.
+func placeholder(rec *pb.StoragePool) bool {
+	return rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING && rec.GetFsType() == "" && rec.GetLastMarker() == nil
 }
 
 // checkTakeover applies the foreign-host rule: a marker of another host is

@@ -68,7 +68,7 @@ type ReregisterOptions struct {
 // other host is down; another filesystem UUID needs ReplacedDevice. An fsync
 // fault must be acknowledged first.
 func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, o ReregisterOptions) error {
-	return m.admin("reregister", name, peer, func() (string, error) {
+	return m.admin("reregister", name, peer, func() (detail string, err error) {
 		if !o.ConfirmOpsLost {
 			return "", refused(name, ReasonRefused, "--i-understand-ops-become-lost is required")
 		}
@@ -80,6 +80,7 @@ func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, o Rer
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		defer func() { _ = m.refreshLocked(ctx, p) }()
+		defer func() { m.faultOnSyncError(ctx, p, "", err) }()
 		rec, ok, err := m.readRecord(ctx, name)
 		if err != nil {
 			return "", err
@@ -306,21 +307,39 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 			return "", err
 		}
 		defer s.close()
-		if s.marker == nil {
-			return "", refused(name, ReasonMarkerInvalid, errText(s.markerErr))
-		}
-		if s.marker.HostID != host {
-			return "", refused(name, ReasonForeignHost, "")
-		}
+		// A fault met by an interrupted registration, re-registration or
+		// adoption: the command is run again after the acknowledgement, and
+		// a take-over it authorised is not checked again here.
+		registering := rec.GetState() == pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING
 		id, err := m.identify(name, s)
 		if err != nil {
 			return "", err
 		}
-		if fld := identityMismatch(rec, id, s.marker); fld != "" {
-			return "", refused(name, ReasonIdentityMismatch, fld)
+		switch {
+		case !registering && s.marker == nil:
+			return "", refused(name, ReasonMarkerInvalid, errText(s.markerErr))
+		case !registering && s.marker.HostID != host:
+			return "", refused(name, ReasonForeignHost, "")
+		case !registering:
+			if fld := identityMismatch(rec, id, s.marker); fld != "" {
+				return "", refused(name, ReasonIdentityMismatch, fld)
+			}
+		case rec.GetFsUuid() != "" && id.FSUUID != rec.GetFsUuid():
+			return "", refused(name, ReasonIdentityMismatch, "fs_uuid")
 		}
 		if err := m.syncPoint(s.dir, guard.PoolSyncAckRoot); err != nil {
 			return "", err
+		}
+		if registering && rec.GetLastMarker() == nil {
+			next := clonePool(rec)
+			next.Fault = nil
+			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return storage.PutPool(tx, name, next) }); err != nil {
+				return "", err
+			}
+			return "run the interrupted command again", nil
+		}
+		if s.marker == nil {
+			return "", refused(name, ReasonMarkerInvalid, errText(s.markerErr))
 		}
 		last := rec.GetLastMarker()
 		switch {

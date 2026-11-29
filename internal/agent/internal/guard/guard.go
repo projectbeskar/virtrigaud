@@ -671,6 +671,10 @@ const (
 	PoolPathNoSymlinks Name = "pool-path-no-symlinks"
 	// PoolMountRootAttr: the opened pool root must carry STATX_ATTR_MOUNT_ROOT.
 	PoolMountRootAttr Name = "pool-mount-root-attr"
+	// PoolAdminFaultCommitted: an fsync error during registration, re-registration or adoption is committed as a pool fault.
+	PoolAdminFaultCommitted Name = "pool-admin-fault-committed"
+	// PoolRegisterOwnMarker: a resumed registration refuses a marker it did not write.
+	PoolRegisterOwnMarker Name = "pool-register-own-marker"
 )
 
 // All lists every guard, in a fixed order.
@@ -733,5 +737,7 @@ func All() []Name {
 		PoolReregisterReplacedDevice,
 		PoolPathNoSymlinks,
 		PoolMountRootAttr,
+		PoolAdminFaultCommitted,
+		PoolRegisterOwnMarker,
 	}
 }
