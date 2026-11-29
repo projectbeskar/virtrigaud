@@ -738,7 +738,7 @@ func main() {
 		// the term's epoch, and their operation grants are signed at grant
 		// version 3.
 		if hostAnswers != nil {
-			hostAnswers.Fencing, hostAnswers.VMs = authority, mgr.GetClient()
+			hostAnswers.Fencing, hostAnswers.VMs = authority, mgr.GetAPIReader()
 			if pins, ok := hostAnswers.Trust.(*controller.PinsHostTrust); ok {
 				pins.Fencing = authority
 			}
