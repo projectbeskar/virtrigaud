@@ -191,7 +191,38 @@ func TestListenAdminDirectory(t *testing.T) {
 	fi, err := os.Stat(filepath.Join(open, "admin.sock"))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	ents, err := os.ReadDir(open)
+	require.NoError(t, err)
+	require.Len(t, ents, 1, "the private bind directory is removed")
+	srv2, err := h.m.ListenAdmin(filepath.Join(open, "admin.sock"))
+	require.NoError(t, err, "a socket at the path is a stale one to this agent and is replaced")
 	require.NoError(t, srv.Close())
+	_, err = os.Stat(filepath.Join(open, "admin.sock"))
+	require.NoError(t, err, "closing the first server leaves the second one's socket")
+	require.NoError(t, srv2.Close())
+	_, err = os.Stat(filepath.Join(open, "admin.sock"))
+	assert.True(t, os.IsNotExist(err))
+}
+
+// The package never changes the process umask: it is process-wide, and
+// other goroutines would create their files under it.
+func TestNoUmaskChange(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	fset := token.NewFileSet()
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(f, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Umask" {
+				t.Errorf("%s: calls Umask", fset.Position(sel.Pos()))
+			}
+			return true
+		})
+	}
 }
 
 // A stale socket is replaced; any other file in the way is refused.

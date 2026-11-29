@@ -54,16 +54,20 @@ type AdminServer struct {
 	// requiredUID is the only peer uid served (0; tests replace it).
 	requiredUID uint32
 
+	// ino and dev identify the socket at path; unlink removes it once.
+	ino    uint64
+	dev    uint64
+	unlink sync.Once
+
 	wg sync.WaitGroup
 }
 
-// umaskMu serialises the process-wide umask change around the socket bind.
-var umaskMu sync.Mutex
-
-// ListenAdmin creates the admin socket at path, mode 0600 from the bind on
-// (the bind runs under umask 0177, so the socket never exists with a wider
-// mode; the umask is process-wide, and is changed only for the bind, under a
-// lock). The socket's directory must be a directory owned by the agent's
+// ListenAdmin creates the admin socket at path, mode 0600. It binds the
+// socket inside a private 0700 directory created next to path, sets its mode
+// there, and renames it into place (never replacing an existing entry), so
+// the socket is never reachable with a wider mode and the process umask is
+// never changed (it is process-wide: other goroutines would create their
+// files under it). The socket's directory must be a directory owned by the agent's
 // user or root and not group- or world-writable: systemd's RuntimeDirectory=
 // (/run/virtrigaud-agent, mode 0700 or 0750, with RuntimeDirectoryPreserve=)
 // provides one. A stale socket at path is replaced; any other file there is
@@ -90,16 +94,32 @@ func (m *Manager) ListenAdmin(path string) (*AdminServer, error) {
 			return nil, fmt.Errorf("admin socket %q: remove the stale socket: %w", path, err)
 		}
 	}
-	umaskMu.Lock()
-	old := unix.Umask(0o177)
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	unix.Umask(old)
-	umaskMu.Unlock()
+	private, err := os.MkdirTemp(filepath.Dir(path), ".admin-sock-")
+	if err != nil {
+		return nil, fmt.Errorf("admin socket %q: private directory: %w", path, err)
+	}
+	defer func() { _ = os.RemoveAll(private) }()
+	tmp := filepath.Join(private, "admin.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: tmp, Net: "unix"})
 	if err != nil {
 		return nil, fmt.Errorf("admin socket %q: %w", path, err)
 	}
-	ln.SetUnlinkOnClose(true)
-	return &AdminServer{m: m, ln: ln, path: path}, nil
+	ln.SetUnlinkOnClose(false)
+	fail := func(err error) (*AdminServer, error) {
+		_ = ln.Close()
+		return nil, fmt.Errorf("admin socket %q: %w", path, err)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return fail(err)
+	}
+	if err := unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, path, unix.RENAME_NOREPLACE); err != nil {
+		return fail(err)
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return fail(err)
+	}
+	return &AdminServer{m: m, ln: ln, path: path, ino: st.Ino, dev: st.Dev}, nil
 }
 
 // Serve accepts commands until ctx ends or Close is called.
@@ -123,10 +143,17 @@ func (s *AdminServer) Serve(ctx context.Context) error {
 	}
 }
 
-// Close stops the server and removes the socket.
+// Close stops the server and removes its socket (only while the path still
+// names the socket it created).
 func (s *AdminServer) Close() error {
 	err := s.ln.Close()
 	s.wg.Wait()
+	s.unlink.Do(func() {
+		var st unix.Stat_t
+		if unix.Lstat(s.path, &st) == nil && st.Ino == s.ino && st.Dev == s.dev {
+			_ = os.Remove(s.path)
+		}
+	})
 	if err != nil && !errors.Is(err, net.ErrClosed) {
 		return fmt.Errorf("close admin socket: %w", err)
 	}
