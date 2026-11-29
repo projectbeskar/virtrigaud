@@ -556,3 +556,41 @@ func TestFencing_InheritedScanCap(t *testing.T) {
 		t.Fatalf("inherited %d truncated %v, want 2 and truncated", len(res.Inherited), res.Truncated)
 	}
 }
+
+// TestFencing_AckScopedToEnrolment pins the contract of the acknowledged
+// epoch: it belongs to the grant's enrolment. A re-enrolment in the same
+// term starts at (floor, zero holder); an acknowledgement carried over from
+// the previous enrolment at the same counter, (floor, h), is above it and
+// quarantines the store. The manager must reset the acknowledgement on
+// re-enrolment; the acknowledgement of the new enrolment, (floor, zero
+// holder), attests it.
+func TestFencing_AckScopedToEnrolment(t *testing.T) {
+	for _, carried := range []bool{false, true} {
+		h, c := fencingHarness(t)
+		prev := grant(h, testFloor, holderOf(4), 1, 2)
+		if _, err := activate(t, h, c, prev); err != nil {
+			t.Fatal(err)
+		}
+		next := rid()
+		if err := h.s.Reenrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: next, ProviderUID: h.provider, InstallID: rid(),
+			StartEpoch: h.start + 1, FenceFloor: testFloor}); err != nil {
+			t.Fatal(err)
+		}
+		h.enrol = next
+		ack := opstore.Epoch{Counter: testFloor, Holder: zeroH()}
+		if carried {
+			ack = prev.Epoch
+		}
+		_, reattest := h.s.Attestation()
+		res, err := h.s.Attest(t.Context(), opstore.AttestRequest{Session: session(), Ledger: h.s.Position(), Reattest: reattest,
+			Fencing: &opstore.AttestFencing{Grant: grant(h, testFloor, zeroH(), 1, 3), IssuedFloor: testFloor, HWAcked: ack}})
+		switch {
+		case err != nil:
+			t.Fatalf("carried %v: %v", carried, err)
+		case carried && res.Quarantined != journal.LostHWRegressed:
+			t.Fatalf("a carried-over acknowledgement: %+v, want a hw_regressed quarantine", res)
+		case !carried && res.Quarantined != "":
+			t.Fatalf("the new enrolment's acknowledgement: %+v", res)
+		}
+	}
+}

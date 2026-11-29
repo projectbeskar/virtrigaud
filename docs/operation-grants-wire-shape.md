@@ -950,7 +950,10 @@ present, even empty, wherever it is not implemented.
   development build can configure a verifier at grant version 3 (a host enrolled in
   fencing mode); it applies the version 3 field rules: an `OPERATION` grant names its
   attestation session (34, required); an `ATTEST` grant carries `eal_seq` (26),
-  `issued_floor` (35) and `ledger_hw_acked` (36), all required; an `ACTIVATE` grant,
+  `issued_floor` (35) and `ledger_hw_acked` (36), all required (`ledger_hw_acked` is the
+  acknowledgement for the grant's `enrolment_id` only: a manager resets it when the host
+  enrols again, or the host quarantines its store with `hw_regressed`, because a new
+  enrolment's activated epoch starts at its fencing floor with an all-zero holder); an `ACTIVATE` grant,
   on `HostAuthority/Activate`, carries `eal_seq` and the attestation session, and
   nothing else beyond the common fields; `LEDGER_MARK` and `RETIRE_IF_UNKNOWN` keep their
   version 2 fields. A grant that names a ceremony record (29), and a request that carries

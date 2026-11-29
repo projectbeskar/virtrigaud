@@ -557,7 +557,14 @@ store lock every activation takes:
   the store (`hw_regressed`; the answer says `HW_REGRESSED`), an epoch below the
   manager's issued floor is refused `STALE_ISSUED`, and then the activation rules apply;
   an accepted attestation commits its fencing state in the same transaction as the
-  store's attestation record. Its answer carries the same fencing fields and the first
+  store's attestation record. The acknowledged epoch is scoped to the grant's enrolment:
+  the manager must reset it when the host enrols again, because a new enrolment starts at
+  (fencing floor, all-zero holder) and an acknowledgement carried over from the previous
+  enrolment, even at the same counter, is above it and quarantines the store. The agent
+  does not start a new enrolment at the higher of the floor and an acknowledgement: it
+  cannot know the acknowledgement when it enrols, and the floor is already safe, since it
+  is a counter the manager's lease had committed when the record was drawn, so no deposed
+  term holds an epoch at or above it. Its answer carries the same fencing fields and the first
   page of inherited operations.
 - **Every grant** (operations, ledger marks and retirements as well as activations and
   attestations): the authority generation must not be below the minimum (an operation is

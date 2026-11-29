@@ -742,7 +742,19 @@ type AttestFencing struct {
 	// issued for the Provider.
 	IssuedFloor uint64
 	// HWAcked is the activated epoch the manager's host ledger
-	// acknowledges for this host.
+	// acknowledges for the grant's enrolment.
+	//
+	// Contract: the acknowledgement is scoped to the grant's enrolment_id
+	// only. A new enrolment starts at (fencing floor, all-zero holder), and
+	// the manager must reset its acknowledgement on re-enrolment: an
+	// acknowledgement carried over from the previous enrolment (for example
+	// (floor, h) from an activation in the same term) is above the new
+	// enrolment's epoch and quarantines the store (hw_regressed), which
+	// only a new enrolment clears. The agent does not start the new
+	// enrolment at max(floor, acknowledgement): it cannot know the
+	// acknowledgement at enrolment, and it needs none, because the floor is
+	// a counter the manager's lease had committed when the record was drawn,
+	// so no deposed term holds an epoch at or above it.
 	HWAcked Epoch
 }
 
