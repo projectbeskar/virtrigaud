@@ -199,6 +199,9 @@ const (
 	// eventReasonAgentFenceFloorUnavailable: no fencing-mode enrolment
 	// record could be drawn (the Provider is held).
 	eventReasonAgentFenceFloorUnavailable = "AgentFenceFloorUnavailable"
+	// eventReasonAgentRekeyDowngradeRefused: no identity-mode record is
+	// drawn for a host enrolled in fencing mode.
+	eventReasonAgentRekeyDowngradeRefused = "AgentRekeyDowngradeRefused"
 )
 
 // errForeignPinsSecret is returned when a Secret with a Host's pins Secret
@@ -650,6 +653,14 @@ func (c *currentEnrolment) renewalOverdueAt() (at time.Time, ok bool) {
 func (e enrolmentRecord) same(o enrolmentRecord) bool {
 	return e.EnrolmentID == o.EnrolmentID && e.ProviderUID == o.ProviderUID && e.InstallID == o.InstallID && e.StartEpoch == o.StartEpoch &&
 		e.Mode == o.Mode && e.FenceFloor == o.FenceFloor
+}
+
+// rekeyDowngradeRefused reports whether no record may be drawn for a host
+// whose current enrolment is current when the manager would draw in fencing
+// mode exactly when wantFencing: a host in fencing mode is never moved back
+// to identity mode by a re-key.
+func rekeyDowngradeRefused(current *currentEnrolment, wantFencing bool) bool {
+	return current != nil && current.Record.fencing() && !wantFencing && !mutationOff(guardRekeyNoDowngrade)
 }
 
 // fencing reports whether e is a fencing-mode record.
@@ -1226,6 +1237,19 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 					return ctrl.Result{}, err
 				}
 				identityInUse = len(live) > 0
+			}
+			if draw && rekeyDowngradeRefused(st.Current, wantFencing) {
+				// A re-key never moves a host in fencing mode back to identity
+				// mode (a manager started without the fencing authority):
+				// no record is drawn.
+				draw = false
+				if p != nil {
+					st.retireOpenRecords()
+					changed = true
+				}
+				r.event(host, corev1.EventTypeWarning, eventReasonAgentRekeyDowngradeRefused,
+					"the host is enrolled in fencing mode and this manager runs without the fencing authority: no identity-mode "+
+						"enrolment record is drawn for it")
 			}
 			if draw && identityInUse {
 				draw = false
