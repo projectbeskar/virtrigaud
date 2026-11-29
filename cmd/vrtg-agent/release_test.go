@@ -52,6 +52,34 @@ func TestNotInReleaseArtefacts(t *testing.T) {
 	}
 }
 
+// TestCodecPackagesAreDevelopmentOnly: the READY and seed codecs have no Go
+// file at all in a release build, so nothing in a release build can import
+// them, now or by a later change; a development build has files.
+func TestCodecPackagesAreDevelopmentOnly(t *testing.T) {
+	for _, pkg := range []string{
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/ready",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/seed",
+	} {
+		count := func(tags string) string {
+			args := []string{"list", "-e", "-f", "{{len .GoFiles}}"}
+			if tags != "" {
+				args = append(args, "-tags", tags)
+			}
+			out, err := exec.Command("go", append(args, pkg)...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("go list %s: %v\n%s", pkg, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		if n := count(""); n != "0" {
+			t.Errorf("%s has %s Go files in a release build", pkg, n)
+		}
+		if n := count("virtrigaud_dev"); n == "0" {
+			t.Errorf("%s has no Go files in a development build", pkg)
+		}
+	}
+}
+
 func deps(t *testing.T, tags string) []string {
 	t.Helper()
 	args := []string{"list", "-deps", "-f", "{{.ImportPath}}"}
@@ -87,7 +115,12 @@ func TestReleaseBuildLinksNoEffectfulExecutor(t *testing.T) {
 	}
 	// The local storage pools and their filesystem primitives are
 	// development-only too.
-	for _, p := range []string{"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool", "github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"} {
+	for _, p := range []string{
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/ready",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/seed",
+	} {
 		if has(deps(t, ""), p) {
 			t.Fatalf("a release build of vrtg-agent links %s", p)
 		}
