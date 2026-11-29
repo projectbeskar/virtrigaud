@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
 )
 
@@ -55,8 +56,13 @@ commands:
   status      show every configured pool's status
 
 common flags:
-  --socket <path>  the agent's admin socket (default ` + pool.DefaultAdminSocket + `)
+  --socket <path>      the agent's admin socket (default ` + pool.DefaultAdminSocket + `)
+  --agent-user <user>  the agent's user, a name or a uid (default ` + defaultAgentUser + `): the
+                       command talks only to a socket served by that user
 `
+
+// defaultAgentUser is the agent's default user.
+const defaultAgentUser = "virtrigaud-agent"
 
 // poolTimeout bounds one command; a registration probes the filesystem and
 // an adoption moves every entry of the pool.
@@ -72,6 +78,7 @@ func poolCommand(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pool "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	socket := fs.String("socket", pool.DefaultAdminSocket, "the agent's admin socket")
+	agentUser := fs.String("agent-user", defaultAgentUser, "the agent's user, a name or a uid: the only server the command talks to")
 	req := pool.AdminRequest{Command: cmd}
 	switch cmd {
 	case pool.CmdRegister:
@@ -118,11 +125,16 @@ func poolCommand(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "--confirm-host-down needs --take-over-from-host or --no-marker")
 		return 2
 	}
+	agentUID, err := signer.ResolveUID(*agentUser)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "vrtg-agent pool %s: %v\n", cmd, err)
+		return 2
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, poolTimeout)
 	defer cancel()
-	resp, err := pool.CallAdmin(ctx, *socket, req)
+	resp, err := pool.CallAdmin(ctx, *socket, req, agentUID)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "vrtg-agent pool %s: %v\n", cmd, err)
 		return 1

@@ -56,11 +56,30 @@ type AdminServer struct {
 	wg sync.WaitGroup
 }
 
-// ListenAdmin creates the admin socket at path. A stale socket at path is
-// replaced; any other file there is refused.
+// umaskMu serialises the process-wide umask change around the socket bind.
+var umaskMu sync.Mutex
+
+// ListenAdmin creates the admin socket at path, mode 0600 from the bind on
+// (the bind runs under umask 0177, so the socket never exists with a wider
+// mode; the umask is process-wide, and is changed only for the bind, under a
+// lock). The socket's directory must be a directory owned by the agent's
+// user or root and not group- or world-writable: systemd's RuntimeDirectory=
+// (/run/virtrigaud-agent, mode 0700 or 0750, with RuntimeDirectoryPreserve=)
+// provides one. A stale socket at path is replaced; any other file there is
+// refused.
 func (m *Manager) ListenAdmin(path string) (*AdminServer, error) {
-	if !filepath.IsAbs(path) {
-		return nil, fmt.Errorf("admin socket %q: not an absolute path", path)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, fmt.Errorf("admin socket %q: not a clean absolute path", path)
+	}
+	if !guard.Off(guard.PoolAdminSocketDir) {
+		var st unix.Stat_t
+		dir := filepath.Dir(path)
+		if err := unix.Lstat(dir, &st); err != nil {
+			return nil, fmt.Errorf("admin socket directory %q: %w", dir, err)
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR || (int(st.Uid) != m.agentUID && st.Uid != 0) || st.Mode&0o022 != 0 {
+			return nil, fmt.Errorf("admin socket directory %q: must be a directory owned by the agent's user or root, not group- or world-writable", dir)
+		}
 	}
 	if fi, err := os.Lstat(path); err == nil {
 		if fi.Mode()&fs.ModeSocket == 0 {
@@ -70,15 +89,15 @@ func (m *Manager) ListenAdmin(path string) (*AdminServer, error) {
 			return nil, fmt.Errorf("admin socket %q: remove the stale socket: %w", path, err)
 		}
 	}
+	umaskMu.Lock()
+	old := unix.Umask(0o177)
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	unix.Umask(old)
+	umaskMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("admin socket %q: %w", path, err)
 	}
 	ln.SetUnlinkOnClose(true)
-	if err := os.Chmod(path, 0o600); err != nil {
-		_ = ln.Close()
-		return nil, fmt.Errorf("admin socket %q: set mode: %w", path, err)
-	}
 	return &AdminServer{m: m, ln: ln, path: path}, nil
 }
 

@@ -21,10 +21,13 @@ package pool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"time"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 )
 
 // DefaultAdminSocket is the agent's local pool administration socket.
@@ -83,15 +86,30 @@ type AdminResponse struct {
 	Adopt *AdoptReport `json:"adopt,omitempty"`
 }
 
+// ErrNotAgent reports an admin socket served by another user than the
+// agent's.
+var ErrNotAgent = errors.New("pool: the admin socket is not served by the agent's user")
+
 // CallAdmin sends one command to the agent's admin socket and returns its
-// response. The agent serves only root.
-func CallAdmin(ctx context.Context, socket string, req AdminRequest) (AdminResponse, error) {
+// response. The agent serves only root; the caller talks only to a socket
+// whose server runs as agentUID (SO_PEERCRED), so that nothing else that
+// managed to bind the path receives the command.
+func CallAdmin(ctx context.Context, socket string, req AdminRequest, agentUID uint32) (AdminResponse, error) {
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "unix", socket)
 	if err != nil {
 		return AdminResponse{}, fmt.Errorf("connect to the agent's admin socket %s: %w", socket, err)
 	}
 	defer func() { _ = c.Close() }()
+	if !guard.Off(guard.PoolAdminServerPeer) {
+		uid, err := serverUID(c)
+		if err != nil {
+			return AdminResponse{}, fmt.Errorf("read the admin socket's server credentials: %w", err)
+		}
+		if uid != agentUID {
+			return AdminResponse{}, fmt.Errorf("%w: uid %d, expected %d", ErrNotAgent, uid, agentUID)
+		}
+	}
 	if dl, ok := ctx.Deadline(); ok {
 		_ = c.SetDeadline(dl)
 	} else {

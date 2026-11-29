@@ -36,11 +36,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// selfUID is this process's uid: the test serves the admin socket itself.
+func selfUID() uint32 { return uint32(os.Getuid()) } // #nosec G115 -- a uid is 32 bits
+
 // serve starts the admin server of h's manager on a socket in a fresh
 // directory, serving uid.
 func serve(t *testing.T, h *hx, uid uint32) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "admin.sock")
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700)) // the test umask may leave it group-writable
+	sock := filepath.Join(dir, "admin.sock")
 	srv, err := h.m.ListenAdmin(sock)
 	require.NoError(t, err)
 	srv.requiredUID = uid
@@ -77,7 +82,7 @@ func TestAdminSocketServesRootOnly(t *testing.T) {
 	fi, err := os.Stat(sock)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm(), "the socket is mode 0600")
-	resp, err := CallAdmin(context.Background(), sock, AdminRequest{Command: CmdRegister, Name: testPool, Path: h.dir})
+	resp, err := CallAdmin(context.Background(), sock, AdminRequest{Command: CmdRegister, Name: testPool, Path: h.dir}, selfUID())
 	require.NoError(t, err)
 	assert.False(t, resp.OK)
 	assert.Equal(t, ReasonRefused, resp.Reason)
@@ -100,13 +105,13 @@ func TestAdminSocketCommands(t *testing.T) {
 	sock := serve(t, h, uint32(os.Getuid())) // #nosec G115 -- test uid
 	ctx := context.Background()
 
-	resp, err := CallAdmin(ctx, sock, AdminRequest{Command: CmdStatus})
+	resp, err := CallAdmin(ctx, sock, AdminRequest{Command: CmdStatus}, selfUID())
 	require.NoError(t, err)
 	require.True(t, resp.OK)
 	require.Len(t, resp.Status, 1)
 	assert.Equal(t, ReasonNotRegistered, resp.Status[0].Reason)
 
-	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdRegister, Name: testPool, Path: h.dir})
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdRegister, Name: testPool, Path: h.dir}, selfUID())
 	require.NoError(t, err)
 	require.True(t, resp.OK, resp.Error)
 	assert.Equal(t, ReasonRecovering, resp.Status[0].Reason)
@@ -119,21 +124,21 @@ func TestAdminSocketCommands(t *testing.T) {
 	require.NotNil(t, reg)
 	assert.Equal(t, "1000", reg.Peer.LoginUID, "the command is audited with the human behind it")
 
-	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdReregister, Name: testPool})
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdReregister, Name: testPool}, selfUID())
 	require.NoError(t, err)
 	assert.False(t, resp.OK)
 	assert.Equal(t, ReasonRefused, resp.Reason)
 
-	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdAckFault, Name: testPool})
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdAckFault, Name: testPool}, selfUID())
 	require.NoError(t, err)
 	assert.False(t, resp.OK)
 
-	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdAdopt, Name: testPool, Purge: true})
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdAdopt, Name: testPool, Purge: true}, selfUID())
 	require.NoError(t, err)
 	assert.False(t, resp.OK)
 	assert.NotNil(t, resp.Adopt)
 
-	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: "format"})
+	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: "format"}, selfUID())
 	require.NoError(t, err)
 	assert.False(t, resp.OK)
 	assert.Contains(t, resp.Error, "unknown command")
@@ -150,10 +155,49 @@ func TestAdminSocketCommands(t *testing.T) {
 	assert.Contains(t, string(b[:n]), "malformed request")
 }
 
+// The client talks only to a socket served by the agent's user (guard
+// pool-admin-server-peer).
+func TestCallAdminChecksTheServer(t *testing.T) {
+	h := newHx(t)
+	sock := serve(t, h, selfUID())
+	_, err := CallAdmin(context.Background(), sock, AdminRequest{Command: CmdStatus}, selfUID()+1)
+	require.ErrorIs(t, err, ErrNotAgent)
+	evs := h.auditEvents()
+	for _, ev := range evs {
+		assert.NotEqual(t, CmdStatus, ev.Event, "the command was not sent")
+	}
+}
+
+// The socket is created mode 0600 under a restrictive umask, in a directory
+// owned by the agent's user or root that no group or other can write (guard
+// pool-admin-socket-dir).
+func TestListenAdminDirectory(t *testing.T) {
+	h := newHx(t)
+	open := t.TempDir()
+	require.NoError(t, os.Chmod(open, 0o777))
+	_, err := h.m.ListenAdmin(filepath.Join(open, "admin.sock"))
+	assert.Error(t, err, "a world-writable directory is refused")
+	require.NoError(t, os.Chmod(open, 0o770))
+	_, err = h.m.ListenAdmin(filepath.Join(open, "admin.sock"))
+	assert.Error(t, err, "a group-writable directory is refused")
+	require.NoError(t, os.Chmod(open, 0o750))
+	h.m.agentUID = os.Geteuid() + 1
+	_, err = h.m.ListenAdmin(filepath.Join(open, "admin.sock"))
+	assert.Error(t, err, "a directory of another user is refused")
+	h.m.agentUID = os.Geteuid()
+	srv, err := h.m.ListenAdmin(filepath.Join(open, "admin.sock"))
+	require.NoError(t, err)
+	fi, err := os.Stat(filepath.Join(open, "admin.sock"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	require.NoError(t, srv.Close())
+}
+
 // A stale socket is replaced; any other file in the way is refused.
 func TestListenAdminPath(t *testing.T) {
 	h := newHx(t)
 	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
 	_, err := h.m.ListenAdmin("relative.sock")
 	assert.Error(t, err)
 	file := filepath.Join(dir, "file")

@@ -297,8 +297,9 @@ main() {
 	for _ in $(seq 1 50); do [ -S "$WORK/admin.sock" ] && break; sleep 0.1; done
 	check "the socket is mode 0600" test "$(stat -c %a "$WORK/admin.sock")" = 600
 	check "the agent user itself (not root) is refused" setpriv --reuid="$AGENT_UID" --regid="$AGENT_UID" --clear-groups env POOL_ACCEPT_PHASE=call \
-		POOL_ACCEPT_SOCKET="$WORK/admin.sock" POOL_ACCEPT_EXPECT=REFUSED "$POOL_TEST" -test.run '^TestPoolAcceptance$' -test.count=1
-	check "root gets the status" env POOL_ACCEPT_PHASE=call POOL_ACCEPT_SOCKET="$WORK/admin.sock" "$POOL_TEST" -test.run '^TestPoolAcceptance$' -test.count=1
+		POOL_ACCEPT_SOCKET="$WORK/admin.sock" POOL_ACCEPT_AGENT_UID="$AGENT_UID" POOL_ACCEPT_EXPECT=REFUSED "$POOL_TEST" -test.run '^TestPoolAcceptance$' -test.count=1
+	check "root gets the status" env POOL_ACCEPT_PHASE=call POOL_ACCEPT_SOCKET="$WORK/admin.sock" POOL_ACCEPT_AGENT_UID="$AGENT_UID" "$POOL_TEST" -test.run '^TestPoolAcceptance$' -test.count=1
+	check "root refuses a socket not served by the agent's user" env POOL_ACCEPT_PHASE=call POOL_ACCEPT_SOCKET="$WORK/admin.sock" POOL_ACCEPT_AGENT_UID=0 POOL_ACCEPT_EXPECT=error "$POOL_TEST" -test.run '^TestPoolAcceptance$' -test.count=1
 	check "the audit records the login uid of the caller" grep -q "\"LoginUID\":\"$(cat /proc/self/loginuid)\"" "$OUT/audit.jsonl"
 	kill "$server"; wait "$server" 2>/dev/null || true
 

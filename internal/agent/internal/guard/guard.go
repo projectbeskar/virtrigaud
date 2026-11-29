@@ -675,6 +675,10 @@ const (
 	PoolAdminFaultCommitted Name = "pool-admin-fault-committed"
 	// PoolRegisterOwnMarker: a resumed registration refuses a marker it did not write.
 	PoolRegisterOwnMarker Name = "pool-register-own-marker"
+	// PoolAdminSocketDir: the admin socket's directory must be owned by the agent's user or root and not group- or world-writable.
+	PoolAdminSocketDir Name = "pool-admin-socket-dir"
+	// PoolAdminServerPeer: the pool command talks only to an admin socket served by the agent's user.
+	PoolAdminServerPeer Name = "pool-admin-server-peer"
 )
 
 // All lists every guard, in a fixed order.
@@ -739,5 +743,7 @@ func All() []Name {
 		PoolMountRootAttr,
 		PoolAdminFaultCommitted,
 		PoolRegisterOwnMarker,
+		PoolAdminSocketDir,
+		PoolAdminServerPeer,
 	}
 }

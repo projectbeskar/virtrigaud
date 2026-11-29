@@ -66,6 +66,7 @@ import (
 //	POOL_ACCEPT_SOCKET   admin socket path (serve, call)
 //	POOL_ACCEPT_AUDIT    file the server appends audit events to (serve)
 //	POOL_ACCEPT_COMMAND  admin command (call)
+//	POOL_ACCEPT_AGENT_UID the uid the admin socket's server must run as (call)
 //	POOL_ACCEPT_FILE     file to hold an OFD lock on until killed (hold-lock)
 func TestPoolAcceptance(t *testing.T) {
 	phase := os.Getenv("POOL_ACCEPT_PHASE")
@@ -90,7 +91,13 @@ func TestPoolAcceptance(t *testing.T) {
 		<-sig
 		return
 	case "call":
-		resp, err := CallAdmin(ctx, env("POOL_ACCEPT_SOCKET", ""), AdminRequest{Command: env("POOL_ACCEPT_COMMAND", CmdStatus), Name: env("POOL_ACCEPT_NAME", "")})
+		agentUID, err := strconv.ParseUint(env("POOL_ACCEPT_AGENT_UID", ""), 10, 32)
+		require.NoError(t, err, "POOL_ACCEPT_AGENT_UID")
+		resp, err := CallAdmin(ctx, env("POOL_ACCEPT_SOCKET", ""), AdminRequest{Command: env("POOL_ACCEPT_COMMAND", CmdStatus), Name: env("POOL_ACCEPT_NAME", "")}, uint32(agentUID))
+		if env("POOL_ACCEPT_EXPECT", "ok") == "error" {
+			require.ErrorIs(t, err, ErrNotAgent)
+			return
+		}
 		require.NoError(t, err)
 		out, _ := json.Marshal(resp)
 		t.Logf("response: %s", out)

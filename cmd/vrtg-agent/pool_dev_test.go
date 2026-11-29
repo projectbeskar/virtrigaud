@@ -22,12 +22,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
 )
+
+// self is this process's uid, as a flag value: the test serves the socket.
+func self() string { return strconv.Itoa(os.Getuid()) }
 
 // fakeAdmin answers one admin command per connection with resp and records
 // the requests.
@@ -78,7 +83,7 @@ func TestPoolCommandSendsTheRequest(t *testing.T) {
 	}
 	for i, c := range cases {
 		var stdout, stderr bytes.Buffer
-		args := append([]string{"pool", c.args[0], "--socket=" + sock}, c.args[1:]...)
+		args := append([]string{"pool", c.args[0], "--socket=" + sock, "--agent-user=" + self()}, c.args[1:]...)
 		if code := realMain(args, &stdout, &stderr); code != 0 {
 			t.Fatalf("%v: exit %d\n%s", args, code, stderr.String())
 		}
@@ -96,7 +101,7 @@ func TestPoolCommandSendsTheRequest(t *testing.T) {
 func TestPoolCommandFailures(t *testing.T) {
 	sock, got := fakeAdmin(t, pool.AdminResponse{Error: `pool "pool-a": FOREIGN_HOST`, Reason: pool.ReasonForeignHost})
 	var stdout, stderr bytes.Buffer
-	if code := realMain([]string{"pool", "reregister", "--socket=" + sock, "--name=pool-a", "--i-understand-ops-become-lost"}, &stdout, &stderr); code != 1 ||
+	if code := realMain([]string{"pool", "reregister", "--socket=" + sock, "--agent-user=" + self(), "--name=pool-a", "--i-understand-ops-become-lost"}, &stdout, &stderr); code != 1 ||
 		!strings.Contains(stderr.String(), "FOREIGN_HOST") {
 		t.Errorf("exit %d\n%s", code, stderr.String())
 	}
@@ -114,7 +119,12 @@ func TestPoolCommandFailures(t *testing.T) {
 		t.Errorf("usage errors contacted the agent: %d requests", len(*got))
 	}
 	stderr.Reset()
-	if code := realMain([]string{"pool", "status", "--socket=" + filepath.Join(t.TempDir(), "none.sock")}, &stdout, &stderr); code != 1 {
+	if code := realMain([]string{"pool", "status", "--agent-user=" + self(), "--socket=" + filepath.Join(t.TempDir(), "none.sock")}, &stdout, &stderr); code != 1 {
 		t.Errorf("no agent: exit %d", code)
+	}
+	stderr.Reset()
+	if code := realMain([]string{"pool", "status", "--agent-user=" + strconv.Itoa(os.Getuid()+1), "--socket=" + sock}, &stdout, &stderr); code != 1 ||
+		!strings.Contains(stderr.String(), "not served by the agent's user") {
+		t.Errorf("another server: exit %d\n%s", code, stderr.String())
 	}
 }
