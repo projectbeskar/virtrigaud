@@ -36,6 +36,22 @@ const MarkerFileMode = 0o600
 // without a shared extent). On a copy-on-write filesystem an overwrite may
 // still allocate, which is one reason pools are limited to ext4 and XFS.
 func PreallocateMarker(dir *File, name string, size int64) (*File, error) {
+	f, err := ReserveMarker(dir, name, size)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("sync pre-allocated marker %q: %w", name, err)
+	}
+	return f, nil
+}
+
+// ReserveMarker is PreallocateMarker without the final fsync: it creates the
+// file exclusively and reserves size bytes with fallocate (KEEP_SIZE). The
+// caller fsyncs the returned handle itself, so that the fsync is a durability
+// point of its own that the caller can name.
+func ReserveMarker(dir *File, name string, size int64) (*File, error) {
 	f, err := dir.CreateFile(name, MarkerFileMode)
 	if err != nil {
 		return nil, fmt.Errorf("create marker %q: %w", name, err)
@@ -43,10 +59,6 @@ func PreallocateMarker(dir *File, name string, size int64) (*File, error) {
 	if err := f.Allocate(0, size, true); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("pre-allocate marker %q: %w", name, err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("sync pre-allocated marker %q: %w", name, err)
 	}
 	f.prealloc.Store(size)
 	return f, nil
@@ -57,6 +69,19 @@ func PreallocateMarker(dir *File, name string, size int64) (*File, error) {
 // refuses data longer than the reservation (ErrNotPreallocated) or a file
 // not pre-allocated through this handle.
 func (f *File) WritePrealloc(data []byte) error {
+	if err := f.WriteReserved(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync marker: %w", err)
+	}
+	return nil
+}
+
+// WriteReserved is WritePrealloc without the final fsync: it writes data at
+// offset 0 into the reservation made by ReserveMarker or PreallocateMarker.
+// The caller fsyncs the handle before it relies on the content.
+func (f *File) WriteReserved(data []byte) error {
 	limit := f.prealloc.Load()
 	if limit == 0 || int64(len(data)) > limit {
 		return fmt.Errorf("%w: %d bytes into a %d byte reservation", ErrNotPreallocated, len(data), limit)
@@ -66,9 +91,6 @@ func (f *File) WritePrealloc(data []byte) error {
 	}
 	if _, err := f.WriteAt(data, 0); err != nil {
 		return fmt.Errorf("write marker: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("sync marker: %w", err)
 	}
 	return nil
 }

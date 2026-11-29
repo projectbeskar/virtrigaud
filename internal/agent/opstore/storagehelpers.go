@@ -115,3 +115,18 @@ func RetiredEnrolmentsTx(tx *journal.Tx) ([][]byte, error) {
 
 // EnrolmentRetiredTx reports whether id names a retired enrolment.
 func EnrolmentRetiredTx(tx *journal.Tx, id []byte) (bool, error) { return isRetired(tx, id) }
+
+// ActiveEnrolmentTx returns the active enrolment's identifier and host
+// identity, read inside tx. ok is false when the agent has no active
+// enrolment (never enrolled, or its enrolment is frozen). The storage pools
+// bind a pool to the enrolled host identity with it, never to a host name.
+func ActiveEnrolmentTx(tx *journal.Tx) (id []byte, hostID string, ok bool, err error) {
+	e, err := activeEnrolment(tx)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("read active enrolment: %w", err)
+	}
+	if e == nil {
+		return nil, "", false, nil
+	}
+	return append([]byte(nil), e.GetEnrolmentId()...), e.GetHostId(), true, nil
+}

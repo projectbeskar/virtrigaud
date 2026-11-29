@@ -21,6 +21,7 @@ package fsx
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -49,6 +50,10 @@ type Options struct {
 	// Trace, when non-nil, is called for every system call this package
 	// issues on the pool, before the call.
 	Trace func(Event)
+	// StrictPath resolves the root's own path with openat2 from "/" with
+	// RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS: no component of the
+	// path may be a symbolic link. The path must be absolute and clean.
+	StrictPath bool
 }
 
 // syscalls are the system calls tests replace to inject faults.
@@ -98,9 +103,15 @@ func OpenRoot(path string, opts Options) (*Root, error) {
 }
 
 func openRoot(path string, opts Options, sys syscalls) (*Root, error) {
-	fd, err := retryInt(func() (int, error) {
-		return unix.Open(path, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	})
+	var fd int
+	var err error
+	if opts.StrictPath {
+		fd, err = openStrict(path, sys)
+	} else {
+		fd, err = retryInt(func() (int, error) {
+			return unix.Open(path, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open root %q: %w", path, err)
 	}
@@ -115,6 +126,35 @@ func openRoot(path string, opts Options, sys syscalls) (*Root, error) {
 	}
 	_ = unix.Close(probe)
 	return r, nil
+}
+
+// openStrict opens the absolute, clean path as an O_PATH directory with
+// openat2 from "/", refusing a symbolic link (or magic link) anywhere in it.
+// ENOSYS is ErrNoOpenat2.
+func openStrict(path string, sys syscalls) (int, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return -1, fmt.Errorf("%w: %q is not a clean absolute path", ErrEscape, path)
+	}
+	slash, err := retryInt(func() (int, error) {
+		return unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	})
+	if err != nil {
+		return -1, err
+	}
+	defer func() { _ = unix.Close(slash) }()
+	rel := strings.TrimPrefix(path, "/")
+	if rel == "" {
+		rel = "."
+	}
+	how := unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS}
+	fd, err := retryInt(func() (int, error) { return sys.openat2(slash, rel, &how) })
+	switch {
+	case errors.Is(err, unix.ENOSYS):
+		return -1, ErrNoOpenat2
+	case errors.Is(err, unix.ELOOP):
+		return -1, fmt.Errorf("%w: a component of %q is a symbolic link: %w", ErrEscape, path, err)
+	}
+	return fd, err
 }
 
 // Close closes the root fd. Handles opened from it stay valid until closed.

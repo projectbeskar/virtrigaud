@@ -5,6 +5,36 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-29 12:00] - Agent storage pools: security review fixes (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `internal/agent/storage/pool`: Marker reads open without blocking (`O_NONBLOCK`, `O_NOCTTY`) and refuse anything but a regular file, so a FIFO or device in a marker's place cannot stall the agent. Markers are written `0600`, and a pool's own marker must be owned by the agent's user.
+- `internal/agent/storage/pool`: The duplicate scan counts only markers owned by the agent's user or root in a mount root that is not group- or world-writable, and is bounded in time with one walk in flight per process. A scan that does not finish leaves the pool `DUPLICATE_POOL`.
+- `internal/agent/storage/pool`: `reregister` over a missing or invalid marker needs `--no-marker` with `--confirm-host-down`. Onto another filesystem UUID it needs `--replaced-device`.
+- `internal/agent/storage/pool`: The regulated profile counts a pool as encrypted only when every path from its top device down to each leaf disk passes through a LUKS1 or LUKS2 mapping. Plain dm-crypt and a volume spanning an encrypted and a plain device are refused. The rule catches misconfiguration, not a hostile root.
+- `internal/agent/storage/pool`: XFS `pqnoenforce` no longer counts as project quotas.
+- `internal/agent/storage/pool`: The VM scope is quiet only when its own `cgroup.events` is unpopulated. `CgroupScope.Ino` is documented as a wiring requirement.
+- `internal/agent/storage/pool`: An fsync error during `register`, `reregister` or `adopt` is committed as a pool fault, which must be acknowledged before the command is run again. A resumed registration refuses a marker it did not write, and a resumed adoption continues only on its own filesystem.
+- `internal/agent/storage/pool`: The admin socket must live in a directory owned by the agent's user or root and not group- or world-writable. `CallAdmin` and `vrtg-agent pool --agent-user` check the server's `SO_PEERCRED` uid.
+- `internal/agent/storage/pool`: The audit's login uid and session are now named advisory. Where `SO_PEERPIDFD` exists, they are verified against a pidfd (`PIDVerified`).
+- `internal/agent/storage/pool`: Pool paths are resolved with no symbolic link in any component, and the root must carry `STATX_ATTR_MOUNT_ROOT`. Pool-derived names are quoted in audit details and answers, and binding files are opened without blocking.
+- `internal/agent/storage/pool` (re-review): An adoption resume compares only the probe with the record the first run wrote, checking the old marker by its pool UUID alone; before, an old marker of another device locked the pool out once a binding had been skipped. The admin socket is bound in a private `0700` directory and renamed into place instead of changing the process-wide umask. A scan's time bound starts once it holds the scan slot, and a busy slot is reported as `another duplicate-pool scan is still in flight`. The scan skips a path whose opened directory is not that mount's root on its device. `CgroupScope` documents that its path must be a cgroup dedicated to VMs. The scan marks a device seen only after one of its entries was inspected, so a device whose first entry is hidden by an overmount is read through a later visible entry. `ListenAdmin` removes leftover private bind directories of the agent's user (never through a symbolic link).
+- `internal/agent/storage/fsx`: `Options.StrictPath` and `File.MountRoot`.
+- `internal/agent/internal/guard`: 22 new guards, each killed by a test.
+- `hack/pool-acceptance.sh`: A fixed-prefix match for its work directory, removal of the key file on exit, and the server-uid check.
+- `docs/per-host-agent-development.md`: The changes above, with `RuntimeDirectory=` provisioning for the admin socket.
+
+### Why
+A security review found that a planted FIFO or marker could stall or falsely fail the duplicate scan, that re-registration could proceed without any host or identity evidence, that the encryption and quota checks accepted partial or unenforced setups, and that the admin socket and audit trusted more than they should.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only (`virtrigaud_dev`). There is no proto, CRD or store schema change.
+
 ## [2026-11-29 12:00] - Host-scoped fencing at the per-host agent (development builds only)
 **Author:** @wrkode (William Rizzo)
 
@@ -43,6 +73,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Why
 Operation identity stops an operation from running twice, but not a deposed manager from mutating a host after a newer one took over. Host-scoped fencing puts the fence at the host: the agent accepts mutations only under the manager epoch it has durably activated on a manager-signed grant, raises it only within bounds, keeps manager-signed evidence of the authority log position, and lets an operation from an earlier term continue only once the current term adopts it. This change is the agent side only; the manager draws no fencing-mode record and signs no fencing grant yet, and release builds keep refusing every fencing shape.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-28 23:30] - Agent storage pools: registration, identity, marker epoch, faults, re-registration and adoption (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/storage/pool/`: A new package for the agent's local storage pools, part of the development build (`virtrigaud_dev`) only and Linux-only (other platforms get an error that wraps `ErrUnsupported`). The agent does not start it yet; that comes with the first executor that keeps storage records.
+  - Registration through an explicit, resumable write order (subdirectories and their fsyncs, the root fsync, the `registering` record, the marker of epoch 1, the `ready` record, the reserved next marker). It refuses a path that is not the root of a mounted filesystem on the named device, a filesystem other than XFS or ext4, a mount root that holds anything but `lost+found` or is not owned by the agent's user, and an agent that is not enrolled.
+  - The identity probe: the filesystem UUID from `FS_IOC_GETFSUUID`, else udev's database, else exactly one by-uuid link resolved through sysfs (never `f_fsid`, never a device node), and the stable identity of the top-level device (dm UUID, md UUID, or a partition's parent WWN, NVMe identifier or virtio serial plus the partition), with the device chain recorded for information. A device without a stable identity is refused.
+  - The capability probes (birth time, user xattrs, exact ACLs, no default ACL, reflink with the ext4 degraded mode, `O_DIRECT`, `RENAME_NOREPLACE`, renames between every pool directory on one device, OFD pins), with project quotas and SELinux labels recorded.
+  - The regulated profile refuses a pool that is not encrypted on every path to its disks or has no enforced project quotas.
+  - The duplicate-pool scan over every mounted XFS and ext4 filesystem.
+  - The sealed marker `.vrtg-pool` (canonical JSON, CRC-32C seal, the writer's operation and step), fuzzed.
+  - The marker bump under the pool mutex: the marker is read again first (a difference latches `MARKER_CHANGED` and writes nothing), and once the rename is issued the next commit records the new epoch whatever the outcome.
+  - A total start-up table (record, mount, seal, host, identity, encryption, duplicates, epoch, latched fault, reserved marker, recovery) and the epoch table with its forward repair of an interrupted bump.
+  - Latched fsync faults and changed markers, committed and sticky across restarts; `ack-fault` with the reconciliation after a lost marker rename.
+  - Re-registration with holds on the pool's open operations and bindings and the foreign-host take-over rule.
+  - Adoption of a pool of a lost store: a recorded purge, refused while the VM scope is unverified or populated, moving each binding only with no-VMM evidence and write pins held across the move and its fsyncs, skipping and reporting the others.
+  - An interrupted registration, re-registration or adoption is finished only by running the same command again; the others refuse the pool meanwhile.
+  - A root-only admin socket (`SO_PEERCRED` uid 0, mode `0600`) whose every command is audited with the peer's uid, pid, login uid and session; a cgroup v2 VM scope evidence source.
+- `cmd/vrtg-agent/pool.go`: `vrtg-agent pool register|reregister|adopt|ack-fault|status`, which talks to the running agent's admin socket. A release build refuses it (`pool_release.go`), and `release_test.go` checks that a release build links neither the pool package nor the filesystem primitives.
+- `internal/agent/storage/fsx/dir_linux.go`, `marker_linux.go`: `ReadDirNames`, `FSUUID`, `ProjectID`, `Latch`, and `ReserveMarker` / `WriteReserved` (the marker write without its fsync, so that the caller names each fsync).
+- `internal/agent/opstore/storagehelpers.go`: `ActiveEnrolmentTx`. `internal/agent/storage`: `AddHold` and `ParseBindingKey`.
+- `internal/agent/internal/guard`: 48 new guards for the pool checks and each of their durability points, each killed by a test (`hack/agent-mutation.sh`). A static test requires every fsync of the package to go through one named durability point, and another that no code reads `f_fsid`.
+- Tests: identity fixtures (LVM, dm-crypt, md RAID1 with metadata at the end, multipath, partitions, NVMe, virtio, loop and dm devices without a UUID), every row of the start-up epoch table, the scenario of an fsync fault after the marker rename, a lost rename reconciled by `ack-fault`, a crash between the bump and the terminal followed by a hold in the repair, re-registration, adoption with skipped bindings, pins and re-checks, the admin socket, and an epoch concurrency model over every interleaving of three operations with crashes and faults (with a positive control without the pool mutex).
+- `hack/pool-acceptance.sh`, `internal/agent/storage/pool/acceptance_linux_test.go`: An acceptance run on real loop, LVM, dm-crypt and partitioned devices, XFS and ext4 filesystems and a cgroup v2 VM scope. It refuses to run unless it is root in a virtual machine with `POOL_ACCEPT_DISPOSABLE_GUEST=yes` and a new, empty work directory under `/srv` or `/var/tmp`.
+- `docs/per-host-agent-development.md`: Storage pools: layout, registration, the marker and its epoch, the start-up checks, faults, re-registration, shared storage, adoption and the admin command.
+
+### Why
+The agent's disks need pools whose identity cannot be confused with a clone, a reformat or another host's LUN, whose state cannot silently roll back, and whose faults an operator must see and acknowledge before anything is written again.
 
 ### Impact
 - [ ] Breaking change

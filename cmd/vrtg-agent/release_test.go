@@ -85,6 +85,16 @@ func TestReleaseBuildLinksNoEffectfulExecutor(t *testing.T) {
 	if !has(deps(t, "virtrigaud_dev"), fakePkg) {
 		t.Fatal("a development build of vrtg-agent does not link the fake executor")
 	}
+	// The local storage pools and their filesystem primitives are
+	// development-only too.
+	for _, p := range []string{"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool", "github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"} {
+		if has(deps(t, ""), p) {
+			t.Fatalf("a release build of vrtg-agent links %s", p)
+		}
+	}
+	if !has(deps(t, "virtrigaud_dev"), "github.com/projectbeskar/virtrigaud/internal/agent/storage/pool") {
+		t.Fatal("a development build of vrtg-agent does not link the pool administration")
+	}
 }
 
 // forbiddenImports are what the agent binary may not link.
