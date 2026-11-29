@@ -76,22 +76,25 @@ func rid() []byte {
 // pool directory on the runner's filesystem described by a synthetic mount
 // table, sysfs tree and udev database, and a manager.
 type hx struct {
-	t       *testing.T
-	sys     *sysFixture
-	dir     string
-	fstype  string
-	maj     uint32
-	min     uint32
-	s       *opstore.Store
-	j       *journal.Store
-	enrol   []byte
-	m       *Manager
-	o       Options
-	h       hooks
-	uid     int
-	host    string
-	extra   []string // extra mount table lines
-	mntOpts string
+	t      *testing.T
+	sys    *sysFixture
+	dir    string
+	fstype string
+	maj    uint32
+	min    uint32
+	s      *opstore.Store
+	j      *journal.Store
+	enrol  []byte
+	m      *Manager
+	o      Options
+	h      hooks
+	uid    int
+	host   string
+	extra  []string // extra mount table lines
+	// scanOverride gives the duplicate scan another device (Major, Minor)
+	// or a non-root (Root other than "/") for an opened directory.
+	scanOverride map[string]Mount
+	mntOpts      string
 
 	mu     sync.Mutex
 	events []string
@@ -126,7 +129,7 @@ func newHx(t *testing.T) *hx {
 	h.writeMounts()
 	h.openStore()
 	h.h = hooks{trace: h.record, fsTrace: func(e fsx.Event) { h.record("fs:" + e.Op + ":" + e.Rel) },
-		mountRoot: func(*fsx.File) (bool, error) { return true, nil }}
+		mountRoot: func(*fsx.File) (bool, error) { return true, nil }, scanIdentity: h.scanIdentity}
 	h.o = Options{Journal: h.j, Pools: []Config{{Name: testPool, Path: dir}}, Paths: h.sys.paths,
 		HostID: func(context.Context) (string, error) { return h.host, nil },
 		Audit:  func(ev AuditEvent) { h.mu.Lock(); h.audits = append(h.audits, ev); h.mu.Unlock() },
@@ -158,6 +161,27 @@ func skipWithoutFeatures(t *testing.T, dir string) {
 		t.Skipf("the runner's filesystem has no O_DIRECT (%v); covered by the testbed run", err)
 	}
 	_ = unix.Close(fd)
+}
+
+// scanIdentity stands in for the device and mount-root attribute of a
+// directory the duplicate scan opened: the synthetic mount table's entry for
+// it (as a real mount would show), unless the test set an override.
+func (h *hx) scanIdentity(path string) (uint32, uint32, bool, error) {
+	h.mu.Lock()
+	o, ok := h.scanOverride[path]
+	h.mu.Unlock()
+	if ok {
+		return o.Major, o.Minor, o.Root == "/", nil
+	}
+	ms, err := h.sys.paths.readMounts()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	mt, found := FindMount(ms, path)
+	if !found {
+		return 0, 0, false, fmt.Errorf("%s is not in the mount table", path)
+	}
+	return mt.Major, mt.Minor, true, nil
 }
 
 func (h *hx) writeMounts() {

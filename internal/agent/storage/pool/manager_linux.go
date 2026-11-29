@@ -91,6 +91,9 @@ type hooks struct {
 	// mountRoot replaces the STATX_ATTR_MOUNT_ROOT check (a test pool is a
 	// directory, not a mount).
 	mountRoot func(*fsx.File) (bool, error)
+	// scanIdentity replaces the device and mount-root check of a directory
+	// the scan opened (test mounts are directories of one filesystem).
+	scanIdentity func(path string) (maj, min uint32, mountRoot bool, err error)
 	// scan replaces the duplicate scan's walk; scanTimeout its bound.
 	scan        func(poolUUID string) (int, error)
 	scanTimeout time.Duration

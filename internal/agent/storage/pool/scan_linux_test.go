@@ -180,3 +180,23 @@ func TestScanTimerStartsAfterTheSlot(t *testing.T) {
 	h.m.RecoveryDone()
 	assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
 }
+
+// The scan reads a mount only when the opened directory is that mount's root
+// on that mount's device: a path something else was mounted over since the
+// table was read is skipped (guard pool-scan-dev-match).
+func TestScanSkipsOvermountedPaths(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	dir := h.clone("over")
+	h.open()
+	h.m.RecoveryDone()
+	require.Equal(t, ReasonDuplicatePool, h.status().Reason)
+	h.scanOverride = map[string]Mount{dir: {Major: 251, Minor: 1, Root: "/"}}
+	h.open()
+	h.m.RecoveryDone()
+	assert.Equal(t, ReasonReady, h.status().Reason, "another device at the path: skipped")
+	h.scanOverride = map[string]Mount{dir: {Major: 250, Minor: 10, Root: "/sub"}}
+	h.open()
+	h.m.RecoveryDone()
+	assert.Equal(t, ReasonReady, h.status().Reason, "not a mount root: skipped")
+}

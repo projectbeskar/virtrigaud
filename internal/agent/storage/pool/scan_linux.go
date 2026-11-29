@@ -150,17 +150,19 @@ func (m *Manager) scanMounts(poolUUID string) (int, error) {
 			continue
 		}
 		seen[mt.DevKey()] = true
-		if m.markerNames(mt.MountPoint, poolUUID, trusted) {
+		if m.markerNames(mt, poolUUID, trusted) {
 			found[mt.DevKey()] = true
 		}
 	}
 	return len(found), nil
 }
 
-// markerNames reports whether the trusted marker at the root of the mount
-// at path names poolUUID.
-func (m *Manager) markerNames(path, poolUUID string, trusted func(uint32) bool) bool {
-	r, err := fsx.OpenRoot(path, fsx.Options{StrictPath: true})
+// markerNames reports whether the trusted marker at the root of the mount mt
+// names poolUUID. The opened directory must be that mount's root on that
+// mount's device: a path something else was mounted over since the table was
+// read (or that a later mount hides) is skipped.
+func (m *Manager) markerNames(mt Mount, poolUUID string, trusted func(uint32) bool) bool {
+	r, err := fsx.OpenRoot(mt.MountPoint, fsx.Options{StrictPath: true})
 	if err != nil {
 		return false
 	}
@@ -174,6 +176,22 @@ func (m *Manager) markerNames(path, poolUUID string, trusted func(uint32) bool) 
 	if err != nil || (st.Perm()&0o022 != 0 && !guard.Off(guard.PoolScanRootNotWritable)) {
 		return false
 	}
+	if !guard.Off(guard.PoolScanDevMatch) {
+		maj, min, isRoot, err := m.scanIdentity(mt.MountPoint, dir, st)
+		if err != nil || !isRoot || maj != mt.Major || min != mt.Minor {
+			return false
+		}
+	}
 	mk, err := readMarker(dir, trusted)
 	return err == nil && mk.PoolUUID == poolUUID
+}
+
+// scanIdentity returns the device and mount-root attribute of a directory
+// the scan opened.
+func (m *Manager) scanIdentity(path string, dir *fsx.File, st fsx.Stat) (uint32, uint32, bool, error) {
+	if m.hooks.scanIdentity != nil {
+		return m.hooks.scanIdentity(path)
+	}
+	isRoot, err := dir.MountRoot()
+	return st.DevMajor, st.DevMinor, isRoot, err
 }

@@ -681,6 +681,8 @@ const (
 	PoolAdminServerPeer Name = "pool-admin-server-peer"
 	// PoolScanTimerAfterSlot: the duplicate scan's time bound starts once it holds the scan slot; a wait for the slot is reported as a scan in flight.
 	PoolScanTimerAfterSlot Name = "pool-scan-timer-after-slot"
+	// PoolScanDevMatch: the duplicate scan reads a mount only when the opened directory is that mount's root on its device (not something mounted over it).
+	PoolScanDevMatch Name = "pool-scan-dev-match"
 )
 
 // All lists every guard, in a fixed order.
@@ -748,5 +750,6 @@ func All() []Name {
 		PoolAdminSocketDir,
 		PoolAdminServerPeer,
 		PoolScanTimerAfterSlot,
+		PoolScanDevMatch,
 	}
 }
