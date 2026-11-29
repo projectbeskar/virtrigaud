@@ -80,6 +80,7 @@ const (
 	npRecovered    = "recovered"
 	npExists       = "entry_exists"
 	npRenameFailed = "rename_failed"
+	npSuperseded   = "superseded"
 	// reasonQuarantine marks an eviction that quarantines its entry.
 	reasonQuarantine = "quarantine"
 )
@@ -134,6 +135,8 @@ type hooks struct {
 	afterHash func()
 	// failCommit makes the named commit fail before it is attempted.
 	failCommit map[string]error
+	// cleanupBound replaces the bound of clean-up contexts.
+	cleanupBound time.Duration
 }
 
 // Cache is the image cache of the agent's pools.
@@ -412,8 +415,12 @@ func noSpace(err error) bool { return errors.Is(err, unix.ENOSPC) || errors.Is(e
 func notExist(err error) bool { return errors.Is(err, unix.ENOENT) }
 
 // detached returns a context for clean-up after ctx ended, bounded.
-func detached(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
+func (c *Cache) detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := detachedTimeout
+	if c.h.cleanupBound > 0 {
+		d = c.h.cleanupBound
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
 }
 
 // markBusy marks an internal operation as running in this process: its

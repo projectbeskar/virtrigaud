@@ -27,6 +27,7 @@ import (
 	"io"
 	"path"
 	"sort"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -132,8 +133,14 @@ func (c *Cache) rollEvict(ctx context.Context, root *fsx.Root, e *ev) error {
 		return err
 	}
 	if c.recordFault(ctx, e.pool, err) {
-		e.rec.SubStep, e.rec.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, holdFsync
-		dctx, cancel := detached(ctx)
+		// A quarantine keeps its marker beside the hold reason, so that
+		// the resumed eviction still uses the quarantine name.
+		reason := holdFsync
+		if isQuarantine(e.rec) && !guard.Off(guard.CacheHoldKeepsQuarantine) {
+			reason = holdFsync + holdSep + reasonQuarantine
+		}
+		e.rec.SubStep, e.rec.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, reason
+		dctx, cancel := c.detached(ctx)
 		defer cancel()
 		if cerr := c.commit(dctx, "evict-hold", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, e.id, e.rec) }); cerr != nil {
 			c.o.Log.Error(cerr, "record a held cache eviction", "pool", e.pool, "op", e.op)
@@ -307,10 +314,11 @@ func (c *Cache) resumeEvict(ctx context.Context, root *fsx.Root, o internalOp) e
 		if err != nil {
 			return err
 		}
-		if ok && rec.GetState() == pb.StorageCacheState_STORAGE_CACHE_STATE_EVICTING && o.op.GetHoldReason() != reasonQuarantine {
+		if ok && rec.GetState() == pb.StorageCacheState_STORAGE_CACHE_STATE_EVICTING && !isQuarantine(o.op) {
 			e.trashName = e.op
 		}
 	}
+	c.trace("evict-resume:" + e.trashName)
 	defer c.markBusy(e.op)()
 	return c.rollEvict(ctx, root, e)
 }
@@ -912,4 +920,14 @@ func (c *Cache) quarantineUnexplained(ctx context.Context, root *fsx.Root, pool 
 		}
 	}
 	return nil
+}
+
+// holdSep joins a hold reason and the eviction's own reason.
+const holdSep = ";"
+
+// isQuarantine reports whether an eviction quarantines its entry, also
+// while it is held.
+func isQuarantine(op *pb.StorageOp) bool {
+	r := op.GetHoldReason()
+	return r == reasonQuarantine || strings.HasSuffix(r, holdSep+reasonQuarantine)
 }

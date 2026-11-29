@@ -1422,7 +1422,8 @@ dialled by default: loopback, link-local, unspecified, multicast and broadcast
 addresses, private ranges (RFC 1918 and unique local `fc00::/7`), shared
 address space (`100.64.0.0/10`), `0.0.0.0/8` and the other reserved IPv4
 ranges, the IPv4-compatible (`::/96`), NAT64 (`64:ff9b::/96`,
-`64:ff9b:1::/48`), 6to4 (`2002::/16`) and Teredo forms, and the agent's own
+`64:ff9b:1::/48`), 6to4 (`2002::/16`) and Teredo forms, the deprecated
+site-local range (`fec0::/10`), and the agent's own
 addresses are refused unless the entry's `allowedCIDRs` name them; an entry
 with `allowedCIDRs` admits only those ranges. **An internal mirror (on a
 private or otherwise non-global address) must be named with `allowedCIDRs`**:
@@ -1449,12 +1450,16 @@ requester's binding exists before its image is in the cache.
 **Publishing is an agent-internal operation.** A miss starts a cache publish
 whose record lives in `stor_internal`, keyed by an agent-generated id, with
 the agent's own context and deadline. Concurrent requests for the same image
-in the same pool **through the same URL** join it: one download, many
+in the same pool **through the same URL** (compared in canonical form, so
+`HTTPS://Mirror.example.org/a` and `https://mirror.example.org:443/a` are one
+URL) join it: one download, many
 waiters. A requester never joins a download from another URL, so a tenant
 whose URL is wrong or slow cannot fail or delay another tenant's request;
 downloads of one image from different URLs run in parallel (within the
-per-pool limit) and the first to publish wins the name, the others discard
-their copy. A requester's deadline or cancellation ends only its own wait;
+per-pool limit) and the first to publish wins the name: the others are
+cancelled (a download that has not started yet sees the entry and does not
+start), their waiters get the published entry, and a copy that was already
+complete is discarded. A requester's deadline or cancellation ends only its own wait;
 the download goes on for the others. When the entry is evicted between the
 end of a download and the requester's hit check, the requester fetches it
 again (at most three downloads per request).
@@ -1471,7 +1476,10 @@ space), so concurrent downloads cannot all pass it. A download nobody has
 waited for during a whole grace period (5 minutes by default; a waiter that
 joins and leaves restarts it) is stopped and ends not performed
 (`abandoned`). Once its body is complete and verified, a publish is no longer
-abandoned or cancelled: it finishes on a bounded context of its own. A
+abandoned or cancelled, and has no deadline: the steps left (an fsync of the
+whole image, which cannot be interrupted and may take long on a slow pool,
+renames and short commits) are local, and a deadline would only turn a slow
+but successful fsync into a discarded image. A
 publish whose publishing record cannot be committed, or whose rename fails
 without a storage fault, removes its staged image at once. A closing cache
 starts no new download and waits for the running ones; a download stopped by
@@ -1528,7 +1536,7 @@ and otherwise whatever exists is quarantined and it ends not performed
 (`lost_staged`: the image is fetched again on demand; the staged directory is
 moved to `cache/trash/<op>q`, `cache-sync-recover-quarantine-tmp`,
 `cache-sync-recover-quarantine-trash`). An eviction is rolled forward (a
-quarantine keeps its `q` name). Scratch in `cache/tmp` no open operation owns is removed
+quarantine keeps its `q` name, also after a fault held it). Scratch in `cache/tmp` no open operation owns is removed
 (`cache-sync-recover-tmp`), entries in `cache/sha256` without a record are
 quarantined (audit `cache_unexplained_entry`), and the trash is collected.
 `Cache.Referenced` tells storage compaction whether a pool entry still carries

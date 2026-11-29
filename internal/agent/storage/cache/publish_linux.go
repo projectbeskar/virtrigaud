@@ -88,7 +88,9 @@ func (c *Cache) Acquire(ctx context.Context, req Request, w Waiter) (*Image, err
 	if err != nil {
 		return nil, err
 	}
-	urlSum := sha256.Sum256([]byte(req.URL))
+	// Downloads are keyed by the canonical URL: two spellings of one
+	// source share a download.
+	urlSum := sha256.Sum256([]byte(m.Canonical))
 	for joins := 0; ; joins++ {
 		img, fl, err := c.hitOrJoin(ctx, req, fc, m, urlSum, joins < maxJoins)
 		if err != nil || img != nil {
@@ -354,9 +356,16 @@ func (c *Cache) verifyFile(f *fsx.File, id *pb.StorageFileIdentity, size uint64)
 // runFlight runs one internal publish within the pool's download limit and
 // the publish deadline.
 func (c *Cache) runFlight(ctx context.Context, fl *flight) error {
+	if c.published(ctx, fl.req) {
+		// Another download won while this one was being set up.
+		return nil
+	}
 	if !guard.Off(guard.CacheFetchLimit) {
 		sem := c.semFor(fl.req.Pool)
 		if err := sem.Acquire(ctx); err != nil {
+			if superseded(ctx) {
+				return nil
+			}
 			return ctxFailure(ctx)
 		}
 		defer sem.Release()
@@ -372,12 +381,48 @@ func (c *Cache) runFlight(ctx context.Context, fl *flight) error {
 	return err
 }
 
+// errSuperseded is the cancellation cause of a download whose image another
+// download of the same entry (from another URL) has published.
+var errSuperseded = errors.New("image download superseded")
+
+// superseded reports whether ctx was cancelled because another download
+// published the image: the download ends without error and its waiters
+// find the published entry.
+func superseded(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), errSuperseded)
+}
+
+// published reports whether the request's entry is recorded: a download
+// that has not taken a slot or reserved space yet then stops.
+func (c *Cache) published(ctx context.Context, req Request) bool {
+	fc, _ := req.Format.code()
+	ok, err := c.entryRecorded(ctx, req.Pool, req.Digest[:], fc)
+	return err == nil && ok
+}
+
+// supersede cancels the other running downloads of an entry once one of
+// them has published it.
+func (c *Cache) supersede(entry, own string) {
+	if guard.Off(guard.CacheCancelSuperseded) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, f := range c.flights {
+		if f.entry == entry && k != own {
+			f.cancel(errSuperseded)
+		}
+	}
+}
+
 // ctxFailure maps the end of a publish's context to a closed reason.
 func ctxFailure(ctx context.Context) *Error {
 	cause := context.Cause(ctx)
 	switch {
 	case errors.Is(cause, errAbandoned):
 		return fail(ReasonFetchFailed, SubAbandoned)
+	case errors.Is(cause, errSuperseded):
+		return fail(ReasonFetchFailed, SubSuperseded)
 	case errors.Is(cause, context.DeadlineExceeded):
 		return fail(ReasonFetchFailed, SubTimeout)
 	}
@@ -401,6 +446,8 @@ type pub struct {
 	rec   *pb.StorageOp
 	match *Match
 	req   Request
+	// flight is the key of the download that runs the publish.
+	flight string
 }
 
 // publish downloads, verifies and publishes one image (the internal cache
@@ -414,12 +461,18 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 	}
 	resp, err := c.o.Fetcher.Open(ctx, fl.match)
 	if err != nil {
+		if superseded(ctx) {
+			return nil
+		}
 		if ctx.Err() != nil {
 			return ctxFailure(ctx)
 		}
 		return err
 	}
 	defer resp.Close()
+	if c.published(ctx, req) {
+		return nil
+	}
 	expected := c.o.Fetcher.MaxBytes()
 	if resp.Length >= 0 && uint64(resp.Length) <= expected {
 		expected = uint64(resp.Length)
@@ -434,13 +487,13 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 	if err != nil {
 		return fail(ReasonInternal, "")
 	}
-	p := &pub{pool: req.Pool, name: entryName(req.Digest[:], req.Format), fc: fc, id: id, op: opName(id), match: fl.match, req: req}
+	p := &pub{pool: req.Pool, name: entryName(req.Digest[:], req.Format), fc: fc, id: id, op: opName(id), match: fl.match, req: req, flight: fl.key}
 	p.key = entryKey(p.pool, p.name)
 	defer c.markBusy(p.op)()
 	c.mu.Lock()
 	waiters := fl.waiters
 	c.mu.Unlock()
-	urlSum := sha256.Sum256([]byte(req.URL))
+	urlSum := sha256.Sum256([]byte(fl.match.Canonical))
 	p.rec = &pb.StorageOp{Kind: pb.StorageOpKind_STORAGE_OP_KIND_CACHE_PUBLISH, Pool: p.pool,
 		SubStep: pb.StorageSubStep_STORAGE_SUB_STEP_INTENT, StagingName: p.op,
 		Target:    &pb.StorageTarget{Digest: req.Digest[:], Format: string(req.Format), SizeBytes: expected},
@@ -480,10 +533,18 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 	// cancellation now would strand a complete image in cache/tmp with its
 	// intent open until the next start, and from the publishing record on
 	// the only direction is forward.
+	// No deadline either: the steps left are local (an fsync of the whole
+	// image, which cannot be interrupted and may take long on a slow pool,
+	// renames and short commits), and a deadline would only turn a slow but
+	// successful fsync into a discarded image, again at every retry.
 	if !guard.Off(guard.CachePublishDetached) {
-		var cancel context.CancelFunc
-		ctx, cancel = detached(ctx)
-		defer cancel()
+		if guard.Off(guard.CachePostStreamUnbounded) {
+			var cancel context.CancelFunc
+			ctx, cancel = c.detached(ctx)
+			defer cancel()
+		} else {
+			ctx = context.WithoutCancel(ctx)
+		}
 	}
 	if c.h.afterStream != nil {
 		c.h.afterStream(func() { fl.cancel(errAbandoned) })
@@ -567,6 +628,7 @@ func (c *Cache) finishPublish(ctx context.Context, root *fsx.Root, tmp *fsx.File
 	if err := c.commitDone(ctx, p); err != nil {
 		return fail(ReasonInternal, "")
 	}
+	c.supersede(p.key, p.flight)
 	c.audit(AuditEvent{Event: evPublished, Pool: p.pool, Op: p.op, Digest: fmt.Sprintf("%x", p.req.Digest), Format: string(p.req.Format), Source: p.match.SourceID})
 	return nil
 }
@@ -673,7 +735,10 @@ func (c *Cache) failBeforePublishing(ctx context.Context, p *pub, tmp *fsx.File,
 	if reason.Sub == SubAbandoned {
 		np = npAbandoned
 	}
-	dctx, cancel := detached(ctx)
+	if reason.Sub == SubSuperseded {
+		np = npSuperseded
+	}
+	dctx, cancel := c.detached(ctx)
 	defer cancel()
 	if tmp == nil {
 		root, err := c.o.Pools.Root(p.pool, false)
@@ -693,6 +758,11 @@ func (c *Cache) failBeforePublishing(ctx context.Context, p *pub, tmp *fsx.File,
 	}
 	if err := c.endNotPerformed(dctx, p, np); err != nil {
 		return reason
+	}
+	if reason.Sub == SubSuperseded {
+		// Another download published the image: not a failure for the
+		// waiters, who find the entry.
+		return nil
 	}
 	return reason
 }
@@ -736,7 +806,7 @@ func (c *Cache) endNotPerformed(ctx context.Context, p *pub, why string) error {
 func (c *Cache) hold(ctx context.Context, p *pub) error {
 	p.rec.SubStep = pb.StorageSubStep_STORAGE_SUB_STEP_HOLD
 	p.rec.HoldReason = holdFsync
-	dctx, cancel := detached(ctx)
+	dctx, cancel := c.detached(ctx)
 	defer cancel()
 	if err := c.commit(dctx, "publish-hold", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, p.id, p.rec) }); err != nil {
 		c.o.Log.Error(err, "record a held cache publish", "pool", p.pool, "op", p.op)

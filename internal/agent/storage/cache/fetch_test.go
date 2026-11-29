@@ -430,6 +430,7 @@ func TestFetchRefusesNonGlobalAddresses(t *testing.T) {
 		netip.MustParseAddr("2002:7f00:1::1"),
 		netip.MustParseAddr("2001:0:4136:e378::1"),
 		netip.MustParseAddr("100::1"),
+		netip.MustParseAddr("fec0::1"),
 	}
 	for _, a := range addrs {
 		f := newFx(t)

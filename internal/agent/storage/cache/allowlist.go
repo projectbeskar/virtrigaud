@@ -214,6 +214,10 @@ type Match struct {
 	SourceID string
 	// URL is the parsed URL. Never log or record it.
 	URL *url.URL
+	// Canonical is the URL in canonical form (lower-case scheme and host,
+	// explicit port, escaped path, query): two spellings of one source
+	// share it. Never log or record it; its digest keys downloads.
+	Canonical string
 }
 
 // denied is the error of every refused URL: one closed reason, nothing
@@ -275,11 +279,11 @@ func (a *AllowList) Match(raw string) (*Match, error) {
 			if !strings.HasPrefix(u.Path, e.prefix) && !guard.Off(guard.CacheAllowPathPrefix) {
 				continue
 			}
-			return &Match{SourceID: e.id, URL: u}, nil
+			return &Match{SourceID: e.id, URL: u, Canonical: canonicalURL(scheme, host, port, u)}, nil
 		}
 	}
 	if guard.Off(guard.CacheAllowDefaultDeny) {
-		return &Match{SourceID: "", URL: u}, nil
+		return &Match{SourceID: "", URL: u, Canonical: canonicalURL(scheme, host, port, u)}, nil
 	}
 	return nil, denied()
 }
@@ -297,4 +301,17 @@ func (a *AllowList) entriesFor(host string, port int) []entry {
 		}
 	}
 	return out
+}
+
+// canonicalURL is the canonical spelling of a matched URL.
+func canonicalURL(scheme, host string, port int, u *url.URL) string {
+	h := host
+	if strings.Contains(h, ":") {
+		h = "[" + h + "]"
+	}
+	c := scheme + "://" + h + ":" + strconv.Itoa(port) + u.EscapedPath()
+	if u.RawQuery != "" {
+		c += "?" + u.RawQuery
+	}
+	return c
 }

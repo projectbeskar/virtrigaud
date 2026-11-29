@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 )
 
@@ -356,4 +357,98 @@ func TestResumedQuarantineKeepsItsName(t *testing.T) {
 	assert.Contains(t, x.trace(), "evict-trash:"+opName(ev[0].GetOpId())+quarantineSuffix)
 	_, ok := x.cacheEntry(r)
 	assert.False(t, ok)
+}
+
+// The steps after a complete download run without a deadline: a slow image
+// fsync (stood in for by a stall) never turns into a discarded image.
+func TestSlowFinishAfterStreamCompletes(t *testing.T) {
+	x := newCx(t)
+	img := testImage()
+	x.serve("/img/a.raw", img)
+	x.h.cleanupBound = 50 * time.Millisecond
+	x.h.afterStream = func(func()) { <-time.After(200 * time.Millisecond) }
+	x.open()
+	r := x.req("/img/a.raw", img)
+	got := x.mustAcquire(r)
+	require.NoError(t, got.Close())
+	_, ok := x.cacheEntry(r)
+	assert.True(t, ok)
+}
+
+// Once one download publishes the image, the others (other URLs of the
+// same image) are cancelled and their waiters get the published entry.
+func TestWinnerCancelsOtherDownloads(t *testing.T) {
+	x := newCx(t)
+	img := testImage()
+	slow := x.serveGated("/img/slow.raw", img)
+	defer close(slow.open)
+	x.serve("/img/a.raw", img)
+	doneA := make(chan error, 1)
+	go func() {
+		got, err := x.acquire(x.req("/img/slow.raw", img))
+		if err == nil {
+			_ = got.Close()
+		}
+		doneA <- err
+	}()
+	<-slow.started
+	got := x.mustAcquire(x.req("/img/a.raw", img))
+	require.NoError(t, got.Close())
+	select {
+	case <-slow.ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the losing download kept running after the image was published")
+	}
+	require.NoError(t, <-doneA, "the loser's waiter gets the published entry")
+	assert.Equal(t, 1, x.hitCount("/img/a.raw"))
+}
+
+// Two spellings of one URL share one download.
+func TestSpellingsShareOneDownload(t *testing.T) {
+	x := newCx(t)
+	img := testImage()
+	g := x.serveGated("/img/a.raw", img)
+	waiting := make(chan struct{}, 2)
+	x.h.waiting = func() { waiting <- struct{}{} }
+	x.open()
+	port := strconv.Itoa(x.f.port())
+	urls := []string{"http://images.test:" + port + "/img/a.raw", "HTTP://IMAGES.test:" + port + "/img/a.raw"}
+	done := make(chan error, 2)
+	for _, u := range urls {
+		r := x.req("/img/a.raw", img)
+		r.URL = u
+		go func() {
+			got, err := x.acquire(r)
+			if err == nil {
+				_ = got.Close()
+			}
+			done <- err
+		}()
+		<-waiting
+	}
+	close(g.open)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	assert.Equal(t, int32(1), g.n.Load())
+}
+
+// A quarantine eviction held by an fsync fault keeps its quarantine
+// marker, and resumes under the quarantine name.
+func TestHeldQuarantineKeepsItsName(t *testing.T) {
+	x := newCx(t)
+	img := testImage()
+	x.serve("/img/a.raw", img)
+	r := x.req("/img/a.raw", img)
+	require.NoError(t, x.mustAcquire(r).Close())
+	require.NoError(t, os.Chmod(x.path(dirSha256, entryName(r.Digest[:], FormatRaw), imageName), 0o440))
+	x.h.failSync = map[guard.Name]error{guard.CacheSyncEvictSha256: unix.EIO}
+	x.open()
+	_, err := x.acquire(r)
+	require.Error(t, err)
+	ev := x.opsOf(pb.StorageOpKind_STORAGE_OP_KIND_CACHE_EVICT)
+	require.Len(t, ev, 1)
+	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, ev[0].GetSubStep())
+	assert.True(t, isQuarantine(ev[0]), ev[0].GetHoldReason())
+	x.restart()
+	assert.Contains(t, x.trace(), "evict-resume:"+opName(ev[0].GetOpId())+quarantineSuffix)
 }

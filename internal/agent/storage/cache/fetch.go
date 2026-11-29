@@ -155,8 +155,8 @@ func special(ip netip.Addr) bool {
 // that embed an IPv4 address (so that a translator could reach an internal
 // one): shared address space (carrier-grade NAT), "this network",
 // IETF protocol assignments, benchmarking, reserved and broadcast, the
-// IPv4-compatible and IPv4-mapped forms, NAT64, 6to4, Teredo and the
-// discard prefix. Private ranges (RFC 1918, unique local) are checked with
+// IPv4-compatible and IPv4-mapped forms, NAT64, 6to4, Teredo, the discard
+// prefix and the deprecated IPv6 site-local range. Private ranges (RFC 1918, unique local) are checked with
 // netip's IsPrivate.
 var nonGlobalRanges = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
@@ -172,6 +172,7 @@ var nonGlobalRanges = []netip.Prefix{
 	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("2001::/32"),
 	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("fec0::/10"),
 }
 
 // nonGlobal reports whether ip is not a global unicast address: private,

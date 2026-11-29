@@ -74,6 +74,9 @@ const (
 	SubURL = "url"
 	// SubAbandoned: the download had no waiter left for the grace period.
 	SubAbandoned = "abandoned"
+	// SubSuperseded: another download of the same image published it
+	// first (never returned to a requester, which then finds the entry).
+	SubSuperseded = "superseded"
 	// SubEncoding: the server sent a content encoding other than identity.
 	SubEncoding = "content_encoding"
 )

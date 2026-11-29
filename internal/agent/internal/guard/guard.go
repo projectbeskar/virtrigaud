@@ -841,6 +841,12 @@ const (
 	CacheSyncRecoverQuarantineTmp Name = "cache-sync-recover-quarantine-tmp"
 	// CacheSyncRecoverQuarantineTrash: durability point: fsync of cache/trash after recovery quarantines a download directory.
 	CacheSyncRecoverQuarantineTrash Name = "cache-sync-recover-quarantine-trash"
+	// CachePostStreamUnbounded: the steps after a complete download (image fsync, renames, commits) run without a deadline.
+	CachePostStreamUnbounded Name = "cache-post-stream-unbounded"
+	// CacheCancelSuperseded: once one download publishes an image, the other downloads of it are cancelled.
+	CacheCancelSuperseded Name = "cache-cancel-superseded"
+	// CacheHoldKeepsQuarantine: a held quarantine eviction keeps its quarantine marker.
+	CacheHoldKeepsQuarantine Name = "cache-hold-keeps-quarantine"
 
 	// ReadyCRC: a READY record decodes only when its CRC-32C verifies.
 	ReadyCRC Name = "ready-crc"
@@ -1039,6 +1045,9 @@ func All() []Name {
 		CacheScrubSameEntry,
 		CacheSyncRecoverQuarantineTmp,
 		CacheSyncRecoverQuarantineTrash,
+		CachePostStreamUnbounded,
+		CacheCancelSuperseded,
+		CacheHoldKeepsQuarantine,
 		ReadyCRC, ReadyCanonical, ReadyVersion, ReadyRoles, ReadyMaxData, ReadyStampBinding, ReadyMatchPool,
 		ReadyMatchVM, ReadyMatchBinding, ReadyGenAhead, ReadyGenBehind, ReadyBtimeMask, ReadyFileSet,
 		ReadyFileIno, ReadyFileBtime, ReadyFileStamp, ReadySizeMin, ReadySeedSize, ReadySeedHash,

@@ -151,3 +151,25 @@ func TestAllowListCIDRsPerHost(t *testing.T) {
 		assert.NoError(t, err, "%+v", b)
 	}
 }
+
+// Spellings of one source share one canonical form.
+func TestMatchCanonical(t *testing.T) {
+	a := mirrorList(t)
+	var want string
+	for i, u := range []string{
+		"https://mirror.example.org/images/a.raw?t=1",
+		"HTTPS://MIRROR.example.org/images/a.raw?t=1",
+		"https://mirror.example.org:443/images/a.raw?t=1",
+	} {
+		m, err := a.Match(u)
+		require.NoError(t, err)
+		if i == 0 {
+			want = m.Canonical
+			assert.Equal(t, "https://mirror.example.org:443/images/a.raw?t=1", want)
+		}
+		assert.Equal(t, want, m.Canonical, u)
+	}
+	m, err := a.Match("https://mirror.example.org/images/a.raw?t=2")
+	require.NoError(t, err)
+	assert.NotEqual(t, want, m.Canonical)
+}
