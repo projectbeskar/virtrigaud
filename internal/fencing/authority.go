@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,6 +60,7 @@ const (
 	hookAfterReserve
 	hookAfterFloor
 	hookAfterCommit
+	hookDrawFloorRead
 )
 
 // errHookAbort is returned by a test hook to stop acquisition at a point, as
@@ -84,6 +86,31 @@ type Config struct {
 	// authority objects and its binding are installed as expected; a
 	// non-nil error holds every fencing Provider.
 	PolicyCheck func(context.Context) error
+	// LogOutageGrace is how long, on the boot clock, an evaluation may use
+	// the authority log head this term last verified while the log cannot
+	// be read, as long as the floor record's applied position still
+	// equals it (nothing was appended since). 0, the default, is strict:
+	// an unreadable log holds the Provider. At most MaxLogOutageGrace. An
+	// acquisition always needs the log (its reservation is an append).
+	LogOutageGrace time.Duration
+}
+
+// MaxLogOutageGrace bounds Config.LogOutageGrace.
+const MaxLogOutageGrace = 15 * time.Minute
+
+// lastRead is what the last evaluation of a Provider in a term verified.
+type lastRead struct {
+	// nonce is the term's nonce.
+	nonce string
+	// held reports that the evaluation held the Provider.
+	held bool
+	// recs are the authority log records it verified, and at the boot
+	// clock reading when it read them (atOK false: unreadable clock).
+	recs []LogRecord
+	at   time.Duration
+	atOK bool
+	// head is the log head it verified.
+	head LogPosition
 }
 
 // termEpoch is a Provider's epoch committed in a term.
@@ -102,6 +129,14 @@ type Authority struct {
 
 	mu    sync.Mutex
 	terms map[string]termEpoch
+	// last is the last evaluation of each Provider (under mu).
+	last map[string]lastRead
+	// serial serialises evaluations of one Provider (a *sync.Mutex per
+	// Provider uid): concurrent callers in one process wait instead of
+	// racing one another's reservations.
+	serial sync.Map
+	// now reads the boot clock (tests replace it).
+	now func() (time.Duration, bool)
 
 	// hook, when set (tests), is called at each hookPoint; an error stops
 	// acquisition there.
@@ -119,6 +154,10 @@ func NewAuthority(cfg Config) (*Authority, error) {
 	if cfg.PolicyCheck == nil {
 		return nil, errors.New("fencing authority: an admission policy check is required")
 	}
+	if cfg.LogOutageGrace < 0 || cfg.LogOutageGrace > MaxLogOutageGrace {
+		return nil, fmt.Errorf("fencing authority: the authority log outage grace %s is outside 0..%s", cfg.LogOutageGrace,
+			MaxLogOutageGrace)
+	}
 	gen := cfg.Lock.Generation()
 	if gen == 0 || gen >= maxGeneration {
 		return nil, fmt.Errorf("fencing authority: generation %d is outside 1..%d", gen, maxGeneration-1)
@@ -129,6 +168,8 @@ func NewAuthority(cfg Config) (*Authority, error) {
 		generation: gen,
 		installHex: hex.EncodeToString(cfg.InstallID),
 		terms:      map[string]termEpoch{},
+		last:       map[string]lastRead{},
+		now:        bootNow,
 	}, nil
 }
 
@@ -142,10 +183,88 @@ func NewAuthority(cfg Config) (*Authority, error) {
 // Every write still tests what it read, so a concurrent call costs a retry,
 // never a lowered counter.
 func (a *Authority) Evaluate(ctx context.Context, providerUID string) State {
+	mu, _ := a.serial.LoadOrStore(providerUID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
 	st := a.evaluate(ctx, providerUID)
 	st.Generation = a.generation
 	st.LogConfigured = a.cfg.Log != nil
+	a.mu.Lock()
+	lr := a.last[providerUID]
+	if st.Held || lr.nonce != st.TermNonce {
+		// A held evaluation, or one of another term, keeps no records: the
+		// grace below uses only what this term verified last.
+		lr = lastRead{nonce: st.TermNonce}
+	}
+	lr.held = st.Held
+	if !st.Held {
+		lr.head = st.LogHead
+	}
+	a.last[providerUID] = lr
+	a.mu.Unlock()
 	return st
+}
+
+// TermEpoch returns this term's epoch for providerUID and the authority log
+// head the last evaluation verified, without reading anything: ok only when
+// the manager still holds the term the epoch was committed in (the
+// term-local guard) and the Provider's last evaluation did not hold it.
+// Operation grants use it; activations and attestations evaluate afresh.
+func (a *Authority) TermEpoch(providerUID string) (operation.Epoch, LogPosition, bool) {
+	nonce, ok := a.cfg.Lock.Term()
+	if !ok {
+		return operation.Epoch{}, LogPosition{}, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	te, have := a.terms[providerUID]
+	lr := a.last[providerUID]
+	if !have || te.nonce != nonce || lr.held || lr.nonce != nonce {
+		return operation.Epoch{}, LogPosition{}, false
+	}
+	return copyEpoch(te.epoch), lr.head, true
+}
+
+// recordVerified keeps the records an evaluation of providerUID verified in
+// term nonce, for the outage grace.
+func (a *Authority) recordVerified(providerUID, nonce string, recs []LogRecord) {
+	at, ok := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	lr := a.last[providerUID]
+	if lr.nonce != nonce {
+		lr = lastRead{nonce: nonce}
+	}
+	lr.recs, lr.at, lr.atOK = append([]LogRecord(nil), recs...), at, ok
+	a.last[providerUID] = lr
+}
+
+// graceRecords returns the records this term last verified for providerUID
+// when the outage grace allows using them now: a grace is configured, the
+// last evaluation in this term did not hold, it is younger than the grace
+// on the boot clock, and its head is the floor record's applied position.
+func (a *Authority) graceRecords(providerUID string, floor floorRecord) ([]LogRecord, bool) {
+	if a.cfg.LogOutageGrace <= 0 {
+		return nil, false
+	}
+	nonce, ok := a.cfg.Lock.Term()
+	if !ok {
+		return nil, false
+	}
+	now, nowOK := a.now()
+	a.mu.Lock()
+	lr := a.last[providerUID]
+	a.mu.Unlock()
+	if lr.nonce != nonce || lr.held || len(lr.recs) == 0 || !lr.atOK || !nowOK {
+		return nil, false
+	}
+	if now-lr.at > a.cfg.LogOutageGrace && !mutationOff(guardLogGraceBound) {
+		return nil, false
+	}
+	if lr.recs[len(lr.recs)-1].Position != floor.applied && !mutationOff(guardLogGraceApplied) {
+		return nil, false
+	}
+	return lr.recs, true
 }
 
 func (a *Authority) evaluate(ctx context.Context, providerUID string) State {
@@ -177,6 +296,9 @@ type view struct {
 	floor  floorRecord
 	marker marker
 	recs   []LogRecord
+	// grace reports that recs are the records this term last verified,
+	// used within the outage grace while the log cannot be read.
+	grace bool
 }
 
 // read reads the authority objects and the log (step 1). A non-nil State is
@@ -213,7 +335,16 @@ func (a *Authority) read(ctx context.Context, providerUID string) (view, *State)
 	}
 	if v.recs, err = a.cfg.Log.Records(ctx, providerUID); err != nil {
 		st := logHold(err)
+		if errors.Is(err, ErrLogUnavailable) && v.floor.exists {
+			if recs, ok := a.graceRecords(providerUID, v.floor); ok {
+				v.recs, v.grace = recs, true
+				return v, nil
+			}
+		}
 		return v, &st
+	}
+	if nonce, ok := a.cfg.Lock.Term(); ok {
+		a.recordVerified(providerUID, nonce, v.recs)
 	}
 	if err := checkRecords(v.recs, providerUID); err != nil {
 		st := held(HeldLogJammed, err.Error())
@@ -330,7 +461,11 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	te, have := a.terms[providerUID]
 	a.mu.Unlock()
 	if have && te.nonce == nonce && v.lease.hasEpoch && v.lease.epoch == te.epoch.Counter {
-		return State{Epoch: copyEpoch(te.epoch)}, false
+		return State{Epoch: copyEpoch(te.epoch), LogHead: head.Position, IssuedFloor: v.floor.issued, LogGrace: v.grace}, false
+	}
+	if v.grace {
+		// No acquisition without the log.
+		return held(HeldLogUnreadable, "the authority log cannot be read and this term holds no epoch for the Provider"), false
 	}
 
 	// Step 4: the next counter, inside this generation's region.
@@ -345,10 +480,11 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	if _, ok := a.cfg.Lock.Term(); !ok {
 		return held(HeldNotLeader, "the term may have ended"), false
 	}
-	if _, err := a.cfg.Log.Append(ctx, LogRecord{
+	reserved, err := a.cfg.Log.Append(ctx, LogRecord{
 		Kind: LogRecordReserve, InstallID: a.installHex, ProviderUID: providerUID, Position: head.Position.Next(),
 		Generation: a.generation, Counter: c, TermNonce: nonce,
-	}); err != nil {
+	})
+	if err != nil {
 		if errors.Is(err, ErrLogPositionTaken) {
 			return State{}, true
 		}
@@ -390,7 +526,10 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	a.mu.Lock()
 	a.terms[providerUID] = termEpoch{nonce: nonce, epoch: e}
 	a.mu.Unlock()
-	return State{Epoch: copyEpoch(e)}, false
+	// The reservation is now the log head and the floor record's applied
+	// position; the next evaluation reads both back.
+	a.recordVerified(providerUID, nonce, append(append([]LogRecord(nil), v.recs...), reserved))
+	return State{Epoch: copyEpoch(e), LogHead: head.Position.Next(), IssuedFloor: c}, false
 }
 
 // copyEpoch returns a copy of e.
@@ -796,4 +935,57 @@ func (a *Authority) Retire(ctx context.Context, providerUID string) error {
 		return fmt.Errorf("retire Provider: raise the floor record: %s", st.Message)
 	}
 	return nil
+}
+
+// ErrFloorUnavailable is returned by DrawFloor and CurrentFloor when no
+// fencing floor can be drawn or checked now (the Provider is held, or its
+// authority objects do not name a committed epoch).
+var ErrFloorUnavailable = errors.New("no fencing floor is available")
+
+// DrawFloor returns the fencing floor of a new fencing-mode enrolment record
+// of providerUID: the epoch counter committed on the Lease in the manager's
+// current term, read uncached (evaluating, and so acquiring an epoch first
+// for a Provider this term has none for yet). It fails closed
+// (ErrFloorUnavailable) while the Provider is held or the Lease does not
+// carry this term's epoch.
+func (a *Authority) DrawFloor(ctx context.Context, providerUID string) (uint64, error) {
+	st := a.Evaluate(ctx, providerUID)
+	if st.Held {
+		return 0, fmt.Errorf("%w: the Provider is held (%s)", ErrFloorUnavailable, st.Reason)
+	}
+	if a.hook != nil {
+		_ = a.hook(hookDrawFloorRead)
+	}
+	lease, err := a.obj.readLease(ctx, providerUID)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrFloorUnavailable, err)
+	}
+	if (!lease.hasEpoch || lease.epoch != st.Epoch.Counter || lease.nonce != st.TermNonce) && !mutationOff(guardFloorDrawCommitted) {
+		return 0, fmt.Errorf("%w: the Lease no longer carries this term's epoch for the Provider", ErrFloorUnavailable)
+	}
+	if st.Epoch.Counter == 0 {
+		return 0, fmt.Errorf("%w: no committed epoch", ErrFloorUnavailable)
+	}
+	return st.Epoch.Counter, nil
+}
+
+// CurrentFloor returns the highest counter committed or reserved for
+// providerUID: the higher of the floor record's issued counter and the
+// Lease's epoch, both read uncached. A fencing-mode record whose floor is
+// below it was drawn before a newer term reserved or committed an epoch, and
+// is drawn again before it is approved. It fails closed when either object
+// is missing or names no epoch.
+func (a *Authority) CurrentFloor(ctx context.Context, providerUID string) (uint64, error) {
+	lease, err := a.obj.readLease(ctx, providerUID)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrFloorUnavailable, err)
+	}
+	floor, err := a.obj.readFloor(ctx, providerUID)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrFloorUnavailable, err)
+	}
+	if !floor.exists || !lease.hasEpoch || lease.epoch == 0 {
+		return 0, fmt.Errorf("%w: the Provider's floor record or committed epoch is missing", ErrFloorUnavailable)
+	}
+	return max(floor.issued, lease.epoch), nil
 }

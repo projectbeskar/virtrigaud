@@ -75,11 +75,20 @@ const (
 	// guardPlaceholderRV: the placeholder epoch write tests the Lease's
 	// resourceVersion as read, so it never replaces an epoch written since.
 	guardPlaceholderRV mutationGuard = "fencing-placeholder-rv"
+	// guardLogGraceBound: the authority log outage grace uses the last
+	// verified head only while it is younger than the grace.
+	guardLogGraceBound mutationGuard = "fencing-log-grace-bound"
+	// guardLogGraceApplied: the outage grace uses the last verified head
+	// only while the floor record's applied position still equals it.
+	guardLogGraceApplied mutationGuard = "fencing-log-grace-applied"
+	// guardFloorDrawCommitted: a fencing floor is drawn only from an epoch
+	// committed on the Lease in the manager's current term.
+	guardFloorDrawCommitted mutationGuard = "fencing-floor-draw-committed"
 )
 
 // mutationGuards lists every fencing mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardLeaseRenewTests, guardFloorFirst, guardInitMarkerExclusive, guardUninitialisedHold,
 		guardLogHeadCompare, guardAbsorbOnlyOne, guardRegionGuard, guardTermLocal, guardEpochTests, guardFloorTests, guardEpochPlaceholder, guardLeaseLostHold, guardFloorCoversLog,
-		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV}
+		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV, guardLogGraceBound, guardLogGraceApplied, guardFloorDrawCommitted}
 }

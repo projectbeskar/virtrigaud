@@ -82,6 +82,18 @@ type State struct {
 	Generation uint64
 	// LogConfigured reports whether an authority log is configured.
 	LogConfigured bool
+	// LogHead is the position of the external authority log head the
+	// evaluation verified (its Seq is what a grant's eal_seq names), set
+	// when not held.
+	LogHead LogPosition
+	// IssuedFloor is the floor record's issued counter as the evaluation
+	// read it (what an attestation's issued_floor names), set when not
+	// held.
+	IssuedFloor uint64
+	// LogGrace reports that the authority log could not be read and the
+	// evaluation used the head this term last verified, within the
+	// configured outage grace.
+	LogGrace bool
 }
 
 // held returns a held State.
