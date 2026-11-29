@@ -57,6 +57,8 @@ var authorityKinds = map[string]providerv1.GrantKind{
 	providerv1.HostAuthority_Attest_FullMethodName:          providerv1.GrantKind_GRANT_KIND_ATTEST,
 	providerv1.HostAuthority_LedgerMark_FullMethodName:      providerv1.GrantKind_GRANT_KIND_LEDGER_MARK,
 	providerv1.HostAuthority_RetireIfUnknown_FullMethodName: providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN,
+	// Only a verifier at FencingGrantVersion accepts an activation.
+	providerv1.HostAuthority_Activate_FullMethodName: providerv1.GrantKind_GRANT_KIND_ACTIVATE,
 }
 
 // GrantDigest is SHA-256(be32(len(body)) || body || signature) over g: the
@@ -126,38 +128,44 @@ func CheckNoFencingRequest(m proto.Message) *Refusal {
 
 // VerifyAuthority checks one host authority call that arrived on fullMethod
 // with request req (an AttestRequest, LedgerMarkRequest or
-// RetireIfUnknownRequest) and returns the decoded grant. Otherwise the error
-// is a *Refusal and nothing may be applied.
+// RetireIfUnknownRequest; at FencingGrantVersion also an ActivateRequest)
+// and returns the decoded grant. Otherwise the error is a *Refusal and
+// nothing may be applied.
 //
 // The rules, in order:
 //
-//  1. the verifier is configured for LedgerGrantVersion, and fullMethod is a
-//     HostAuthority method that carries a grant with the request type of
-//     that method (else GRANT_MISMATCH);
+//  1. the verifier is configured for LedgerGrantVersion or (a development
+//     build) FencingGrantVersion, and fullMethod is a HostAuthority method
+//     that carries a grant of a kind that version accepts, with the request
+//     type of that method (else GRANT_MISMATCH);
 //  2. the grant is present and within the size caps, the request and
 //     every message in it carry no unknown fields or enum values, and the
-//     request uses no shape reserved for host-scoped fencing
-//     (CheckNoFencingRequest);
+//     request uses no shape the verifier's version does not implement
+//     (CheckStrictRequestAt);
 //  3. the chain and the signature verify as for an operation grant (else
 //     GRANT_UNAUTHENTICATED);
-//  4. the body decodes, at grant_version LedgerGrantVersion, and its
-//     grant_kind is the one fullMethod carries, checked before any other
-//     field (else GRANT_MISMATCH);
-//  5. the kind's field rules (CheckAttestBody, CheckLedgerMarkBody,
-//     CheckRetireBody);
+//  4. the body decodes, at the verifier's grant_version, and its grant_kind
+//     is the one fullMethod carries, checked before any other field (else
+//     GRANT_MISMATCH);
+//  5. the kind's field rules at that version (CheckAttestBodyAt,
+//     CheckLedgerMarkBodyAt, CheckRetireBodyAt, CheckActivateBody);
 //  6. authority_generation, validity, and the installation, Provider, host
 //     and enrolment are the verifier's.
+//
+// The host-scoped fencing rules that depend on host state (the epoch against
+// the activated one, the minimum authority generation and its jump, the
+// authority log position) are the caller's: this package holds no state.
 //
 // clock, when not nil, replaces the verifier's Clock for this call.
 func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock Clock) (*VerifiedAuthority, error) {
 	if clock == nil {
 		clock = v.clock
 	}
-	if v.version != LedgerGrantVersion {
+	if !authorityVersion(v.version) {
 		return nil, mismatch(RuleGrantVersion, "this verifier implements no authority grant")
 	}
 	want, ok := authorityKinds[fullMethod]
-	if !ok {
+	if !ok || (want == providerv1.GrantKind_GRANT_KIND_ACTIVATE && v.version != FencingGrantVersion) {
 		return nil, mismatch(RuleWrongRPC, "%s carries no authority grant", fullMethod)
 	}
 	grant, refusal := authorityGrantOf(fullMethod, req)
@@ -173,7 +181,7 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 	if refusal := walkMessage(req.ProtoReflect(), string(req.ProtoReflect().Descriptor().Name())); refusal != nil {
 		return nil, refusal
 	}
-	if refusal := CheckNoFencingRequest(req); refusal != nil {
+	if refusal := checkRequestShape(req, v.version); refusal != nil {
 		return nil, refusal
 	}
 	now := clock.Now()
@@ -191,7 +199,7 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 	if r := walkMessage(body.ProtoReflect(), "GrantBody"); r != nil {
 		return nil, r
 	}
-	if body.GetGrantVersion() != LedgerGrantVersion {
+	if body.GetGrantVersion() != v.version {
 		return nil, versionNotImplemented(body.GetGrantVersion())
 	}
 	// The kind first: an authority grant of another kind, or an operation
@@ -201,15 +209,19 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 	}
 	switch want {
 	case providerv1.GrantKind_GRANT_KIND_ATTEST:
-		if refusal := CheckAttestBody(body); refusal != nil {
+		if refusal := CheckAttestBodyAt(body, v.version); refusal != nil {
 			return nil, refusal
 		}
 	case providerv1.GrantKind_GRANT_KIND_LEDGER_MARK:
-		if refusal := CheckLedgerMarkBody(body); refusal != nil {
+		if refusal := CheckLedgerMarkBodyAt(body, v.version); refusal != nil {
 			return nil, refusal
 		}
 	case providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN:
-		if refusal := CheckRetireBody(body); refusal != nil {
+		if refusal := CheckRetireBodyAt(body, v.version); refusal != nil {
+			return nil, refusal
+		}
+	case providerv1.GrantKind_GRANT_KIND_ACTIVATE:
+		if refusal := CheckActivateBody(body); refusal != nil {
 			return nil, refusal
 		}
 	default:
@@ -251,6 +263,10 @@ func authorityGrantOf(fullMethod string, req proto.Message) (*providerv1.Operati
 		if fullMethod == providerv1.HostAuthority_RetireIfUnknown_FullMethodName {
 			return r.GetGrant(), nil
 		}
+	case *providerv1.ActivateRequest:
+		if fullMethod == providerv1.HostAuthority_Activate_FullMethodName {
+			return r.GetGrant(), nil
+		}
 	}
 	return nil, mismatch(RuleWrongRPC, "the request is not the request type of %s", fullMethod)
 }
@@ -281,16 +297,35 @@ func (v *Verifier) checkValidity(body *providerv1.GrantBody, now time.Time) *Ref
 // every other field unset. A minter runs it on every attestation body it
 // builds.
 func CheckAttestBody(b *providerv1.GrantBody) *Refusal {
+	return CheckAttestBodyAt(b, LedgerGrantVersion)
+}
+
+// CheckAttestBodyAt is CheckAttestBody at grant_version version
+// (LedgerGrantVersion, or FencingGrantVersion in a development build): the
+// body must name exactly that version. At FencingGrantVersion the
+// attestation also carries the host-scoped fencing fields: eal_seq (26),
+// issued_floor (35) and ledger_hw_acked (36) are required (counters at least
+// 1, a 16-byte holder, which may be all zero), reset_floor (28) stays unset
+// and a ceremony_record_digest (29) is refused (ceremonies are not yet
+// implemented); at LedgerGrantVersion every one of them is unset.
+func CheckAttestBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	if r := walkMessage(b.ProtoReflect(), "GrantBody"); r != nil {
 		return r
 	}
-	if b.GetGrantVersion() != LedgerGrantVersion {
+	if !authorityVersion(version) || b.GetGrantVersion() != version {
 		return versionNotImplemented(b.GetGrantVersion())
 	}
 	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_ATTEST {
 		return mismatch(RuleGrantKind, "grant_kind %s is not an attestation grant", b.GetGrantKind())
 	}
-	if r := checkAuthorityCommon(b, "an attestation grant"); r != nil {
+	if version == FencingGrantVersion {
+		if r := checkAuthorityCommonV3(b, "an attestation grant"); r != nil {
+			return r
+		}
+		if r := checkAttestFencingFields(b); r != nil {
+			return r
+		}
+	} else if r := checkAuthorityCommon(b, "an attestation grant"); r != nil {
 		return r
 	}
 	if len(b.GetAttestationId()) > 0 {
@@ -327,10 +362,19 @@ func CheckAttestBody(b *providerv1.GrantBody) *Refusal {
 // field unset, the challenge nonce and ledger_checkpoint included. A minter
 // runs it on every ledger mark body it builds.
 func CheckLedgerMarkBody(b *providerv1.GrantBody) *Refusal {
+	return CheckLedgerMarkBodyAt(b, LedgerGrantVersion)
+}
+
+// CheckLedgerMarkBodyAt is CheckLedgerMarkBody at grant_version version
+// (LedgerGrantVersion, or FencingGrantVersion in a development build): the
+// body must name exactly that version; the field rules are the same at both
+// (at version 3 the host also requires the epoch to be the one it has
+// activated, which is host state this package does not hold).
+func CheckLedgerMarkBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	if r := walkMessage(b.ProtoReflect(), "GrantBody"); r != nil {
 		return r
 	}
-	if b.GetGrantVersion() != LedgerGrantVersion {
+	if !authorityVersion(version) || b.GetGrantVersion() != version {
 		return versionNotImplemented(b.GetGrantVersion())
 	}
 	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_LEDGER_MARK {
@@ -362,10 +406,19 @@ func CheckLedgerMarkBody(b *providerv1.GrantBody) *Refusal {
 // challenge nonce, ledger and ledger_checkpoint included. A minter runs it
 // on every retirement body it builds.
 func CheckRetireBody(b *providerv1.GrantBody) *Refusal {
+	return CheckRetireBodyAt(b, LedgerGrantVersion)
+}
+
+// CheckRetireBodyAt is CheckRetireBody at grant_version version
+// (LedgerGrantVersion, or FencingGrantVersion in a development build): the
+// body must name exactly that version; the field rules are the same at both
+// (at version 3 the host also requires the epoch to be the one it has
+// activated).
+func CheckRetireBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	if r := walkMessage(b.ProtoReflect(), "GrantBody"); r != nil {
 		return r
 	}
-	if b.GetGrantVersion() != LedgerGrantVersion {
+	if !authorityVersion(version) || b.GetGrantVersion() != version {
 		return versionNotImplemented(b.GetGrantVersion())
 	}
 	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN {
@@ -429,6 +482,23 @@ func checkAuthorityCommon(b *providerv1.GrantBody, what string) *Refusal {
 	if r := checkCommonFields(b); r != nil {
 		return r
 	}
+	if r := checkNoOperationOrAdminFields(b, what); r != nil {
+		return r
+	}
+	if r := fencingFieldRefusal(b); r != nil {
+		return r
+	}
+	if placeholderSet(b) {
+		return mismatch(RulePlaceholderSet, "a field set aside (26, 28, 29) is set")
+	}
+	return nil
+}
+
+// checkNoOperationOrAdminFields refuses a body of an authority grant kind
+// that sets an operation field (10 to 18) or an administrative field (20 to
+// 23 and 25; 24 is the challenge nonce, which each kind checks). what names
+// the kind in errors.
+func checkNoOperationOrAdminFields(b *providerv1.GrantBody, what string) *Refusal {
 	// Fields 10 to 18 belong to operation grants.
 	if b.GetVmUid() != "" || len(b.GetBindingId()) > 0 || len(b.GetOpId()) > 0 ||
 		b.GetKind() != providerv1.OperationKind_OPERATION_KIND_UNSPECIFIED || b.GetAttempt() != 0 ||
@@ -440,12 +510,6 @@ func checkAuthorityCommon(b *providerv1.GrantBody, what string) *Refusal {
 	if b.GetTargetNamespace() != "" || b.GetRequestUid() != "" || b.GetAction() != "" ||
 		len(b.GetSpecDigest()) > 0 || b.GetPrecondition() != nil {
 		return mismatch(RuleFieldNotForKind, "an administrative field (20-23, 25) is set in %s", what)
-	}
-	if r := fencingFieldRefusal(b); r != nil {
-		return r
-	}
-	if placeholderSet(b) {
-		return mismatch(RulePlaceholderSet, "a field set aside (26, 28, 29) is set")
 	}
 	return nil
 }

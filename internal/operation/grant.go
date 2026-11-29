@@ -145,6 +145,11 @@ func buildOperationBody(s Signer, r MintRequest) (*providerv1.GrantBody, error) 
 	if version == 0 {
 		version = GrantVersion
 	}
+	if version == FencingGrantVersion {
+		// The agent side of host-scoped fencing exists in development
+		// builds; the manager issues no fencing grant yet.
+		return nil, fmt.Errorf("grant_version %d: host-scoped fencing grants are not yet implemented by the manager", version)
+	}
 	id := r.Identity
 	body := &providerv1.GrantBody{
 		GrantVersion:        version,

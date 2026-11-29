@@ -58,10 +58,17 @@ func assertFencingRefusal(t *testing.T, err error, rule Rule, name string) {
 	assert.Contains(t, err.Error(), notYetImplemented, name)
 }
 
+// TestFencing_NewVerifierRefusesVersion3: a release build configures no
+// verifier at grant_version 3; a development build does (host-scoped fencing
+// at the agent, verify_fencing_v3_test.go).
 func TestFencing_NewVerifierRefusesVersion3(t *testing.T) {
 	pki := validPKI(t)
 	_, err := NewVerifier(VerifierConfig{Anchors: []*x509.Certificate{pki.anchor}, InstallID: pki.installID,
 		ProviderUID: testProviderUID, HostID: testHostID, EnrolmentID: testEnrolment, GrantVersion: grantverify.FencingGrantVersion})
+	if grantverify.FencingCompiled {
+		require.NoError(t, err)
+		return
+	}
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "reserved for host-scoped fencing")
 	assert.Contains(t, err.Error(), notYetImplemented)

@@ -38,10 +38,14 @@ const GrantVersion uint32 = 1
 // 1. No manager issues it yet.
 const LedgerGrantVersion uint32 = 2
 
-// FencingGrantVersion is the grant_version reserved for host-scoped
-// fencing. Reserved; not yet implemented: no manager issues it, no verifier
-// can be configured for it, and every check in this package refuses a body
-// that names it (RuleGrantVersion).
+// FencingGrantVersion is the grant_version of host-scoped fencing. Only a
+// development build implements it (FencingCompiled): there a verifier
+// configured for it (a per-host agent enrolled in fencing mode) accepts
+// OPERATION grants with the version 1 field rules plus a required
+// attestation_id, and the authority grants of VerifyAuthority with the
+// version 3 field rules (CheckActivateBody, CheckAttestBodyAt). A release
+// build refuses every body that names it (RuleGrantVersion) and no verifier
+// can be configured for it. No manager issues it yet.
 const FencingGrantVersion uint32 = 3
 
 // Field lengths, in bytes, of the random identifiers and digests of a version
@@ -176,13 +180,17 @@ func checkEpoch(e *providerv1.Epoch, what string) *Refusal {
 // knownVersion reports whether version is a grant_version this package
 // implements.
 func knownVersion(version uint32) bool {
-	return version == GrantVersion || version == LedgerGrantVersion
+	return version == GrantVersion || version == LedgerGrantVersion || (version == FencingGrantVersion && FencingCompiled)
 }
 
 // versionNotImplemented is the refusal of a body whose grant_version is
 // not one this package implements; the version reserved for host-scoped
 // fencing says so.
 func versionNotImplemented(version uint32) *Refusal {
+	if version == FencingGrantVersion && FencingCompiled {
+		return mismatch(RuleGrantVersion,
+			"grant_version %d is host-scoped fencing, which is not yet implemented for this check or a host in identity mode", version)
+	}
 	if version == FencingGrantVersion {
 		return mismatch(RuleGrantVersion, "grant_version %d is reserved for host-scoped fencing and not yet implemented", version)
 	}
@@ -230,10 +238,13 @@ func CheckOperationBody(b *providerv1.GrantBody) *Refusal {
 }
 
 // CheckOperationBodyAt is CheckOperationBody for an OPERATION grant at
-// grant_version version (GrantVersion or LedgerGrantVersion): the body must
-// name exactly that version, and the field rules are those of version 1 at
-// both (the ledger fields 32 to 34 are unset in an OPERATION grant at either
-// version). Any other version refuses every body.
+// grant_version version (GrantVersion, LedgerGrantVersion or, in a
+// development build, FencingGrantVersion): the body must name exactly that
+// version, and the field rules are those of version 1 at each (the ledger
+// fields 32 and 33 are unset in an OPERATION grant at every version), except
+// that at FencingGrantVersion attestation_id (34) is required, of
+// AttestationIDLen bytes: the attestation session the operation is accepted
+// into. Any other version refuses every body.
 func CheckOperationBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	if r := walkMessage(b.ProtoReflect(), "GrantBody"); r != nil {
 		return r
@@ -264,10 +275,20 @@ func CheckOperationBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	if placeholderSet(b) {
 		return mismatch(RulePlaceholderSet, "a field set aside at grant_version 1 (26, 28, 29) is set")
 	}
-	// Fields 32 to 34 belong to the host ledger protocol's authority grants
-	// and are unset in an OPERATION grant at every version, so a body that
-	// sets any is refused rather than read as if it did not.
-	if ledgerFieldSet(b) {
+	// At version 3 an OPERATION grant names the attestation session it is
+	// for (34); the other ledger fields stay unset.
+	if version == FencingGrantVersion {
+		if len(b.GetAttestationId()) != AttestationIDLen && !mutationOff(guardOperationSessionV3) {
+			return mismatch(RuleMalformedField, "attestation_id is %d bytes, not %d", len(b.GetAttestationId()), AttestationIDLen)
+		}
+		if b.GetLedger() != nil || b.GetLedgerCheckpoint() != nil {
+			return mismatch(RuleFieldNotForKind, "a host ledger field (32, 33) is set in an OPERATION grant")
+		}
+	} else if ledgerFieldSet(b) {
+		// Fields 32 to 34 belong to the host ledger protocol's authority
+		// grants and are unset in an OPERATION grant at versions 1 and 2,
+		// so a body that sets any is refused rather than read as if it did
+		// not.
 		if version == GrantVersion {
 			return mismatch(RulePlaceholderSet, "a field reserved at grant_version 1 (32, 33, 34) is set")
 		}
