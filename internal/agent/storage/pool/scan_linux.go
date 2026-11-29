@@ -40,11 +40,18 @@ var scanSlot = make(chan struct{}, 1)
 // the absence of a clone never passes.
 var errScanUnfinished = errors.New("pool: the duplicate-pool scan did not finish")
 
+// errScanInFlight reports that another scan (perhaps one stuck on an
+// unresponsive mount) held the scan slot for the whole wait. The pool is not
+// ready either, with its own detail.
+var errScanInFlight = errors.New("pool: another duplicate-pool scan is still in flight")
+
 // duplicates counts the distinct mounted filesystems whose marker names
-// poolUUID, within scanTimeout. The walk runs in one worker at a time: a
-// walk stuck in a system call (an unresponsive mount) holds the only slot
-// until the call returns, so stuck walks never pile up, and the caller (who
-// may hold a pool mutex) waits for at most scanTimeout.
+// poolUUID. The walk runs in one worker at a time in the process: a walk
+// stuck in a system call (an unresponsive mount) holds the only slot until
+// the call returns, so stuck walks never pile up. The caller (who may hold a
+// pool mutex) waits at most scanTimeout for the slot, then at most
+// scanTimeout for its own walk, whose bound starts only once it holds the
+// slot.
 func (m *Manager) duplicates(poolUUID string) (int, error) {
 	walk := m.scanMounts
 	if m.hooks.scan != nil {
@@ -58,17 +65,30 @@ func (m *Manager) duplicates(poolUUID string) (int, error) {
 		n   int
 		err error
 	}
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
 	bounded := !guard.Off(guard.PoolScanBounded)
+	afterSlot := !guard.Off(guard.PoolScanTimerAfterSlot)
+	var walkTimer *time.Timer
+	if !afterSlot {
+		walkTimer = time.NewTimer(limit)
+		defer walkTimer.Stop()
+	}
 	if bounded {
+		wait := time.NewTimer(limit)
 		select {
 		case scanSlot <- struct{}{}:
-		case <-timer.C:
+			wait.Stop()
+		case <-wait.C:
+			if afterSlot {
+				return 0, errScanInFlight
+			}
 			return 0, errScanUnfinished
 		}
 	} else {
 		scanSlot <- struct{}{}
+	}
+	if afterSlot {
+		walkTimer = time.NewTimer(limit)
+		defer walkTimer.Stop()
 	}
 	ch := make(chan result, 1)
 	go func() {
@@ -83,7 +103,7 @@ func (m *Manager) duplicates(poolUUID string) (int, error) {
 	select {
 	case r := <-ch:
 		return r.n, r.err
-	case <-timer.C:
+	case <-walkTimer.C:
 		return 0, errScanUnfinished
 	}
 }
@@ -94,6 +114,9 @@ func (m *Manager) checkDuplicates(name, poolUUID string) error {
 	n, err := m.duplicates(poolUUID)
 	if errors.Is(err, errScanUnfinished) {
 		return refused(name, ReasonDuplicatePool, "the duplicate-pool scan did not finish")
+	}
+	if errors.Is(err, errScanInFlight) {
+		return refused(name, ReasonDuplicatePool, "another duplicate-pool scan is still in flight")
 	}
 	if err != nil {
 		return err

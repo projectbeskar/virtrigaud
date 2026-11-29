@@ -679,6 +679,8 @@ const (
 	PoolAdminSocketDir Name = "pool-admin-socket-dir"
 	// PoolAdminServerPeer: the pool command talks only to an admin socket served by the agent's user.
 	PoolAdminServerPeer Name = "pool-admin-server-peer"
+	// PoolScanTimerAfterSlot: the duplicate scan's time bound starts once it holds the scan slot; a wait for the slot is reported as a scan in flight.
+	PoolScanTimerAfterSlot Name = "pool-scan-timer-after-slot"
 )
 
 // All lists every guard, in a fixed order.
@@ -745,5 +747,6 @@ func All() []Name {
 		PoolRegisterOwnMarker,
 		PoolAdminSocketDir,
 		PoolAdminServerPeer,
+		PoolScanTimerAfterSlot,
 	}
 }

@@ -154,6 +154,29 @@ func TestScanIsBounded(t *testing.T) {
 	assert.Equal(t, ReasonDuplicatePool, st.Reason)
 	assert.Equal(t, "the duplicate-pool scan did not finish", st.Detail)
 	h.open()
-	assert.Equal(t, ReasonDuplicatePool, h.status().Reason, "a second scan waits for the stuck one's slot, then gives up")
+	st = h.status()
+	assert.Equal(t, ReasonDuplicatePool, st.Reason, "a second scan waits for the stuck one's slot, then gives up")
+	assert.Equal(t, "another duplicate-pool scan is still in flight", st.Detail)
 	assert.Equal(t, int32(1), walks.Load(), "only one walk runs at a time")
+}
+
+// The time bound of a scan starts once it holds the slot: a wait for
+// another scan does not count against it (guard
+// pool-scan-timer-after-slot).
+func TestScanTimerStartsAfterTheSlot(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.h.scanTimeout = time.Second
+	h.h.scan = func(string) (int, error) {
+		time.Sleep(600 * time.Millisecond) // a slow walk
+		return 1, nil
+	}
+	scanSlot <- struct{}{} // another scan holds the slot for a while
+	go func() {
+		time.Sleep(600 * time.Millisecond) // the other scan's duration
+		<-scanSlot
+	}()
+	h.open()
+	h.m.RecoveryDone()
+	assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
 }
