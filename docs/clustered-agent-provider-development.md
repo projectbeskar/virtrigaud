@@ -434,7 +434,8 @@ a pin change recycles the host's connection
 | `ListHosts` | Answered by the Provider from its inventory. | Nothing; the hosts without a Hello on their current transport get one first, all at once, within 5 seconds in all. |
 | `GetCapabilities`, `Validate` | Answered by the Provider. | Nothing. |
 | `HostAuthority`: `Challenge`, `Attest`, `LedgerMark`, `RetireIfUnknown` | By `target_host_id`, to an agent of API version 5 or later (see [Host authority service](#host-authority-service)). | The request, byte for byte. |
-| `HostAuthority`: `Activate`, `Admin`, `TimeSync` (reserved for host-scoped fencing) | Not routed: `Unimplemented`, answered by the Provider. | Nothing. |
+| `HostAuthority`: `Activate` (host-scoped fencing) | By `target_host_id`, to an agent of API version 5 or later; the agent serves it only for an enrolment in fencing mode ([Fencing activation](fencing-activation.md)). | The request, byte for byte. |
+| `HostAuthority`: `Admin`, `TimeSync` (reserved for host-scoped fencing) | Not routed: `Unimplemented`, answered by the Provider. | Nothing. |
 | Every other method (`ListVMs`, snapshots, clones, disk export and import, image preparation, ...) | Not served: `Unimplemented`. | Nothing. |
 
 A mutating call without `operation_envelope` is refused `FailedPrecondition`

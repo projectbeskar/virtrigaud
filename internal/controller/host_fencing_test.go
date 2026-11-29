@@ -77,14 +77,14 @@ func fencingRecordOf(e []byte, start, floor uint64) *currentEnrolment {
 		InstallID: hex.EncodeToString(fid(0x1a)), StartEpoch: start, Mode: hostidentity.ModeFencing, FenceFloor: floor}}
 }
 
-// TestFencingManager_CX11_SameTermRekey: in fencing mode the grant epoch is
+// TestFencingManager_SameTermRekey: in fencing mode the grant epoch is
 // the term's epoch E and the mint epoch the enrolment's start epoch, never
 // the higher of the two (guard mint-epoch-is-start-epoch): a host re-keyed
 // several times on a fresh Provider has a start epoch above E, and a re-key
 // in the same term moves the mint epoch, not the grant epoch. An attempt
 // minted under the earlier enrolment of the same term is not the current
 // enrolment's.
-func TestFencingManager_CX11_SameTermRekey(t *testing.T) {
+func TestFencingManager_SameTermRekey(t *testing.T) {
 	term := operation.Epoch{Counter: 2, Holder: fid(0xE1)}
 	p := &PinsHostTrust{Epoch: operation.Epoch{Counter: 1, Holder: fid(0x1a)},
 		Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}}

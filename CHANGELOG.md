@@ -52,6 +52,34 @@ The bindings that follow need a sealed identity record and a seed image that are
 - [ ] Documentation only
 - Development builds only (`virtrigaud_dev`). Nothing calls the packages yet. There is no proto, CRD or store schema change.
 
+## [2026-11-29 20:00] - Host-scoped fencing activation on the manager (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/operation`: Version 3 minting. `MintActivateGrant`, `AttestMintRequest.Fencing` (log position, issued floor, acknowledged epoch), `MintRequest.AttestationID` (the session an operation grant names at version 3) and `GrantVersion` on ledger mark and retirement requests. Every minted body is checked against the version 3 field rules before signing. A release build mints no version 3 grant.
+- `internal/providers/contracts`, `internal/transport/grpc`: The `HostActivator` capability (`Activate`), `ChallengeQuery.FencingVersion`, `AttestOrder.Fencing`, `GrantVersion` on ledger mark and retirement orders, and `PreparedOperation.AttestationID`.
+- `internal/hostidentity`: Fencing fields are verified for a host the manager holds in fencing mode (`AnswerExpectation.FencingMode`, `FencingVersion`, `AfterOpID`). The answer must be signed with a fencing-mode certificate, and its fencing state, activation fields, activation grant kind and upper-case outcome reasons (`FencingAuthorityReasons`) follow the agent's signing rules. A host in identity mode, and every release build, keeps the rule that no fencing field is allowed. New guard list with 3 guards.
+- `internal/fencing`: Evaluations report the authority log head and issued floor, and evaluations of one Provider are serialised. `TermEpoch` returns the term's epoch without any read. `DrawFloor` and `CurrentFloor` back the fencing floor. `Config.LogOutageGrace` (default 0, strict, at most 15 minutes) and the `--dev-authority-log-outage-grace` flag. 3 new guards.
+- `internal/controller`: Fencing-mode enrolment records carry the committed epoch as their fencing floor, and none is drawn while the Provider is held. The floor is re-checked at approval and the record redrawn (`FenceFloorStale`) when a newer term reserved or committed an epoch.
+- `internal/controller`: The split host trust. The grant epoch is the term's and is re-minted at every send; the mint epoch is the start epoch, with the enrolment id as holder. Stored attempts are checked on enrolment id and mint epoch.
+- `internal/controller`: The attestation driver attests at version 3 with the authority half. `ledger_hw_acked` is the acknowledgement for the grant's enrolment only and is reset on re-enrolment to the fencing floor with the all-zero holder. The driver activates the term's epoch, records each verified activation in the host ledger, and pages through inherited operations: an operation named by an open marker is adopted (re-sent at the term's epoch); any other holds its VM (`OrphanOperation`).
+- `internal/controller`: Operation grants and ledger marks go out at version 3 only once the host has activated the term's epoch. They name the ledger's adopted session.
+- `internal/controller`: 7 new manager guards. `TestFencingProtocolModel` is the phase 1 protocol model (terms, activated epochs, two Providers, mid-term enrolments).
+- `internal/providers/cloudhypervisor`, `cmd/provider-cloudhypervisor`: `Activate` is routed to the addressed agent. The lease gate (`--fencing-lease-namespace`) follows the manager's election Lease and stops grants below the epoch it commits for the Provider (`STALE_EPOCH`). It is unarmed after 30 seconds without a read.
+- `charts/virtrigaud`: `experimental.agentProviderInventoryWatch.fencingLease` renders, per listed Provider, a Role in the manager namespace with `get`/`watch` on the election Lease (by `resourceNames`) and a RoleBinding whose subject is in the Provider's namespace.
+- `hack/agent-mutation.sh`: Runs the host answer verifier's guards and the new manager tests.
+- `docs/fencing-activation.md` (new), `docs/fencing-authority.md`, `docs/operation-grants-wire-shape.md`, `docs/per-host-agent-development.md`, `docs/clustered-agent-provider-development.md`, `docs/README.md`.
+
+### Why
+The agent side of host-scoped fencing has landed. The manager now attests and activates hosts in fencing mode under the term's epoch, keeps the start-epoch and fencing-epoch spaces apart, and signs version 3 grants. Every fencing Provider stays held until the external authority log backend lands.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only (`virtrigaud_dev`), behind `--dev-fencing-authority`. No proto or CRD change. Release builds keep refusing every version 3 and fencing shape.
+
 ## [2026-11-29 12:00] - Agent storage pools: security review fixes (development builds only)
 **Author:** @wrkode (William Rizzo)
 
