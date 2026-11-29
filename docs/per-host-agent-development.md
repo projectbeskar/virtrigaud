@@ -1031,7 +1031,7 @@ the agent's user):
 
 | Entry | Mode | Purpose |
 |-------|------|---------|
-| `.vrtg-pool` | `0644` | The sealed pool marker (below). |
+| `.vrtg-pool` | `0600` | The sealed pool marker (below), readable by the agent's user only. |
 | `.vrtg-pool.part` | `0600` | The next marker, with its space reserved in advance, so that a marker write never needs new space. |
 | `.vrtg-probe/` | `0700` | Scratch space for the capability probes, emptied after use. |
 | `cache/`, `cache/tmp/`, `cache/sha256/`, `cache/trash/` | `0700` | The image cache. |
@@ -1053,8 +1053,10 @@ identity, never to a host name. Registration refuses (and audits the refusal)
 unless:
 
 - the path is a mount point of the root of a filesystem (not a subdirectory,
-  not a bind mount of one), and the opened root is on the device the mount
-  table names (`NOT_MOUNTED`);
+  not a bind mount of one), resolved with no symbolic link in any component
+  (`openat2` from `/` with `RESOLVE_NO_SYMLINKS`), and the opened root is on
+  the device the mount table names and carries `STATX_ATTR_MOUNT_ROOT`
+  (`NOT_MOUNTED`);
 - the filesystem is XFS or ext4; btrfs, ZFS, tmpfs, overlay, NFS, CIFS, Ceph
   and FUSE are refused by name (`UNSUPPORTED_FS`);
 - the mount root holds nothing but `lost+found`, and is owned by the agent's
@@ -1073,9 +1075,13 @@ unless:
   without a UUID is refused (`unstable_device`). The whole device chain down
   through `slaves/` is recorded for information only, which is why ordinary
   LVM, multipath, md and dm-crypt stacks need no special case;
-- with the regulated profile, the device chain holds a dm-crypt device
-  (`CRYPT-` dm UUID; `not_encrypted`) and the mount has project quotas
-  (`no_prjquota`);
+- with the regulated profile, every path from the top-level device down to
+  each leaf disk passes through a LUKS1 or LUKS2 dm-crypt mapping (a
+  `CRYPT-LUKS1-` or `CRYPT-LUKS2-` dm UUID); plain dm-crypt (`CRYPT-PLAIN-`)
+  and a volume that spans an encrypted and an unencrypted device are refused
+  (`not_encrypted`). The mount must also enforce project quotas
+  (`no_prjquota`). The encryption rule catches a misconfigured device stack;
+  it is no defence against a hostile root, who can build any stack;
 - the capability probes pass (`probe_<name>`): birth time from `statx`,
   `user.*` xattrs, POSIX ACLs (set and verified exactly), no default ACL on
   the pool root or any pool directory, reflink (`FICLONE`; on ext4 its absence
@@ -1083,7 +1089,8 @@ unless:
   `RENAME_NOREPLACE`, a rename between every pair of `cache`, `staging`, `vms`,
   `trash` and `snaps` with all of them on one device, and an OFD write pin
   visible to another open file description. Project quotas (the mount's
-  `prjquota` option and a working `FS_IOC_FSGETXATTR`) and SELinux labels are
+  `prjquota` or `pquota` option and a working `FS_IOC_FSGETXATTR`; XFS
+  `pqnoenforce` only accounts and does not count) and SELinux labels are
   recorded, not required (except quotas for the regulated profile).
 
 The write order is resumable: create the subdirectories and fsync each, fsync
@@ -1120,7 +1127,7 @@ failure gives its reason and the pool is not ready:
 | The marker names this host | `FOREIGN_HOST` |
 | Filesystem type, filesystem UUID, device identity and pool UUID match the record | `IDENTITY_MISMATCH` (detail names the field) |
 | Regulated profile: the device chain is encrypted | `UNSUPPORTED_FS` |
-| No other mounted filesystem carries this pool's UUID (bind and repeated mounts of one filesystem count once) | `DUPLICATE_POOL` |
+| No other mounted filesystem carries this pool's UUID (bind and repeated mounts of one filesystem count once), and the scan finished in time | `DUPLICATE_POOL` |
 | The epoch rule (below) | `MARKER_INVALID`, `POOL_ROLLED_BACK`, `JOURNAL_LOST`, `FSYNC_FAULT` |
 | No latched fault | `FSYNC_FAULT`, `MARKER_CHANGED` |
 | The next marker could be reserved | `LOW_SPACE` |
@@ -1160,6 +1167,10 @@ before the VM is used again. In this build it refuses a pool that holds
 bindings or cache entries, whose verification pass comes with them. A
 `MARKER_CHANGED` fault is not acknowledged; it is cleared by re-registration.
 
+An fsync error during `register`, `reregister` or `adopt` latches a fault the
+same way (on a placeholder record when the pool has none yet): the command is
+refused until `ack-fault`, then run again to finish.
+
 **Re-registration** follows an identity change (a replaced device, a
 restored filesystem) or an invalid or changed marker:
 
@@ -1174,7 +1185,21 @@ An fsync fault must be acknowledged first. A marker that names another host is
 refused unless `--take-over-from-host <host>` names exactly that host and the
 host is known to be revoked or `--confirm-host-down` is given (audited).
 Without this rule, an operator on one host could take a shared LUN that
-another host is using, and both would write one filesystem.
+another host is using, and both would write one filesystem. A missing or
+invalid marker names no host at all, so it needs `--no-marker` together with
+`--confirm-host-down` (no other host uses the pool). A filesystem UUID that
+differs from the record needs `--replaced-device`, the acknowledgement that
+the device or filesystem was replaced on purpose.
+
+**The duplicate scan** reads the marker at the root of every mounted XFS and
+ext4 filesystem. It opens markers without blocking, so a FIFO or a device
+node in a marker's place cannot stall it, and counts only a regular file
+owned by the agent's user or root, in a mount root that no group or other
+user can write: anyone else could plant a marker to make a pool
+`DUPLICATE_POOL`. The scan is bounded in time (one walk at a time in the
+agent; a walk stuck on an unresponsive mount holds that slot until it
+returns), and a scan that does not finish leaves the pool `DUPLICATE_POOL`
+(`the duplicate-pool scan did not finish`).
 
 **Shared storage.** A filesystem mounted read-write by two hosts is corrupted
 by the first metadata write, whatever the agent does; the marker checks only
@@ -1195,7 +1220,11 @@ vrtg-agent pool adopt --name pool-a --purge
 Everything on the pool goes to the trash, under one recorded purge operation
 (`trash/<op>/`), committed before anything moves. The command refuses while
 the VM scope (the cgroup v2 scope VMs run under, with one leaf `vms/<vm-uid>`
-per VM) cannot be verified or any VM leaf under it is populated. Each
+per VM) cannot be verified or its own `cgroup.events` reports a process
+anywhere under it. The scope is verified by its filesystem (cgroup v2) and by
+the inode recorded when it was created: the agent must pass that inode
+(`CgroupScope.Ino`), so that a scope removed and created again is never taken
+for the recorded one. Each
 binding `vms/<vm>/<binding>` moves only when its VM's leaf is verified empty,
 with a write pin on every file of the binding taken in inode order, the leaf
 checked again after the pins, and the pins held across the move and both
@@ -1206,36 +1235,51 @@ unregistered until the command is run again, and the re-run continues the
 same purge operation. An interrupted command is finished only by running the
 same command again: registration and re-registration refuse a pool whose
 adoption is incomplete, and re-registration and adoption refuse one whose
-registration is incomplete. Staging and cache entries move without evidence: no VMM
-opens them. The pool is then registered with its old pool UUID (so that the
+registration is incomplete. A resumed adoption continues only on the
+filesystem and device it started on. Staging and cache entries move without
+evidence: no VMM opens them. The pool is then registered with its old pool UUID (so that the
 duplicate scan still finds clones of it) and the epoch after the marker's.
 The foreign-host rule applies as for re-registration. Every moved entry is
 audited.
 
 **Administration socket.** `vrtg-agent pool <command>` sends one command to the
 running agent over `/run/virtrigaud-agent/admin.sock` (`--socket` to change
-it), mode `0600`. The agent serves a peer only when its uid, read with
-`SO_PEERCRED`, is 0. Every command, refused or not, is audited with the peer's
-uid, pid, `/proc/<pid>/loginuid` (the person behind `sudo`; `4294967295` means
-unset and is recorded as such) and `/proc/<pid>/sessionid`, the command and
-its result. The command never opens the agent's store itself. There is no
-remote path to register a pool or acknowledge a fault: a compromised control
-plane could otherwise clear a durability fault.
+it). The agent binds the socket under umask `0177`, so it is mode `0600` from
+the start, in a directory that must be owned by the agent's user or root and
+not group- or world-writable; the unit provides it with
+`RuntimeDirectory=virtrigaud-agent`, `RuntimeDirectoryMode=0700` (or `0750`)
+and `RuntimeDirectoryPreserve=yes`. The agent serves a peer only when its uid,
+read with `SO_PEERCRED`, is 0, and the command talks only to a socket whose
+server runs as the agent's user (`--agent-user`, default `virtrigaud-agent`,
+a name or a uid), so that nothing else that bound the path receives it. Every
+command, refused or not, is audited with the peer's uid and pid (from the
+kernel), its advisory `/proc/<pid>/loginuid` (the login user behind `sudo`;
+`4294967295` means unset and is recorded as such) and `/proc/<pid>/sessionid`,
+the command and its result. The login uid and session are advisory: root can
+change them. Where the kernel has `SO_PEERPIDFD`, the agent holds the peer
+process through a pidfd while it reads them and records whether the pid was
+still that process (`PIDVerified`). Names read from a pool are quoted in audit
+details and answers. The command never opens the agent's store itself. There
+is no remote path to register a pool or acknowledge a fault: a compromised
+control plane could otherwise clear a durability fault.
 
 | Command | Flags |
 |---------|-------|
 | `register` | `--name`, `--path` |
-| `reregister` | `--name`, `--i-understand-ops-become-lost`, optional `--take-over-from-host` with `--confirm-host-down` |
+| `reregister` | `--name`, `--i-understand-ops-become-lost`; optional `--take-over-from-host` with `--confirm-host-down`; `--no-marker` with `--confirm-host-down` for a missing or invalid marker; `--replaced-device` for a new filesystem UUID |
 | `adopt` | `--name`, `--purge`, optional `--take-over-from-host` with `--confirm-host-down` |
 | `ack-fault` | `--name` |
 | `status` | none: prints every configured pool's status (ready, reason, detail, pool UUID, filesystem, epoch, reflink, quota, SELinux) |
 
-The command prints the agent's answer as JSON and exits 0 on success, 1 when
-the agent refused or could not be reached, and 2 on a usage error.
+Every command also takes `--socket` and `--agent-user`. The command prints the
+agent's answer as JSON and exits 0 on success, 1 when the agent refused or
+could not be reached (or the socket is not served by the agent's user), and 2
+on a usage error.
 
 **What the agent unit needs.** Read-only access to `/sys` and to
 `/run/udev/data` (or `/dev/disk/by-uuid`), read-write access to the pool mount
-points, and the admin socket's directory kept across restarts.
+points, and the admin socket's runtime directory (above) kept across
+restarts.
 
 **Acceptance run.** `hack/pool-acceptance.sh` runs the agent side
 (`TestPoolAcceptance`) against real loop, LVM, dm-crypt and partitioned
