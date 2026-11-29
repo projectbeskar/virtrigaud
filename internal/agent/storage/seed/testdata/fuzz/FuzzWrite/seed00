@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("#cloud-config\nusers:\n  - name: ops\n    ssh_authorized_keys: [\"ssh-ed25519 AAAA test\"]\n")
+[]byte("instance-id: i-0123456789abcdef\nlocal-hostname: vm-1234\n")
+[]byte("version: 2\nethernets:\n  eth0:\n    dhcp4: true\n")
