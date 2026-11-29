@@ -62,6 +62,36 @@ type AdminServer struct {
 	wg sync.WaitGroup
 }
 
+// privateBindPrefix names the private directories the admin socket is bound
+// in before it is renamed into place.
+const privateBindPrefix = ".admin-sock-"
+
+// removeLeftoverBindDirs removes private bind directories a crash left in
+// dir: only entries named with privateBindPrefix that are directories (not
+// symbolic links, which are never followed) owned by the agent's user.
+func (m *Manager) removeLeftoverBindDirs(dir string) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), privateBindPrefix) {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		var st unix.Stat_t
+		if err := unix.Lstat(p, &st); err != nil {
+			continue
+		}
+		if (st.Mode&unix.S_IFMT != unix.S_IFDIR || int(st.Uid) != m.agentUID) && !guard.Off(guard.PoolAdminSocketCleanup) {
+			continue
+		}
+		if err := os.RemoveAll(p); err != nil {
+			m.o.Log.Error(err, "remove a leftover admin socket directory", "path", p)
+		}
+	}
+}
+
 // ListenAdmin creates the admin socket at path, mode 0600. It binds the
 // socket inside a private 0700 directory created next to path, sets its mode
 // there, and renames it into place (never replacing an existing entry), so
@@ -94,7 +124,8 @@ func (m *Manager) ListenAdmin(path string) (*AdminServer, error) {
 			return nil, fmt.Errorf("admin socket %q: remove the stale socket: %w", path, err)
 		}
 	}
-	private, err := os.MkdirTemp(filepath.Dir(path), ".admin-sock-")
+	m.removeLeftoverBindDirs(filepath.Dir(path))
+	private, err := os.MkdirTemp(filepath.Dir(path), privateBindPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("admin socket %q: private directory: %w", path, err)
 	}

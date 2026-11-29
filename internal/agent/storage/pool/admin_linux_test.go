@@ -341,3 +341,32 @@ func TestEveryFsyncIsANamedDurabilityPoint(t *testing.T) {
 		}
 	}
 }
+
+// Private bind directories a crash left beside the socket are removed at
+// start: only directories of the agent's user named with the prefix, never
+// through a symbolic link (guard pool-admin-socket-cleanup).
+func TestListenAdminRemovesLeftoverBindDirs(t *testing.T) {
+	h := newHx(t)
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	left := filepath.Join(dir, privateBindPrefix+"123")
+	require.NoError(t, os.Mkdir(left, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(left, "admin.sock"), nil, 0o600))
+	target := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(target, "keep"), nil, 0o600))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, privateBindPrefix+"link")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, privateBindPrefix+"file"), nil, 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "other"), 0o700))
+
+	srv, err := h.m.ListenAdmin(filepath.Join(dir, "admin.sock"))
+	require.NoError(t, err)
+	defer func() { _ = srv.Close() }()
+	_, err = os.Lstat(left)
+	assert.True(t, os.IsNotExist(err), "the leftover private directory is removed")
+	for _, keep := range []string{privateBindPrefix + "link", privateBindPrefix + "file", "other"} {
+		_, err := os.Lstat(filepath.Join(dir, keep))
+		assert.NoError(t, err, "%s is kept", keep)
+	}
+	_, err = os.Stat(filepath.Join(target, "keep"))
+	assert.NoError(t, err, "a symbolic link is never followed")
+}
