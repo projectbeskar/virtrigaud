@@ -127,8 +127,58 @@ func TestFencing_EnrolmentStartsAtFloor(t *testing.T) {
 		t.Fatalf("host view fencing %+v %v", v.Fencing, err)
 	}
 	info, err := h.s.Journal().Schema(t.Context())
+	if err != nil || info.SchemaVersion != journal.SchemaFencing || info.MinReaderVersion != journal.SchemaFencing {
+		t.Fatalf("schema %+v %v, want %d with min reader %d", info, err, journal.SchemaFencing, journal.SchemaFencing)
+	}
+}
+
+// TestFencing_MinReaderRaisedByFencingEnrolment: a store with fencing that
+// holds only identity-mode enrolments stays readable by an older agent; the
+// first fencing-mode enrolment raises min_reader_version in its own
+// transaction, and an agent without fencing then refuses the store.
+func TestFencing_MinReaderRaisedByFencingEnrolment(t *testing.T) {
+	h := newHarness(t)
+	h.opts = func(o *opstore.Options) { o.Fencing = true }
+	h.fresh() // identity mode
+	info, err := h.s.Journal().Schema(t.Context())
 	if err != nil || info.SchemaVersion != journal.SchemaFencing || info.MinReaderVersion != journal.MinReaderVersion {
-		t.Fatalf("schema %+v %v, want %d with min reader %d", info, err, journal.SchemaFencing, journal.MinReaderVersion)
+		t.Fatalf("identity-mode store: %+v %v", info, err)
+	}
+	if err := h.s.Reenrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: rid(), ProviderUID: h.provider, InstallID: rid(),
+		StartEpoch: h.start + 1, FenceFloor: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := h.s.Journal().Schema(t.Context()); err != nil || info.MinReaderVersion != journal.SchemaFencing {
+		t.Fatalf("after a fencing-mode enrolment: %+v %v", info, err)
+	}
+	_ = h.s.Close()
+	h.s = nil
+	o := h.options()
+	o.Fencing = false
+	if s, err := opstore.Open(t.Context(), o); !errors.Is(err, journal.ErrSchemaTooNew) {
+		if s != nil {
+			_ = s.Close()
+		}
+		t.Fatalf("an agent without fencing: %v, want ErrSchemaTooNew", err)
+	}
+}
+
+// TestFencing_MinGenerationCarriedToNewEnrolment: a new fencing-mode
+// enrolment of the same Provider starts at the minimum generation its
+// predecessor reached, never lower.
+func TestFencing_MinGenerationCarriedToNewEnrolment(t *testing.T) {
+	h, c := fencingHarness(t)
+	if _, err := activate(t, h, c, grant(h, testFloor+1, holderOf(1), 6, 2)); err != nil {
+		t.Fatal(err)
+	}
+	next := rid()
+	if err := h.s.Reenrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: next, ProviderUID: h.provider, InstallID: rid(),
+		StartEpoch: h.start + 1, FenceFloor: testFloor + 1}); err != nil {
+		t.Fatal(err)
+	}
+	h.enrol = next
+	if st := fencingState(t, h); st.MinGeneration != 6 || st.HW.Counter != testFloor+1 {
+		t.Fatalf("new enrolment %+v, want minimum generation 6", st)
 	}
 }
 

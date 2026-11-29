@@ -240,15 +240,30 @@ func pbEpoch(e Epoch) *pb.Epoch { return &pb.Epoch{Counter: e.Counter, Holder: b
 // zeroHolder is the holder of an epoch initialised at enrolment.
 func zeroHolder() []byte { return make([]byte, idLen) }
 
-// initialFencingState is the fencing state of the fencing-mode enrolment e:
-// the activated epoch is (fencing floor, all-zero holder), and nothing else
-// is set yet.
-func initialFencingState(e Enrolment) *pb.FencingState {
+// initialFencingState is the fencing state of the fencing-mode enrolment e,
+// in tx: the activated epoch is (fencing floor, all-zero holder); the minimum
+// generation is the highest any earlier enrolment of the same Provider held
+// in this store (never lower, so a re-enrolment does not reopen generations
+// a previous enrolment had retired); nothing else is set yet.
+func initialFencingState(tx *journal.Tx, e Enrolment) (*pb.FencingState, error) {
 	st := &pb.FencingState{EnrolmentId: bytes.Clone(e.ID), ProviderUid: e.ProviderUID, FenceFloor: e.FenceFloor}
 	if !guard.Off(guard.FenceFloorInit) {
 		st.Hw = &pb.Epoch{Counter: e.FenceFloor, Holder: zeroHolder()}
 	}
-	return st
+	if guard.Off(guard.MinGenerationCarried) {
+		return st, nil
+	}
+	err := tx.ForEach(bucketFencing, nil, func(_, raw []byte) error {
+		prev := &pb.FencingState{}
+		if err := unmarshalRecord(raw, prev); err != nil {
+			return err
+		}
+		if prev.GetProviderUid() == e.ProviderUID && prev.GetMinGeneration() > st.GetMinGeneration() {
+			st.MinGeneration = prev.GetMinGeneration()
+		}
+		return nil
+	})
+	return st, err
 }
 
 // readFencing reads the fencing state of the enrolment id in tx; nil when it
@@ -818,6 +833,9 @@ func fencingJournalOptions(jo journal.Options) journal.Options {
 	jo.Migrations = append(append([]journal.Migration(nil), jo.Migrations...), journal.FencingMigration())
 	if jo.SchemaVersion < journal.SchemaFencing {
 		jo.SchemaVersion = journal.SchemaFencing
+	}
+	if jo.ReaderMax < journal.SchemaFencing {
+		jo.ReaderMax = journal.SchemaFencing
 	}
 	return jo
 }

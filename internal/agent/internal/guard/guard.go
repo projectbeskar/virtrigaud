@@ -467,6 +467,13 @@ const (
 	// FenceFloorInit: a fencing-mode enrolment's activated epoch starts at
 	// its fencing floor.
 	FenceFloorInit Name = "fence-floor-init"
+	// FencingMinReader: the transaction that writes a fencing-mode
+	// enrolment raises the store's min_reader_version to the fencing schema.
+	FencingMinReader Name = "fencing-min-reader"
+	// MinGenerationCarried: a new fencing-mode enrolment starts at the
+	// highest minimum generation an earlier enrolment of the same Provider
+	// held in the store.
+	MinGenerationCarried Name = "min-generation-carried"
 	// FencingEpochEqualsHW: an operation, ledger mark or retirement grant of
 	// a fencing-mode enrolment is accepted only under the activated epoch.
 	FencingEpochEqualsHW Name = "fencing-epoch-equals-hw"
@@ -565,7 +572,7 @@ func All() []Name {
 		StorageTombstoneKept, StorageBindingsKept, StoragePoolsKept, StorageCacheKept, StorageHoldFolded,
 		StorageHeldBindingCreated, StorageFoldAllHolds, StorageFoldReferencedKept, StorageFoldSkipsBadRecords,
 		StoragePutOpOwnerMatch,
-		FenceFloorBound, FenceFloorInit, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
+		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 	}

@@ -609,9 +609,19 @@ func activate(tx *journal.Tx, e Enrolment, storeID []byte) error {
 	}
 	if e.FenceFloor != 0 {
 		// A fencing-mode enrolment's fencing state starts in the same
-		// transaction: its activated epoch is the floor.
-		if err := commitFencing(tx, initialFencingState(e)); err != nil {
+		// transaction: its activated epoch is the floor; and from this
+		// commit on an agent without fencing refuses the store.
+		st, err := initialFencingState(tx, e)
+		if err != nil {
 			return err
+		}
+		if err := commitFencing(tx, st); err != nil {
+			return err
+		}
+		if !guard.Off(guard.FencingMinReader) {
+			if _, err := tx.RaiseMinReader(journal.SchemaFencing); err != nil {
+				return err
+			}
 		}
 	}
 	m, err := readAgentMeta(tx)

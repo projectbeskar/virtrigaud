@@ -591,9 +591,15 @@ asks for none gets none, and the host answer always reports the fencing mode and
 version 3.
 
 The store schema is 4 for a development agent (the fencing bucket and the accepted and
-adopted epochs of operation records). It does not raise the minimum reader version: an
-agent without fencing cannot load a fencing-mode certificate, so it never serves these
-records.
+adopted epochs of operation records). Its migration leaves the minimum reader version
+alone, so a store with identity-mode enrolments only stays readable by older agents; the
+transaction that first writes a fencing-mode enrolment raises the minimum reader version
+to 4, so from then on an agent without fencing refuses the store.
+
+A new fencing-mode enrolment of the same Provider starts at the highest minimum
+generation an earlier enrolment held in the store, never lower, so a re-enrolment does not
+reopen authority generations the previous enrolment had retired (a store that was lost or
+replaced starts from none: the minimum then comes back with the first activation).
 
 Not implemented yet: ceremonies (a grant or request that names a ceremony record is
 refused, so a jump beyond the bounds always needs a re-enrolment), administrative and

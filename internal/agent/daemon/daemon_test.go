@@ -192,7 +192,7 @@ func TestStoreNeedsNewerAgent(t *testing.T) {
 	schemas := journal.Schemas()
 	newer := schemas[len(schemas)-1].Version + 1
 	st, err := opstore.Open(context.Background(), opstore.Options{Executor: none.Executor{}, Journal: journal.Options{
-		Dir: h.stateDir, SchemaVersion: newer, Migrations: []journal.Migration{{ToVersion: newer, MinReader: journal.ReaderMax + 1}}}})
+		Dir: h.stateDir, SchemaVersion: newer, ReaderMax: newer, Migrations: []journal.Migration{{ToVersion: newer, MinReader: newer}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestStoreNeedsNewerAgent(t *testing.T) {
 	r := h.start()
 	select {
 	case err := <-r.done:
-		if !errors.Is(err, journal.ErrSchemaTooNew) || !strings.Contains(err.Error(), fmt.Sprint(journal.ReaderMax+1)) {
+		if !errors.Is(err, journal.ErrSchemaTooNew) || !strings.Contains(err.Error(), fmt.Sprint(newer)) {
 			t.Fatalf("Run = %v", err)
 		}
 	case <-time.After(10 * time.Second):
