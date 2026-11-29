@@ -65,11 +65,13 @@ import (
 // Held mode is the fencing authority's: a held Provider has no term epoch,
 // so nothing above is signed for its hosts (reads continue).
 
-// Activation driving bounds.
+// maxActivationPages bounds the inherited-operation pages one activation
+// drive reads; the next drive resumes the run from its cursor (a variable so
+// that tests can lower it).
+var maxActivationPages = 64
+
+// Activation driving constants.
 const (
-	// maxActivationPages bounds the inherited-operation pages one
-	// activation run reads; the next run continues.
-	maxActivationPages = 64
 	// hostFencingStateVersion is the fencing state version the manager
 	// asks a host in fencing mode for in a challenge.
 	hostFencingStateVersion = hostidentity.FencingStateVersion
@@ -189,31 +191,60 @@ func (l *HostLedger) AckActivation(ctx context.Context, provider *infravirtrigau
 		if r.AttestationState != infravirtrigaudiov1beta1.HostAgentLedgerAttestationAttested || r.AttestationID != session {
 			return false, fmt.Errorf("store %s: %w", r.StorePrefix(), ErrHostLedgerNotAttested)
 		}
+		if !ackEnrolmentCurrent(lh.enrolment, enrolment) {
+			return false, fmt.Errorf("store %s: the activation names another enrolment than the host's current one: %w", r.StorePrefix(),
+				ErrHostLedgerNotAttested)
+		}
 		return ackActivation(r, enrolment, hw)
 	})
 }
 
+// ackEnrolmentCurrent reports whether an activation of enrolment may be
+// acknowledged in the ledger of a host whose current enrolment is current:
+// only for that very enrolment (an answer of a replaced enrolment never
+// replaces the acknowledgement).
+func ackEnrolmentCurrent(current, enrolment []byte) bool {
+	return bytes.Equal(current, enrolment) || mutationOff(guardAckCurrentEnrolment)
+}
+
 // ackActivation records in r the acknowledged activated epoch hw of
 // enrolment: raised within the enrolment, never lowered, replaced for another
-// enrolment. It reports whether r changed.
+// enrolment (the caller checks it is the host's current one). It reports
+// whether r changed.
 func ackActivation(r *HostLedgerRecord, enrolment []byte, hw operation.Epoch) (bool, error) {
-	if cur, ok := r.HWAcked(); ok && bytes.Equal(cur.EnrolmentID, enrolment) && compareEpoch(cur.Epoch, hw) >= 0 {
+	if cur, ok := r.HWAcked(); ok && bytes.Equal(cur.EnrolmentID, enrolment) && compareEpoch(cur.Epoch, hw) >= 0 &&
+		!mutationOff(guardAckNeverLowered) {
 		return false, nil
 	}
 	return true, r.setHWAcked(HostLedgerHWAcked{EnrolmentID: bytes.Clone(enrolment), Epoch: operation.Epoch{Counter: hw.Counter,
 		Holder: bytes.Clone(hw.Holder)}})
 }
 
-// hostFencingState is what the driver knows about the fencing of one host:
-// the epoch it last verified the host activated, the orphan operations that
-// hold its VMs, and the attempts to re-send for adoption.
+// hostFencingState is what the driver knows about the fencing of one host,
+// for one enrolment (a new enrolment starts it afresh): the epoch it last
+// verified the host activated, whether the activation run at that epoch has
+// read every page of inherited operations (only then are grants sent at
+// grant version 3), the cursor a run resumes from, and the orphan operations
+// and adoption requests of the last complete run.
 type hostFencingState struct {
+	// enrolment is the enrolment the state is for.
+	enrolment []byte
 	activated operation.Epoch
+	// complete reports that the activation run at activated read a page
+	// with nothing more to follow.
+	complete bool
+	// cursor is where an incomplete run resumes (empty: its first page).
+	cursor []byte
+	// runOrphans and runAdopt are what the run in progress found so far.
+	runOrphans map[string][]string
+	runAdopt   map[string]bool
 	// orphans maps a VM uid to the op_ids (hex) of the inherited
-	// operations no open attempt marker names.
+	// operations no matching open attempt marker names, as of the last
+	// complete run.
 	orphans map[string][]string
-	// adopt are the op_ids (hex) of inherited operations an open marker
-	// names, to re-send at the term's epoch.
+	// adopt are the op_ids (hex) of inherited operations a matching open
+	// marker names, to re-send at the term's epoch until a verified
+	// receipt shows the host took them at it.
 	adopt map[string]bool
 }
 
@@ -225,7 +256,8 @@ func (h *HostAnswers) fencingOf(provider *infravirtrigaudiov1beta1.Provider, hos
 	if st == nil {
 		return hostFencingState{}
 	}
-	return hostFencingState{activated: st.activated, orphans: maps.Clone(st.orphans), adopt: maps.Clone(st.adopt)}
+	return hostFencingState{enrolment: bytes.Clone(st.enrolment), activated: st.activated, complete: st.complete,
+		cursor: bytes.Clone(st.cursor), orphans: maps.Clone(st.orphans), adopt: maps.Clone(st.adopt)}
 }
 
 // updateFencing applies f to the fencing state of a host.
@@ -244,11 +276,31 @@ func (h *HostAnswers) updateFencing(provider *infravirtrigaudiov1beta1.Provider,
 	f(st)
 }
 
-// fencingHost reports whether the host's last verified host answer comes
-// from an agent in fencing mode (it accepts grant version 3), in a build
-// that implements it. The caller holds h.mu and passes the host's state.
+// forgetFencing drops the fencing state of a host (the Host is gone).
+func (h *HostAnswers) forgetFencing(provider *infravirtrigaudiov1beta1.Provider, hostID string) {
+	h.fmu.Lock()
+	defer h.fmu.Unlock()
+	delete(h.fencingHosts, hostAnswerKey(provider, hostID))
+}
+
+// scopeTo resets st when it is for another enrolment than enrolment: an
+// activation, its orphans and its adoptions never carry over to a new
+// enrolment.
+func (st *hostFencingState) scopeTo(enrolment []byte) {
+	if bytes.Equal(st.enrolment, enrolment) || mutationOff(guardFencingStateScope) {
+		st.enrolment = bytes.Clone(enrolment)
+		return
+	}
+	*st = hostFencingState{enrolment: bytes.Clone(enrolment)}
+}
+
+// fencingHost reports whether grants for the host go at grant version 3: the
+// manager holds its current enrolment in fencing mode (its own record) and,
+// as well, its last verified host answer comes from an agent that accepts
+// grant version 3, in a build that implements it. The caller holds h.mu and
+// passes the host's state.
 func fencingHost(s *hostAnswerState) bool {
-	return grantverify.FencingCompiled && s != nil && slices.Contains(s.hostGrantVersions, grantverify.FencingGrantVersion)
+	return grantverify.FencingCompiled && s != nil && s.fencingMode
 }
 
 // termEpoch returns the term's epoch for provider, or false while the
@@ -262,14 +314,26 @@ func (h *HostAnswers) termEpoch(provider *infravirtrigaudiov1beta1.Provider) (op
 }
 
 // activatedAtTerm reports whether the host has activated the term's epoch
-// for provider (as the last verified activation answer showed).
-func (h *HostAnswers) activatedAtTerm(provider *infravirtrigaudiov1beta1.Provider, hostID string) bool {
+// for provider under enrolment (as the last verified activation answer
+// showed), whether or not every inherited page was read.
+func (h *HostAnswers) activatedAtTerm(provider *infravirtrigaudiov1beta1.Provider, hostID string, enrolment []byte) bool {
 	e, ok := h.termEpoch(provider)
 	if !ok {
 		return false
 	}
-	a := h.fencingOf(provider, hostID).activated
-	return a.Counter == e.Counter && bytes.Equal(a.Holder, e.Holder)
+	st := h.fencingOf(provider, hostID)
+	return bytes.Equal(st.enrolment, enrolment) && compareEpoch(st.activated, e) == 0
+}
+
+// readyAtTerm reports whether grants at grant version 3 may go to the host
+// under enrolment: it activated the term's epoch and the activation run at
+// it read every inherited page (so every orphan holds its VM and every
+// adoption is known).
+func (h *HostAnswers) readyAtTerm(provider *infravirtrigaudiov1beta1.Provider, hostID string, enrolment []byte) bool {
+	if !h.activatedAtTerm(provider, hostID, enrolment) {
+		return false
+	}
+	return h.fencingOf(provider, hostID).complete || mutationOff(guardActivationComplete)
 }
 
 // attestFencing is the authority half of a version 3 attestation of the host
@@ -291,113 +355,179 @@ func (h *HostAnswers) attestFencing(ctx context.Context, provider *infravirtriga
 		HWAcked: contracts.OperationEpoch{Counter: acked.Counter, Holder: acked.Holder}}, true
 }
 
-// activationAnswer applies a verified answer va to an activation (or a
-// version 3 attestation) at epoch e of the host of trust t, in the ledger's
-// session of store: an applied answer whose activated epoch is e is
-// acknowledged in the ledger and recorded, and its inherited page
-// classified. It returns the cursor of the next page and whether one
-// follows.
+// pageResult is what one verified activation page left to do.
+type pageResult int
+
+const (
+	// pageDone: the run read its last page; it is complete.
+	pageDone pageResult = iota + 1
+	// pageNext: another page follows, after the returned cursor.
+	pageNext
+	// pageAgain: the host had nothing to list now but more may follow
+	// (an empty truncated page): the same cursor is asked again later.
+	pageAgain
+)
+
+// activationAnswer applies a verified answer va, the page after cursor, to an
+// activation (or a version 3 attestation, with an empty cursor) at epoch e of
+// the host of trust t, in the ledger's session of store: an applied answer
+// whose activated epoch is e is acknowledged in the ledger and recorded, and
+// its inherited page classified into the run at e (a new run when the state
+// was at another epoch or enrolment, or this is a first page). The run is
+// complete only on a page with nothing more to follow. It returns the next
+// cursor and what is left.
 func (h *HostAnswers) activationAnswer(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, hostID string, t HostTrust,
-	store, session [16]byte, e operation.Epoch, va hostidentity.VerifiedAnswer) ([]byte, bool, error) {
+	store, session [16]byte, e operation.Epoch, cursor []byte, va hostidentity.VerifiedAnswer) ([]byte, pageResult, error) {
 	a := va.Authority
+	enrol := t.Enrolment.EnrolmentID
 	switch a.GetOutcome() {
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED:
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED:
 		if h.Ledger != nil {
 			h.holdQuarantined(ctx, provider, hostID, store)
 		}
-		h.updateFencing(provider, hostID, func(st *hostFencingState) { st.activated = operation.Epoch{} })
-		return nil, false, errors.New("the host's agent quarantined its store on the activation")
+		h.updateFencing(provider, hostID, func(st *hostFencingState) {
+			st.scopeTo(enrol)
+			st.activated, st.complete, st.cursor = operation.Epoch{}, false, nil
+		})
+		return nil, 0, errors.New("the host's agent quarantined its store on the activation")
 	default:
-		return nil, false, fmt.Errorf("the host refused the activation (%s, %s)", a.GetOutcome(), a.GetOutcomeReason())
+		return nil, 0, fmt.Errorf("the host refused the activation (%s, %s)", a.GetOutcome(), a.GetOutcomeReason())
 	}
 	hw := operation.Epoch{Counter: a.GetHw().GetCounter(), Holder: bytes.Clone(a.GetHw().GetHolder())}
 	if compareEpoch(hw, e) != 0 {
-		return nil, false, fmt.Errorf("the host reports activated epoch %d, not the term's %d", hw.Counter, e.Counter)
+		return nil, 0, fmt.Errorf("the host reports activated epoch %d, not the term's %d", hw.Counter, e.Counter)
 	}
 	if h.Ledger != nil {
-		if _, err := h.Ledger.AckActivation(ctx, provider, hostID, store, session, t.Enrolment.EnrolmentID, hw); err != nil {
-			return nil, false, fmt.Errorf("acknowledge the activation in the host's ledger: %w", err)
+		if _, err := h.Ledger.AckActivation(ctx, provider, hostID, store, session, enrol, hw); err != nil {
+			return nil, 0, fmt.Errorf("acknowledge the activation in the host's ledger: %w", err)
 		}
 	}
-	h.updateFencing(provider, hostID, func(st *hostFencingState) { st.activated = hw })
-	h.classifyInherited(ctx, provider, hostID, a.GetInherited())
+	h.updateFencing(provider, hostID, func(st *hostFencingState) {
+		st.scopeTo(enrol)
+		if compareEpoch(st.activated, hw) != 0 || len(cursor) == 0 {
+			// A new run: at a new epoch, or from the first page again.
+			st.activated, st.complete, st.cursor = hw, false, nil
+			st.runOrphans, st.runAdopt = map[string][]string{}, map[string]bool{}
+		}
+	})
 	ops := a.GetInherited()
-	if !a.GetInheritedTruncated() || len(ops) == 0 {
-		return nil, false, nil
+	if err := h.classifyInherited(ctx, provider, hostID, ops); err != nil {
+		return nil, 0, err
 	}
-	return bytes.Clone(ops[len(ops)-1].GetOpId()), true, nil
+	switch {
+	case !a.GetInheritedTruncated():
+		h.updateFencing(provider, hostID, func(st *hostFencingState) {
+			st.complete, st.cursor = true, nil
+			st.orphans, st.adopt = st.runOrphans, st.runAdopt
+			st.runOrphans, st.runAdopt = nil, nil
+		})
+		return nil, pageDone, nil
+	case len(ops) == 0 && !mutationOff(guardActivationComplete):
+		h.updateFencing(provider, hostID, func(st *hostFencingState) { st.cursor = bytes.Clone(cursor) })
+		return bytes.Clone(cursor), pageAgain, nil
+	case len(ops) == 0:
+		// The mutant takes an empty truncated page as the end.
+		h.updateFencing(provider, hostID, func(st *hostFencingState) { st.complete = true })
+		return nil, pageDone, nil
+	}
+	next := bytes.Clone(ops[len(ops)-1].GetOpId())
+	h.updateFencing(provider, hostID, func(st *hostFencingState) { st.cursor = bytes.Clone(next) })
+	return next, pageNext, nil
 }
 
 // inheritedOpVerdict is what the manager does with one inherited operation.
 type inheritedOpVerdict int
 
 const (
-	// inheritedAdopt: an open attempt marker names it; it is re-sent at the
-	// term's epoch.
+	// inheritedAdopt: an open attempt marker names it with the same kind,
+	// attempt and binding; it is re-sent at the term's epoch.
 	inheritedAdopt inheritedOpVerdict = iota + 1
-	// inheritedOrphan: no open marker names it; its VM is held.
+	// inheritedOrphan: no such open marker names it; its VM is held.
 	inheritedOrphan
 )
 
-// judgeInherited decides on one inherited operation op given whether an
-// attempt marker that is not closed names its op_id on its VM. Cancelling is
-// not implemented: an operation that would need it is held like an orphan.
-func judgeInherited(op *providerv1.InheritedOperation, openMarker bool) inheritedOpVerdict {
-	if openMarker || mutationOff(guardOrphanHold) {
+// openMarker is what an open attempt marker says about its operation.
+type openMarker struct {
+	kind    providerv1.OperationKind
+	attempt uint64
+	binding string
+}
+
+// judgeInherited decides on one inherited operation op given the open
+// attempt marker that names its op_id on its VM (nil: none). A marker whose
+// kind, attempt or binding is not the operation's does not name it.
+// Cancelling is not implemented: an operation that would need it is held
+// like an orphan.
+func judgeInherited(op *providerv1.InheritedOperation, m *openMarker) inheritedOpVerdict {
+	if mutationOff(guardOrphanHold) {
 		return inheritedAdopt
 	}
-	return inheritedOrphan
+	if m == nil {
+		return inheritedOrphan
+	}
+	if (int32(m.kind) != op.GetKind() || m.attempt != op.GetAttempt() || m.binding != hex.EncodeToString(op.GetBindingId())) &&
+		!mutationOff(guardInheritedIdentity) {
+		return inheritedOrphan
+	}
+	return inheritedAdopt
 }
 
 // classifyInherited records, for each operation of one inherited page, an
-// adoption (re-sent at the term's epoch by the VM controller) or an orphan
-// hold of its VM. A VM that cannot be read is held (fail closed).
+// adoption or an orphan hold in the run in progress. The markers are read
+// uncached; when they cannot be read the page is not classified and the run
+// fails (it is retried from the same cursor).
 func (h *HostAnswers) classifyInherited(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, hostID string,
-	ops []*providerv1.InheritedOperation) {
+	ops []*providerv1.InheritedOperation) error {
 	if len(ops) == 0 {
-		return
+		return nil
 	}
 	logger := log.FromContext(ctx).WithValues("host", hostID)
-	markers := h.openMarkers(ctx, provider)
+	markers, err := h.openMarkers(ctx, provider)
+	if err != nil && !mutationOff(guardMarkerListFailClosed) {
+		return fmt.Errorf("read the attempt markers of the inherited operations: %w", err)
+	}
 	for _, op := range ops {
 		opID := hex.EncodeToString(op.GetOpId())
-		open := markers[op.GetVmUid()][opID]
-		switch judgeInherited(op, open) {
+		var m *openMarker
+		if om, ok := markers[op.GetVmUid()][opID]; ok {
+			m = &om
+		}
+		switch judgeInherited(op, m) {
 		case inheritedAdopt:
 			h.updateFencing(provider, hostID, func(st *hostFencingState) {
-				if st.adopt == nil {
-					st.adopt = map[string]bool{}
+				if st.runAdopt == nil {
+					st.runAdopt = map[string]bool{}
 				}
-				st.adopt[opID] = true
+				st.runAdopt[opID] = true
 			})
 		case inheritedOrphan:
-			logger.Info("An operation the host holds from an earlier epoch is named by no open attempt; its VM is held",
+			logger.Info("An operation the host holds from an earlier epoch is named by no matching open attempt; its VM is held",
 				"vmUID", op.GetVmUid(), "opID", opID, "irreversibleStarted", op.GetIrreversibleStarted())
 			h.updateFencing(provider, hostID, func(st *hostFencingState) {
-				if st.orphans == nil {
-					st.orphans = map[string][]string{}
+				if st.runOrphans == nil {
+					st.runOrphans = map[string][]string{}
 				}
-				if !slices.Contains(st.orphans[op.GetVmUid()], opID) {
-					st.orphans[op.GetVmUid()] = append(st.orphans[op.GetVmUid()], opID)
+				if !slices.Contains(st.runOrphans[op.GetVmUid()], opID) {
+					st.runOrphans[op.GetVmUid()] = append(st.runOrphans[op.GetVmUid()], opID)
 				}
 			})
 		}
 	}
+	return nil
 }
 
-// openMarkers maps, for the VirtualMachines of provider's namespace, each VM
-// uid to the op_ids of its attempt markers that are not closed. Without a
-// reader, or when the list fails, it is empty, so every inherited operation
-// holds its VM.
-func (h *HostAnswers) openMarkers(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider) map[string]map[string]bool {
-	out := map[string]map[string]bool{}
+// openMarkers maps, for the VirtualMachines of provider's namespace (read
+// uncached), each VM uid to its attempt markers that are not closed, by
+// op_id. Without a reader it is an error: nothing can be adopted.
+func (h *HostAnswers) openMarkers(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider) (map[string]map[string]openMarker, error) {
+	out := map[string]map[string]openMarker{}
 	if h.VMs == nil {
-		return out
+		return out, errors.New("no VirtualMachine reader")
 	}
 	var list infravirtrigaudiov1beta1.VirtualMachineList
 	if err := h.VMs.List(ctx, &list, client.InNamespace(provider.Namespace)); err != nil {
-		return out
+		return out, err
 	}
 	for i := range list.Items {
 		vm := &list.Items[i]
@@ -406,12 +536,13 @@ func (h *HostAnswers) openMarkers(ctx context.Context, provider *infravirtrigaud
 				continue
 			}
 			if out[string(vm.UID)] == nil {
-				out[string(vm.UID)] = map[string]bool{}
+				out[string(vm.UID)] = map[string]openMarker{}
 			}
-			out[string(vm.UID)][a.OpID] = true
+			out[string(vm.UID)][a.OpID] = openMarker{kind: wireKinds[contracts.OperationKind(a.Kind)],
+				attempt: uint64(a.Attempt), binding: a.BindingID} // #nosec G115 -- CRD minimum 1
 		}
 	}
-	return out
+	return out, nil
 }
 
 // orphanHold returns the op_ids of the orphan operations that hold the VM
@@ -423,22 +554,41 @@ func (h *HostAnswers) orphanHold(provider *infravirtrigaudiov1beta1.Provider, ho
 	return h.fencingOf(provider, hostID).orphans[vmUID]
 }
 
-// takeAdoption reports whether the attempt opID on the host is to be re-sent
-// at the term's epoch for adoption, and clears the request.
-func (h *HostAnswers) takeAdoption(provider *infravirtrigaudiov1beta1.Provider, hostID, opID string) bool {
+// adoptionPending reports whether the attempt opID on the host is to be
+// re-sent at the term's epoch for adoption.
+func (h *HostAnswers) adoptionPending(provider *infravirtrigaudiov1beta1.Provider, hostID, opID string) bool {
 	if h == nil || h.Fencing == nil {
 		return false
 	}
-	took := false
-	h.updateFencing(provider, hostID, func(st *hostFencingState) {
-		took = st.adopt[opID]
-		delete(st.adopt, opID)
-	})
-	return took
+	return h.fencingOf(provider, hostID).adopt[opID]
+}
+
+// adopted clears the adoption request of opID on the host: a verified receipt
+// of a delivery at grant version 3 (under the activated epoch) showed the
+// host took the operation.
+func (h *HostAnswers) adopted(provider *infravirtrigaudiov1beta1.Provider, hostID, opID string) {
+	if h == nil {
+		return
+	}
+	h.updateFencing(provider, hostID, func(st *hostFencingState) { delete(st.adopt, opID) })
+}
+
+// adoptionTaken reports whether a delivery clears the adoption request of its
+// attempt: only one at grant version 3 whose receipt verified (the host took
+// the operation under its activated epoch); a failed or unverified delivery
+// keeps the request, so the attempt is re-sent.
+func adoptionTaken(receiptVerified bool, version uint32) bool {
+	if mutationOff(guardAdoptionUntilReceipt) {
+		return true
+	}
+	return receiptVerified && version == grantverify.FencingGrantVersion
 }
 
 // activate activates the term's epoch at the host of trust t, attested in
-// the ledger's session rec, and pages through its inherited operations.
+// the ledger's session rec, and pages through its inherited operations,
+// resuming an incomplete run at the same epoch from its cursor. A failed
+// page, an empty truncated page or the page bound leave the run incomplete
+// with its cursor, to resume at the next drive.
 func (h *HostAnswers) activate(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, auth contracts.HostAuthorityCaller,
 	hostID string, t HostTrust, rec *HostLedgerRecord) error {
 	act, ok := auth.(contracts.HostActivator)
@@ -453,6 +603,10 @@ func (h *HostAnswers) activate(ctx context.Context, provider *infravirtrigaudiov
 		return fmt.Errorf("the Provider is held (%s); nothing is activated", st.Reason)
 	}
 	var cursor []byte
+	if fs := h.fencingOf(provider, hostID); bytes.Equal(fs.enrolment, t.Enrolment.EnrolmentID) &&
+		compareEpoch(fs.activated, st.Epoch) == 0 && !fs.complete {
+		cursor = fs.cursor
+	}
 	for range maxActivationPages {
 		ar, err := act.Activate(ctx, contracts.ActivateOrder{HostID: hostID, ProviderUID: string(provider.UID),
 			EnrolmentID: bytes.Clone(t.Enrolment.EnrolmentID), Epoch: contracts.OperationEpoch{Counter: st.Epoch.Counter,
@@ -467,8 +621,8 @@ func (h *HostAnswers) activate(ctx context.Context, provider *infravirtrigaudiov
 		if err != nil {
 			return fmt.Errorf("the answer to the activation did not verify: %w", err)
 		}
-		next, more, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, rec.AttestationID, st.Epoch, va)
-		if err != nil || !more {
+		next, res, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, rec.AttestationID, st.Epoch, cursor, va)
+		if err != nil || res != pageNext {
 			return err
 		}
 		cursor = next
@@ -487,16 +641,17 @@ func (h *HostAnswers) fencingEpochFor(provider *infravirtrigaudiov1beta1.Provide
 }
 
 // errFencingNotActivated is the refusal of a send at grant version 3 to a
-// host that has not activated the term's epoch, or while the manager holds
-// no epoch for the Provider: nothing is sent.
-var errFencingNotActivated = fmt.Errorf("%w: the host has not activated the manager term's epoch", errLedgerNotAttested)
+// host that has not activated the term's epoch (or whose activation run has
+// not read every inherited page), or while the manager holds no epoch for
+// the Provider: nothing is sent.
+var errFencingNotActivated = fmt.Errorf("%w: the host has not completed its activation of the manager term's epoch", errLedgerNotAttested)
 
 // prepareFencingSend sets the version 3 fields of the send p to the host:
 // the ledger's adopted attestation session, and the grant epoch re-minted at
-// the term's epoch. Nothing is sent when the host has not activated the
-// term's epoch.
+// the term's epoch. Nothing is sent when the host has not completed its
+// activation of the term's epoch under the attempt's enrolment.
 func (h *HostAnswers) prepareFencingSend(provider *infravirtrigaudiov1beta1.Provider, hostID string, p *contracts.PreparedOperation) error {
-	if !h.activatedAtTerm(provider, hostID) {
+	if !h.readyAtTerm(provider, hostID, p.Identity.EnrolmentID) {
 		return errFencingNotActivated
 	}
 	e, ok := h.fencingEpochFor(provider)

@@ -1043,6 +1043,12 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 		ia.noteResult(nil, &answer)
 		sentAnswer = &answer
 		receipt = r.acceptReceipt(ctx, vm, ia, a, prepared, answer)
+		if adoptionTaken(receipt != nil, prepared.GrantVersion) {
+			// A verified receipt of a delivery at grant version 3: the host
+			// took the operation under its activated epoch (accepted, or
+			// adopted when it held it from an earlier term).
+			r.HostAnswers.adopted(ia.providerCR, a.HostID, a.OpID)
+		}
 	}
 	sent, werr := r.markSentWith(ctx, vm, a, sentAnswer, receipt)
 	if werr != nil {

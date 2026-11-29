@@ -24,6 +24,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"testing"
 	"time"
 
@@ -46,7 +47,8 @@ import (
 
 // fakeActivator is a Provider client whose Activate is answered by a
 // fencing-mode host signing with the agent's answer code: pages of inherited
-// operations after each cursor.
+// operations after each cursor. Call n (from 1) fails with no answer when
+// fail[n], and answers an empty truncated page when empty[n].
 type fakeActivator struct {
 	contracts.HostAuthorityCaller
 	t      *testing.T
@@ -54,11 +56,17 @@ type fakeActivator struct {
 	cert   []byte
 	hw     opstore.Epoch
 	pages  [][]opstore.InheritedOp
+	fail   map[int]bool
+	empty  map[int]bool
 	orders []contracts.ActivateOrder
 }
 
 func (f *fakeActivator) Activate(_ context.Context, o contracts.ActivateOrder) (contracts.AuthorityRead, error) {
 	f.orders = append(f.orders, o)
+	n := len(f.orders)
+	if f.fail[n] {
+		return contracts.AuthorityRead{}, errors.New("the host is unavailable")
+	}
 	page := 0
 	if len(o.AfterOpID) != 0 {
 		for i, pg := range f.pages {
@@ -75,13 +83,16 @@ func (f *fakeActivator) Activate(_ context.Context, o contracts.ActivateOrder) (
 	h := answer.Host{Nonce: nonce, View: v, HostID: trusttest.HostName, Record: f.p.Record, State: providerv1.AgentState_AGENT_STATE_READY,
 		AgentVersion: "test", JournalSchemaVersion: 4, ClockFloor: time.Unix(1700000000, 0), Now: time.Now()}
 	var inherited []opstore.InheritedOp
-	if page < len(f.pages) {
+	truncated := page < len(f.pages)-1
+	if f.empty[n] {
+		truncated = true
+	} else if page < len(f.pages) {
 		inherited = f.pages[page]
 	}
 	digest := bytes.Repeat([]byte{7}, 32)
 	a, err := answer.AuthorityAnswer(answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_ACTIVATE, GrantDigest: digest,
 		Outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, Fencing: &opstore.FencingState{HW: f.hw, MinGeneration: 1},
-		Inherited: inherited, Truncated: page < len(f.pages)-1, AfterOpID: o.AfterOpID})
+		Inherited: inherited, Truncated: truncated, AfterOpID: o.AfterOpID})
 	require.NoError(f.t, err)
 	blob, err := answer.SignAs(f.p.HostKey, f.cert, f.p.Record, a)
 	require.NoError(f.t, err)
@@ -96,53 +107,139 @@ func inheritedOp(p *trusttest.PKI, id []byte, vmUID string) opstore.InheritedOp 
 		State: opstore.StateAccepted}}
 }
 
-// TestFencingManager_ActivationPages: the driver activates the term's epoch
-// at a host in fencing mode, verifies each signed answer (with the cursor
-// it sent), records the activated epoch and pages through the inherited
-// operations: one an open marker names is adopted, the others hold their VM.
-func TestFencingManager_ActivationPages(t *testing.T) {
+// activationFixture is a host in fencing mode, its trust, the term's epoch,
+// a VM whose open marker names opOpen, and a HostAnswers driving it.
+type activationFixture struct {
+	p        *trusttest.PKI
+	cert     []byte
+	term     operation.Epoch
+	provider *infravirtrigaudiov1beta1.Provider
+	tr       HostTrust
+	rec      *HostLedgerRecord
+	h        *HostAnswers
+	opOpen   []byte
+}
+
+func newActivationFixture(t *testing.T) *activationFixture {
+	t.Helper()
 	p := trusttest.NewWithRecord(t, func(r *hostidentity.Record) { r.Mode, r.FenceFloor = hostidentity.ModeFencing, 9 })
 	block, _ := pem.Decode(p.HostCertPEM)
 	pin, err := hostidentity.SPKIPin(&p.HostKey.PublicKey)
 	require.NoError(t, err)
-	term := operation.Epoch{Counter: 12, Holder: bytes.Repeat([]byte{0xE7}, 16)}
-	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "ch", Namespace: "ns", UID: trusttest.ProviderUID}}
-	open1, orphan1, orphan2 := bytes.Repeat([]byte{0x0a}, 16), bytes.Repeat([]byte{0x0b}, 16), bytes.Repeat([]byte{0x0c}, 16)
+	f := &activationFixture{p: p, cert: block.Bytes, term: operation.Epoch{Counter: 12, Holder: bytes.Repeat([]byte{0xE7}, 16)},
+		provider: &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "ch", Namespace: "ns", UID: trusttest.ProviderUID}},
+		rec: &HostLedgerRecord{AttestationID: [16]byte{5}, StoreID: [16]byte{1}}, opOpen: bytes.Repeat([]byte{0x0a}, 16)}
 	vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "ns", UID: "vm-uid"},
 		Status: infravirtrigaudiov1beta1.VirtualMachineStatus{OperationAttempts: []infravirtrigaudiov1beta1.OperationAttempt{
-			{OpID: hex.EncodeToString(open1), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseAccepted}}}}
+			{OpID: hex.EncodeToString(f.opOpen), Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate, Attempt: 1,
+				BindingID: hex.EncodeToString(bytes.Repeat([]byte{2}, 16)), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseAccepted}}}}
 	c := fake.NewClientBuilder().WithScheme(cloudInitScheme(t)).WithObjects(vm).WithStatusSubresource(vm).Build()
-	h := &HostAnswers{VMs: c, Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{trusttest.ProviderUID: term},
+	f.h = &HostAnswers{VMs: c, Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{trusttest.ProviderUID: f.term},
 		head: fencing.LogPosition{Incarnation: 1, Seq: 4}}}
-	tr := HostTrust{Enrolment: operation.Enrolment{EnrolmentID: p.Record.EnrolmentID, Epoch: term}, InstallID: p.Record.InstallID,
+	f.tr = HostTrust{Enrolment: operation.Enrolment{EnrolmentID: p.Record.EnrolmentID, Epoch: f.term}, InstallID: p.Record.InstallID,
 		Pins: []string{pin}, Anchors: p.HostCAPool(), HostURI: p.HostURI, HostName: trusttest.HostName, FencingMode: true, FenceFloor: 9}
-	act := &fakeActivator{t: t, p: p, cert: block.Bytes, hw: opstore.Epoch{Counter: term.Counter, Holder: term.Holder},
-		pages: [][]opstore.InheritedOp{{inheritedOp(p, open1, "vm-uid")}, {inheritedOp(p, orphan1, "vm-uid"), inheritedOp(p, orphan2, "other")}}}
-	rec := &HostLedgerRecord{AttestationID: [16]byte{5}, StoreID: [16]byte{1}}
-	require.NoError(t, h.activate(context.Background(), provider, act, trusttest.HostName, tr, rec))
+	return f
+}
 
+func (f *activationFixture) activator(t *testing.T, pages ...[]opstore.InheritedOp) *fakeActivator {
+	return &fakeActivator{t: t, p: f.p, cert: f.cert, hw: opstore.Epoch{Counter: f.term.Counter, Holder: f.term.Holder}, pages: pages,
+		fail: map[int]bool{}, empty: map[int]bool{}}
+}
+
+func (f *activationFixture) activate(act *fakeActivator) error {
+	return f.h.activate(context.Background(), f.provider, act, trusttest.HostName, f.tr, f.rec)
+}
+
+func (f *activationFixture) ready() bool {
+	return f.h.readyAtTerm(f.provider, trusttest.HostName, f.p.Record.EnrolmentID)
+}
+
+// TestFencingManager_ActivationPages: the driver activates the term's epoch
+// at a host in fencing mode, verifies each signed answer (with the cursor
+// it sent), records the activated epoch and pages through the inherited
+// operations: one a matching open marker names is adopted, the others hold
+// their VM; the run is complete after its last page.
+func TestFencingManager_ActivationPages(t *testing.T) {
+	f := newActivationFixture(t)
+	orphan1, orphan2 := bytes.Repeat([]byte{0x0b}, 16), bytes.Repeat([]byte{0x0c}, 16)
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid")},
+		[]opstore.InheritedOp{inheritedOp(f.p, orphan1, "vm-uid"), inheritedOp(f.p, orphan2, "other")})
+	require.NoError(t, f.activate(act))
 	require.Len(t, act.orders, 2, "two pages")
 	assert.Empty(t, act.orders[0].AfterOpID)
-	assert.Equal(t, open1, act.orders[1].AfterOpID, "the cursor is the last op_id of the page")
+	assert.Equal(t, f.opOpen, act.orders[1].AfterOpID, "the cursor is the last op_id of the page")
 	for _, o := range act.orders {
-		assert.Equal(t, term.Counter, o.Epoch.Counter)
+		assert.Equal(t, f.term.Counter, o.Epoch.Counter)
 		assert.Equal(t, uint64(4), o.EALSeq)
-		assert.Equal(t, rec.AttestationID[:], o.AttestationID)
+		assert.Equal(t, f.rec.AttestationID[:], o.AttestationID)
 	}
-	assert.True(t, h.activatedAtTerm(provider, trusttest.HostName))
-	assert.True(t, h.takeAdoption(provider, trusttest.HostName, hex.EncodeToString(open1)))
-	assert.Equal(t, []string{hex.EncodeToString(orphan1)}, h.orphanHold(provider, trusttest.HostName, "vm-uid"))
-	assert.Equal(t, []string{hex.EncodeToString(orphan2)}, h.orphanHold(provider, trusttest.HostName, "other"))
+	assert.True(t, f.ready())
+	assert.True(t, f.h.adoptionPending(f.provider, trusttest.HostName, hex.EncodeToString(f.opOpen)))
+	assert.Equal(t, []string{hex.EncodeToString(orphan1)}, f.h.orphanHold(f.provider, trusttest.HostName, "vm-uid"))
+	assert.Equal(t, []string{hex.EncodeToString(orphan2)}, f.h.orphanHold(f.provider, trusttest.HostName, "other"))
 
 	// A host that reports another activated epoch is not recorded.
-	h2 := &HostAnswers{VMs: c, Fencing: h.Fencing}
-	act.hw, act.orders = opstore.Epoch{Counter: term.Counter - 1, Holder: term.Holder}, nil
-	require.Error(t, h2.activate(context.Background(), provider, act, trusttest.HostName, tr, rec))
-	assert.False(t, h2.activatedAtTerm(provider, trusttest.HostName))
+	g := newActivationFixture(t)
+	act = g.activator(t)
+	act.hw = opstore.Epoch{Counter: g.term.Counter - 1, Holder: g.term.Holder}
+	require.Error(t, g.activate(act))
+	assert.False(t, g.h.activatedAtTerm(g.provider, trusttest.HostName, g.p.Record.EnrolmentID))
 
 	// Held: nothing is sent.
-	h3 := &HostAnswers{VMs: c, Fencing: &fakeFencingAuthority{}}
-	act.orders = nil
-	require.Error(t, h3.activate(context.Background(), provider, act, trusttest.HostName, tr, rec))
+	g.h.Fencing, act.orders = &fakeFencingAuthority{}, nil
+	require.Error(t, g.activate(act))
 	assert.Empty(t, act.orders)
+}
+
+// TestFencingManager_ActivationEmptyTruncatedPage: an empty page that says
+// more follows ("ask again") is not the end: the host is activated but not
+// ready, the same cursor is asked again at the next drive, and the run
+// completes then (guard activation-run-complete).
+func TestFencingManager_ActivationEmptyTruncatedPage(t *testing.T) {
+	f := newActivationFixture(t)
+	orphan := bytes.Repeat([]byte{0x0b}, 16)
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid")}, []opstore.InheritedOp{inheritedOp(f.p, orphan, "vm-uid")})
+	act.empty[2] = true
+	require.NoError(t, f.activate(act))
+	require.Len(t, act.orders, 2)
+	assert.True(t, f.h.activatedAtTerm(f.provider, trusttest.HostName, f.p.Record.EnrolmentID))
+	assert.False(t, f.ready(), "an empty truncated page is not the end")
+	assert.Empty(t, f.h.orphanHold(f.provider, trusttest.HostName, "vm-uid"), "orphans count only once the run is complete")
+	require.NoError(t, f.activate(act))
+	require.Len(t, act.orders, 3)
+	assert.Equal(t, f.opOpen, act.orders[2].AfterOpID, "the same cursor is asked again")
+	assert.True(t, f.ready())
+	assert.Equal(t, []string{hex.EncodeToString(orphan)}, f.h.orphanHold(f.provider, trusttest.HostName, "vm-uid"))
+}
+
+// TestFencingManager_ActivationErrorOnSecondPage: a failed second page leaves
+// the run incomplete (not ready) with its cursor; the next drive resumes it.
+func TestFencingManager_ActivationErrorOnSecondPage(t *testing.T) {
+	f := newActivationFixture(t)
+	orphan := bytes.Repeat([]byte{0x0b}, 16)
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid")}, []opstore.InheritedOp{inheritedOp(f.p, orphan, "vm-uid")})
+	act.fail[2] = true
+	require.Error(t, f.activate(act))
+	assert.False(t, f.ready())
+	require.NoError(t, f.activate(act))
+	require.Len(t, act.orders, 3)
+	assert.Equal(t, f.opOpen, act.orders[2].AfterOpID, "resumed from the cursor")
+	assert.True(t, f.ready())
+	assert.Equal(t, []string{hex.EncodeToString(orphan)}, f.h.orphanHold(f.provider, trusttest.HostName, "vm-uid"))
+}
+
+// TestFencingManager_ActivationPageCap: a run longer than the page bound of
+// one drive stays incomplete and resumes from its cursor.
+func TestFencingManager_ActivationPageCap(t *testing.T) {
+	saved := maxActivationPages
+	maxActivationPages = 1
+	t.Cleanup(func() { maxActivationPages = saved })
+	f := newActivationFixture(t)
+	orphan := bytes.Repeat([]byte{0x0b}, 16)
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid")}, []opstore.InheritedOp{inheritedOp(f.p, orphan, "vm-uid")})
+	require.NoError(t, f.activate(act))
+	assert.False(t, f.ready(), "one page read of two")
+	require.NoError(t, f.activate(act))
+	assert.Equal(t, f.opOpen, act.orders[1].AfterOpID)
+	assert.True(t, f.ready())
 }

@@ -89,7 +89,7 @@ func (r *VirtualMachineReconciler) grantEnrolment(ctx context.Context, vm *infra
 		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationEnrolmentUnavailable,
 			fmt.Sprintf("no operation-identity enrolment is configured for host %s; nothing is sent", host), operationHoldRecheckInterval), false
 	}
-	if hr.trust.FencingMode && hr.trust.Enrolment.Epoch.Counter == 0 {
+	if hr.trust.FencingMode && hr.trust.Enrolment.Epoch.Counter == 0 && !mutationOff(guardFencingNoEpochHold) {
 		// A host in fencing mode takes grants only under the manager term's
 		// epoch, and the manager holds none for the Provider now (held,
 		// deposed, or no fencing authority): nothing is minted.
@@ -288,7 +288,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 	pre := predecessor || poll.predecessor()
 	switch st := poll.state(); st {
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING:
-		if !pre && r.HostAnswers.takeAdoption(ia.providerCR, a.HostID, a.OpID) {
+		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) {
 			// An operation the host holds from an earlier manager term:
 			// delivered again, same op_id, under the term's epoch, so the
 			// host adopts it and it resumes at its next step.

@@ -360,9 +360,10 @@ func (h *HostAnswers) inSession(ctx context.Context, provider *infravirtrigaudio
 			logger.Info("The host's ledger mark was not raised", "error", err.Error())
 		}
 	}
-	if t.FencingMode && auth != nil && !h.activatedAtTerm(provider, hostID) {
+	if t.FencingMode && auth != nil && !h.readyAtTerm(provider, hostID, t.Enrolment.EnrolmentID) {
 		// A host in fencing mode runs nothing until it has activated the
-		// term's epoch (a new term, or a restarted manager).
+		// term's epoch (a new term, or a restarted manager) and every
+		// inherited page was read (an incomplete run resumes).
 		if err := h.activate(ctx, provider, auth, hostID, t, rec); err != nil {
 			logger.Info("The term's epoch was not activated at the host", "error", err.Error())
 		}
@@ -482,10 +483,10 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 				// A version 3 attestation activated the term's epoch in the
 				// same commit: acknowledge it and read the inherited
 				// operations (the next pages by activation).
-				if _, more, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, s, fe, va); err != nil {
+				// An incomplete run is resumed from its cursor by the next
+				// drive (inSession).
+				if _, _, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, s, fe, nil, va); err != nil {
 					logger.Info("The attestation's activation was not recorded", "error", err.Error())
-				} else if more {
-					h.updateFencing(provider, hostID, func(st *hostFencingState) { st.activated = operation.Epoch{} })
 				}
 			}
 		}
@@ -631,10 +632,13 @@ func (h *HostAnswers) sendLedgerMark(ctx context.Context, provider *infravirtrig
 		// A host in fencing mode takes a ledger mark only at grant version
 		// 3, under the epoch it has activated.
 		e, ok := h.fencingEpochFor(provider)
-		if !ok || !h.activatedAtTerm(provider, hostID) {
+		if !ok || !h.activatedAtTerm(provider, hostID, t.Enrolment.EnrolmentID) {
 			return contracts.AuthorityRead{}, errNotMarkable
 		}
-		o.Epoch, o.GrantVersion = e, grantverify.FencingGrantVersion
+		o.Epoch = e
+		if !mutationOff(guardFencingSendVersion) {
+			o.GrantVersion = grantverify.FencingGrantVersion
+		}
 	}
 	return auth.LedgerMark(ctx, o)
 }
@@ -679,10 +683,12 @@ func (h *HostAnswers) sendVersion(provider *infravirtrigaudiov1beta1.Provider, h
 	defer h.mu.Unlock()
 	s := h.hosts[hostAnswerKey(provider, hostID)]
 	if fencingHost(s) {
-		// A host in fencing mode takes grant version 3 only, once it is
-		// attested in the ledger's session and has activated the term's
-		// epoch; nothing is sent to it otherwise.
-		if h.ledgerGrantReady(provider, hostID, s) != nil || !h.activatedAtTerm(provider, hostID) {
+		// A host the manager holds in fencing mode takes grant version 3
+		// only: once its agent accepts it, it is attested in the ledger's
+		// session, and it has completed its activation of the term's epoch
+		// under its current enrolment; nothing is sent to it otherwise.
+		if !slices.Contains(s.hostGrantVersions, grantverify.FencingGrantVersion) || h.ledgerGrantReady(provider, hostID, s) != nil ||
+			!h.readyAtTerm(provider, hostID, s.hostAnswerEnrol) {
 			return 0, false
 		}
 		return grantverify.FencingGrantVersion, true

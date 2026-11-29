@@ -20,12 +20,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -219,78 +221,189 @@ func TestFencingManager_RecordMode(t *testing.T) {
 	assert.Equal(t, uint64(3), rec.FenceFloor)
 }
 
+// readyFencingHost records that the host activated e under enrolment, its run
+// complete.
+func readyFencingHost(h *HostAnswers, provider *infravirtrigaudiov1beta1.Provider, host string, enrolment []byte, e operation.Epoch) {
+	h.updateFencing(provider, host, func(st *hostFencingState) {
+		st.scopeTo(enrolment)
+		st.activated, st.complete = e, true
+	})
+}
+
+// failingReader is a client.Reader whose List fails.
+type failingReader struct{ client.Reader }
+
+func (failingReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return errors.New("the API server is unreachable")
+}
+
 // TestFencingManager_InheritedOrphanHold: an inherited operation an open
-// attempt marker names is adopted (re-sent once at the term's epoch); one no
-// open marker names holds its VM (guard inherited-orphan-hold), and a closed
-// marker does not count.
+// attempt marker names with the same kind, attempt and binding is adopted
+// (guard inherited-marker-identity); one no matching open marker names, or
+// a closed marker, holds its VM (guard inherited-orphan-hold). A run's
+// orphans replace the previous run's; markers that cannot be read fail the
+// page (guard inherited-marker-list-fail-closed).
 func TestFencingManager_InheritedOrphanHold(t *testing.T) {
 	ctx := context.Background()
 	scheme := cloudInitScheme(t)
-	opOpen, opClosed, opNone := fid(0x0a), fid(0x0b), fid(0x0c)
+	opOpen, opClosed, opNone, opOther := fid(0x0a), fid(0x0b), fid(0x0c), fid(0x0d)
+	binding := fid(2)
 	vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "ns", UID: types.UID("vm-uid")},
 		Status: infravirtrigaudiov1beta1.VirtualMachineStatus{OperationAttempts: []infravirtrigaudiov1beta1.OperationAttempt{
-			{OpID: hex.EncodeToString(opOpen), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseSent},
-			{OpID: hex.EncodeToString(opClosed), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal},
+			{OpID: hex.EncodeToString(opOpen), Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate, Attempt: 1,
+				BindingID: hex.EncodeToString(binding), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseSent},
+			{OpID: hex.EncodeToString(opOther), Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate, Attempt: 2,
+				BindingID: hex.EncodeToString(binding), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseSent},
+			{OpID: hex.EncodeToString(opClosed), Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate, Attempt: 1,
+				BindingID: hex.EncodeToString(binding), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal},
 		}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(vm).WithStatusSubresource(vm).Build()
 	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
 	h := &HostAnswers{VMs: c, Fencing: &fakeFencingAuthority{}}
 	op := func(id []byte) *providerv1.InheritedOperation {
-		return &providerv1.InheritedOperation{OpId: id, VmUid: "vm-uid", Attempt: 1, BindingId: fid(2),
+		return &providerv1.InheritedOperation{OpId: id, VmUid: "vm-uid", Attempt: 1, BindingId: binding,
 			Kind: int32(providerv1.OperationKind_OPERATION_KIND_CREATE)}
 	}
-	h.classifyInherited(ctx, provider, "h1", []*providerv1.InheritedOperation{op(opOpen), op(opClosed), op(opNone)})
-	assert.ElementsMatch(t, []string{hex.EncodeToString(opClosed), hex.EncodeToString(opNone)}, h.orphanHold(provider, "h1", "vm-uid"))
-	assert.True(t, h.takeAdoption(provider, "h1", hex.EncodeToString(opOpen)))
-	assert.False(t, h.takeAdoption(provider, "h1", hex.EncodeToString(opOpen)), "re-sent once")
+	run := func(ops ...*providerv1.InheritedOperation) {
+		h.updateFencing(provider, "h1", func(st *hostFencingState) { st.runOrphans, st.runAdopt = nil, nil })
+		require.NoError(t, h.classifyInherited(ctx, provider, "h1", ops))
+		h.updateFencing(provider, "h1", func(st *hostFencingState) { st.orphans, st.adopt = st.runOrphans, st.runAdopt })
+	}
+	run(op(opOpen), op(opClosed), op(opNone), op(opOther))
+	assert.ElementsMatch(t, []string{hex.EncodeToString(opClosed), hex.EncodeToString(opNone), hex.EncodeToString(opOther)},
+		h.orphanHold(provider, "h1", "vm-uid"), "a closed marker, no marker, or a marker of another attempt holds the VM")
+	assert.True(t, h.adoptionPending(provider, "h1", hex.EncodeToString(opOpen)))
 	assert.Empty(t, h.orphanHold(provider, "h1", "other-vm"))
-	assert.Equal(t, inheritedOrphan, judgeInherited(op(opNone), false))
+
+	run(op(opOpen))
+	assert.Empty(t, h.orphanHold(provider, "h1", "vm-uid"), "a later run's orphans replace the earlier run's")
+
+	assert.Equal(t, inheritedOrphan, judgeInherited(op(opNone), nil))
+	assert.Equal(t, inheritedOrphan, judgeInherited(op(opOpen), &openMarker{kind: providerv1.OperationKind_OPERATION_KIND_DELETE,
+		attempt: 1, binding: hex.EncodeToString(binding)}), "another kind")
+
+	hf := &HostAnswers{VMs: failingReader{}, Fencing: &fakeFencingAuthority{}}
+	require.Error(t, hf.classifyInherited(ctx, provider, "h1", []*providerv1.InheritedOperation{op(opOpen)}))
+	assert.Empty(t, hf.fencingOf(provider, "h1").runOrphans, "nothing is classified without the markers")
+}
+
+// TestFencingManager_AdoptionUntilReceipt: an adoption request is cleared
+// only by a verified receipt of a delivery at grant version 3 (guard
+// adoption-until-receipt).
+func TestFencingManager_AdoptionUntilReceipt(t *testing.T) {
+	assert.True(t, adoptionTaken(true, grantverify.FencingGrantVersion))
+	assert.False(t, adoptionTaken(false, grantverify.FencingGrantVersion), "no verified receipt")
+	assert.False(t, adoptionTaken(true, grantverify.LedgerGrantVersion), "not under the activated epoch")
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	h := &HostAnswers{Fencing: &fakeFencingAuthority{}}
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.adopt = map[string]bool{"op": true} })
+	assert.True(t, h.adoptionPending(provider, "h1", "op"), "checking does not clear it")
+	assert.True(t, h.adoptionPending(provider, "h1", "op"))
+	h.adopted(provider, "h1", "op")
+	assert.False(t, h.adoptionPending(provider, "h1", "op"))
+}
+
+// TestFencingManager_StateScopedToEnrolment: a host's activation, orphans
+// and adoptions do not carry over to a new enrolment (guard
+// fencing-state-enrolment-scope).
+func TestFencingManager_StateScopedToEnrolment(t *testing.T) {
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	term := operation.Epoch{Counter: 11, Holder: fid(0xE5)}
+	h := &HostAnswers{Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}}
+	readyFencingHost(h, provider, "h1", fid(1), term)
+	h.updateFencing(provider, "h1", func(st *hostFencingState) {
+		st.orphans, st.adopt = map[string][]string{"vm": {"op"}}, map[string]bool{"op2": true}
+	})
+	require.True(t, h.readyAtTerm(provider, "h1", fid(1)))
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.scopeTo(fid(2)) })
+	st := h.fencingOf(provider, "h1")
+	assert.Zero(t, st.activated.Counter)
+	assert.False(t, st.complete)
+	assert.Empty(t, st.orphans)
+	assert.Empty(t, st.adopt)
+	assert.False(t, h.readyAtTerm(provider, "h1", fid(2)))
+	assert.False(t, h.readyAtTerm(provider, "h1", fid(1)))
+	h.forgetFencing(provider, "h1")
+	assert.Empty(t, h.fencingOf(provider, "h1").enrolment)
+}
+
+// TestFencingManager_AckRules: an acknowledgement is never lowered within an
+// enrolment (guard ack-never-lowered) and only the host's current enrolment
+// is acknowledged (guard ack-current-enrolment).
+func TestFencingManager_AckRules(t *testing.T) {
+	rec := &HostLedgerRecord{}
+	_, err := ackActivation(rec, fid(1), operation.Epoch{Counter: 7, Holder: fid(0xA7)})
+	require.NoError(t, err)
+	changed, err := ackActivation(rec, fid(1), operation.Epoch{Counter: 6, Holder: fid(0xA9)})
+	require.NoError(t, err)
+	assert.False(t, changed)
+	got, _ := rec.HWAcked()
+	assert.Equal(t, uint64(7), got.Epoch.Counter, "never lowered")
+	changed, err = ackActivation(rec, fid(1), operation.Epoch{Counter: 7, Holder: fid(0xA8)})
+	require.NoError(t, err)
+	assert.True(t, changed, "raised by the holder at the same counter")
+	assert.True(t, ackEnrolmentCurrent(fid(1), fid(1)))
+	assert.False(t, ackEnrolmentCurrent(fid(2), fid(1)), "an answer of a replaced enrolment")
 }
 
 // TestFencingManager_OperationSession: an operation grant to a host in
-// fencing mode is prepared only once the host has activated the term's
-// epoch; it then names the ledger's adopted session (guard
-// operation-grant-session) and the term's epoch, whatever epoch the attempt
-// was minted under.
+// fencing mode is prepared only once the host has completed its activation
+// of the term's epoch under the attempt's enrolment; it then names the
+// ledger's adopted session (guard operation-grant-session) and the term's
+// epoch, whatever epoch the attempt was minted under.
 func TestFencingManager_OperationSession(t *testing.T) {
 	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
 	term := operation.Epoch{Counter: 11, Holder: fid(0xE5)}
 	h := &HostAnswers{Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}}
 	session := [16]byte{1, 2, 3}
 	h.updateLedger(provider, "h1", func(st *hostLedgerState) { st.ready, st.session = true, session })
-	p := &contracts.PreparedOperation{Identity: contracts.OperationAttemptIdentity{Epoch: contracts.OperationEpoch{Counter: 3,
+	p := &contracts.PreparedOperation{Identity: contracts.OperationAttemptIdentity{EnrolmentID: fid(1), Epoch: contracts.OperationEpoch{Counter: 3,
 		Holder: fid(0xE0)}, MintEpoch: contracts.OperationEpoch{Counter: 2, Holder: fid(1)}}}
 	require.ErrorIs(t, h.prepareFencingSend(provider, "h1", p), errLedgerNotAttested, "not activated")
-	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.activated = operation.Epoch{Counter: 10, Holder: fid(0xE4)} })
+	readyFencingHost(h, provider, "h1", fid(1), operation.Epoch{Counter: 10, Holder: fid(0xE4)})
 	require.ErrorIs(t, h.prepareFencingSend(provider, "h1", p), errLedgerNotAttested, "activated at an older epoch")
-	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.activated = term })
+	readyFencingHost(h, provider, "h1", fid(1), term)
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.complete = false })
+	require.ErrorIs(t, h.prepareFencingSend(provider, "h1", p), errLedgerNotAttested, "the activation run is incomplete")
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.complete = true })
 	require.NoError(t, h.prepareFencingSend(provider, "h1", p))
 	assert.Equal(t, session[:], p.AttestationID)
 	assert.Equal(t, contracts.OperationEpoch{Counter: 11, Holder: fid(0xE5)}, p.Identity.Epoch)
 	assert.Equal(t, uint64(2), p.Identity.MintEpoch.Counter, "the mint epoch is kept")
+	p.Identity.EnrolmentID = fid(2)
+	require.ErrorIs(t, h.prepareFencingSend(provider, "h1", p), errLedgerNotAttested, "another enrolment")
 }
 
-// TestFencingManager_SendVersion: a host whose agent accepts grant version 3
-// is sent nothing until it is attested in the ledger's session and has
-// activated the term's epoch, then grant version 3; a release build never
-// sends grant version 3.
+// TestFencingManager_SendVersion: a host the manager holds in fencing mode
+// is sent nothing until its agent accepts grant version 3, it is attested in
+// the ledger's session and it has completed its activation of the term's
+// epoch, then grant version 3 (guard activation-run-complete); a release
+// build never sends grant version 3.
 func TestFencingManager_SendVersion(t *testing.T) {
 	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
 	term := operation.Epoch{Counter: 11, Holder: fid(0xE5)}
 	h := &HostAnswers{Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}, Ledger: &HostLedger{}}
 	session, store := [16]byte{1}, [16]byte{2}
-	h.hosts = map[string]*hostAnswerState{hostAnswerKey(provider, "h1"): {hostGrantVersions: []uint32{grantverify.FencingGrantVersion},
-		hostAPIVersion: ledgerAgentAPIVersion, hostSession: session, hostAnswerStore: store}}
+	hs := &hostAnswerState{hostGrantVersions: []uint32{grantverify.LedgerGrantVersion}, fencingMode: true,
+		hostAPIVersion: ledgerAgentAPIVersion, hostSession: session, hostAnswerStore: store, hostAnswerEnrol: fid(1)}
+	h.hosts = map[string]*hostAnswerState{hostAnswerKey(provider, "h1"): hs}
 	v, ok := h.sendVersion(provider, "h1")
 	if !grantverify.FencingCompiled {
 		assert.NotEqual(t, grantverify.FencingGrantVersion, v, "a release build never sends grant version 3")
 		return
 	}
+	assert.False(t, ok, "the agent does not accept grant version 3: nothing is sent")
+	hs.hostGrantVersions = []uint32{grantverify.FencingGrantVersion}
+	_, ok = h.sendVersion(provider, "h1")
 	assert.False(t, ok, "not attested")
 	h.updateLedger(provider, "h1", func(st *hostLedgerState) { st.ready, st.session, st.store = true, session, store })
 	_, ok = h.sendVersion(provider, "h1")
 	assert.False(t, ok, "attested, not activated")
-	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.activated = term })
+	readyFencingHost(h, provider, "h1", fid(1), term)
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.complete = false })
+	_, ok = h.sendVersion(provider, "h1")
+	assert.False(t, ok, "activated, run incomplete")
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.complete = true })
 	v, ok = h.sendVersion(provider, "h1")
 	assert.True(t, ok)
 	assert.Equal(t, grantverify.FencingGrantVersion, v)

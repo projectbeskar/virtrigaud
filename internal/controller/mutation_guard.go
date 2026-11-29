@@ -60,11 +60,44 @@ const (
 	// guardOperationSession: an operation grant to a host in fencing mode
 	// names the host's current attestation session.
 	guardOperationSession mutationGuard = "operation-grant-session"
+	// guardActivationComplete: grants at grant version 3 go to a host only
+	// once the activation run at the term's epoch read a page with nothing
+	// more to follow (an empty truncated page is not the end).
+	guardActivationComplete mutationGuard = "activation-run-complete"
+	// guardFencingStateScope: a host's activation, orphans and adoptions
+	// are reset when its enrolment changes.
+	guardFencingStateScope mutationGuard = "fencing-state-enrolment-scope"
+	// guardMarkerListFailClosed: an inherited page whose attempt markers
+	// cannot be read is not classified (the run fails and is retried).
+	guardMarkerListFailClosed mutationGuard = "inherited-marker-list-fail-closed"
+	// guardInheritedIdentity: an open marker names an inherited operation
+	// only with the same kind, attempt and binding.
+	guardInheritedIdentity mutationGuard = "inherited-marker-identity"
+	// guardAdoptionUntilReceipt: an adoption request is cleared only by a
+	// verified receipt of a delivery at grant version 3.
+	guardAdoptionUntilReceipt mutationGuard = "adoption-until-receipt"
+	// guardAckNeverLowered: the acknowledged activated epoch of an
+	// enrolment is never lowered.
+	guardAckNeverLowered mutationGuard = "ack-never-lowered"
+	// guardAckCurrentEnrolment: an activation is acknowledged only for the
+	// ledger host's current enrolment.
+	guardAckCurrentEnrolment mutationGuard = "ack-current-enrolment"
+	// guardRekeyNoDowngrade: no identity-mode record is drawn for a host
+	// whose current enrolment is in fencing mode.
+	guardRekeyNoDowngrade mutationGuard = "rekey-no-mode-downgrade"
+	// guardFencingNoEpochHold: a VM on a host in fencing mode is held,
+	// with nothing minted, while the manager holds no epoch.
+	guardFencingNoEpochHold mutationGuard = "fencing-no-epoch-hold"
+	// guardFencingSendVersion: attestations, ledger marks and retirements
+	// to a host in fencing mode go at grant version 3.
+	guardFencingSendVersion mutationGuard = "fencing-authority-grants-v3"
 )
 
 // mutationGuards lists every manager mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardRetireLedgerRaise, guardRetireAnswerPosition, guardCustodySecretReadReview, guardFenceFloorRecheck,
 		guardMintEpochIsStartEpoch, guardGrantEpochIsTermEpoch, guardIntentMintEpoch, guardHWAckedReset, guardOrphanHold,
-		guardOperationSession}
+		guardOperationSession, guardActivationComplete, guardFencingStateScope, guardMarkerListFailClosed, guardInheritedIdentity,
+		guardAdoptionUntilReceipt, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
+		guardFencingSendVersion}
 }

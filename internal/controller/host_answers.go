@@ -585,6 +585,9 @@ type hostAnswerState struct {
 	// hostSession is the attestation session the last verified host answer
 	// named (zero: none, or the request asked for no ledger state).
 	hostSession [16]byte
+	// fencingMode reports that the manager held the host's enrolment in
+	// fencing mode when it read the last verified host answer.
+	fencingMode bool
 	// provider is the Provider the host was last read for (a copy).
 	provider *infravirtrigaudiov1beta1.Provider
 }
@@ -979,6 +982,7 @@ func (h *HostAnswers) finishVerified(ctx context.Context, provider *infravirtrig
 func (h *HostAnswers) forget(provider *infravirtrigaudiov1beta1.Provider, hostID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.forgetFencing(provider, hostID)
 	s := h.hosts[hostAnswerKey(provider, hostID)]
 	if s == nil {
 		return
@@ -1230,6 +1234,7 @@ func (h *HostAnswers) refreshHost(ctx context.Context, provider *infravirtrigaud
 		s.hostAgentState = v.Context.GetAgentState()
 		s.hostAPIVersion = v.Host.GetAgentApiVersion()
 		s.hostAnswerHostUID = hr.trust.HostUID
+		s.fencingMode = hr.trust.FencingMode
 		s.hostSession, _ = sessionOf(v.Context)
 	}
 	h.mu.Unlock()
