@@ -179,6 +179,13 @@ func TestRegisterRefusals(t *testing.T) {
 			h.o.Profile = ProfileRegulated
 			h.open()
 		}, ReasonUnsupportedFS, detailNoPrjquota},
+		{"regulated, project quotas accounted but not enforced", func(h *hx) {
+			require.NoError(t, os.WriteFile(filepath.Join(h.sys.paths.Sys, "devices/virtual/block/dm-7/dm/uuid"), []byte("CRYPT-LUKS2-0011-pool\n"), 0o644))
+			h.mntOpts = "rw,pqnoenforce"
+			h.writeMounts()
+			h.o.Profile = ProfileRegulated
+			h.open()
+		}, ReasonUnsupportedFS, detailNoPrjquota},
 		{"default ACL", func(h *hx) {
 			acl := fsx.EncodeACL(fsx.ACL{{Tag: fsx.TagUserObj, Perm: 7}, {Tag: fsx.TagGroupObj, Perm: 5}, {Tag: fsx.TagOther, Perm: 5}})
 			require.NoError(t, unix.Setxattr(h.dir, fsx.XattrACLDefault, acl, 0))
@@ -211,6 +218,14 @@ func TestRegisterRefusals(t *testing.T) {
 		assert.Equal(t, ReasonRefused, ReasonOf(err))
 		err = h.m.Register(ctx, testPeer, "pool-other", h.dir)
 		assert.Equal(t, ReasonRefused, ReasonOf(err))
+	})
+	t.Run("quotas not enforced are reported as no quota", func(t *testing.T) {
+		h := newHx(t)
+		h.mntOpts = "rw,pqnoenforce"
+		h.writeMounts()
+		h.open()
+		h.register()
+		assert.False(t, h.status().Quota)
 	})
 	t.Run("lost+found is allowed", func(t *testing.T) {
 		h := newHx(t)

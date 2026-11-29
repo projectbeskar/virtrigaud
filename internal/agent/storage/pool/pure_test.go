@@ -64,6 +64,17 @@ func TestParseMountInfo(t *testing.T) {
 	}
 }
 
+// Project quotas count only when enforced: XFS pqnoenforce accounts without
+// enforcing (guard pool-quota-enforced).
+func TestQuotaEnforced(t *testing.T) {
+	m := func(opts ...string) Mount { return Mount{SuperOptions: opts} }
+	assert.True(t, quotaEnforced(m("rw", "prjquota")))
+	assert.True(t, quotaEnforced(m("rw", "pquota")))
+	assert.False(t, quotaEnforced(m("rw", "pqnoenforce")))
+	assert.False(t, quotaEnforced(m("rw", "prjquota", "pqnoenforce")), "accounting only is not enforcement")
+	assert.False(t, quotaEnforced(m("rw", "usrquota")))
+}
+
 func testMarker() *Marker {
 	return &Marker{PoolUUID: strings.Repeat("ab", 16), PoolName: "pool-a", HostID: "host-1", FSType: "xfs",
 		FSUUID: "4a6ae911-9ea9-4c80-9368-151307c6d8f5", Device: Device{Kind: "dm-uuid", ID: "LVM-abc"},

@@ -24,6 +24,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 )
 
 // Mount is one line of /proc/self/mountinfo.
@@ -60,6 +62,17 @@ func (m Mount) HasSuperOption(opts ...string) bool {
 		}
 	}
 	return false
+}
+
+// quotaEnforced reports whether the mount enforces project quotas: XFS
+// prjquota (or its alias pquota), ext4 prjquota. Accounting without
+// enforcement (XFS pqnoenforce) does not count: a quota that is not
+// enforced does not stop a tenant from filling the pool.
+func quotaEnforced(m Mount) bool {
+	if m.HasSuperOption("pqnoenforce") && !guard.Off(guard.PoolQuotaEnforced) {
+		return false
+	}
+	return m.HasSuperOption("prjquota", "pquota", "prjjquota")
 }
 
 // maxMountInfoLine bounds one mountinfo line.

@@ -643,6 +643,8 @@ const (
 	PoolSyncPurgeVMs Name = "pool-sync-purge-vms"
 	// PoolSyncAckRoot: acknowledging a fault fsyncs the pool root before reading the marker.
 	PoolSyncAckRoot Name = "pool-sync-ack-root"
+	// PoolQuotaEnforced: project quotas count only when enforced (pqnoenforce does not).
+	PoolQuotaEnforced Name = "pool-quota-enforced"
 )
 
 // All lists every guard, in a fixed order.
@@ -691,5 +693,6 @@ func All() []Name {
 		PoolPurgeIntentFirst, PoolSyncRegisterSubdirs, PoolSyncRegisterRoot, PoolSyncMarker, PoolSyncMarkerRoot,
 		PoolSyncMarkerPrealloc, PoolSyncPurgeSource, PoolSyncPurgeTrash, PoolSyncPurgeTrashMkdir, PoolSyncPurgeVMs,
 		PoolSyncAckRoot,
+		PoolQuotaEnforced,
 	}
 }

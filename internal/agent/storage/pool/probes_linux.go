@@ -177,7 +177,7 @@ func runProbes(root *fsx.Root, fstype string, mt Mount) (map[string]bool, error)
 	res[probeOFD] = true
 
 	_, qerr := rootDir.ProjectID()
-	res[probePrjquota] = qerr == nil && mt.HasSuperOption("prjquota", "pquota", "pqnoenforce", "prjjquota")
+	res[probePrjquota] = qerr == nil && quotaEnforced(mt)
 
 	_, lerr := rootDir.GetXattr(fsx.XattrSELinux)
 	res[probeSELinux] = lerr == nil
