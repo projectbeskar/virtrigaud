@@ -683,6 +683,10 @@ const (
 	PoolScanTimerAfterSlot Name = "pool-scan-timer-after-slot"
 	// PoolScanDevMatch: the duplicate scan reads a mount only when the opened directory is that mount's root on its device (not something mounted over it).
 	PoolScanDevMatch Name = "pool-scan-dev-match"
+	// PoolScanSeenAfterInspect: the duplicate scan counts a device as seen only once one of its mount entries was actually inspected.
+	PoolScanSeenAfterInspect Name = "pool-scan-seen-after-inspect"
+	// PoolAdminSocketCleanup: the admin socket removes only leftover private bind directories of the agent's user, never following symbolic links.
+	PoolAdminSocketCleanup Name = "pool-admin-socket-cleanup"
 )
 
 // All lists every guard, in a fixed order.
@@ -751,5 +755,7 @@ func All() []Name {
 		PoolAdminServerPeer,
 		PoolScanTimerAfterSlot,
 		PoolScanDevMatch,
+		PoolScanSeenAfterInspect,
+		PoolAdminSocketCleanup,
 	}
 }

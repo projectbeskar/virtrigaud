@@ -200,3 +200,23 @@ func TestScanSkipsOvermountedPaths(t *testing.T) {
 	h.m.RecoveryDone()
 	assert.Equal(t, ReasonReady, h.status().Reason, "not a mount root: skipped")
 }
+
+// A device whose first mount entry is hidden by an overmount is inspected
+// through a later visible entry (a bind mount of it): the clone is counted
+// (guard pool-scan-seen-after-inspect).
+func TestScanTriesAHiddenDeviceThroughALaterEntry(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	hidden := filepath.Join(filepath.Dir(h.dir), "hidden")
+	require.NoError(t, os.Mkdir(hidden, 0o700))
+	bind := h.clone("bind") // a visible mount of the clone, listed second below
+	h.extra = []string{
+		fmt.Sprintf("60 30 250:10 / %s rw - %s /dev/sdc rw", hidden, h.fstype),
+		fmt.Sprintf("61 30 250:10 / %s rw - %s /dev/sdc rw", bind, h.fstype),
+	}
+	h.writeMounts()
+	h.scanOverride = map[string]Mount{hidden: {Major: 251, Minor: 1, Root: "/"}} // something else is mounted over it
+	h.open()
+	h.m.RecoveryDone()
+	assert.Equal(t, ReasonDuplicatePool, h.status().Reason, "the clone is found through its visible entry")
+}

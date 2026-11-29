@@ -149,8 +149,16 @@ func (m *Manager) scanMounts(poolUUID string) (int, error) {
 		if (mt.FSType != fsXFS && mt.FSType != fsExt4) || mt.Root != "/" || seen[mt.DevKey()] {
 			continue
 		}
-		seen[mt.DevKey()] = true
-		if m.markerNames(mt, poolUUID, trusted) {
+		if guard.Off(guard.PoolScanSeenAfterInspect) {
+			seen[mt.DevKey()] = true
+		}
+		names, inspected := m.markerNames(mt, poolUUID, trusted)
+		if inspected {
+			// A device whose entry could not be inspected (hidden by an
+			// overmount, unopenable) is tried again through a later entry.
+			seen[mt.DevKey()] = true
+		}
+		if names {
 			found[mt.DevKey()] = true
 		}
 	}
@@ -158,32 +166,37 @@ func (m *Manager) scanMounts(poolUUID string) (int, error) {
 }
 
 // markerNames reports whether the trusted marker at the root of the mount mt
-// names poolUUID. The opened directory must be that mount's root on that
-// mount's device: a path something else was mounted over since the table was
-// read (or that a later mount hides) is skipped.
-func (m *Manager) markerNames(mt Mount, poolUUID string, trusted func(uint32) bool) bool {
+// names poolUUID, and whether that mount's root was inspected at all. The
+// opened directory must be that mount's root on that mount's device: a path
+// something else was mounted over since the table was read (or that a later
+// mount hides) is not inspectable, and the caller tries the device again
+// through another entry.
+func (m *Manager) markerNames(mt Mount, poolUUID string, trusted func(uint32) bool) (names, inspected bool) {
 	r, err := fsx.OpenRoot(mt.MountPoint, fsx.Options{StrictPath: true})
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer func() { _ = r.Close() }()
 	dir, err := r.Dir()
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer func() { _ = dir.Close() }()
 	st, err := dir.Stat()
-	if err != nil || (st.Perm()&0o022 != 0 && !guard.Off(guard.PoolScanRootNotWritable)) {
-		return false
+	if err != nil {
+		return false, false
 	}
 	if !guard.Off(guard.PoolScanDevMatch) {
 		maj, min, isRoot, err := m.scanIdentity(mt.MountPoint, dir, st)
 		if err != nil || !isRoot || maj != mt.Major || min != mt.Minor {
-			return false
+			return false, false
 		}
 	}
+	if st.Perm()&0o022 != 0 && !guard.Off(guard.PoolScanRootNotWritable) {
+		return false, true
+	}
 	mk, err := readMarker(dir, trusted)
-	return err == nil && mk.PoolUUID == poolUUID
+	return err == nil && mk.PoolUUID == poolUUID, true
 }
 
 // scanIdentity returns the device and mount-root attribute of a directory
