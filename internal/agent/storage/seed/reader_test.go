@@ -237,7 +237,7 @@ func readTree(img []byte, rootRec []byte, joliet bool) (rr, plain map[string][]b
 				return nil, nil, false, isoErr("joliet identifier length")
 			}
 			name = trimText(id, true)
-			if prev := prevID; prev != "" && !(prev < name) {
+			if prevID != "" && prevID >= name {
 				return nil, nil, false, isoErr("joliet order")
 			}
 			prevID = name
@@ -245,7 +245,7 @@ func readTree(img []byte, rootRec []byte, joliet bool) (rr, plain map[string][]b
 			continue
 		}
 		pid := string(id)
-		if prevID != "" && !(prevID < pid) {
+		if prevID != "" && prevID >= pid {
 			return nil, nil, false, isoErr("primary order")
 		}
 		prevID = pid

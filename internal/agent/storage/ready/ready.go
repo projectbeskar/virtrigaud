@@ -303,8 +303,7 @@ func (r *Ready) wire(version int) readyWire {
 		Gen: r.Gen, OpID: r.OpID, CreateOp: r.CreateOp, Clone: r.Clone,
 		Image: imageWire{Digest: r.Image.Digest, Format: r.Image.Format}}
 	for _, f := range r.Files {
-		w.Files = append(w.Files, fileWire{Name: f.Name, Role: f.Role, Ino: f.Ino, BtimeNS: f.BtimeNS, Stamp: f.Stamp,
-			SizeMin: f.SizeMin, Size: f.Size, SHA256: f.SHA256})
+		w.Files = append(w.Files, fileWire(f))
 	}
 	return w
 }
@@ -396,8 +395,7 @@ func Decode(b []byte) (*Ready, error) {
 	r := &Ready{PoolUUID: w.PoolUUID, VM: w.VM, Binding: w.Binding, VMUnixUID: w.VMUnixUID, Gen: w.Gen, OpID: w.OpID,
 		CreateOp: w.CreateOp, Clone: w.Clone, Image: Image{Digest: w.Image.Digest, Format: w.Image.Format}}
 	for _, f := range w.Files {
-		r.Files = append(r.Files, File{Name: f.Name, Role: f.Role, Ino: f.Ino, BtimeNS: f.BtimeNS, Stamp: f.Stamp,
-			SizeMin: f.SizeMin, Size: f.Size, SHA256: f.SHA256})
+		r.Files = append(r.Files, File(f))
 	}
 	if err := r.validate(); err != nil {
 		return nil, err
