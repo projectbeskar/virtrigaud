@@ -53,7 +53,12 @@ func newFencingEnv(t *testing.T) *authEnv {
 	return newAuthEnvPKI(t, p, func(o *opstore.Options) { o.Fencing = true })
 }
 
-// floorEpoch is the epoch a fencing-mode enrolment starts at.
+// termEpoch is the epoch of the manager term that drew the record: the
+// fencing floor with a term's holder.
+func termEpoch() *providerv1.Epoch { return &providerv1.Epoch{Counter: serverFloor, Holder: nonce(0x0e)} }
+
+// floorEpoch is the epoch a fencing-mode enrolment starts at (all-zero
+// holder): acknowledged in ledger_hw_acked, never a grant's epoch.
 func floorEpoch() *providerv1.Epoch {
 	return &providerv1.Epoch{Counter: serverFloor, Holder: make([]byte, 16)}
 }
@@ -166,7 +171,7 @@ func TestFencingServer_AttestActivateOperate(t *testing.T) {
 	wantOutcome(t, e.attest(t, e.attestGrant(t, c2, e.store.Position(), nil)), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED,
 		answer.ReasonGrantInvalid)
 
-	a, c := e.attestV3(t, pAttest, floorEpoch(), 1, nil)
+	a, c := e.attestV3(t, pAttest, termEpoch(), 1, nil)
 	wantOutcome(t, a, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, "")
 	assert.Equal(t, uint64(serverFloor), a.GetHw().GetCounter())
 	assert.Equal(t, uint64(1), a.GetEalPosition().GetSeq())
@@ -180,10 +185,10 @@ func TestFencingServer_AttestActivateOperate(t *testing.T) {
 	assert.Equal(t, grantverify.ReasonGrantMismatch, reasonOf(err), "version 2: %v", err)
 	err = e.sendV3(t, o, &providerv1.Epoch{Counter: serverFloor + 1, Holder: nonce(9)}, c)
 	assert.Equal(t, opstore.ReasonEpochNotActivated, reasonOf(err), "%v", err)
-	err = e.sendV3(t, o, floorEpoch(), nonce(0x77))
+	err = e.sendV3(t, o, termEpoch(), nonce(0x77))
 	assert.Equal(t, grantverify.ReasonGrantMismatch, reasonOf(err), "%v", err)
 	assert.Contains(t, err.Error(), "attestation session")
-	require.NoError(t, e.sendV3(t, o, floorEpoch(), c))
+	require.NoError(t, e.sendV3(t, o, termEpoch(), c))
 
 	// An activation raises the epoch and lists the operation it has not
 	// adopted; a stale one is refused; another session too.
@@ -198,13 +203,13 @@ func TestFencingServer_AttestActivateOperate(t *testing.T) {
 	assert.False(t, act.GetInheritedTruncated())
 	assert.Empty(t, e.activateV3(t, c, e2, 2, o.id.OpID).GetInherited(), "the next page")
 	wantOutcome(t, e.activateV3(t, c, e2, 2, nil), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED, "")
-	wantOutcome(t, e.activateV3(t, c, floorEpoch(), 3, nil), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, opstore.ReasonStaleEpoch)
+	wantOutcome(t, e.activateV3(t, c, &providerv1.Epoch{Counter: serverFloor, Holder: nonce(0x01)}, 3, nil), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, opstore.ReasonStaleEpoch)
 	wantOutcome(t, e.activateV3(t, c, e2, 1, nil), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, opstore.ReasonEALBehind)
 	wantOutcome(t, e.activateV3(t, nonce(0x55), e2, 3, nil), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED,
 		answer.ReasonStaleAttestation)
 
 	// The old epoch is now stale for the operation; the new one adopts it.
-	err = e.sendV3(t, o, floorEpoch(), c)
+	err = e.sendV3(t, o, termEpoch(), c)
 	assert.Equal(t, opstore.ReasonStaleEpoch, reasonOf(err), "%v", err)
 	require.NoError(t, e.sendV3(t, o, e2, c))
 	res, err := e.store.Activate(t.Context(), opstore.ActivateRequest{Session: c, Grant: opstore.AuthorityGrant{EnrolmentID: e.pki.Record.EnrolmentID,
@@ -214,7 +219,7 @@ func TestFencingServer_AttestActivateOperate(t *testing.T) {
 
 	// A ledger mark under a stale epoch is refused.
 	l := e.store.Position()
-	mb := commonV3(e, providerv1.GrantKind_GRANT_KIND_LEDGER_MARK, floorEpoch())
+	mb := commonV3(e, providerv1.GrantKind_GRANT_KIND_LEDGER_MARK, termEpoch())
 	mb.Ledger, mb.AttestationId = &providerv1.LedgerPosition{StoreId: l.StoreID[:], Seq: l.Seq, Head: l.Head[:]}, c
 	mresp, err := e.ha.LedgerMark(ctx(t), &providerv1.LedgerMarkRequest{TargetHostId: trusttest.HostName, AnswerNonce: nonce(0x34),
 		Grant: signV3(t, e, mb)})
@@ -226,7 +231,7 @@ func TestFencingServer_AttestActivateOperate(t *testing.T) {
 
 func TestFencingServer_AttestAuthorityHalf(t *testing.T) {
 	e := newFencingEnv(t)
-	_, c := e.attestV3(t, pAttest, floorEpoch(), 1, nil)
+	_, c := e.attestV3(t, pAttest, termEpoch(), 1, nil)
 	// A re-attestation below the issued floor is refused; one at a higher
 	// epoch activates it.
 	a, _ := e.attestV3(t, pReattest, &providerv1.Epoch{Counter: serverFloor + 2, Holder: nonce(3)}, 2,
@@ -256,7 +261,7 @@ func TestFencingServer_IdentityHostRefusesFencing(t *testing.T) {
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
 	c := e.challenge(t, pAttest).GetChallengeNonce()
 	l := e.store.Position()
-	b := commonV3(e, providerv1.GrantKind_GRANT_KIND_ATTEST, floorEpoch())
+	b := commonV3(e, providerv1.GrantKind_GRANT_KIND_ATTEST, termEpoch())
 	b.SingleUseNonce, b.Ledger = c, &providerv1.LedgerPosition{StoreId: l.StoreID[:], Seq: l.Seq, Head: l.Head[:]}
 	b.EalSeq, b.IssuedFloor, b.LedgerHwAcked = 1, 1, floorEpoch()
 	wantOutcome(t, e.attest(t, signV3(t, e, b)), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, answer.ReasonGrantInvalid)
@@ -268,7 +273,7 @@ func TestFencingServer_IdentityHostRefusesFencing(t *testing.T) {
 // (not definite) with the cause generation_below_minimum.
 func TestFencingServer_GenerationOnOperations(t *testing.T) {
 	e := newFencingEnv(t)
-	_, c := e.attestV3(t, pAttest, floorEpoch(), 1, nil)
+	_, c := e.attestV3(t, pAttest, termEpoch(), 1, nil)
 	g2, err := signtest.New(e.pki.GrantCA.Cert, e.pki.GrantCA.Key, e.pki.Record.InstallID, signtest.Options{Generation: 2})
 	require.NoError(t, err)
 	e2 := &providerv1.Epoch{Counter: serverFloor + 1, Holder: nonce(2)}

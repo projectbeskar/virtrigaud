@@ -383,6 +383,9 @@ func CheckLedgerMarkBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	if r := checkAuthorityCommon(b, "a ledger mark grant"); r != nil {
 		return r
 	}
+	if r := checkEpochHolderAt(b, version); r != nil {
+		return r
+	}
 	if len(b.GetSingleUseNonce()) > 0 {
 		return mismatch(RuleFieldNotForKind, "single_use_nonce is set in a ledger mark grant")
 	}
@@ -425,6 +428,9 @@ func CheckRetireBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 		return mismatch(RuleGrantKind, "grant_kind %s is not a retirement grant", b.GetGrantKind())
 	}
 	if r := checkCommonFields(b); r != nil {
+		return r
+	}
+	if r := checkEpochHolderAt(b, version); r != nil {
 		return r
 	}
 	// The identity of the operation (10 to 15 and 17) is required; the salt

@@ -956,9 +956,11 @@ present, even empty, wherever it is not implemented.
   enrolment's activated epoch starts at its fencing floor with an all-zero holder); an `ACTIVATE` grant,
   on `HostAuthority/Activate`, carries `eal_seq` and the attestation session, and
   nothing else beyond the common fields; `LEDGER_MARK` and `RETIRE_IF_UNKNOWN` keep their
-  version 2 fields. A grant that names a ceremony record (29), and a request that carries
-  an `authority_record`, are refused (`fencing_reserved`): ceremonies are not
-  implemented. A verifier at grant version 2 (a host in identity mode) still refuses
+  version 2 fields. A grant whose epoch has an all-zero holder is refused
+  (`malformed_field`): that holder marks only the epoch a host initialises at enrolment,
+  which no manager term holds (`ledger_hw_acked` may carry it). A grant that names a
+  ceremony record (29), and a request that carries an `authority_record`, are refused
+  (`fencing_reserved`): ceremonies are not implemented. A verifier at grant version 2 (a host in identity mode) still refuses
   every fencing shape, in every build. The strict host authority request check of a host
   in fencing mode accepts a `ChallengeRequest` with a `fencing_version` and an
   `ActivateRequest` (an `after_op_id` of 0 or 16 bytes), and still refuses a `TIME` or

@@ -248,3 +248,50 @@ func TestFencingV3_MinterRefuses(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not yet implemented")
 }
+
+// TestFencingV3_EpochHolderNotZero: at grant version 3 a grant's epoch may
+// not have an all-zero holder (only the epoch a host initialises at
+// enrolment has one); ledger_hw_acked may.
+func TestFencingV3_EpochHolderNotZero(t *testing.T) {
+	pki := validPKI(t)
+	v := fencingVerifier(t, pki)
+	zero := func(b *providerv1.GrantBody) { b.Epoch.Holder = make([]byte, IDLen) }
+
+	c := newCall(t, pki, providerv1.OperationKind_OPERATION_KIND_CREATE)
+	c.body.GrantVersion, c.body.AttestationId = grantverify.FencingGrantVersion, bytesOf(3, 16)
+	zero(c.body)
+	_, err := v.Verify(c.method, c.outer(t, pki))
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "operation")
+
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Attest_FullMethodName, attestCall(t, pki, func(b *providerv1.GrantBody) {
+		attestV3(b)
+		zero(b)
+	}), nil)
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "attestation")
+
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Activate_FullMethodName, activateCall(t, pki, zero), nil)
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "activation")
+
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_LedgerMark_FullMethodName, ledgerMarkCall(t, pki, func(b *providerv1.GrantBody) {
+		b.GrantVersion = grantverify.FencingGrantVersion
+		zero(b)
+	}), nil)
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "ledger mark")
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_LedgerMark_FullMethodName, ledgerMarkCall(t, pki, func(b *providerv1.GrantBody) {
+		b.GrantVersion = grantverify.FencingGrantVersion
+	}), nil)
+	require.NoError(t, err, "a ledger mark at version 3 with a holder")
+
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_RetireIfUnknown_FullMethodName, retireCall(t, pki, func(b *providerv1.GrantBody) {
+		b.GrantVersion = grantverify.FencingGrantVersion
+		zero(b)
+	}), nil)
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "retirement")
+
+	// The acknowledged epoch may be the enrolment's initial one.
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Attest_FullMethodName, attestCall(t, pki, attestV3), nil)
+	require.NoError(t, err)
+	// A version 2 verifier keeps accepting any holder (unchanged).
+	_, err = ledgerVerifier(t, pki).VerifyAuthority(providerv1.HostAuthority_LedgerMark_FullMethodName, ledgerMarkCall(t, pki, zero), nil)
+	require.NoError(t, err)
+}

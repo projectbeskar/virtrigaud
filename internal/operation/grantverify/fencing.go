@@ -97,6 +97,22 @@ func checkFencingRequest(m proto.Message) *Refusal {
 	return nil
 }
 
+// checkEpochHolderAt refuses, at FencingGrantVersion, a grant whose epoch
+// (8) has an all-zero holder: that holder marks only the epoch a host
+// initialises at enrolment, which no manager term holds. It is allowed in
+// ledger_hw_acked, which may acknowledge exactly that epoch.
+func checkEpochHolderAt(b *providerv1.GrantBody, version uint32) *Refusal {
+	if version != FencingGrantVersion || mutationOff(guardEpochHolderNonzero) {
+		return nil
+	}
+	for _, x := range b.GetEpoch().GetHolder() {
+		if x != 0 {
+			return nil
+		}
+	}
+	return mismatch(RuleMalformedField, "epoch.holder is all zero in a version %d grant", FencingGrantVersion)
+}
+
 // checkAuthorityCommonV3 checks what the version 3 authority grant kinds
 // that carry the authority log position (ATTEST and ACTIVATE) share: the
 // common fields (1 to 8, 30 and 31), no operation or administrative field,
@@ -106,6 +122,9 @@ func checkFencingRequest(m proto.Message) *Refusal {
 // errors.
 func checkAuthorityCommonV3(b *providerv1.GrantBody, what string) *Refusal {
 	if r := checkCommonFields(b); r != nil {
+		return r
+	}
+	if r := checkEpochHolderAt(b, FencingGrantVersion); r != nil {
 		return r
 	}
 	if r := checkNoOperationOrAdminFields(b, what); r != nil {

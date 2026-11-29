@@ -308,6 +308,9 @@ func CheckOperationBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	if r := checkEpoch(b.GetEpoch(), "epoch"); r != nil {
 		return r
 	}
+	if r := checkEpochHolderAt(b, version); r != nil {
+		return r
+	}
 	if r := checkEpoch(b.GetMintEpoch(), "mint_epoch"); r != nil {
 		return r
 	}

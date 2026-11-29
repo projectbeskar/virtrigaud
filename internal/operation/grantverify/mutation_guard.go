@@ -50,10 +50,14 @@ const (
 	// guardCeremonyRecordRefused: a host authority request of a host in
 	// fencing mode that carries an authority record is refused.
 	guardCeremonyRecordRefused mutationGuard = "verify-ceremony-record-refused"
+	// guardEpochHolderNonzero: a version 3 grant's epoch has a holder that is
+	// not all zero.
+	guardEpochHolderNonzero mutationGuard = "verify-epoch-holder-nonzero"
 )
 
 // mutationGuards lists every verifier mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardGenerationBinding, guardLeafAuthorityName, guardLeafLifetimeCap, guardOperationSessionRequired,
-		guardAttestFencingFields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordRefused}
+		guardAttestFencingFields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordRefused,
+		guardEpochHolderNonzero}
 }
