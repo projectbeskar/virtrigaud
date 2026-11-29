@@ -234,6 +234,10 @@ func (s *Server) attestDecide(ctx context.Context, req *providerv1.AttestRequest
 	switch {
 	case errors.Is(err, journal.ErrLost):
 		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, "", opstore.AttestResult{}
+	case errors.Is(err, opstore.ErrEnrolmentNotActive), errors.Is(err, opstore.ErrNotFencing):
+		// The fencing part names another enrolment than the store's active
+		// one, or the store is not in fencing mode: nothing changed.
+		return refused, answer.ReasonEnrolmentNotActive, opstore.AttestResult{}
 	case errors.Is(err, opstore.ErrAttestState) && reattest:
 		return refused, answer.ReasonNotAttested, opstore.AttestResult{}
 	case errors.Is(err, opstore.ErrAttestState):

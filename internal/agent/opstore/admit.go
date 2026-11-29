@@ -436,7 +436,11 @@ type fencingDecision struct {
 // accepted nor adopted at the activated epoch is adopted (adopt is true: the
 // caller records the activated epoch as its adopted epoch); a new
 // operation's grant must name the current attestation session (else
-// RefusalStaleAttestation, definite).
+// RefusalStaleAttestation, definite). The session is not checked for a known
+// operation: a re-delivery under the activated epoch that names an older
+// session of the same term (one replaced by a re-attestation) still adopts
+// it, because adopting changes nothing the operation was not already allowed
+// to do and its acceptance was decided in its own session.
 func decide(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd fencingDecision) (d Decision, accept, adopt bool, err error) {
 	if fd.state != nil {
 		if err := checkGrantAgainstState(fd.state, r.FencingEpoch, r.FencingGeneration); err != nil {

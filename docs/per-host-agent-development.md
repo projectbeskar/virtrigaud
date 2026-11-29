@@ -577,7 +577,10 @@ store lock every activation takes:
   `stale_attestation`, definite: the store holds no trace of the `op_id`). A known
   operation is answered from its record; one still running that was accepted under an
   earlier epoch is adopted when it is re-sent under the activated epoch with the same
-  identity fields.
+  identity fields. The session is not checked for a known operation, so a re-delivery
+  that names an older session of the same term (one a re-attestation replaced) still
+  adopts it: its acceptance was decided in its own session, and the adoption only lets it
+  continue under the epoch the host has activated.
 - **Steps**: each step of an operation starts only while the operation was accepted or
   adopted at the activated epoch, and so does a step whose intent an earlier run recorded
   (resumed after a restart, or retried), before its witness and its effect. Otherwise the step waits (nothing is committed, the
