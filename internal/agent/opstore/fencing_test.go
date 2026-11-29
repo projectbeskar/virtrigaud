@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 )
 
@@ -394,5 +395,53 @@ func TestFencing_ConsumedRequests(t *testing.T) {
 	id.fresh()
 	if err := id.s.ConsumeRequest(t.Context(), "x"); !errors.Is(err, opstore.ErrNotFencing) {
 		t.Fatalf("identity mode: %v", err)
+	}
+}
+
+// TestFencing_ResumedStepWaitsForAdoption: a step whose intent was recorded
+// before a restart does not run again until the operation is adopted under
+// the epoch a newer term activated after the restart.
+func TestFencing_ResumedStepWaitsForAdoption(t *testing.T) {
+	h, c := fencingHarness(t)
+	e1 := opstore.Epoch{Counter: testFloor, Holder: zeroH()}
+	r := fencedReq(h, "vm-1", e1, c)
+	h.mustAccept(r)
+	h.crash = &journaltest.Crasher{Point: opstore.PointAfterIntent, N: 1}
+	if _, err := h.s.Execute(t.Context(), ref(r), nil); err == nil {
+		t.Fatal("the crash point did not fire")
+	}
+	// Restart without running the recovered operations.
+	_ = h.s.Close()
+	h.mem.Crash()
+	h.crash = nil
+	s := h.open()
+	if err := s.EstablishContinuity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := s.Recover(t.Context())
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("recover: %v %v", refs, err)
+	}
+	c = fencingAttest(t, h, nil)
+	e2 := grant(h, testFloor+3, holderOf(3), 1, 2)
+	if _, err := activate(t, h, c, e2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.s.Execute(t.Context(), ref(r), nil); !errors.Is(err, opstore.ErrAwaitingEpoch) {
+		t.Fatalf("resumed step before the adoption: %v", err)
+	}
+	if v, _ := h.lookup(r); v.State != opstore.StateExecuting {
+		t.Fatalf("a waiting operation changed: %+v", v)
+	}
+	first := testPlans[kCreate][0].Name
+	if n := h.exec.effects(r.OpID, first); n != 0 {
+		t.Fatalf("the resumed step %s ran %d times before the adoption", first, n)
+	}
+	r.FencingEpoch, r.Session = &e2.Epoch, c
+	if d := h.admit(r); d.Outcome != opstore.OutcomeKnown {
+		t.Fatalf("re-delivery at the new epoch: %+v", d)
+	}
+	if v := h.run(r); v.State != opstore.StateCompleted {
+		t.Fatalf("after the adoption: %+v", v)
 	}
 }

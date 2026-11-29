@@ -501,6 +501,10 @@ const (
 	// starts only while the operation was accepted or adopted at the
 	// activated epoch.
 	StepStartEpoch Name = "step-start-epoch"
+	// StepResumeEpoch: a step whose intent is already recorded (resumed after
+	// a restart, or retried) runs its witness and effect only while the
+	// operation was accepted or adopted at the activated epoch.
+	StepResumeEpoch Name = "step-resume-epoch"
 	// ConsumedRequest: an approved request is executed at most once per
 	// enrolment.
 	ConsumedRequest Name = "consumed-request"
@@ -553,6 +557,6 @@ func All() []Name {
 		StoragePutOpOwnerMatch,
 		FenceFloorBound, FenceFloorInit, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
-		ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
+		StepResumeEpoch, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 	}
 }

@@ -560,7 +560,8 @@ store lock every activation takes:
   earlier epoch is adopted when it is re-sent under the activated epoch with the same
   identity fields.
 - **Steps**: each step of an operation starts only while the operation was accepted or
-  adopted at the activated epoch. Otherwise the step waits (nothing is committed, the
+  adopted at the activated epoch, and so does a step whose intent an earlier run recorded
+  (resumed after a restart, or retried), before its witness and its effect. Otherwise the step waits (nothing is committed, the
   operation does not fail) until a re-delivery adopts it.
 - **Ledger marks and retirements**: the grant's epoch must be the activated one.
 

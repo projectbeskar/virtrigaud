@@ -429,6 +429,12 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 		if err := s.j.CrashPoint(PointAfterIntent); err != nil {
 			return false, err
 		}
+	} else if err := s.epochAllowsResume(ctx, rec); err != nil {
+		// A step whose intent an earlier run recorded (resumed by
+		// recovery, or retried in process) runs again only under the same
+		// rule: the operation was accepted or adopted at the activated
+		// epoch. Nothing is committed while it waits.
+		return false, err
 	}
 	if st.GetOnce() {
 		created, err := s.createWitness(rec.GetIdentity(), i)

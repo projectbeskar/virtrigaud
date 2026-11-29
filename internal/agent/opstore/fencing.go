@@ -769,3 +769,23 @@ func (s *Store) Inherited(ctx context.Context, after []byte) (ops []InheritedOp,
 	}
 	return ops, truncated, nil
 }
+
+// epochAllowsResume applies the step-start epoch rule to a step whose intent
+// is already recorded, before its witness and its effect: under the store
+// lock, ErrAwaitingEpoch when the operation was neither accepted nor adopted
+// at the activated epoch.
+func (s *Store) epochAllowsResume(ctx context.Context, rec *pb.OpRecord) error {
+	if guard.Off(guard.StepResumeEpoch) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	blocked, err := s.epochBlocksStepLocked(ctx, rec)
+	switch {
+	case err != nil:
+		return err
+	case blocked:
+		return ErrAwaitingEpoch
+	}
+	return nil
+}
