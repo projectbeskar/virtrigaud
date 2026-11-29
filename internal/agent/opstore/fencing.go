@@ -908,3 +908,39 @@ func (s *Store) epochAllowsResume(ctx context.Context, rec *pb.OpRecord) error {
 	}
 	return nil
 }
+
+// trimPredecessorFencing trims, in tx, the fencing state of every enrolment
+// other than active (the one being activated) to what a later enrolment
+// still needs from it: its enrolment, Provider, installation and minimum
+// generation. The grant evidence and the consumed request journal (up to
+// about 160 KiB and 1024 entries per enrolment) are dropped: a frozen or
+// discarded enrolment accepts no grant and runs no operation, so nothing
+// reads them again. A state that holds nothing else is left as it is.
+func trimPredecessorFencing(tx *journal.Tx, active []byte) error {
+	if guard.Off(guard.FencingStateTrimmed) {
+		return nil
+	}
+	var trimmed []*pb.FencingState
+	err := tx.ForEach(bucketFencing, nil, func(_, raw []byte) error {
+		prev := &pb.FencingState{}
+		if err := unmarshalRecord(raw, prev); err != nil {
+			return err
+		}
+		next := &pb.FencingState{EnrolmentId: prev.GetEnrolmentId(), ProviderUid: prev.GetProviderUid(),
+			InstallId: prev.GetInstallId(), MinGeneration: prev.GetMinGeneration()}
+		if sameBytes(prev.GetEnrolmentId(), active) || proto.Equal(prev, next) {
+			return nil
+		}
+		trimmed = append(trimmed, next)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, t := range trimmed {
+		if err := commitFencing(tx, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}

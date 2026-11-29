@@ -478,6 +478,11 @@ const (
 	// only from an enrolment of the same installation (generations restart
 	// with a new installation).
 	MinGenerationSameInstall Name = "min-generation-same-install"
+	// FencingStateTrimmed: the fencing state of a frozen or discarded
+	// enrolment keeps only its Provider, installation and minimum
+	// generation; its grant evidence and consumed request journal are
+	// dropped.
+	FencingStateTrimmed Name = "fencing-state-trimmed"
 	// FencingEpochEqualsHW: an operation, ledger mark or retirement grant of
 	// a fencing-mode enrolment is accepted only under the activated epoch.
 	FencingEpochEqualsHW Name = "fencing-epoch-equals-hw"
@@ -576,7 +581,7 @@ func All() []Name {
 		StorageTombstoneKept, StorageBindingsKept, StoragePoolsKept, StorageCacheKept, StorageHoldFolded,
 		StorageHeldBindingCreated, StorageFoldAllHolds, StorageFoldReferencedKept, StorageFoldSkipsBadRecords,
 		StoragePutOpOwnerMatch,
-		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
+		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 	}

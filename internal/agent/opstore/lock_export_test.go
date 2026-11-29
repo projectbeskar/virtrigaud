@@ -169,3 +169,14 @@ func SetInheritedScanCap(t interface{ Cleanup(func()) }, n int) {
 	maxInheritedScan = n
 	t.Cleanup(func() { maxInheritedScan = old })
 }
+
+// FencingStateRecord reads the stored fencing state of the enrolment id;
+// ok is false when the store holds none (test only).
+func FencingStateRecord(ctx context.Context, s *Store, id []byte) (st *pb.FencingState, ok bool, err error) {
+	err = s.j.View(ctx, func(tx *journal.Tx) error {
+		f, err := s.readFencing(tx, id)
+		st, ok = f, f != nil
+		return err
+	})
+	return st, ok, err
+}

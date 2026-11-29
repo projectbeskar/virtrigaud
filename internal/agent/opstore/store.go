@@ -607,6 +607,11 @@ func activate(tx *journal.Tx, e Enrolment, storeID []byte) error {
 	if err := put(tx, bucketEnrolments, e.ID, rec); err != nil {
 		return err
 	}
+	// The previous enrolments are frozen or discarded from here on: their
+	// fencing states keep only what a later enrolment needs.
+	if err := trimPredecessorFencing(tx, e.ID); err != nil {
+		return err
+	}
 	if e.FenceFloor != 0 {
 		// A fencing-mode enrolment's fencing state starts in the same
 		// transaction: its activated epoch is the floor; and from this

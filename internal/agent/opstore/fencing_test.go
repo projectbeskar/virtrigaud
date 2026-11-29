@@ -663,3 +663,53 @@ func TestFencing_AckScopedToEnrolment(t *testing.T) {
 		}
 	}
 }
+
+// TestFencing_PredecessorStateTrimmed: a re-enrolment trims the previous
+// enrolment's fencing state to its Provider, installation and minimum
+// generation (dropping the grant evidence and the consumed requests); the
+// minimum generation is still carried forward from it once it is
+// discarded.
+func TestFencing_PredecessorStateTrimmed(t *testing.T) {
+	h, c := fencingHarness(t)
+	g := grant(h, testFloor+1, holderOf(1), 6, 2)
+	g.Grant = bytes.Repeat([]byte{7}, 20<<10)
+	if _, err := activate(t, h, c, g); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := h.s.ConsumeRequest(t.Context(), fmt.Sprintf("req-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := h.enrol
+	reenrol := func(floor uint64) {
+		t.Helper()
+		next := rid()
+		if err := h.s.Reenrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: next, ProviderUID: h.provider, InstallID: testInstall,
+			StartEpoch: h.start + floor - testFloor, FenceFloor: floor}); err != nil {
+			t.Fatal(err)
+		}
+		h.enrol = next
+	}
+	reenrol(testFloor + 2)
+	prev, ok, err := opstore.FencingStateRecord(t.Context(), h.s, first)
+	switch {
+	case err != nil || !ok:
+		t.Fatalf("predecessor state: %v %v", ok, err)
+	case len(prev.GetHwGrant()) != 0 || len(prev.GetEalGrant()) != 0 || len(prev.GetConsumedRequestUids()) != 0 ||
+		prev.GetHw() != nil || prev.GetEalPosition() != nil:
+		t.Fatalf("predecessor state not trimmed: hw grant %d, log grant %d, consumed %d", len(prev.GetHwGrant()),
+			len(prev.GetEalGrant()), len(prev.GetConsumedRequestUids()))
+	case prev.GetMinGeneration() != 6 || !bytes.Equal(prev.GetInstallId(), testInstall) || prev.GetProviderUid() != h.provider:
+		t.Fatalf("predecessor state lost what it keeps: %+v", prev)
+	}
+	// Discard the predecessor, then enrol again: the minimum generation is
+	// still carried.
+	if err := h.s.ConfirmFreeze(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	reenrol(testFloor + 3)
+	if st := fencingState(t, h); st.MinGeneration != 6 {
+		t.Fatalf("after the discard and a new enrolment: %+v, want minimum generation 6", st)
+	}
+}

@@ -603,7 +603,11 @@ A new fencing-mode enrolment of the same Provider and installation starts at the
 minimum generation an earlier enrolment of both held in the store, never lower, so a
 re-enrolment does not reopen authority generations the previous enrolment had retired.
 Authority generations belong to one installation: after a manager reinstall (a new
-install id, whose generations start again at 1) nothing is carried (a store that was lost or
+install id, whose generations start again at 1) nothing is carried. When an enrolment is
+replaced, its fencing state is trimmed to its Provider, installation and minimum
+generation in the activation transaction: the grant evidence and the consumed request
+journal are dropped, since a frozen or discarded enrolment accepts no grant; the trimmed
+state stays after the discard so that later enrolments can carry the minimum generation (a store that was lost or
 replaced starts from none: the minimum then comes back with the first activation).
 
 Not implemented yet: ceremonies (a grant or request that names a ceremony record is
