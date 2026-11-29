@@ -161,6 +161,18 @@ func TestRegisterRefusals(t *testing.T) {
 		{"another device", func(h *hx) {
 			h.sys.mountinfo(fmt.Sprintf("40 30 %d:%d / %s rw - %s /dev/x rw", h.maj, h.min+100, h.dir, h.fstype))
 		}, ReasonNotMounted, "the opened root is not on the mounted device"},
+		{"not the root of a mount", func(h *hx) {
+			h.h.mountRoot = func(*fsx.File) (bool, error) { return false, nil }
+			h.open()
+		}, ReasonNotMounted, "the opened root is not the root of a mount"},
+		{"a symbolic link in the path", func(h *hx) {
+			link := filepath.Join(filepath.Dir(filepath.Dir(h.dir)), "lnk-"+filepath.Base(filepath.Dir(h.dir)))
+			require.NoError(t, os.Symlink(filepath.Dir(h.dir), link))
+			h.dir = filepath.Join(link, "pool")
+			h.o.Pools = []Config{{Name: testPool, Path: h.dir}}
+			h.writeMounts()
+			h.open()
+		}, ReasonNotMounted, "a component of the pool path is a symbolic link"},
 		{"btrfs", func(h *hx) { h.fstype = "btrfs"; h.writeMounts() }, ReasonUnsupportedFS, "btrfs"},
 		{"tmpfs", func(h *hx) { h.fstype = "tmpfs"; h.writeMounts() }, ReasonUnsupportedFS, "tmpfs"},
 		{"not empty", func(h *hx) {

@@ -667,6 +667,10 @@ const (
 	PoolReregisterNoMarker Name = "pool-reregister-no-marker"
 	// PoolReregisterReplacedDevice: re-registration onto another filesystem UUID needs the replaced-device acknowledgement.
 	PoolReregisterReplacedDevice Name = "pool-reregister-replaced-device"
+	// PoolPathNoSymlinks: a pool path is resolved with no symbolic link in any component.
+	PoolPathNoSymlinks Name = "pool-path-no-symlinks"
+	// PoolMountRootAttr: the opened pool root must carry STATX_ATTR_MOUNT_ROOT.
+	PoolMountRootAttr Name = "pool-mount-root-attr"
 )
 
 // All lists every guard, in a fixed order.
@@ -727,5 +731,7 @@ func All() []Name {
 		PoolScanBounded,
 		PoolReregisterNoMarker,
 		PoolReregisterReplacedDevice,
+		PoolPathNoSymlinks,
+		PoolMountRootAttr,
 	}
 }

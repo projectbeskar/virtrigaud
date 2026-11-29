@@ -125,7 +125,8 @@ func newHx(t *testing.T) *hx {
 	h.sys.udev(fmt.Sprintf("%d:%d", h.maj, h.min), map[string]string{"ID_FS_UUID": testFSUUID})
 	h.writeMounts()
 	h.openStore()
-	h.h = hooks{trace: h.record, fsTrace: func(e fsx.Event) { h.record("fs:" + e.Op + ":" + e.Rel) }}
+	h.h = hooks{trace: h.record, fsTrace: func(e fsx.Event) { h.record("fs:" + e.Op + ":" + e.Rel) },
+		mountRoot: func(*fsx.File) (bool, error) { return true, nil }}
 	h.o = Options{Journal: h.j, Pools: []Config{{Name: testPool, Path: dir}}, Paths: h.sys.paths,
 		HostID: func(context.Context) (string, error) { return h.host, nil },
 		Audit:  func(ev AuditEvent) { h.mu.Lock(); h.audits = append(h.audits, ev); h.mu.Unlock() },

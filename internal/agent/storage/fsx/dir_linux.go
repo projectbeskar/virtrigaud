@@ -120,3 +120,23 @@ func unsupportedIoctl(e unix.Errno) bool {
 
 // Latch returns the fsync-fault latch of the pool the handle belongs to.
 func (f *File) Latch() *Latch { return f.r.latch }
+
+// MountRoot reports whether the inode is the root of a mount
+// (STATX_ATTR_MOUNT_ROOT). A kernel that does not report the attribute gives
+// an error wrapping ErrUnsupported.
+func (f *File) MountRoot() (bool, error) {
+	fd, done, err := f.use()
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	f.r.note("statx", "")
+	var st unix.Statx_t
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS, &st); err != nil {
+		return false, fmt.Errorf("statx %q: %w", f.rel, err)
+	}
+	if st.Attributes_mask&unix.STATX_ATTR_MOUNT_ROOT == 0 {
+		return false, fmt.Errorf("%w: STATX_ATTR_MOUNT_ROOT is not reported", ErrUnsupported)
+	}
+	return st.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0, nil
+}

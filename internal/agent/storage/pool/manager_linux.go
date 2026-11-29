@@ -88,6 +88,9 @@ type hooks struct {
 	// crash, when it returns true for a point, stops the operation there as
 	// a crash would: nothing after it runs, nothing is committed.
 	crash func(point string) bool
+	// mountRoot replaces the STATX_ATTR_MOUNT_ROOT check (a test pool is a
+	// directory, not a mount).
+	mountRoot func(*fsx.File) (bool, error)
 	// scan replaces the duplicate scan's walk; scanTimeout its bound.
 	scan        func(poolUUID string) (int, error)
 	scanTimeout time.Duration
@@ -375,10 +378,13 @@ func (m *Manager) openSite(p *pool, latch *fsx.Latch) (*site, Reason, string, er
 			return nil, ReasonNotMounted, "the mount is not the root of its filesystem", nil
 		}
 	}
-	root, err := fsx.OpenRoot(p.cfg.Path, fsx.Options{Latch: latch, Trace: m.hooks.fsTrace})
+	root, err := fsx.OpenRoot(p.cfg.Path, fsx.Options{Latch: latch, Trace: m.hooks.fsTrace, StrictPath: !guard.Off(guard.PoolPathNoSymlinks)})
 	if err != nil {
 		if errors.Is(err, fsx.ErrNoOpenat2) {
 			return nil, ReasonUnsupportedFS, "openat2", nil
+		}
+		if errors.Is(err, fsx.ErrEscape) {
+			return nil, ReasonNotMounted, "a component of the pool path is a symbolic link", nil
 		}
 		return nil, ReasonNotMounted, "cannot open the pool path", nil
 	}
@@ -399,8 +405,23 @@ func (m *Manager) openSite(p *pool, latch *fsx.Latch) (*site, Reason, string, er
 		s.close()
 		return nil, ReasonNotMounted, "the opened root is not on the mounted device", nil
 	}
+	if !guard.Off(guard.PoolMountRootAttr) {
+		isRoot, err := m.mountRoot(s.dir)
+		if err != nil || !isRoot {
+			s.close()
+			return nil, ReasonNotMounted, "the opened root is not the root of a mount", nil
+		}
+	}
 	s.marker, s.markerErr = readMarker(s.dir, m.ownMarker)
 	return s, "", "", nil
+}
+
+// mountRoot reports whether dir is the root of a mount.
+func (m *Manager) mountRoot(dir *fsx.File) (bool, error) {
+	if m.hooks.mountRoot != nil {
+		return m.hooks.mountRoot(dir)
+	}
+	return dir.MountRoot()
 }
 
 // errNoMarker reports a pool root without a marker.

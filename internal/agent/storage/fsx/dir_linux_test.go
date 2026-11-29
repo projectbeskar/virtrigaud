@@ -80,3 +80,40 @@ func TestFSUUIDAndProjectIDProbes(t *testing.T) {
 		require.ErrorIs(t, err, ErrUnsupported)
 	}
 }
+
+func TestStrictPathRefusesSymlinkedComponents(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	require.NoError(t, os.MkdirAll(filepath.Join(real, "pool"), 0o700))
+	require.NoError(t, os.Symlink(real, filepath.Join(base, "link")))
+	r, err := OpenRoot(filepath.Join(real, "pool"), Options{StrictPath: true})
+	require.NoError(t, err)
+	_ = r.Close()
+	_, err = OpenRoot(filepath.Join(base, "link", "pool"), Options{StrictPath: true})
+	require.ErrorIs(t, err, ErrEscape, "a symlinked intermediate component is refused")
+	r, err = OpenRoot(filepath.Join(base, "link", "pool"), Options{})
+	require.NoError(t, err, "without StrictPath only the last component must not be a link")
+	_ = r.Close()
+	_, err = OpenRoot("relative/path", Options{StrictPath: true})
+	require.ErrorIs(t, err, ErrEscape)
+}
+
+func TestMountRoot(t *testing.T) {
+	r, _, _ := newRoot(t)
+	d, err := r.Dir()
+	require.NoError(t, err)
+	defer func() { _ = d.Close() }()
+	isRoot, err := d.MountRoot()
+	skipUnsupported(t, "STATX_ATTR_MOUNT_ROOT", err)
+	require.NoError(t, err)
+	require.False(t, isRoot, "a temporary directory is not a mount root")
+	slash, err := OpenRoot("/", Options{StrictPath: true})
+	require.NoError(t, err)
+	defer func() { _ = slash.Close() }()
+	sd, err := slash.Dir()
+	require.NoError(t, err)
+	defer func() { _ = sd.Close() }()
+	isRoot, err = sd.MountRoot()
+	require.NoError(t, err)
+	require.True(t, isRoot, "/ is a mount root")
+}

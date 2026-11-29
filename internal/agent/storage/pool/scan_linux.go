@@ -137,7 +137,7 @@ func (m *Manager) scanMounts(poolUUID string) (int, error) {
 // markerNames reports whether the trusted marker at the root of the mount
 // at path names poolUUID.
 func (m *Manager) markerNames(path, poolUUID string, trusted func(uint32) bool) bool {
-	r, err := fsx.OpenRoot(path, fsx.Options{})
+	r, err := fsx.OpenRoot(path, fsx.Options{StrictPath: true})
 	if err != nil {
 		return false
 	}

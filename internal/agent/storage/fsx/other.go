@@ -27,6 +27,8 @@ type Root struct{}
 type Options struct {
 	// Latch is the pool's fsync-fault latch.
 	Latch *Latch
+	// StrictPath refuses a symbolic link anywhere in the root's path.
+	StrictPath bool
 }
 
 // OpenRoot always fails on this platform with an error wrapping
