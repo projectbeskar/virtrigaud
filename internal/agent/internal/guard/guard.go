@@ -649,6 +649,10 @@ const (
 	PoolAdoptResumeIdentity Name = "pool-adopt-resume-identity"
 	// PoolScopeRootPopulated: the VM scope is quiet only when its own cgroup.events (every descendant) reports populated 0.
 	PoolScopeRootPopulated Name = "pool-scope-root-populated"
+	// PoolEncryptedEveryPath: a pool counts as encrypted only when every path from its top device to each leaf disk passes through a LUKS mapping.
+	PoolEncryptedEveryPath Name = "pool-encrypted-every-path"
+	// PoolEncryptedLUKSOnly: only LUKS1 or LUKS2 dm-crypt mappings count as encryption (plain dm-crypt does not).
+	PoolEncryptedLUKSOnly Name = "pool-encrypted-luks-only"
 )
 
 // All lists every guard, in a fixed order.
@@ -700,5 +704,7 @@ func All() []Name {
 		PoolQuotaEnforced,
 		PoolAdoptResumeIdentity,
 		PoolScopeRootPopulated,
+		PoolEncryptedEveryPath,
+		PoolEncryptedLUKSOnly,
 	}
 }

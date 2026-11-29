@@ -111,7 +111,11 @@ type Identity struct {
 	Device Device
 	// Chain is the device chain, top first (informational, never compared).
 	Chain []Device
-	// Encrypted is set when the chain holds a dm-crypt device.
+	// Encrypted is set when every path from the top device down to each
+	// leaf disk passes through a LUKS1 or LUKS2 dm-crypt mapping. This
+	// guards against a misconfigured stack (an unencrypted volume, a volume
+	// spanning an encrypted and a plain device, plain dm-crypt), not against
+	// a hostile root, who can build any device stack.
 	Encrypted bool
 }
 
@@ -291,10 +295,11 @@ func diskID(dir string) (Device, bool) {
 const maxChain = 64
 
 // chain walks the device chain from devDir down through slaves/, and the
-// parent disk of a partition. It reports whether a dm-crypt device is in it.
+// parent disk of a partition. It reports whether every path down to a leaf
+// passes through a LUKS mapping.
 func (p identityProbe) chain(devDir string) ([]Device, bool) {
 	var out []Device
-	encrypted := false
+	anyLUKS := false
 	seen := map[string]bool{}
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
@@ -306,31 +311,76 @@ func (p identityProbe) chain(devDir string) ([]Device, bool) {
 		switch {
 		case exists(filepath.Join(dir, "dm")):
 			u := readAttr(dir, "dm", "uuid")
-			if strings.HasPrefix(u, "CRYPT-") {
-				encrypted = true
-			}
+			anyLUKS = anyLUKS || isEncryption(u)
 			out = append(out, Device{Kind: "dm", ID: name + ":" + u})
 		case exists(filepath.Join(dir, "md")):
 			out = append(out, Device{Kind: "md", ID: name + ":" + readAttr(dir, "md", "uuid")})
 		case exists(filepath.Join(dir, "partition")):
 			out = append(out, Device{Kind: "part", ID: name})
-			walk(filepath.Dir(dir), depth+1)
-			return
 		default:
 			out = append(out, Device{Kind: "disk", ID: name})
 		}
-		ents, err := os.ReadDir(filepath.Join(dir, "slaves"))
-		if err != nil {
-			return
-		}
-		for _, e := range ents {
-			next, err := filepath.EvalSymlinks(filepath.Join(dir, "slaves", e.Name()))
-			if err != nil {
-				continue
-			}
+		for _, next := range lowerDevices(dir) {
 			walk(next, depth+1)
 		}
 	}
 	walk(devDir, 0)
-	return out, encrypted
+	if guard.Off(guard.PoolEncryptedEveryPath) {
+		return out, anyLUKS
+	}
+	return out, covered(devDir, 0, map[string]bool{})
+}
+
+// isEncryption reports whether a dm UUID names a LUKS1 or LUKS2 mapping.
+// Plain dm-crypt (CRYPT-PLAIN-) has no header, no key slots and no
+// integrity of its parameters, and does not count.
+func isEncryption(dmUUID string) bool {
+	if guard.Off(guard.PoolEncryptedLUKSOnly) {
+		return strings.HasPrefix(dmUUID, "CRYPT-")
+	}
+	return strings.HasPrefix(dmUUID, "CRYPT-LUKS1-") || strings.HasPrefix(dmUUID, "CRYPT-LUKS2-")
+}
+
+// lowerDevices returns the devices dir is built on: its slaves, or the
+// parent disk of a partition.
+func lowerDevices(dir string) []string {
+	if exists(filepath.Join(dir, "partition")) {
+		return []string{filepath.Dir(dir)}
+	}
+	ents, err := os.ReadDir(filepath.Join(dir, "slaves"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		if next, err := filepath.EvalSymlinks(filepath.Join(dir, "slaves", e.Name())); err == nil {
+			out = append(out, next)
+		}
+	}
+	return out
+}
+
+// covered reports whether every path from dir down to a leaf passes through
+// a LUKS mapping: dir is one, or it is built on lower devices that all are
+// covered. A leaf that is not one, a cycle or a chain deeper than maxChain is
+// not covered.
+func covered(dir string, depth int, onPath map[string]bool) bool {
+	if depth > maxChain || onPath[dir] {
+		return false
+	}
+	if exists(filepath.Join(dir, "dm")) && isEncryption(readAttr(dir, "dm", "uuid")) {
+		return true
+	}
+	lower := lowerDevices(dir)
+	if len(lower) == 0 {
+		return false
+	}
+	onPath[dir] = true
+	defer delete(onPath, dir)
+	for _, l := range lower {
+		if !covered(l, depth+1, onPath) {
+			return false
+		}
+	}
+	return true
 }
