@@ -55,7 +55,9 @@ func newFencingEnv(t *testing.T) *authEnv {
 
 // termEpoch is the epoch of the manager term that drew the record: the
 // fencing floor with a term's holder.
-func termEpoch() *providerv1.Epoch { return &providerv1.Epoch{Counter: serverFloor, Holder: nonce(0x0e)} }
+func termEpoch() *providerv1.Epoch {
+	return &providerv1.Epoch{Counter: serverFloor, Holder: nonce(0x0e)}
+}
 
 // floorEpoch is the epoch a fencing-mode enrolment starts at (all-zero
 // holder): acknowledged in ledger_hw_acked, never a grant's epoch.
