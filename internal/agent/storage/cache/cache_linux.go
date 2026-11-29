@@ -140,9 +140,11 @@ type flight struct {
 	req     Request
 	match   *Match
 	waiters int
-	done    chan struct{}
-	err     error
-	cancel  context.CancelCauseFunc
+	// idleSince is when the last waiter left.
+	idleSince time.Time
+	done      chan struct{}
+	err       error
+	cancel    context.CancelCauseFunc
 }
 
 // Open returns a Cache. It starts nothing: downloads run when requested,

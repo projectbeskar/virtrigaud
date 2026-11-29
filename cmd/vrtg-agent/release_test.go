@@ -113,13 +113,14 @@ func TestReleaseBuildLinksNoEffectfulExecutor(t *testing.T) {
 	if !has(deps(t, "virtrigaud_dev"), fakePkg) {
 		t.Fatal("a development build of vrtg-agent does not link the fake executor")
 	}
-	// The local storage pools and their filesystem primitives are
-	// development-only too.
+	// The local storage pools, their filesystem primitives, the binding
+	// codecs and the image cache are development-only too.
 	for _, p := range []string{
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool",
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx",
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/ready",
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/seed",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache",
 	} {
 		if has(deps(t, ""), p) {
 			t.Fatalf("a release build of vrtg-agent links %s", p)

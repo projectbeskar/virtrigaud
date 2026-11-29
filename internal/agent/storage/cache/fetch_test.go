@@ -82,7 +82,7 @@ func TestFetchSizeCap(t *testing.T) {
 	img := testImage()
 	f.mux.HandleFunc("/img/a.raw", func(w http.ResponseWriter, _ *http.Request) {
 		// No Content-Length: chunked, so only the stream cap can stop it.
-		w.(http.Flusher).Flush()
+		_ = http.NewResponseController(w).Flush()
 		_, _ = w.Write(img)
 	})
 	f.o.MaxBytes = uint64(len(img)) - 1
@@ -96,7 +96,7 @@ func TestFetchContentLengthCap(t *testing.T) {
 	f.mux.HandleFunc("/img/a.raw", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "1000000")
 		_, _ = w.Write([]byte("x"))
-		w.(http.Flusher).Flush()
+		_ = http.NewResponseController(w).Flush()
 		<-r.Context().Done()
 	})
 	f.o.MaxBytes = 1000
@@ -112,7 +112,7 @@ func TestFetchIdleTimeout(t *testing.T) {
 	f := newFx(t)
 	f.mux.HandleFunc("/img/a.raw", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(make([]byte, chunkSize))
-		w.(http.Flusher).Flush()
+		_ = http.NewResponseController(w).Flush()
 		<-r.Context().Done()
 	})
 	f.o.IdleTimeout = 200 * time.Millisecond
@@ -137,7 +137,7 @@ func TestFetchTotalTimeout(t *testing.T) {
 				return
 			case <-tick.C:
 				_, _ = w.Write([]byte("x"))
-				w.(http.Flusher).Flush()
+				_ = http.NewResponseController(w).Flush()
 			}
 		}
 	})

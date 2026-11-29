@@ -397,7 +397,7 @@ func TestHitVerification(t *testing.T) {
 			require.NoError(t, os.Truncate(file, 10))
 			require.NoError(t, os.Chmod(file, 0o400))
 		},
-		"mode": func(t *testing.T, _ *cx, file string) { require.NoError(t, os.Chmod(file, 0o440)) },
+		"mode":  func(t *testing.T, _ *cx, file string) { require.NoError(t, os.Chmod(file, 0o440)) },
 		"stamp": func(t *testing.T, _ *cx, file string) { setStamp(t, file, "cache/other") },
 		"inode": func(t *testing.T, _ *cx, file string) {
 			b, err := os.ReadFile(file)
@@ -531,6 +531,9 @@ func TestEvict(t *testing.T) {
 			require.NoError(t, update(x.j, func(tx *journal.Tx) error {
 				return storage.PutPool(tx, testPool, &pb.StoragePool{PoolUuid: "u-1", CacheQuotaBytes: 2*size + 100})
 			}))
+			// A hit refreshes last use at most hourly: at the first
+			// entry's time the open image leaves the order unchanged.
+			x.setNow(time.Unix(1_800_000_000, 0))
 			if tc.s.handleA {
 				h := x.mustAcquire(reqs[0])
 				defer func() { _ = h.Close() }()

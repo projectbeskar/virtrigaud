@@ -126,7 +126,7 @@ func (p *fakePools) Root(name string, recovery bool) (*fsx.Root, error) {
 	if name != testPool {
 		return nil, errors.New("no such pool")
 	}
-	if !p.ready && !(recovery && p.recovering) {
+	if !p.ready && (!recovery || !p.recovering) {
 		return nil, errors.New("pool not ready")
 	}
 	if err := p.root.Latch().Check(); err != nil {
@@ -344,7 +344,7 @@ func (x *cx) serveGated(path string, img []byte) *gate {
 		x.mu.Unlock()
 		w.Header().Set("Content-Length", strconv.Itoa(len(img)))
 		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
+		_ = http.NewResponseController(w).Flush()
 		g.started <- struct{}{}
 		select {
 		case <-g.open:

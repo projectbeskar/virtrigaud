@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-29 21:00] - Agent image cache (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/storage/cache`: The per-pool image cache. A structured image source allow-list (scheme, exact host, port, path prefix, optional address ranges; default deny) matched on the parsed URL after refusing userinfo, fragments, encoded slashes, dot segments and non-canonical hosts. A fetcher that resolves once and dials the checked address, refuses loopback, link-local, unspecified, multicast and the agent's own addresses unless an entry names them, re-checks every redirect (at most three), uses no proxy from the environment, never asks for or decodes compression, and enforces a size cap and idle and total timeouts; its errors are closed reasons that never quote the URL.
+- `internal/agent/storage/cache`: Cache publish as an agent-internal operation (`stor_internal`) that concurrent requesters join; a waiting requester releases its slot and binding lock, a requester's deadline never stops the download, and a download nobody waits for is abandoned after a grace period. A per-pool download limit, a per-pool space reservation every free-space check subtracts, raw publish by rename in write-ahead order, verified hits (identity, stamp, size, mode, link count), least recently used eviction that never touches a pinned entry, trash and quarantine collection, a rate-limited deep scrub and start-up recovery of every unfinished cache operation. fsync faults hold the operation and are recorded with the pool layer.
+- `internal/agent/storage/pool`: `Manager.Root`, `Manager.Locked` and `Manager.Space`, the seams the cache uses (a ready or recovering pool's root, the pool mutex, free space).
+- `internal/agent/storage/fsx`: `File.Space` (free and total bytes of the filesystem).
+- `internal/agent/storage/cache` (security review): Allow-list entries naming one host and port must carry the same address ranges. Only global unicast addresses are dialled unless an entry's ranges name them (private, unique local, shared, reserved, broadcast, IPv4-compatible, NAT64, 6to4 and Teredo refused); IPv4-mapped answers are checked as IPv4. Downloads are keyed by entry and URL digest, so no requester inherits another's source. A completed download finishes on its own bounded context and is never abandoned; a failed publishing commit or a rename failure without a fault discards the staged image at once. A closing cache starts no download. Reservations count only unwritten bytes. A request fetches again (at most three downloads) when the entry is evicted after its wait. Hits check the owner and open without blocking; a truncated chunked body is a connection failure; a resumed quarantine keeps its quarantine name; each recovery durability point has its own guard.
+- `internal/agent/internal/guard`: 77 new `cache-*` guards, each killed by a test.
+- `docs/per-host-agent-development.md`: Image cache section, including what is not implemented yet.
+
+### Changed
+- `go.mod`: `golang.org/x/net` is a direct dependency (IDNA and proxy environment parsing).
+- `cmd/vrtg-agent/release_test.go`: A release build must not link the image cache.
+
+### Why
+Disks are cloned from a digest-verified local copy of their base image. The agent fetches it itself, so the fetch must be contained against server-side request forgery and must never leak a URL token, and the cache must be crash-safe and never starve other storage operations or fill the pool.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only (`virtrigaud_dev`); nothing in the agent starts the cache yet. There is no proto, CRD or store schema change.
+
 ## [2026-11-29 20:30] - Agent storage codecs: READY v2 and the seed ISO writer (development builds only)
 **Author:** @wrkode (William Rizzo)
 

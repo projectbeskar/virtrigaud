@@ -217,14 +217,17 @@ func (c *Cache) leave(fl *flight) {
 		return
 	default:
 	}
+	fl.idleSince = time.Now()
+	// The timer's callback only takes the cache lock and cancels the
+	// download's context; it needs no cancellation of its own.
 	time.AfterFunc(c.o.AbandonGrace, func() { c.checkAbandon(fl) })
 }
 
-// checkAbandon stops a download that has had no waiter for the grace
-// period.
+// checkAbandon stops a download that has had no waiter for the whole grace
+// period (a waiter that joined and left again restarted it).
 func (c *Cache) checkAbandon(fl *flight) {
 	c.mu.Lock()
-	idle := fl.waiters == 0 || guard.Off(guard.CacheAbandonOnlyUnwaited)
+	idle := (fl.waiters == 0 && time.Since(fl.idleSince) >= c.o.AbandonGrace) || guard.Off(guard.CacheAbandonOnlyUnwaited)
 	if idle && !guard.Off(guard.CacheAbandon) {
 		fl.cancel(errAbandoned)
 	}
