@@ -28,6 +28,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,7 +133,10 @@ func (s *AdminServer) Close() error {
 	return nil
 }
 
-// peerOf reads the peer's credentials and its login uid and session.
+// peerOf reads the peer's credentials and its advisory login uid and
+// session. Where the kernel has SO_PEERPIDFD, the peer's process is held
+// through a pidfd while /proc is read, and the values count as verified only
+// when the pidfd still names that pid afterwards.
 func (s *AdminServer) peerOf(c *net.UnixConn) (*Peer, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
@@ -140,23 +144,66 @@ func (s *AdminServer) peerOf(c *net.UnixConn) (*Peer, error) {
 	}
 	var cred *unix.Ucred
 	var cerr error
+	pidfd := -1
 	if err := raw.Control(func(fd uintptr) {
 		cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		pidfd = peerPidfd(int(fd))
 	}); err != nil {
 		return nil, err
+	}
+	if pidfd >= 0 {
+		defer func() { _ = unix.Close(pidfd) }()
 	}
 	if cerr != nil {
 		return nil, cerr
 	}
-	p := &Peer{UID: int32(cred.Uid), PID: cred.Pid, LoginUID: "unknown", SessionID: "unknown"} // #nosec G115 -- uids fit
+	p := &Peer{UID: int32(cred.Uid), PID: cred.Pid, AdvisoryLoginUID: "unknown", AdvisorySessionID: "unknown"} // #nosec G115 -- uids fit
 	proc := s.m.o.Paths.Proc
 	if b, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(int(cred.Pid)), "loginuid")); err == nil {
-		p.LoginUID = strings.TrimSpace(string(b))
+		p.AdvisoryLoginUID = strings.TrimSpace(string(b))
 	}
 	if b, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(int(cred.Pid)), "sessionid")); err == nil {
-		p.SessionID = strings.TrimSpace(string(b))
+		p.AdvisorySessionID = strings.TrimSpace(string(b))
 	}
+	p.PIDVerified = pidfd >= 0 && pidfdPID(pidfd) == int(cred.Pid)
 	return p, nil
+}
+
+// soPeerPidfd is SO_PEERPIDFD (Linux 6.5) in the generic socket option
+// numbering used by amd64 and arm64; other architectures number it
+// differently and fall back to no pidfd.
+const soPeerPidfd = 77
+
+// peerPidfd returns a pidfd of the socket's peer process, or -1 when the
+// kernel or the architecture does not offer one.
+func peerPidfd(fd int) int {
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		return -1
+	}
+	pidfd, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, soPeerPidfd)
+	if err != nil || pidfd < 0 {
+		return -1
+	}
+	return pidfd
+}
+
+// pidfdPID returns the pid a pidfd names now (its fdinfo "Pid:" line), or -1
+// when the process has exited or the line cannot be read.
+func pidfdPID(pidfd int) int {
+	b, err := os.ReadFile("/proc/self/fdinfo/" + strconv.Itoa(pidfd))
+	if err != nil {
+		return -1
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "Pid:"); ok {
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil {
+				return -1
+			}
+			return n
+		}
+	}
+	return -1
 }
 
 func (s *AdminServer) handle(ctx context.Context, c *net.UnixConn) {

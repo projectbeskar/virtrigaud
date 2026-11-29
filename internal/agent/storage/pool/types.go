@@ -63,14 +63,24 @@ func (c Config) validate() error {
 }
 
 // Peer is the caller of an administration command, for the audit record.
+// UID and PID come from the kernel (SO_PEERCRED). The advisory fields are
+// read from /proc for the person behind the command: they are what the
+// login session says, which root can change, so they help an audit and
+// prove nothing.
 type Peer struct {
 	// UID and PID are the peer's credentials (SO_PEERCRED).
 	UID, PID int32
-	// LoginUID is the peer's /proc/<pid>/loginuid: the human identity behind
-	// sudo. "4294967295" means unset and is recorded as such.
-	LoginUID string
-	// SessionID is the peer's /proc/<pid>/sessionid.
-	SessionID string
+	// AdvisoryLoginUID is the peer's /proc/<pid>/loginuid: the login user
+	// behind sudo. "4294967295" means unset and is recorded as such;
+	// "unknown" means it could not be read.
+	AdvisoryLoginUID string
+	// AdvisorySessionID is the peer's /proc/<pid>/sessionid.
+	AdvisorySessionID string
+	// PIDVerified reports that the advisory fields were read while the
+	// peer's process, held through a pidfd (SO_PEERPIDFD), still had that
+	// pid, so they cannot belong to a process that reused it. False when
+	// the kernel has no SO_PEERPIDFD or the process was gone.
+	PIDVerified bool
 }
 
 // AuditEvent is one audit record of a pool administration command, or of a

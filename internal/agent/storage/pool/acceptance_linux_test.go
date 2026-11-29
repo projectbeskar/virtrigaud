@@ -149,7 +149,7 @@ func TestPoolAcceptance(t *testing.T) {
 		t.Logf("status: %s", b)
 		return s
 	}
-	peer := &Peer{UID: 0, PID: int32(os.Getpid()), LoginUID: "acceptance", SessionID: "acceptance"} // #nosec G115 -- pid fits
+	peer := &Peer{UID: 0, PID: int32(os.Getpid()), AdvisoryLoginUID: "acceptance", AdvisorySessionID: "acceptance"} // #nosec G115 -- pid fits
 	to := TakeOver{FromHost: os.Getenv("POOL_ACCEPT_TAKEOVER"), ConfirmHostDown: os.Getenv("POOL_ACCEPT_TAKEOVER") != ""}
 	expect := env("POOL_ACCEPT_EXPECT", "ok")
 

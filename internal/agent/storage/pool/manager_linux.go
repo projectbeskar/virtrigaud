@@ -273,7 +273,8 @@ func (m *Manager) audit(ev AuditEvent) {
 		kv = append(kv, "detail", ev.Detail)
 	}
 	if ev.Peer != nil {
-		kv = append(kv, "peerUID", ev.Peer.UID, "peerPID", ev.Peer.PID, "loginUID", ev.Peer.LoginUID, "sessionID", ev.Peer.SessionID)
+		kv = append(kv, "peerUID", ev.Peer.UID, "peerPID", ev.Peer.PID, "advisoryLoginUID", ev.Peer.AdvisoryLoginUID,
+			"advisorySessionID", ev.Peer.AdvisorySessionID, "pidVerified", ev.Peer.PIDVerified)
 	}
 	m.o.Log.Info("pool audit", kv...)
 	if m.o.Audit != nil {

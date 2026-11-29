@@ -97,7 +97,7 @@ func TestRegisterAndStart(t *testing.T) {
 	}
 	require.NotNil(t, reg)
 	assert.Equal(t, resultOK, reg.Result)
-	assert.Equal(t, "1000", reg.Peer.LoginUID, "the audit names the human behind the command")
+	assert.Equal(t, "1000", reg.Peer.AdvisoryLoginUID, "the audit names the human behind the command")
 
 	h.open()
 	assert.Equal(t, ReasonRecovering, h.status().Reason)

@@ -300,7 +300,7 @@ main() {
 		POOL_ACCEPT_SOCKET="$WORK/admin.sock" POOL_ACCEPT_AGENT_UID="$AGENT_UID" POOL_ACCEPT_EXPECT=REFUSED "$POOL_TEST" -test.run '^TestPoolAcceptance$' -test.count=1
 	check "root gets the status" env POOL_ACCEPT_PHASE=call POOL_ACCEPT_SOCKET="$WORK/admin.sock" POOL_ACCEPT_AGENT_UID="$AGENT_UID" "$POOL_TEST" -test.run '^TestPoolAcceptance$' -test.count=1
 	check "root refuses a socket not served by the agent's user" env POOL_ACCEPT_PHASE=call POOL_ACCEPT_SOCKET="$WORK/admin.sock" POOL_ACCEPT_AGENT_UID=0 POOL_ACCEPT_EXPECT=error "$POOL_TEST" -test.run '^TestPoolAcceptance$' -test.count=1
-	check "the audit records the login uid of the caller" grep -q "\"LoginUID\":\"$(cat /proc/self/loginuid)\"" "$OUT/audit.jsonl"
+	check "the audit records the login uid of the caller" grep -q "\"AdvisoryLoginUID\":\"$(cat /proc/self/loginuid)\"" "$OUT/audit.jsonl"
 	kill "$server"; wait "$server" 2>/dev/null || true
 
 	say "== summary: $pass passed, $fail failed (logs in $OUT)"

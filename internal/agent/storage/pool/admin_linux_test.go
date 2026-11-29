@@ -94,8 +94,9 @@ func TestAdminSocketServesRootOnly(t *testing.T) {
 	assert.Equal(t, resultRefused, last.Result)
 	require.NotNil(t, last.Peer)
 	assert.Equal(t, int32(os.Getuid()), last.Peer.UID) // #nosec G115 -- test uid
-	assert.Equal(t, "1000", last.Peer.LoginUID)
-	assert.Equal(t, "42", last.Peer.SessionID)
+	assert.Equal(t, "1000", last.Peer.AdvisoryLoginUID)
+	assert.Equal(t, "42", last.Peer.AdvisorySessionID)
+	t.Logf("pid verified through a pidfd: %t", last.Peer.PIDVerified)
 }
 
 // The admin commands over the socket, with the peer audited.
@@ -122,7 +123,7 @@ func TestAdminSocketCommands(t *testing.T) {
 		}
 	}
 	require.NotNil(t, reg)
-	assert.Equal(t, "1000", reg.Peer.LoginUID, "the command is audited with the human behind it")
+	assert.Equal(t, "1000", reg.Peer.AdvisoryLoginUID, "the command is audited with the human behind it")
 
 	resp, err = CallAdmin(ctx, sock, AdminRequest{Command: CmdReregister, Name: testPool}, selfUID())
 	require.NoError(t, err)

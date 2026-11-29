@@ -225,7 +225,7 @@ func (h *hx) status() Status {
 	return st
 }
 
-var testPeer = &Peer{UID: 0, PID: 1, LoginUID: "1000", SessionID: "7"}
+var testPeer = &Peer{UID: 0, PID: 1, AdvisoryLoginUID: "1000", AdvisorySessionID: "7"}
 
 // register registers the pool and finishes recovery; the pool is ready.
 func (h *hx) register() {
