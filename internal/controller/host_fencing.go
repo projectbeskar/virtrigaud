@@ -189,12 +189,19 @@ func (l *HostLedger) AckActivation(ctx context.Context, provider *infravirtrigau
 		if r.AttestationState != infravirtrigaudiov1beta1.HostAgentLedgerAttestationAttested || r.AttestationID != session {
 			return false, fmt.Errorf("store %s: %w", r.StorePrefix(), ErrHostLedgerNotAttested)
 		}
-		if cur, ok := r.HWAcked(); ok && bytes.Equal(cur.EnrolmentID, enrolment) && compareEpoch(cur.Epoch, hw) >= 0 {
-			return false, nil
-		}
-		return true, r.setHWAcked(HostLedgerHWAcked{EnrolmentID: bytes.Clone(enrolment), Epoch: operation.Epoch{Counter: hw.Counter,
-			Holder: bytes.Clone(hw.Holder)}})
+		return ackActivation(r, enrolment, hw)
 	})
+}
+
+// ackActivation records in r the acknowledged activated epoch hw of
+// enrolment: raised within the enrolment, never lowered, replaced for another
+// enrolment. It reports whether r changed.
+func ackActivation(r *HostLedgerRecord, enrolment []byte, hw operation.Epoch) (bool, error) {
+	if cur, ok := r.HWAcked(); ok && bytes.Equal(cur.EnrolmentID, enrolment) && compareEpoch(cur.Epoch, hw) >= 0 {
+		return false, nil
+	}
+	return true, r.setHWAcked(HostLedgerHWAcked{EnrolmentID: bytes.Clone(enrolment), Epoch: operation.Epoch{Counter: hw.Counter,
+		Holder: bytes.Clone(hw.Holder)}})
 }
 
 // hostFencingState is what the driver knows about the fencing of one host:
