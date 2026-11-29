@@ -89,6 +89,10 @@ type LedgerMarkRequest struct {
 	Session []byte
 	// Ledger is the manager's ledger position for this store.
 	Ledger journal.Position
+	// Epoch is the grant's epoch, for a grant at grant version 3; under
+	// host-scoped fencing it must be the activated epoch (a *FencingRefusal
+	// otherwise, nothing changed).
+	Epoch *Epoch
 }
 
 // LedgerMarkResult is the outcome of a ledger mark.
@@ -420,6 +424,9 @@ func (s *Store) LedgerMark(ctx context.Context, r LedgerMarkRequest) (LedgerMark
 	}
 	if !bytes.Equal(cur.Session, r.Session) && !guard.Off(guard.LedgerMarkSession) {
 		return LedgerMarkResult{}, fmt.Errorf("ledger mark: %w", ErrStaleAttestation)
+	}
+	if err := s.checkActiveEpoch(ctx, r.Epoch); err != nil {
+		return LedgerMarkResult{}, fmt.Errorf("ledger mark: %w", err)
 	}
 	var verdict journal.LostReason
 	var detail string

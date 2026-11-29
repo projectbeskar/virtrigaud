@@ -64,6 +64,11 @@ const (
 	// host's executor owns, a trace of an operation the store has no record
 	// of: the store lost a record whose operation left an effect.
 	LostUnknownOpTrace LostReason = "unknown_op_trace"
+	// LostHWRegressed: under host-scoped fencing, an attestation reported
+	// that the manager's host ledger acknowledges an activated epoch above
+	// the one the store holds: the store lost an activation it had
+	// acknowledged (development builds only).
+	LostHWRegressed LostReason = "hw_regressed"
 )
 
 // LedgerReasons are the lost reasons the host ledger protocol records (an
@@ -72,7 +77,7 @@ const (
 // a manager only in answers to requests that ask for the ledger protocol;
 // any other answer reports them as LostRolledBack.
 var LedgerReasons = []LostReason{LostLedgerStoreMismatch, LostLedgerAhead, LostLedgerMismatch, LostLedgerUnverifiable,
-	LostUnknownOpTrace}
+	LostUnknownOpTrace, LostHWRegressed}
 
 // IsLedgerReason reports whether r is one of LedgerReasons.
 func IsLedgerReason(r LostReason) bool {
@@ -101,6 +106,8 @@ var reasonCodes = map[LostReason]uint16{
 	LostLedgerUnverifiable:  11,
 	// Code 12: a retire-if-unknown found a trace of an unknown operation.
 	LostUnknownOpTrace: 12,
+	// Code 13: under host-scoped fencing, an activated epoch was lost.
+	LostHWRegressed: 13,
 }
 
 // code returns the reason's anchor-record code (0 for none).

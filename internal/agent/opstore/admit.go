@@ -21,6 +21,8 @@ import (
 	"context"
 	"fmt"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
@@ -87,6 +89,19 @@ const (
 	// run in a store this one replaced; the server answers
 	// UNKNOWN_TO_AGENT.
 	RefusalExpectKnownUnknown
+	// RefusalStaleEpoch: under host-scoped fencing, the grant's epoch is
+	// below the epoch the host has activated. Not definite (decided before
+	// the op_id is looked up).
+	RefusalStaleEpoch
+	// RefusalEpochNotActivated: under host-scoped fencing, the grant's epoch
+	// is above the epoch the host has activated. Not definite.
+	RefusalEpochNotActivated
+	// RefusalStaleAttestation: under host-scoped fencing, a new operation's
+	// grant names another attestation session than the host's current one.
+	// Definite (the op_id is not known, as known op_ids are answered
+	// first); the agent's server answers GRANT_MISMATCH with the cause
+	// stale_attestation.
+	RefusalStaleAttestation
 )
 
 // The reason strings of the refusals. They equal the provider contract's
@@ -111,7 +126,7 @@ const (
 // classification of the reason strings; a test checks that.
 func (r Refusal) DefiniteNotPerformed() bool {
 	switch r {
-	case RefusalGrantMismatch, RefusalProviderMismatch, RefusalStoreFull, RefusalLedgerBehind:
+	case RefusalGrantMismatch, RefusalProviderMismatch, RefusalStoreFull, RefusalLedgerBehind, RefusalStaleAttestation:
 		return true
 	}
 	return false
@@ -140,6 +155,12 @@ func (r Refusal) Reason() string {
 		return ReasonVMNotOwned
 	case RefusalUnknownToAgent, RefusalExpectKnownUnknown:
 		return ReasonUnknownToAgent
+	case RefusalStaleEpoch:
+		return ReasonStaleEpoch
+	case RefusalEpochNotActivated:
+		return ReasonEpochNotActivated
+	case RefusalStaleAttestation:
+		return ReasonGrantMismatch
 	}
 	return ""
 }
@@ -153,6 +174,8 @@ func (r Refusal) String() string {
 		return "LEDGER_BEHIND"
 	case RefusalExpectKnownUnknown:
 		return AuditExpectKnownUnknown
+	case RefusalStaleAttestation:
+		return AuditStaleAttestation
 	}
 	if r == RefusalNone {
 		return "NONE"
@@ -176,6 +199,9 @@ const (
 
 // AuditExpectKnownUnknown is the audit reason of RefusalExpectKnownUnknown.
 const AuditExpectKnownUnknown = "expect_known_unknown"
+
+// AuditStaleAttestation is the audit reason of RefusalStaleAttestation.
+const AuditStaleAttestation = "stale_attestation"
 
 // Decision is the answer to an admission.
 type Decision struct {
@@ -278,10 +304,18 @@ func (s *Store) admitLocked(ctx context.Context, r Request) (Decision, *auditBuf
 	id := r.identity()
 	key := opKey(r.EnrolmentID, r.OpID)
 	var d Decision
-	var accept bool
+	var accept, adopt bool
+	var f *pb.FencingState
 	if err := s.j.View(ctx, func(tx *journal.Tx) error {
 		var err error
-		if d, accept, err = decide(tx, r, id, key); err != nil {
+		if _, f, err = s.activeFencing(tx); err != nil {
+			return err
+		}
+		fd := fencingDecision{state: f}
+		if a := s.attestation.Load(); a != nil {
+			fd.session = a.Session
+		}
+		if d, accept, adopt, err = decide(tx, r, id, key, fd); err != nil {
 			return err
 		}
 		if d.Outcome == OutcomeKnown && d.Op.State == StateAccepted && !d.Op.Tombstoned {
@@ -290,6 +324,11 @@ func (s *Store) admitLocked(ctx context.Context, r Request) (Decision, *auditBuf
 		return nil
 	}); err != nil {
 		return Decision{}, buf, fmt.Errorf("admit: %w", err)
+	}
+	if adopt {
+		if err := s.adoptLocked(ctx, key, f); err != nil {
+			return Decision{}, buf, fmt.Errorf("admit: adopt: %w", err)
+		}
 	}
 	if !accept {
 		return d, buf, nil
@@ -304,6 +343,9 @@ func (s *Store) admitLocked(ctx context.Context, r Request) (Decision, *auditBuf
 		return Decision{}, buf, err
 	}
 	rec := &pb.OpRecord{Identity: id, State: StateAccepted}
+	if f != nil {
+		rec.AcceptedEpoch = proto.CloneOf(f.GetHw())
+	}
 	pos, err := s.j.Update(ctx, func(tx *journal.Tx) error {
 		rec.AcceptedSeq = tx.Seq()
 		if err := put(tx, bucketOps, key, rec); err != nil {
@@ -359,9 +401,50 @@ func (s *Store) acceptanceTx(tx *journal.Tx, seq uint64) *Acceptance {
 	return &Acceptance{Position: journal.Position{StoreID: pos.StoreID, Seq: seq, Head: head}, Session: bytes.Clone(a.Session)}
 }
 
+// fencingDecision is what admission reads of host-scoped fencing: the fencing
+// state of the active enrolment (nil when it is not in fencing mode) and the
+// current attestation session.
+type fencingDecision struct {
+	state   *pb.FencingState
+	session []byte
+}
+
 // decide runs rows 2–9 of the admission table in a read transaction. accept
 // is true when the operation is to be recorded.
-func decide(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte) (Decision, bool, error) {
+//
+// Under host-scoped fencing (fd.state set) the grant's epoch must be the
+// activated one first (STALE_EPOCH below, EPOCH_NOT_ACTIVATED above; neither
+// definite); a known operation that is still runnable and was neither
+// accepted nor adopted at the activated epoch is adopted (adopt is true: the
+// caller records the activated epoch as its adopted epoch); a new
+// operation's grant must name the current attestation session (else
+// RefusalStaleAttestation, definite).
+func decide(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd fencingDecision) (d Decision, accept, adopt bool, err error) {
+	if fd.state != nil {
+		if err := checkEpochEqualsHW(fd.state, r.FencingEpoch); err != nil {
+			if FencingReason(err) == ReasonEpochNotActivated {
+				return refused(RefusalEpochNotActivated), false, false, nil
+			}
+			return refused(RefusalStaleEpoch), false, false, nil
+		}
+	}
+	d, accept, err = decideIdentity(tx, r, id, key, fd)
+	if err != nil || fd.state == nil || d.Outcome != OutcomeKnown || d.Op.Tombstoned {
+		return d, accept, false, err
+	}
+	if d.Op.State == StateAccepted || d.Op.State == StateExecuting {
+		rec := &pb.OpRecord{}
+		if _, err := get(tx, bucketOps, key, rec); err != nil {
+			return Decision{}, false, false, err
+		}
+		adopt = !runsAtEpoch(rec, epochOf(fd.state.GetHw()))
+	}
+	return d, false, adopt, nil
+}
+
+// decideIdentity runs rows 2–9 of the admission table (decide without the
+// fencing epoch rule and the adoption).
+func decideIdentity(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd fencingDecision) (Decision, bool, error) {
 	enr, err := activeEnrolment(tx)
 	if err != nil {
 		return Decision{}, false, err
@@ -435,6 +518,11 @@ func decide(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte) (Decision,
 	}
 	if d, done, err := enrolmentCheck(); err != nil || done {
 		return d, false, err
+	}
+	if fd.state != nil && (len(fd.session) != idLen || !bytes.Equal(fd.session, r.Session)) && !guard.Off(guard.OperationSessionV3) {
+		// A new operation is accepted only into the session the manager
+		// adopted: the grant names the session it was minted for.
+		return refused(RefusalStaleAttestation), false, nil
 	}
 
 	if r.MintEpoch.Counter < enr.GetStartEpoch() && !guard.Off(guard.MintEpoch) {

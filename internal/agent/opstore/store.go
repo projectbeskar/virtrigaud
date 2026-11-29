@@ -142,6 +142,12 @@ type Options struct {
 	// store lock held, and must not call a Store method. It is not on the
 	// step path. It is never called for an enrolment that is not frozen.
 	BeforeDiscard func(ctx context.Context, enrolmentID []byte) error
+	// Fencing enables host-scoped fencing (development builds only): the
+	// store keeps the fencing state of fencing-mode enrolments (Enrolment.
+	// FenceFloor) in its own bucket, and its journal is written at the
+	// fencing schema (journal.SchemaFencing). Without it a fencing-mode
+	// enrolment is refused.
+	Fencing bool
 	// Audit receives every admission decision and state change, including
 	// refusals that write nothing, for example to write a structured
 	// system-journal line. It never receives request bytes. Nil discards. It
@@ -284,6 +290,9 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	}
 	jo := opts.Journal
 	jo.Buckets = append(append([]string(nil), jo.Buckets...), buckets()...)
+	if opts.Fencing {
+		jo = fencingJournalOptions(jo)
+	}
 	j, err := journal.Open(ctx, jo)
 	if err != nil {
 		return nil, fmt.Errorf("open operation store: %w", err)
@@ -508,6 +517,11 @@ type Enrolment struct {
 	// StartEpoch is the epoch counter the enrolment starts at. It must be
 	// greater than every earlier enrolment's.
 	StartEpoch uint64
+	// FenceFloor is the fencing floor of a fencing-mode enrolment record
+	// (from 1, below MaxFenceFloor): the enrolment's activated epoch starts
+	// at (FenceFloor, all-zero holder). Zero for an identity-mode
+	// enrolment. A non-zero floor needs Options.Fencing.
+	FenceFloor uint64
 }
 
 // ErrEnrolment reports an enrolment that cannot be made.
@@ -541,8 +555,12 @@ func activeEnrolment(tx *journal.Tx) (*pb.Enrolment, error) {
 	return e, nil
 }
 
-func (e Enrolment) validate(last uint64) error {
+func (e Enrolment) validate(last uint64, fencing bool) error {
 	switch {
+	case e.FenceFloor != 0 && !fencing:
+		return fmt.Errorf("%w: a fencing-mode enrolment needs host-scoped fencing, which this store does not enable", ErrEnrolment)
+	case e.FenceFloor >= MaxFenceFloor && !guard.Off(guard.FenceFloorBound):
+		return fmt.Errorf("%w: fencing floor %d is at or above %d", ErrEnrolment, e.FenceFloor, MaxFenceFloor)
 	case len(e.ID) != idLen:
 		return fmt.Errorf("%w: enrolment id must be %d bytes", ErrEnrolment, idLen)
 	case e.ProviderUID == "" || len(e.ProviderUID) > maxNameLen:
@@ -589,6 +607,13 @@ func activate(tx *journal.Tx, e Enrolment, storeID []byte) error {
 	if err := put(tx, bucketEnrolments, e.ID, rec); err != nil {
 		return err
 	}
+	if e.FenceFloor != 0 {
+		// A fencing-mode enrolment's fencing state starts in the same
+		// transaction: its activated epoch is the floor.
+		if err := commitFencing(tx, initialFencingState(e)); err != nil {
+			return err
+		}
+	}
 	m, err := readAgentMeta(tx)
 	if err != nil {
 		return err
@@ -626,7 +651,7 @@ func activate(tx *journal.Tx, e Enrolment, storeID []byte) error {
 func (s *Store) Enrol(ctx context.Context, e Enrolment) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := e.validate(0); err != nil {
+	if err := e.validate(0, s.opts.Fencing); err != nil {
 		return fmt.Errorf("enrol: %w", err)
 	}
 	var enrolled bool

@@ -1,0 +1,747 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package opstore
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
+	"google.golang.org/protobuf/proto"
+)
+
+// Host-scoped fencing (development builds only, Options.Fencing): a
+// fencing-mode enrolment keeps a durable fencing state (bucketFencing, keyed
+// by enrolment id), written with the enrolment and changed only under the
+// store lock, each change committed before the host answers:
+//
+//   - hw, the epoch the host has activated for the Provider: (fencing floor,
+//     all-zero holder) at enrolment, raised only by a manager-signed
+//     activation (an ACTIVATE grant, or an ATTEST grant at grant version 3),
+//     by at most ActivationJumpBound; with hw_grant, the exact grant that
+//     set it;
+//   - min_generation, the lowest authority generation accepted, raised to
+//     each activation's generation; a generation may exceed it by at most
+//     GenerationJumpBound;
+//   - eal_position, the highest position of the manager's external
+//     authority log accepted, with eal_grant, the exact manager-signed grant
+//     that set it (evidence the host reports; a position without it is a
+//     bare claim);
+//   - consumed request uids, a bounded journal of executed approved
+//     requests.
+//
+// Operations are accepted only under hw (the grant's epoch equal to it) and
+// into the current attestation session, and a step of an operation starts
+// only while its accepted or adopted epoch is hw (ErrAwaitingEpoch).
+
+// bucketFencing holds the fencing state of each fencing-mode enrolment.
+const bucketFencing = "fencing"
+
+// Constants of host-scoped fencing.
+const (
+	// ActivationJumpBound is the most an activation may raise the activated
+	// epoch's counter by (2^20). A larger jump needs a ceremony, which this
+	// build does not implement: it is refused JUMP_TOO_LARGE.
+	ActivationJumpBound uint64 = 1 << 20
+	// GenerationJumpBound is the most an authority generation may exceed
+	// the minimum the host accepts once it has one.
+	GenerationJumpBound uint64 = 16
+	// MaxConsumedRequests bounds the consumed request journal of one
+	// enrolment; a full journal refuses every further request
+	// (ErrRequestJournalFull).
+	MaxConsumedRequests = 1024
+	// MaxInherited is the most inherited operations one activation answer
+	// lists.
+	MaxInherited = 1024
+	// MaxFenceFloor is the absolute ceiling of a fencing floor (2^63): an
+	// enrolment whose floor is at or above it is refused.
+	MaxFenceFloor uint64 = 1 << 63
+	// maxGrantEvidenceBytes bounds a grant kept as evidence.
+	maxGrantEvidenceBytes = 80 << 10
+)
+
+// The fencing reasons, as the provider contract and the authority answers
+// at grant version 3 spell them.
+const (
+	// ReasonStaleEpoch: the grant's epoch is below the activated one.
+	ReasonStaleEpoch = "STALE_EPOCH"
+	// ReasonEpochNotActivated: the grant's epoch is above the activated
+	// one.
+	ReasonEpochNotActivated = "EPOCH_NOT_ACTIVATED"
+	// ReasonJumpTooLarge: an activation would raise the activated epoch, or
+	// a grant the authority generation, beyond its bound.
+	ReasonJumpTooLarge = "JUMP_TOO_LARGE"
+	// ReasonEALBehind: the grant's authority log position is below the
+	// host's.
+	ReasonEALBehind = "EAL_BEHIND"
+	// ReasonStaleIssued: an attestation's epoch is below the counter the
+	// manager has recorded as issued.
+	ReasonStaleIssued = "STALE_ISSUED"
+	// ReasonHWRegressed: an attestation found the store's activated epoch
+	// below the one the manager's ledger acknowledges; the store is
+	// quarantined.
+	ReasonHWRegressed = "HW_REGRESSED"
+	// ReasonRequestConsumed: the approved request was executed already.
+	ReasonRequestConsumed = "REQUEST_CONSUMED"
+	// ReasonRequestJournalFull: the consumed request journal is full.
+	ReasonRequestJournalFull = "REQUEST_JOURNAL_FULL"
+)
+
+// Errors of host-scoped fencing. None changes anything.
+var (
+	// ErrNotFencing is returned for a fencing call on a store whose active
+	// enrolment is not in fencing mode (or that has none).
+	ErrNotFencing = errors.New("the active enrolment is not in fencing mode")
+	// ErrFencingRefused wraps a *FencingRefusal.
+	ErrFencingRefused = errors.New("refused by host-scoped fencing")
+	// ErrGenerationBelowMinimum is returned for a grant whose authority
+	// generation is below the host's minimum.
+	ErrGenerationBelowMinimum = errors.New("the authority generation is below the host's minimum")
+	// ErrAwaitingEpoch is returned by Execute for an operation whose next
+	// step may not start: its accepted or adopted epoch is not the epoch the
+	// host has activated (a later manager term activated a newer one and has
+	// not adopted the operation). Nothing is committed; the operation is not
+	// failed. A re-delivery under the activated epoch adopts it.
+	ErrAwaitingEpoch = errors.New("the operation is not adopted under the activated epoch")
+	// ErrRequestConsumed is returned by ConsumeRequest for a request already
+	// executed under the enrolment.
+	ErrRequestConsumed = errors.New("the approved request was already executed under this enrolment")
+	// ErrRequestJournalFull is returned by ConsumeRequest when the consumed
+	// request journal is full.
+	ErrRequestJournalFull = errors.New("the consumed request journal is full")
+)
+
+// FencingRefusal is a refusal by host-scoped fencing, with the reason the
+// host answers (Reason* constants above).
+type FencingRefusal struct {
+	// Reason is the upper-case reason.
+	Reason string
+}
+
+// Error implements error.
+func (r *FencingRefusal) Error() string { return "host-scoped fencing: " + r.Reason }
+
+// Unwrap makes errors.Is(err, ErrFencingRefused) hold.
+func (r *FencingRefusal) Unwrap() error { return ErrFencingRefused }
+
+// fencingRefused returns a *FencingRefusal for reason.
+func fencingRefused(reason string) error { return &FencingRefusal{Reason: reason} }
+
+// FencingReason returns the reason of a fencing refusal, or "".
+func FencingReason(err error) string {
+	var r *FencingRefusal
+	if errors.As(err, &r) {
+		return r.Reason
+	}
+	return ""
+}
+
+// EALPosition is a position in the manager's external authority log.
+type EALPosition struct {
+	// Generation is the authority generation.
+	Generation uint64
+	// Seq is the record's sequence number in it.
+	Seq uint64
+}
+
+// less reports whether p is ordered before o.
+func (p EALPosition) less(o EALPosition) bool {
+	return p.Generation < o.Generation || (p.Generation == o.Generation && p.Seq < o.Seq)
+}
+
+// FencingState is the fencing state of a fencing-mode enrolment, as the
+// store records it.
+type FencingState struct {
+	// EnrolmentID is the enrolment.
+	EnrolmentID []byte
+	// ProviderUID is its Provider.
+	ProviderUID string
+	// FenceFloor is the enrolment record's fencing floor.
+	FenceFloor uint64
+	// HW is the activated epoch.
+	HW Epoch
+	// HWGrant is the exact grant that set HW; nil for the epoch initialised
+	// at enrolment.
+	HWGrant []byte
+	// MinGeneration is the lowest authority generation accepted; 0 until
+	// the first activation.
+	MinGeneration uint64
+	// EALPosition is the highest authority log position accepted; nil
+	// until the first activation.
+	EALPosition *EALPosition
+	// EALGrant is the exact grant that set EALPosition; nil exactly when it
+	// is nil.
+	EALGrant []byte
+	// ConsumedRequests is the number of entries in the consumed request
+	// journal.
+	ConsumedRequests int
+}
+
+// fencingStateOf converts a stored record.
+func fencingStateOf(m *pb.FencingState) FencingState {
+	st := FencingState{
+		EnrolmentID:      bytes.Clone(m.GetEnrolmentId()),
+		ProviderUID:      m.GetProviderUid(),
+		FenceFloor:       m.GetFenceFloor(),
+		HW:               Epoch{Counter: m.GetHw().GetCounter(), Holder: bytes.Clone(m.GetHw().GetHolder())},
+		HWGrant:          bytes.Clone(m.GetHwGrant()),
+		MinGeneration:    m.GetMinGeneration(),
+		EALGrant:         bytes.Clone(m.GetEalGrant()),
+		ConsumedRequests: len(m.GetConsumedRequestUids()),
+	}
+	if p := m.GetEalPosition(); p != nil {
+		st.EALPosition = &EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}
+	}
+	return st
+}
+
+// compareEpochs orders two epochs by counter, then holder.
+func compareEpochs(a, b Epoch) int {
+	switch {
+	case a.Counter < b.Counter:
+		return -1
+	case a.Counter > b.Counter:
+		return 1
+	}
+	return bytes.Compare(a.Holder, b.Holder)
+}
+
+// epochOf converts a stored epoch.
+func epochOf(e *pb.Epoch) Epoch {
+	return Epoch{Counter: e.GetCounter(), Holder: bytes.Clone(e.GetHolder())}
+}
+
+// pbEpoch converts an epoch for storage.
+func pbEpoch(e Epoch) *pb.Epoch { return &pb.Epoch{Counter: e.Counter, Holder: bytes.Clone(e.Holder)} }
+
+// zeroHolder is the holder of an epoch initialised at enrolment.
+func zeroHolder() []byte { return make([]byte, idLen) }
+
+// initialFencingState is the fencing state of the fencing-mode enrolment e:
+// the activated epoch is (fencing floor, all-zero holder), and nothing else
+// is set yet.
+func initialFencingState(e Enrolment) *pb.FencingState {
+	st := &pb.FencingState{EnrolmentId: bytes.Clone(e.ID), ProviderUid: e.ProviderUID, FenceFloor: e.FenceFloor}
+	if !guard.Off(guard.FenceFloorInit) {
+		st.Hw = &pb.Epoch{Counter: e.FenceFloor, Holder: zeroHolder()}
+	}
+	return st
+}
+
+// readFencing reads the fencing state of the enrolment id in tx; nil when it
+// has none (an identity-mode enrolment, or a store without fencing).
+func (s *Store) readFencing(tx *journal.Tx, id []byte) (*pb.FencingState, error) {
+	if !s.opts.Fencing {
+		return nil, nil
+	}
+	m := &pb.FencingState{}
+	ok, err := get(tx, bucketFencing, id, m)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return m, nil
+}
+
+// activeFencing reads the active enrolment and its fencing state in tx; the
+// state is nil when the active enrolment is not in fencing mode, and both
+// are nil when no enrolment is active.
+func (s *Store) activeFencing(tx *journal.Tx) (*pb.Enrolment, *pb.FencingState, error) {
+	e, err := activeEnrolment(tx)
+	if err != nil || e == nil {
+		return nil, nil, err
+	}
+	f, err := s.readFencing(tx, e.GetEnrolmentId())
+	return e, f, err
+}
+
+// Fencing returns the fencing state of the active enrolment; ok is false when
+// it is not in fencing mode (or none is active).
+func (s *Store) Fencing(ctx context.Context) (st FencingState, ok bool, err error) {
+	err = s.j.View(ctx, func(tx *journal.Tx) error {
+		_, f, err := s.activeFencing(tx)
+		if err != nil || f == nil {
+			return err
+		}
+		st, ok = fencingStateOf(f), true
+		return nil
+	})
+	if err != nil {
+		return FencingState{}, false, fmt.Errorf("read fencing state: %w", err)
+	}
+	return st, ok, nil
+}
+
+// checkEpochEqualsHW is the epoch rule of every grant that is not an
+// activation at grant version 3 (OPERATION, LEDGER_MARK,
+// RETIRE_IF_UNKNOWN): the grant's epoch must be the activated one, else
+// STALE_EPOCH below it and EPOCH_NOT_ACTIVATED above it. A nil epoch is
+// stale.
+func checkEpochEqualsHW(f *pb.FencingState, epoch *Epoch) error {
+	if guard.Off(guard.FencingEpochEqualsHW) {
+		return nil
+	}
+	if epoch == nil {
+		return fencingRefused(ReasonStaleEpoch)
+	}
+	switch c := compareEpochs(*epoch, epochOf(f.GetHw())); {
+	case c < 0:
+		return fencingRefused(ReasonStaleEpoch)
+	case c > 0:
+		return fencingRefused(ReasonEpochNotActivated)
+	}
+	return nil
+}
+
+// checkActiveEpoch applies checkEpochEqualsHW to the active enrolment when
+// it is in fencing mode; nil otherwise.
+func (s *Store) checkActiveEpoch(ctx context.Context, epoch *Epoch) error {
+	if !s.opts.Fencing {
+		return nil
+	}
+	return s.j.View(ctx, func(tx *journal.Tx) error {
+		_, f, err := s.activeFencing(tx)
+		if err != nil || f == nil {
+			return err
+		}
+		return checkEpochEqualsHW(f, epoch)
+	})
+}
+
+// AuthorityGrant is what host-scoped fencing reads from a verified version 3
+// authority grant (ACTIVATE, or ATTEST at grant version 3).
+type AuthorityGrant struct {
+	// EnrolmentID is the grant's enrolment.
+	EnrolmentID []byte
+	// Epoch is the grant's epoch.
+	Epoch Epoch
+	// Generation is the grant's authority generation.
+	Generation uint64
+	// EALSeq is the grant's authority log sequence number.
+	EALSeq uint64
+	// Grant is the exact serialised grant, kept as evidence when it sets
+	// the activated epoch or the authority log position.
+	Grant []byte
+}
+
+// position is the grant's authority log position.
+func (g AuthorityGrant) position() EALPosition {
+	return EALPosition{Generation: g.Generation, Seq: g.EALSeq}
+}
+
+// validate checks the shape of g.
+func (g AuthorityGrant) validate() error {
+	switch {
+	case len(g.EnrolmentID) != idLen || g.Epoch.Counter == 0 || len(g.Epoch.Holder) != idLen:
+		return errors.New("malformed enrolment or epoch")
+	case g.Generation == 0 || g.EALSeq == 0:
+		return errors.New("authority generation and log position count from 1")
+	case len(g.Grant) == 0 || len(g.Grant) > maxGrantEvidenceBytes:
+		return errors.New("grant evidence empty or too large")
+	}
+	return nil
+}
+
+// activationVerdict judges the authority grant g against the fencing state
+// f, in the order of the version 3 rules: the minimum generation and its
+// jump, the authority log position, then the epoch (below the activated one
+// STALE_EPOCH; equal, nothing to raise; above it by more than
+// ActivationJumpBound JUMP_TOO_LARGE). raise reports whether g raises the
+// activated epoch. Nothing is changed.
+func activationVerdict(f *pb.FencingState, g AuthorityGrant) (raise bool, err error) {
+	if g.Generation < f.GetMinGeneration() && !guard.Off(guard.MinGeneration) {
+		return false, ErrGenerationBelowMinimum
+	}
+	if minGen := f.GetMinGeneration(); minGen != 0 && g.Generation > minGen && g.Generation-minGen > GenerationJumpBound &&
+		!guard.Off(guard.GenerationJumpBound) {
+		return false, fencingRefused(ReasonJumpTooLarge)
+	}
+	if p := f.GetEalPosition(); p != nil && !guard.Off(guard.EALPosition) {
+		if g.position().less(EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}) {
+			return false, fencingRefused(ReasonEALBehind)
+		}
+	}
+	hw := epochOf(f.GetHw())
+	switch c := compareEpochs(g.Epoch, hw); {
+	case c < 0:
+		return false, fencingRefused(ReasonStaleEpoch)
+	case c == 0:
+		return false, nil
+	}
+	if g.Epoch.Counter > hw.Counter && g.Epoch.Counter-hw.Counter > ActivationJumpBound && !guard.Off(guard.ActivateJumpBound) {
+		return false, fencingRefused(ReasonJumpTooLarge)
+	}
+	return true, nil
+}
+
+// applyActivation returns the fencing state after the accepted authority
+// grant g (raise from activationVerdict), and whether anything changed: the
+// activated epoch and its grant when g raises it, the minimum generation,
+// and the authority log position and its grant when g's is higher.
+func applyActivation(f *pb.FencingState, g AuthorityGrant, raise bool) (*pb.FencingState, bool) {
+	next := cloneFencing(f)
+	changed := false
+	if raise {
+		next.Hw, next.HwGrant = pbEpoch(g.Epoch), bytes.Clone(g.Grant)
+		changed = true
+	}
+	if g.Generation > next.GetMinGeneration() {
+		next.MinGeneration = g.Generation
+		changed = true
+	}
+	p := next.GetEalPosition()
+	if p == nil || (EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}).less(g.position()) {
+		next.EalPosition = &pb.EALPosition{Generation: g.Generation, Seq: g.EALSeq}
+		if !guard.Off(guard.EALGrantKept) {
+			next.EalGrant = bytes.Clone(g.Grant)
+		}
+		changed = true
+	}
+	return next, changed
+}
+
+// cloneFencing copies a stored fencing state.
+func cloneFencing(f *pb.FencingState) *pb.FencingState { return proto.CloneOf(f) }
+
+// commitFencing writes the fencing state next of its enrolment in tx.
+func commitFencing(tx *journal.Tx, next *pb.FencingState) error {
+	return put(tx, bucketFencing, next.GetEnrolmentId(), next)
+}
+
+// ActivateRequest is what one verified activation grant asks of the store.
+type ActivateRequest struct {
+	// Session is the attestation session the grant names.
+	Session []byte
+	// Grant is the grant's fencing part.
+	Grant AuthorityGrant
+	// AfterOpID is the inherited list's cursor: the first page when empty,
+	// else the operations after this op_id.
+	AfterOpID []byte
+}
+
+// ActivateOutcome is what an activation did.
+type ActivateOutcome int
+
+const (
+	// ActivateApplied: the activated epoch was raised to the grant's.
+	ActivateApplied ActivateOutcome = iota + 1
+	// ActivateAlreadyApplied: the grant's epoch is the activated one; the
+	// authority log position and the minimum generation may have risen.
+	ActivateAlreadyApplied
+)
+
+// InheritedOp is one operation of the enrolment that the activated epoch has
+// not adopted: accepted under an earlier epoch, not terminal.
+type InheritedOp struct {
+	// View is the operation's record as the store holds it.
+	View OpView
+}
+
+// ActivateResult is the outcome of an applied (or already applied)
+// activation.
+type ActivateResult struct {
+	// Outcome is what the activation did.
+	Outcome ActivateOutcome
+	// State is the fencing state after the activation.
+	State FencingState
+	// Inherited lists the operations the activated epoch has not adopted,
+	// in ascending op_id order after the request's cursor, at most
+	// MaxInherited.
+	Inherited []InheritedOp
+	// Truncated is set when more inherited operations follow.
+	Truncated bool
+}
+
+// Activate applies a verified activation grant, under the store lock, in this
+// order (nothing changes on a refusal):
+//
+//  1. the store is lost: an error wrapping journal.ErrLost; its active
+//     enrolment is not in fencing mode: ErrNotFencing; the grant names
+//     another enrolment: ErrEnrolmentNotActive;
+//  2. the store is not attested: ErrAttestState; the grant names another
+//     session than the current one: ErrStaleAttestation;
+//  3. activationVerdict: ErrGenerationBelowMinimum, or a *FencingRefusal
+//     (JUMP_TOO_LARGE, EAL_BEHIND, STALE_EPOCH);
+//  4. the new fencing state (applyActivation) is committed before the call
+//     returns; the operations waiting on the epoch are woken.
+//
+// The result lists the operations of the enrolment the new epoch has not
+// adopted (inherited), one page after r.AfterOpID.
+func (s *Store) Activate(ctx context.Context, r ActivateRequest) (ActivateResult, error) {
+	if err := r.Grant.validate(); err != nil {
+		return ActivateResult{}, fmt.Errorf("activate: %w: %v", ErrAttestState, err)
+	}
+	if n := len(r.AfterOpID); n != 0 && n != idLen {
+		return ActivateResult{}, fmt.Errorf("activate: %w: malformed cursor", ErrAttestState)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st, lost := s.j.State(); st == journal.StateLost {
+		return ActivateResult{}, fmt.Errorf("activate: %w", &journal.LostError{Reason: lost})
+	}
+	var f *pb.FencingState
+	if err := s.j.View(ctx, func(tx *journal.Tx) error {
+		e, st, err := s.activeFencing(tx)
+		switch {
+		case err != nil:
+			return err
+		case st == nil:
+			return ErrNotFencing
+		case !bytes.Equal(e.GetEnrolmentId(), r.Grant.EnrolmentID):
+			return ErrEnrolmentNotActive
+		}
+		f = st
+		return nil
+	}); err != nil {
+		return ActivateResult{}, fmt.Errorf("activate: %w", err)
+	}
+	if !guard.Off(guard.ActivateSession) {
+		cur := s.attestation.Load()
+		switch {
+		case cur == nil:
+			return ActivateResult{}, fmt.Errorf("activate: %w", ErrAttestState)
+		case !bytes.Equal(cur.Session, r.Session):
+			return ActivateResult{}, fmt.Errorf("activate: %w", ErrStaleAttestation)
+		}
+	}
+	raise, err := activationVerdict(f, r.Grant)
+	if err != nil {
+		return ActivateResult{}, fmt.Errorf("activate: %w", err)
+	}
+	next, changed := applyActivation(f, r.Grant, raise)
+	if changed && !guard.Off(guard.HWDurableBeforeAck) {
+		if _, err := s.j.Update(ctx, func(tx *journal.Tx) error { return commitFencing(tx, next) }); err != nil {
+			return ActivateResult{}, fmt.Errorf("activate: commit the fencing state: %w", err)
+		}
+	}
+	res := ActivateResult{Outcome: ActivateAlreadyApplied, State: fencingStateOf(next)}
+	if raise {
+		res.Outcome = ActivateApplied
+		s.wakeParked()
+	}
+	if err := s.j.View(ctx, func(tx *journal.Tx) error {
+		var err error
+		res.Inherited, res.Truncated, err = inheritedTx(tx, next, r.AfterOpID)
+		return err
+	}); err != nil {
+		// The activation is committed; only the list could not be read. The
+		// caller answers without it and the manager asks again.
+		return res, fmt.Errorf("activate: %w: read the inherited operations: %w", errInheritedUnreadable, err)
+	}
+	return res, nil
+}
+
+// errInheritedUnreadable is wrapped by Activate when the activation was
+// applied but its inherited list could not be read.
+var errInheritedUnreadable = errors.New("activation applied")
+
+// IsActivationApplied reports whether err from Activate says the activation
+// was applied though its inherited list could not be read.
+func IsActivationApplied(err error) bool { return errors.Is(err, errInheritedUnreadable) }
+
+// errStopScan stops a bounded scan.
+var errStopScan = errors.New("scan bound reached")
+
+// inheritedTx lists, in tx, the operations of f's enrolment the activated
+// epoch has not adopted (not terminal, neither accepted nor adopted at hw),
+// in op_id order after the cursor after, at most MaxInherited; truncated is
+// set when another follows.
+func inheritedTx(tx *journal.Tx, f *pb.FencingState, after []byte) (out []InheritedOp, truncated bool, err error) {
+	prefix := f.GetEnrolmentId()
+	var start []byte
+	if len(after) == idLen {
+		start = opKey(prefix, after)
+	}
+	hw := epochOf(f.GetHw())
+	err = tx.ForEachAfter(bucketOps, prefix, start, func(_, raw []byte) error {
+		rec := &pb.OpRecord{}
+		if err := unmarshalRecord(raw, rec); err != nil {
+			return err
+		}
+		if Terminal(rec.GetState()) || runsAtEpoch(rec, hw) {
+			return nil
+		}
+		if len(out) == MaxInherited {
+			truncated = true
+			return errStopScan
+		}
+		out = append(out, InheritedOp{View: viewOfRecord(rec)})
+		return nil
+	})
+	if errors.Is(err, errStopScan) {
+		err = nil
+	}
+	return out, truncated, err
+}
+
+// runsAtEpoch reports whether rec may start a step under the activated epoch
+// hw: it was accepted or adopted at hw.
+func runsAtEpoch(rec *pb.OpRecord, hw Epoch) bool {
+	if a := rec.GetAcceptedEpoch(); a != nil && compareEpochs(epochOf(a), hw) == 0 {
+		return true
+	}
+	if a := rec.GetAdoptedEpoch(); a != nil && compareEpochs(epochOf(a), hw) == 0 {
+		return true
+	}
+	return false
+}
+
+// epochBlocksStepLocked reports whether the operation rec may not start its
+// next step: its enrolment is in fencing mode and the stored record was
+// neither accepted nor adopted at the activated epoch. It refreshes rec's
+// adopted epoch from the stored record (an adoption by a re-delivery while
+// rec ran). s.mu is held.
+func (s *Store) epochBlocksStepLocked(ctx context.Context, rec *pb.OpRecord) (bool, error) {
+	if !s.opts.Fencing || guard.Off(guard.StepStartEpoch) {
+		return false, nil
+	}
+	blocked := false
+	err := s.j.View(ctx, func(tx *journal.Tx) error {
+		id := rec.GetIdentity()
+		f, err := s.readFencing(tx, id.GetEnrolmentId())
+		if err != nil || f == nil {
+			return err
+		}
+		cur := &pb.OpRecord{}
+		ok, err := get(tx, bucketOps, opKey(id.GetEnrolmentId(), id.GetOpId()), cur)
+		if err != nil {
+			return err
+		}
+		if ok && cur.GetAdoptedEpoch() != nil {
+			rec.AdoptedEpoch = cur.GetAdoptedEpoch()
+		}
+		blocked = !runsAtEpoch(rec, epochOf(f.GetHw()))
+		return nil
+	})
+	return blocked, err
+}
+
+// laterAdoption returns the later of two adopted epochs (nil when both are
+// nil): an adoption only ever rises, so a writer holding an older copy of a
+// record never lowers it.
+func laterAdoption(a, b *pb.Epoch) *pb.Epoch {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	case compareEpochs(epochOf(a), epochOf(b)) >= 0:
+		return a
+	}
+	return b
+}
+
+// AttestFencing is the fencing part of a verified attestation grant at grant
+// version 3.
+type AttestFencing struct {
+	// Grant is the grant's fencing part.
+	Grant AuthorityGrant
+	// IssuedFloor is the highest epoch counter the manager records as
+	// issued for the Provider.
+	IssuedFloor uint64
+	// HWAcked is the activated epoch the manager's host ledger
+	// acknowledges for this host.
+	HWAcked Epoch
+}
+
+// attestFencingVerdict judges the fencing part a of an attestation against
+// f, in order: an acknowledged epoch above the activated one quarantines the
+// store (hw_regressed, returned as verdict); an epoch below the issued floor
+// is STALE_ISSUED; then activationVerdict. Nothing is changed.
+func attestFencingVerdict(f *pb.FencingState, a AttestFencing) (verdict journal.LostReason, raise bool, err error) {
+	if compareEpochs(epochOf(f.GetHw()), a.HWAcked) < 0 && !guard.Off(guard.HWAckedAtAttest) {
+		return journal.LostHWRegressed, false, nil
+	}
+	if a.Grant.Epoch.Counter < a.IssuedFloor && !guard.Off(guard.IssuedFloor) {
+		return "", false, fencingRefused(ReasonStaleIssued)
+	}
+	raise, err = activationVerdict(f, a.Grant)
+	return "", raise, err
+}
+
+// ConsumeRequest records the approved request uid as executed under the
+// active fencing-mode enrolment, under the store lock: an uid already
+// recorded is ErrRequestConsumed, a full journal ErrRequestJournalFull
+// (nothing changes on either). No grant kind of this build executes an
+// approved request yet; the journal exists so that the first one never
+// re-executes.
+func (s *Store) ConsumeRequest(ctx context.Context, uid string) error {
+	if uid == "" || len(uid) > maxNameLen {
+		return fmt.Errorf("consume request: %w: malformed request uid", ErrInvalidRequest)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.j.Update(ctx, func(tx *journal.Tx) error {
+		_, f, err := s.activeFencing(tx)
+		switch {
+		case err != nil:
+			return err
+		case f == nil:
+			return ErrNotFencing
+		}
+		for _, u := range f.GetConsumedRequestUids() {
+			if u == uid && !guard.Off(guard.ConsumedRequest) {
+				return ErrRequestConsumed
+			}
+		}
+		if len(f.GetConsumedRequestUids()) >= MaxConsumedRequests && !guard.Off(guard.RequestJournalBound) {
+			return ErrRequestJournalFull
+		}
+		next := cloneFencing(f)
+		next.ConsumedRequestUids = append(next.ConsumedRequestUids, uid)
+		return commitFencing(tx, next)
+	})
+	if err != nil {
+		return fmt.Errorf("consume request: %w", err)
+	}
+	return nil
+}
+
+// fencingJournalOptions returns jo with the fencing bucket, the fencing
+// migration and the fencing schema added.
+func fencingJournalOptions(jo journal.Options) journal.Options {
+	jo.Buckets = append(jo.Buckets, bucketFencing)
+	jo.Migrations = append(append([]journal.Migration(nil), jo.Migrations...), journal.FencingMigration())
+	if jo.SchemaVersion < journal.SchemaFencing {
+		jo.SchemaVersion = journal.SchemaFencing
+	}
+	return jo
+}
+
+// adoptLocked records the activated epoch of f as the adopted epoch of the
+// runnable operation at key (a re-delivery under the activated epoch with
+// the same identity fields), and wakes the operations waiting on the epoch.
+// s.mu is held.
+func (s *Store) adoptLocked(ctx context.Context, key []byte, f *pb.FencingState) error {
+	_, err := s.j.Update(ctx, func(tx *journal.Tx) error {
+		rec := &pb.OpRecord{}
+		ok, err := get(tx, bucketOps, key, rec)
+		if err != nil || !ok || (rec.GetState() != StateAccepted && rec.GetState() != StateExecuting) {
+			return err
+		}
+		rec.AdoptedEpoch = laterAdoption(rec.GetAdoptedEpoch(), f.GetHw())
+		return put(tx, bucketOps, key, rec)
+	})
+	if err != nil {
+		return err
+	}
+	s.wakeParked()
+	return nil
+}

@@ -220,6 +220,14 @@ type Request struct {
 	// gate holds them in memory while the accepted operation is parked; they
 	// are never written. They are not an identity field.
 	RequestBytes []byte
+	// FencingEpoch is the grant's epoch, for a grant at grant version 3 to
+	// a fencing-mode enrolment; nil otherwise. It must be the activated
+	// epoch. It is not an identity field.
+	FencingEpoch *Epoch
+	// Session is the grant's attestation session, for a grant at grant
+	// version 3; a new operation of a fencing-mode enrolment is accepted
+	// only into the current session. It is not an identity field.
+	Session []byte
 }
 
 // ErrInvalidRequest reports a Request with a malformed field.

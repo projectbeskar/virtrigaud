@@ -1,0 +1,398 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package opstore_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+)
+
+// The host-scoped fencing state of the operation store.
+
+const testFloor = 100
+
+// holderOf is a 16-byte holder filled with b.
+func holderOf(b byte) []byte { return bytes.Repeat([]byte{b}, 16) }
+
+// zeroH is the all-zero holder of an epoch initialised at enrolment.
+func zeroH() []byte { return make([]byte, 16) }
+
+// fencingHarness is an enrolled fencing-mode store (fencing floor
+// testFloor), attested once at its initial epoch, without the ledger gate.
+func fencingHarness(t *testing.T) (*harness, []byte) {
+	t.Helper()
+	h := newHarness(t)
+	h.opts = func(o *opstore.Options) { o.Fencing = true }
+	h.boot()
+	if err := h.s.Enrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: h.enrol, ProviderUID: h.provider, InstallID: rid(),
+		StartEpoch: h.start, FenceFloor: testFloor}); err != nil {
+		t.Fatalf("enrol: %v", err)
+	}
+	return h, fencingAttest(t, h, nil)
+}
+
+// fencingAttest attests h at its current fencing state and returns the
+// session; edit adjusts the request first.
+func fencingAttest(t *testing.T, h *harness, edit func(*opstore.AttestRequest)) []byte {
+	t.Helper()
+	st, ok, err := h.s.Fencing(t.Context())
+	if err != nil || !ok {
+		t.Fatalf("fencing state: %v %v", ok, err)
+	}
+	c := session()
+	_, reattest := h.s.Attestation()
+	r := opstore.AttestRequest{Session: c, Ledger: h.s.Position(), Reattest: reattest, Fencing: &opstore.AttestFencing{
+		Grant:       grant(h, st.HW.Counter, st.HW.Holder, max(st.MinGeneration, 1), 1),
+		IssuedFloor: st.HW.Counter, HWAcked: st.HW,
+	}}
+	if st.EALPosition != nil {
+		r.Fencing.Grant.Generation, r.Fencing.Grant.EALSeq = st.EALPosition.Generation, st.EALPosition.Seq
+	}
+	if edit != nil {
+		edit(&r)
+	}
+	res, err := h.s.Attest(t.Context(), r)
+	if err != nil || res.Quarantined != "" {
+		t.Fatalf("attest: %+v %v", res, err)
+	}
+	return c
+}
+
+// grant is an authority grant of h's enrolment at epoch (counter, holder),
+// generation gen and log sequence seq; its evidence bytes name all four.
+func grant(h *harness, counter uint64, holder []byte, gen, seq uint64) opstore.AuthorityGrant {
+	return opstore.AuthorityGrant{EnrolmentID: h.enrol, Epoch: opstore.Epoch{Counter: counter, Holder: holder}, Generation: gen,
+		EALSeq: seq, Grant: []byte(fmt.Sprintf("grant %d %x %d %d", counter, holder, gen, seq))}
+}
+
+// activate applies an activation of g in session c.
+func activate(t *testing.T, h *harness, c []byte, g opstore.AuthorityGrant) (opstore.ActivateResult, error) {
+	t.Helper()
+	return h.s.Activate(t.Context(), opstore.ActivateRequest{Session: c, Grant: g})
+}
+
+// wantFencingRefusal asserts err is the fencing refusal reason.
+func wantFencingRefusal(t *testing.T, err error, reason string) {
+	t.Helper()
+	if got := opstore.FencingReason(err); got != reason {
+		t.Fatalf("err = %v (reason %q), want %s", err, got, reason)
+	}
+}
+
+// fencingState reads the active enrolment's fencing state.
+func fencingState(t *testing.T, h *harness) opstore.FencingState {
+	t.Helper()
+	st, ok, err := h.s.Fencing(t.Context())
+	if err != nil || !ok {
+		t.Fatalf("fencing state: %v %v", ok, err)
+	}
+	return st
+}
+
+// fencedReq is h.req carrying the fencing epoch and session.
+func fencedReq(h *harness, vm string, e opstore.Epoch, c []byte) opstore.Request {
+	r := h.req(vm, rid(), kCreate, 1)
+	r.FencingEpoch, r.Session = &e, c
+	return r
+}
+
+func TestFencing_EnrolmentStartsAtFloor(t *testing.T) {
+	h, _ := fencingHarness(t)
+	st := fencingState(t, h)
+	if st.HW.Counter != testFloor || !bytes.Equal(st.HW.Holder, zeroH()) || st.HWGrant != nil || st.FenceFloor != testFloor {
+		t.Fatalf("initial state %+v", st)
+	}
+	v, err := h.s.HostView(t.Context(), 0)
+	if err != nil || v.Fencing == nil || v.Fencing.HW.Counter != testFloor {
+		t.Fatalf("host view fencing %+v %v", v.Fencing, err)
+	}
+	info, err := h.s.Journal().Schema(t.Context())
+	if err != nil || info.SchemaVersion != journal.SchemaFencing || info.MinReaderVersion != journal.MinReaderVersion {
+		t.Fatalf("schema %+v %v, want %d with min reader %d", info, err, journal.SchemaFencing, journal.MinReaderVersion)
+	}
+}
+
+func TestFencing_FenceFloorBound(t *testing.T) {
+	for _, c := range []struct {
+		floor uint64
+		ok    bool
+	}{{opstore.MaxFenceFloor, false}, {1<<64 - 1, false}, {opstore.MaxFenceFloor - 1, true}, {1, true}} {
+		h := newHarness(t)
+		h.opts = func(o *opstore.Options) { o.Fencing = true }
+		h.boot()
+		err := h.s.Enrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: h.enrol, ProviderUID: h.provider, InstallID: rid(),
+			StartEpoch: h.start, FenceFloor: c.floor})
+		if (err == nil) != c.ok || (err != nil && !errors.Is(err, opstore.ErrEnrolment)) {
+			t.Fatalf("floor %d: %v, want ok=%v", c.floor, err, c.ok)
+		}
+	}
+	// Without host-scoped fencing a fencing-mode enrolment is refused.
+	h := newHarness(t)
+	h.boot()
+	if err := h.s.Enrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: h.enrol, ProviderUID: h.provider, InstallID: rid(),
+		StartEpoch: h.start, FenceFloor: 5}); !errors.Is(err, opstore.ErrEnrolment) {
+		t.Fatalf("fencing off: %v", err)
+	}
+}
+
+func TestFencing_ActivateEpochRules(t *testing.T) {
+	h, c := fencingHarness(t)
+	// Below the floor: stale, nothing changes.
+	_, err := activate(t, h, c, grant(h, testFloor-1, holderOf(9), 1, 2))
+	wantFencingRefusal(t, err, opstore.ReasonStaleEpoch)
+	// The floor itself (the enrolment's epoch) is already applied.
+	res, err := activate(t, h, c, grant(h, testFloor, zeroH(), 1, 2))
+	if err != nil || res.Outcome != opstore.ActivateAlreadyApplied {
+		t.Fatalf("at the floor: %+v %v", res, err)
+	}
+	// Beyond the jump bound: refused.
+	_, err = activate(t, h, c, grant(h, testFloor+opstore.ActivationJumpBound+1, holderOf(1), 1, 3))
+	wantFencingRefusal(t, err, opstore.ReasonJumpTooLarge)
+	// At the jump bound: applied and kept with its grant.
+	g := grant(h, testFloor+opstore.ActivationJumpBound, holderOf(1), 1, 3)
+	res, err = activate(t, h, c, g)
+	if err != nil || res.Outcome != opstore.ActivateApplied {
+		t.Fatalf("at the jump bound: %+v %v", res, err)
+	}
+	if st := fencingState(t, h); st.HW.Counter != g.Epoch.Counter || !bytes.Equal(st.HWGrant, g.Grant) {
+		t.Fatalf("after the activation: %+v", st)
+	}
+	// The same counter with a lower holder is stale; the same epoch again is
+	// already applied.
+	_, err = activate(t, h, c, grant(h, g.Epoch.Counter, holderOf(0), 1, 3))
+	wantFencingRefusal(t, err, opstore.ReasonStaleEpoch)
+	if res, err := activate(t, h, c, g); err != nil || res.Outcome != opstore.ActivateAlreadyApplied {
+		t.Fatalf("again: %+v %v", res, err)
+	}
+	// Durable: the state survives a restart.
+	h.restart()
+	if st := fencingState(t, h); st.HW.Counter != g.Epoch.Counter || !bytes.Equal(st.HWGrant, g.Grant) {
+		t.Fatalf("after a restart: %+v", st)
+	}
+}
+
+func TestFencing_ActivateSessionRules(t *testing.T) {
+	h, c := fencingHarness(t)
+	_, err := activate(t, h, session(), grant(h, testFloor+1, holderOf(1), 1, 2))
+	if !errors.Is(err, opstore.ErrStaleAttestation) {
+		t.Fatalf("another session: %v", err)
+	}
+	other := grant(h, testFloor+1, holderOf(1), 1, 2)
+	other.EnrolmentID = rid()
+	if _, err := activate(t, h, c, other); !errors.Is(err, opstore.ErrEnrolmentNotActive) {
+		t.Fatalf("another enrolment: %v", err)
+	}
+	if st := fencingState(t, h); st.HW.Counter != testFloor {
+		t.Fatalf("a refused activation changed the state: %+v", st)
+	}
+}
+
+func TestFencing_GenerationRules(t *testing.T) {
+	h, c := fencingHarness(t)
+	if _, err := activate(t, h, c, grant(h, testFloor+1, holderOf(1), 3, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if st := fencingState(t, h); st.MinGeneration != 3 {
+		t.Fatalf("min generation %d", st.MinGeneration)
+	}
+	_, err := activate(t, h, c, grant(h, testFloor+2, holderOf(1), 2, 5))
+	if !errors.Is(err, opstore.ErrGenerationBelowMinimum) {
+		t.Fatalf("below the minimum: %v", err)
+	}
+	_, err = activate(t, h, c, grant(h, testFloor+2, holderOf(1), 3+opstore.GenerationJumpBound+1, 1))
+	wantFencingRefusal(t, err, opstore.ReasonJumpTooLarge)
+	if _, err := activate(t, h, c, grant(h, testFloor+2, holderOf(1), 3+opstore.GenerationJumpBound, 1)); err != nil {
+		t.Fatalf("at the generation bound: %v", err)
+	}
+}
+
+func TestFencing_EALPositionRules(t *testing.T) {
+	h, c := fencingHarness(t)
+	g := grant(h, testFloor+1, holderOf(1), 2, 10)
+	if _, err := activate(t, h, c, g); err != nil {
+		t.Fatal(err)
+	}
+	st := fencingState(t, h)
+	if st.EALPosition == nil || *st.EALPosition != (opstore.EALPosition{Generation: 2, Seq: 10}) || !bytes.Equal(st.EALGrant, g.Grant) {
+		t.Fatalf("position %+v grant %q", st.EALPosition, st.EALGrant)
+	}
+	_, err := activate(t, h, c, grant(h, testFloor+2, holderOf(1), 2, 9))
+	wantFencingRefusal(t, err, opstore.ReasonEALBehind)
+	// The same epoch at a higher position: the position and its grant rise.
+	g2 := grant(h, testFloor+1, holderOf(1), 2, 11)
+	if res, err := activate(t, h, c, g2); err != nil || res.Outcome != opstore.ActivateAlreadyApplied {
+		t.Fatalf("higher position: %+v %v", res, err)
+	}
+	st = fencingState(t, h)
+	if st.EALPosition.Seq != 11 || !bytes.Equal(st.EALGrant, g2.Grant) || !bytes.Equal(st.HWGrant, g.Grant) {
+		t.Fatalf("after a higher position: %+v", st)
+	}
+}
+
+func TestFencing_OperationEpochAndSession(t *testing.T) {
+	h, c := fencingHarness(t)
+	hw := opstore.Epoch{Counter: testFloor, Holder: zeroH()}
+	for name, e := range map[string]opstore.Epoch{
+		"below": {Counter: testFloor - 1, Holder: holderOf(1)},
+		"above": {Counter: testFloor + 1, Holder: holderOf(1)},
+	} {
+		d := h.admit(fencedReq(h, "vm-"+name, e, c))
+		want := opstore.RefusalStaleEpoch
+		if name == "above" {
+			want = opstore.RefusalEpochNotActivated
+		}
+		if !d.IsRefusal(want) || d.Refusal.DefiniteNotPerformed() {
+			t.Fatalf("%s: %+v", name, d)
+		}
+	}
+	none := fencedReq(h, "vm-none", hw, c)
+	none.FencingEpoch = nil
+	if d := h.admit(none); !d.IsRefusal(opstore.RefusalStaleEpoch) {
+		t.Fatalf("no epoch: %+v", d)
+	}
+	if d := h.admit(fencedReq(h, "vm-s", hw, session())); !d.IsRefusal(opstore.RefusalStaleAttestation) || !d.Refusal.DefiniteNotPerformed() {
+		t.Fatalf("another session: %+v", d)
+	}
+	r := fencedReq(h, "vm-ok", hw, c)
+	h.do(r)
+	// A known operation is answered whatever the session.
+	r.Session = session()
+	if d := h.admit(r); d.Outcome != opstore.OutcomeKnown {
+		t.Fatalf("known: %+v", d)
+	}
+}
+
+func TestFencing_StepWaitsForAdoption(t *testing.T) {
+	h, c := fencingHarness(t)
+	e1 := opstore.Epoch{Counter: testFloor, Holder: zeroH()}
+	r := fencedReq(h, "vm-1", e1, c)
+	h.mustAccept(r)
+	e2 := grant(h, testFloor+5, holderOf(2), 1, 2)
+	res, err := activate(t, h, c, e2)
+	if err != nil || res.Outcome != opstore.ActivateApplied {
+		t.Fatalf("activate: %+v %v", res, err)
+	}
+	if len(res.Inherited) != 1 || !bytes.Equal(res.Inherited[0].View.Ref.OpID, r.OpID) || res.Truncated {
+		t.Fatalf("inherited %+v truncated %v", res.Inherited, res.Truncated)
+	}
+	if _, err := h.s.Execute(t.Context(), ref(r), nil); !errors.Is(err, opstore.ErrAwaitingEpoch) {
+		t.Fatalf("execute before the adoption: %v", err)
+	}
+	if v, _ := h.lookup(r); v.State != opstore.StateAccepted {
+		t.Fatalf("a waiting operation changed: %+v", v)
+	}
+	// A re-delivery under the old epoch is stale; under the new one it
+	// adopts the operation, which then runs.
+	if d := h.admit(r); !d.IsRefusal(opstore.RefusalStaleEpoch) {
+		t.Fatalf("re-delivery at the old epoch: %+v", d)
+	}
+	r.FencingEpoch = &e2.Epoch
+	if d := h.admit(r); d.Outcome != opstore.OutcomeKnown {
+		t.Fatalf("re-delivery at the new epoch: %+v", d)
+	}
+	if v := h.run(r); v.State != opstore.StateCompleted {
+		t.Fatalf("after the adoption: %+v", v)
+	}
+	// The next page after the operation is empty.
+	res, err = h.s.Activate(t.Context(), opstore.ActivateRequest{Session: c, Grant: e2, AfterOpID: r.OpID})
+	if err != nil || len(res.Inherited) != 0 {
+		t.Fatalf("next page: %+v %v", res, err)
+	}
+}
+
+func TestFencing_AttestAuthorityHalf(t *testing.T) {
+	h, c := fencingHarness(t)
+	// An attestation whose epoch is below the issued floor is refused.
+	_, reattest := h.s.Attestation()
+	base := func() opstore.AttestRequest {
+		return opstore.AttestRequest{Session: session(), Ledger: h.s.Position(), Reattest: reattest, Fencing: &opstore.AttestFencing{
+			Grant: grant(h, testFloor+3, holderOf(3), 1, 2), IssuedFloor: testFloor + 3, HWAcked: opstore.Epoch{Counter: testFloor, Holder: zeroH()}}}
+	}
+	r := base()
+	r.Fencing.IssuedFloor = testFloor + 4
+	if _, err := h.s.Attest(t.Context(), r); opstore.FencingReason(err) != opstore.ReasonStaleIssued {
+		t.Fatalf("below the issued floor: %v", err)
+	}
+	if a, _ := h.s.Attestation(); !bytes.Equal(a.Session, c) {
+		t.Fatal("a refused attestation replaced the session")
+	}
+	// An attestation above the activated epoch activates it in the same
+	// commit.
+	res, err := h.s.Attest(t.Context(), base())
+	if err != nil || res.Quarantined != "" || !res.Raised || res.Fencing == nil || res.Fencing.HW.Counter != testFloor+3 {
+		t.Fatalf("attest: %+v %v", res, err)
+	}
+	// An acknowledged epoch above the store's quarantines it.
+	r = base()
+	r.Fencing.HWAcked = opstore.Epoch{Counter: testFloor + 4, Holder: holderOf(4)}
+	r.Fencing.Grant = grant(h, testFloor+4, holderOf(4), 1, 3)
+	r.Fencing.IssuedFloor = testFloor + 4
+	res, err = h.s.Attest(t.Context(), r)
+	if err != nil || res.Quarantined != journal.LostHWRegressed {
+		t.Fatalf("acknowledged above: %+v %v", res, err)
+	}
+	if st, why := h.s.Journal().State(); st != journal.StateLost || why != journal.LostHWRegressed {
+		t.Fatalf("journal %v{%s}", st, why)
+	}
+}
+
+func TestFencing_LedgerMarkAndRetireEpoch(t *testing.T) {
+	h, c := fencingHarness(t)
+	stale := opstore.Epoch{Counter: testFloor - 1, Holder: holderOf(1)}
+	_, err := h.s.LedgerMark(t.Context(), opstore.LedgerMarkRequest{Session: c, Ledger: h.s.Position(), Epoch: &stale})
+	wantFencingRefusal(t, err, opstore.ReasonStaleEpoch)
+	hw := opstore.Epoch{Counter: testFloor, Holder: zeroH()}
+	if _, err := h.s.LedgerMark(t.Context(), opstore.LedgerMarkRequest{Session: c, Ledger: h.s.Position(), Epoch: &hw}); err != nil {
+		t.Fatalf("ledger mark at the activated epoch: %v", err)
+	}
+	ahead := opstore.Epoch{Counter: testFloor + 1, Holder: holderOf(1)}
+	_, err = h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: h.req("vm-r", rid(), kCreate, 1), Epoch: &ahead})
+	wantFencingRefusal(t, err, opstore.ReasonEpochNotActivated)
+}
+
+func TestFencing_ConsumedRequests(t *testing.T) {
+	h, _ := fencingHarness(t)
+	if err := h.s.ConsumeRequest(t.Context(), "req-0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.ConsumeRequest(t.Context(), "req-0"); !errors.Is(err, opstore.ErrRequestConsumed) {
+		t.Fatalf("again: %v", err)
+	}
+	for i := 1; i < opstore.MaxConsumedRequests; i++ {
+		if err := h.s.ConsumeRequest(t.Context(), fmt.Sprintf("req-%d", i)); err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+	}
+	if err := h.s.ConsumeRequest(t.Context(), "one-more"); !errors.Is(err, opstore.ErrRequestJournalFull) {
+		t.Fatalf("full: %v", err)
+	}
+	if st := fencingState(t, h); st.ConsumedRequests != opstore.MaxConsumedRequests {
+		t.Fatalf("consumed %d", st.ConsumedRequests)
+	}
+	// An identity-mode store has no fencing state.
+	id := newHarness(t)
+	id.opts = func(o *opstore.Options) { o.Fencing = true }
+	id.fresh()
+	if err := id.s.ConsumeRequest(t.Context(), "x"); !errors.Is(err, opstore.ErrNotFencing) {
+		t.Fatalf("identity mode: %v", err)
+	}
+}

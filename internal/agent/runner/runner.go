@@ -34,7 +34,9 @@ limitations under the License.
 // adds.
 //
 // An operation that the store's ledger gate parks (opstore.ErrAwaitingLedger,
-// opstore.ErrAwaitingRequest) is not a failure: its run waits, holding no
+// opstore.ErrAwaitingRequest), or whose next step waits for an adoption
+// under the activated epoch (opstore.ErrAwaitingEpoch, host-scoped fencing),
+// is not a failure: its run waits, holding no
 // store lock and counting no resumption, until the store wakes the parked
 // operations (opstore.Store.LedgerWake: a ledger mark, a deposited request,
 // a re-enrolment) or Options.ParkRecheck passes, and tries again. A parked
@@ -243,6 +245,15 @@ func (p *Pool) run(ref opstore.OpRef, payload []byte) {
 			// Parked: the store holds the request bytes now; nothing was
 			// committed, so this is not a failure.
 			payload = nil
+			if !p.park(ref, wake, err) {
+				return
+			}
+			failures, backoff, firstFailure = -1, p.opts.InitialBackoff, time.Time{}
+			continue
+		case errors.Is(err, opstore.ErrAwaitingEpoch):
+			// Host-scoped fencing: the next step waits until a re-delivery
+			// adopts the operation under the activated epoch. Nothing was
+			// committed for it; the run keeps its request bytes.
 			if !p.park(ref, wake, err) {
 				return
 			}

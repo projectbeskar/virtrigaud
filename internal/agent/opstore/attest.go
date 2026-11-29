@@ -24,6 +24,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 )
 
 // Attestation is the agent's current attestation session against the
@@ -53,6 +54,10 @@ type AttestRequest struct {
 	// Reattest is true for a re-attestation of an attested agent, false for
 	// the first attestation after a start.
 	Reattest bool
+	// Fencing is the fencing part of an attestation grant at grant version
+	// 3, for a fencing-mode enrolment; nil otherwise. It is required exactly
+	// when the active enrolment is in fencing mode.
+	Fencing *AttestFencing
 }
 
 // AttestResult is the outcome of an attestation the store applied or that
@@ -70,6 +75,11 @@ type AttestResult struct {
 	// Recorded is true when this attestation committed the store's
 	// attestation record (the store's first attestation ever).
 	Recorded bool
+	// Fencing is the fencing state after an attestation of a fencing-mode
+	// enrolment; nil otherwise.
+	Fencing *FencingState
+	// Raised is true when the attestation raised the activated epoch.
+	Raised bool
 }
 
 // ErrAttestState is returned for a first attestation while the store is
@@ -126,10 +136,21 @@ func (s *Store) Attestation() (a Attestation, ok bool) {
 //     higher of the old mark and the position on a re-attestation, and no
 //     checkpoint prunes the chain at or above the mark from then on.
 //
+// Under host-scoped fencing (a fencing-mode active enrolment, r.Fencing
+// required exactly then) the authority half comes first, before the ledger
+// verdict is acted on: an acknowledged epoch above the store's activated one
+// quarantines the store (hw_regressed); an epoch below the manager's issued
+// floor is refused STALE_ISSUED; then the activation rules (Activate) refuse
+// or accept the grant, and an accepted grant's fencing state (a raised
+// activated epoch, the minimum generation, the authority log position) is
+// committed in the same transaction as the store's attestation record, or
+// on its own before the session is set.
+//
 // A quarantine is returned in AttestResult.Quarantined, not as an error. A
 // store that is already lost returns an error wrapping journal.ErrLost; a
 // request that does not match the store's attestation state returns
-// ErrAttestState. Neither changes anything.
+// ErrAttestState; a fencing refusal a *FencingRefusal. None changes
+// anything.
 func (s *Store) Attest(ctx context.Context, r AttestRequest) (AttestResult, error) {
 	if len(r.Session) != idLen || r.Ledger.Seq == 0 {
 		return AttestResult{}, fmt.Errorf("attest: %w: malformed session or ledger position", ErrAttestState)
@@ -146,49 +167,106 @@ func (s *Store) Attest(ctx context.Context, r AttestRequest) (AttestResult, erro
 	var verdict journal.LostReason
 	var detail string
 	var rec journal.StoreAttestation
+	var f *pb.FencingState
 	if err := s.j.View(ctx, func(tx *journal.Tx) error {
 		pos, ok := tx.CommittedPosition()
 		if !ok {
 			return errors.New("store position unreadable")
 		}
-		verdict, detail = checkLedger(tx, pos, r)
+		var e *pb.Enrolment
 		var err error
+		if e, f, err = s.activeFencing(tx); err != nil {
+			return err
+		}
+		switch {
+		case f == nil && r.Fencing != nil:
+			return ErrNotFencing
+		case f != nil && r.Fencing == nil:
+			return fmt.Errorf("%w: the active enrolment is in fencing mode and the attestation carries no fencing part", ErrAttestState)
+		case f != nil && !bytes.Equal(e.GetEnrolmentId(), r.Fencing.Grant.EnrolmentID):
+			return ErrEnrolmentNotActive
+		}
+		verdict, detail = checkLedger(tx, pos, r)
 		rec, err = tx.StoreAttestation()
 		return err
 	}); err != nil {
 		return AttestResult{}, fmt.Errorf("attest: %w", err)
 	}
+	// Host-scoped fencing: the acknowledged epoch, the issued floor, then
+	// the activation rules, before the ledger verdict is acted on (a
+	// refusal changes nothing).
+	var next *pb.FencingState
+	raise := false
+	if f != nil {
+		if err := r.Fencing.Grant.validate(); err != nil {
+			return AttestResult{}, fmt.Errorf("attest: %w: %v", ErrAttestState, err)
+		}
+		fv, up, err := attestFencingVerdict(f, *r.Fencing)
+		switch {
+		case fv != "":
+			s.j.Quarantine(fv, "the host ledger acknowledges an activated epoch above the store's")
+			return AttestResult{Quarantined: fv}, nil
+		case err != nil:
+			return AttestResult{}, fmt.Errorf("attest: %w", err)
+		}
+		raise = up
+		var changed bool
+		if next, changed = applyActivation(f, r.Fencing.Grant, raise); !changed {
+			next = nil
+		}
+	}
 	if verdict != "" {
 		s.j.Quarantine(verdict, detail)
 		return AttestResult{Quarantined: verdict}, nil
 	}
+	if guard.Off(guard.HWDurableBeforeAck) {
+		next = nil
+	}
 	recorded := false
 	if !rec.EverAttested && !guard.Off(guard.AttestRecordFirst) {
 		var err error
-		if recorded, verdict, detail, err = s.recordFirstAttestationLocked(ctx, r); err != nil {
+		if recorded, verdict, detail, err = s.recordFirstAttestationLocked(ctx, r, next); err != nil {
 			return AttestResult{}, fmt.Errorf("attest: %w", err)
 		}
 		if verdict != "" {
 			s.j.Quarantine(verdict, detail)
 			return AttestResult{Quarantined: verdict}, nil
 		}
+	} else if next != nil {
+		if st, _ := s.j.State(); st != journal.StateReady {
+			return AttestResult{}, fmt.Errorf("attest: %w", ErrContinuityPending)
+		}
+		if _, err := s.j.Update(ctx, func(tx *journal.Tx) error { return commitFencing(tx, next) }); err != nil {
+			return AttestResult{}, fmt.Errorf("attest: commit the fencing state: %w", err)
+		}
 	}
-	next := &Attestation{Session: bytes.Clone(r.Session), Mark: r.Ledger}
+	fencingNext := next
+	nextAtt := &Attestation{Session: bytes.Clone(r.Session), Mark: r.Ledger}
 	if cur != nil && cur.Mark.Seq > r.Ledger.Seq && !guard.Off(guard.AttestMarkMax) {
-		next.Mark = cur.Mark
+		nextAtt.Mark = cur.Mark
 	}
-	s.attestation.Store(next)
-	s.j.SetRetentionFloor(next.Mark.Seq)
+	s.attestation.Store(nextAtt)
+	s.j.SetRetentionFloor(nextAtt.Mark.Seq)
 	// The accepted operations above the new mark are counted again from the
 	// store (the count is held in memory only), and every parked operation
 	// is woken: the mark may cover it now.
-	if err := s.rebuildBacklogLocked(ctx, next.Mark.Seq); err != nil {
+	if err := s.rebuildBacklogLocked(ctx, nextAtt.Mark.Seq); err != nil {
 		s.parkMu.Lock()
-		s.prunePendingLocked(next.Mark.Seq)
+		s.prunePendingLocked(nextAtt.Mark.Seq)
 		s.parkMu.Unlock()
 	}
 	s.wakeParked()
-	return AttestResult{First: cur == nil, Attestation: Attestation{Session: bytes.Clone(next.Session), Mark: next.Mark}, Recorded: recorded}, nil
+	res := AttestResult{First: cur == nil, Attestation: Attestation{Session: bytes.Clone(nextAtt.Session), Mark: nextAtt.Mark},
+		Recorded: recorded, Raised: raise}
+	if f != nil {
+		after := f
+		if fencingNext != nil {
+			after = fencingNext
+		}
+		st := fencingStateOf(after)
+		res.Fencing = &st
+	}
+	return res, nil
 }
 
 // recordFirstAttestationLocked commits the store's attestation record for
@@ -197,7 +275,10 @@ func (s *Store) Attest(ctx context.Context, r AttestRequest) (AttestResult, erro
 // when the position no longer passes the checks (nothing is written then).
 // A journal that has not established continuity returns
 // ErrContinuityPending. The caller holds s.mu.
-func (s *Store) recordFirstAttestationLocked(ctx context.Context, r AttestRequest) (recorded bool, verdict journal.LostReason, detail string, err error) {
+//
+// fencing, when not nil, is the fencing state the attestation sets, committed
+// in the same transaction.
+func (s *Store) recordFirstAttestationLocked(ctx context.Context, r AttestRequest, fencing *pb.FencingState) (recorded bool, verdict journal.LostReason, detail string, err error) {
 	if st, _ := s.j.State(); st != journal.StateReady {
 		return false, "", "", ErrContinuityPending
 	}
@@ -217,8 +298,13 @@ func (s *Store) recordFirstAttestationLocked(ctx context.Context, r AttestReques
 		if e != nil {
 			enrolment = e.GetEnrolmentId()
 		}
-		recorded, err = tx.RecordFirstAttestation(r.Ledger.Seq, enrolment)
-		return err
+		if recorded, err = tx.RecordFirstAttestation(r.Ledger.Seq, enrolment); err != nil {
+			return err
+		}
+		if fencing != nil {
+			return commitFencing(tx, fencing)
+		}
+		return nil
 	})
 	switch {
 	case errors.Is(err, errLedgerVerdict):

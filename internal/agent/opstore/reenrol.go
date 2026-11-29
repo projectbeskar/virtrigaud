@@ -155,7 +155,7 @@ func (s *Store) Reenrol(ctx context.Context, e Enrolment) error {
 	if last == 0 {
 		return fmt.Errorf("re-enrol: %w: the host was never enrolled", ErrEnrolment)
 	}
-	if err := e.validate(last); err != nil {
+	if err := e.validate(last, s.opts.Fencing); err != nil {
 		return fmt.Errorf("re-enrol: %w", err)
 	}
 	switch {

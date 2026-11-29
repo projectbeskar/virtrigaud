@@ -98,6 +98,10 @@ type RetireRequest struct {
 	// Op is the operation's identity, as its operation grants named it
 	// (Actor, ExpectKnown and RequestBytes are not used).
 	Op Request
+	// Epoch is the grant's epoch, for a grant at grant version 3; under
+	// host-scoped fencing it must be the activated epoch (a *FencingRefusal
+	// otherwise, nothing changed).
+	Epoch *Epoch
 }
 
 // RetireResult is the outcome of a retire-if-unknown.
@@ -156,6 +160,9 @@ func (s *Store) RetireIfUnknown(ctx context.Context, r RetireRequest) (RetireRes
 	if err := s.retireAllowed(r); err != nil {
 		return RetireResult{}, fmt.Errorf("retire: %w", err)
 	}
+	if err := s.checkActiveEpoch(ctx, r.Epoch); err != nil {
+		return RetireResult{}, fmt.Errorf("retire: %w", err)
+	}
 	if res, done, err := s.retireTraceScan(ctx, r.Op); err != nil || done {
 		return res, err
 	}
@@ -163,6 +170,10 @@ func (s *Store) RetireIfUnknown(ctx context.Context, r RetireRequest) (RetireRes
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.retireAllowed(r); err != nil && !guard.Off(guard.RetireRecheckLocked) {
+		return RetireResult{}, fmt.Errorf("retire: %w", err)
+	}
+	// The epoch again under the lock every activation takes.
+	if err := s.checkActiveEpoch(ctx, r.Epoch); err != nil {
 		return RetireResult{}, fmt.Errorf("retire: %w", err)
 	}
 	return s.retireLocked(ctx, r)

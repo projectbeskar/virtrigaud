@@ -265,6 +265,9 @@ func (s *Store) saveOp(ctx context.Context, rec *pb.OpRecord, extra func(tx *jou
 		if !ok || (cur.GetState() != StateAccepted && cur.GetState() != StateExecuting) {
 			return ErrConcurrentChange
 		}
+		// An adoption by a re-delivery while the writer held its copy is
+		// never lowered (host-scoped fencing).
+		rec.AdoptedEpoch = laterAdoption(rec.GetAdoptedEpoch(), cur.GetAdoptedEpoch())
 		if err := put(tx, bucketOps, key, rec); err != nil {
 			return err
 		}
@@ -302,6 +305,12 @@ func (s *Store) saveOp(ctx context.Context, rec *pb.OpRecord, extra func(tx *jou
 // payload or those the store holds, unless the executor runs its kind
 // without them: otherwise ErrAwaitingRequest. A later call may pass a nil
 // payload. An operation with a step intent is never gated.
+//
+// Under host-scoped fencing (Options.Fencing, a fencing-mode enrolment) each
+// step starts only while the operation was accepted or adopted at the epoch
+// the host has activated: otherwise Execute commits nothing for that step
+// and returns ErrAwaitingEpoch (the caller keeps the request bytes and calls
+// again once a re-delivery adopted it).
 func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView, error) {
 	s.mu.Lock()
 	if !s.ready || s.freezing.Load() {
@@ -396,6 +405,16 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 			// lock of the commit).
 			s.mu.Unlock()
 			return false, ErrAwaitingLedger
+		}
+		// Under host-scoped fencing every step starts only while the
+		// operation was accepted or adopted at the activated epoch, judged
+		// under the lock that every activation takes.
+		if blocked, err := s.epochBlocksStepLocked(ctx, rec); err != nil || blocked {
+			s.mu.Unlock()
+			if err != nil {
+				return false, err
+			}
+			return false, ErrAwaitingEpoch
 		}
 		st.Intent = true
 		if st.GetOnce() || st.GetIrreversible() {
