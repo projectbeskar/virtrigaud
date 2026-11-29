@@ -380,6 +380,24 @@ experimental:
     # workloadNamespaces. Development builds only: the manager keeps the
     # host ledger objects with it, but signs nothing from them yet.
     ledgerKeySecret: ""
+  # Host-scoped fencing authority, for a development manager started with
+  # --dev-fencing-authority and the development operation signer (flags this
+  # chart does not set; the chart always passes --leader-elect, which fencing
+  # requires). Renders: a Role in the release namespace with the election
+  # Lease by name (get, update, patch) plus Lease create, and ConfigMaps get,
+  # create and patch, with no delete (the cluster-wide Lease rule is then not
+  # rendered); read access to the admission policy below by name; and the
+  # ValidatingAdmissionPolicy virtrigaud-authority-objects with its binding,
+  # which lets only the manager create or change the election Lease and the
+  # authority ConfigMaps, lets their counters only rise, and refuses deleting
+  # them unless the release namespace is being deleted. Needs Kubernetes 1.30+
+  # (rendering fails otherwise). Off by default; see
+  # docs/fencing-authority.md.
+  fencing:
+    enabled: false
+    # Must be set to true together with enabled: an explicit statement that
+    # the manager image is a development build. Rendering fails otherwise.
+    developmentBuild: false
   # Inventory Secret watch of the clustered Provider for per-host agents
   # (provider-cloudhypervisor started with --hosts-secret, development
   # builds only). For each listed Provider, its own ServiceAccount gets get

@@ -2254,6 +2254,60 @@ spec:
                   spec.providerRef names this Provider.
                 format: int32
                 type: integer
+              fencing:
+                description: |-
+                  Fencing reports the host-scoped fencing authority of a fencing
+                  Provider, as the manager last evaluated it (development builds
+                  started with fencing only; absent otherwise). It is a report: the
+                  manager never reads it back to decide anything, and it holds no
+                  secret.
+                properties:
+                  authorityGeneration:
+                    description: AuthorityGeneration is the install's authority generation.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  custodyMode:
+                    description: |-
+                      CustodyMode names how the grant-signing keys are kept. Not populated
+                      in this release.
+                    type: string
+                  ealConfigured:
+                    description: |-
+                      EALConfigured reports whether an external authority log is
+                      configured for the manager.
+                    type: boolean
+                  ealObjectLock:
+                    description: |-
+                      EALObjectLock names the object-lock mode the external authority
+                      log's store reports. Not populated in this release.
+                    type: string
+                  epoch:
+                    description: |-
+                      Epoch is the epoch counter committed for this Provider in the
+                      manager's current leadership term; 0 while held.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  heldReason:
+                    description: |-
+                      HeldReason says why the Provider is held (for example
+                      eal_unconfigured, eal_ahead_uninitialised, not_leader); empty when it
+                      is not held. The FencingAuthorityHeld condition carries the same.
+                    type: string
+                  issuerRecord:
+                    description: |-
+                      IssuerRecord reports whether the custody backend keeps a certified
+                      record of generation issuers. Not populated in this release.
+                    type: boolean
+                  revocationsUnlogged:
+                    description: |-
+                      RevocationsUnlogged counts host revocations applied but not yet
+                      written to the external authority log. Not populated in this release.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                type: object
               healthy:
                 description: |-
                   Healthy is true while the provider Deployment reports a ready replica

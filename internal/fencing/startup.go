@@ -1,0 +1,80 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fencing
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/projectbeskar/virtrigaud/internal/devgate"
+)
+
+// Manager flags of the fencing authority (development builds only).
+const (
+	// DevFencingAuthorityFlagName enables the fencing authority.
+	DevFencingAuthorityFlagName = "dev-fencing-authority"
+	// DevAuthorityHoldFlagName holds every fencing Provider.
+	DevAuthorityHoldFlagName = "dev-authority-hold"
+	// DevFencingNamespaceFlagName names the manager namespace (default: the
+	// pod's ServiceAccount namespace).
+	DevFencingNamespaceFlagName = "dev-fencing-namespace"
+	// LeaderElectFlagName is the manager's leader-election flag, mandatory
+	// with fencing.
+	LeaderElectFlagName = "leader-elect"
+)
+
+// Election timing of a fencing manager: controller-runtime's defaults,
+// stated so the lock's term-local guard counts the same lease duration.
+const (
+	// LeaseDuration is the leader election's lease duration.
+	LeaseDuration = 15 * time.Second
+	// RenewDeadline is the leader election's renew deadline.
+	RenewDeadline = 10 * time.Second
+	// RetryPeriod is the leader election's retry period.
+	RetryPeriod = 2 * time.Second
+)
+
+// CheckStartup refuses a manager configuration fencing cannot run with:
+// fencing in a build without the development gate, fencing without leader
+// election (mandatory even with one replica: the election Lease carries the
+// epochs), fencing without the operation signer (the install id and the
+// authority generation come from it), and the hold or the namespace flag
+// without fencing.
+func CheckStartup(enabled, hold bool, namespace string, leaderElect, signerLoaded bool) error {
+	if !enabled {
+		if hold {
+			return fmt.Errorf("--%s needs --%s", DevAuthorityHoldFlagName, DevFencingAuthorityFlagName)
+		}
+		if namespace != "" {
+			return fmt.Errorf("--%s needs --%s", DevFencingNamespaceFlagName, DevFencingAuthorityFlagName)
+		}
+		return nil
+	}
+	if !devgate.Compiled {
+		return fmt.Errorf("--%s: %w", DevFencingAuthorityFlagName, devgate.ErrNotCompiled)
+	}
+	if !leaderElect {
+		return fmt.Errorf("--%s is mandatory with --%s, even with a single replica", LeaderElectFlagName,
+			DevFencingAuthorityFlagName)
+	}
+	if !signerLoaded {
+		return errors.New("--" + DevFencingAuthorityFlagName + " needs the development operation signer " +
+			"(the install id and the authority generation come from it)")
+	}
+	return nil
+}

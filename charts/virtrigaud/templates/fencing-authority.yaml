@@ -1,0 +1,169 @@
+{{- /*
+Host-scoped fencing authority. DEVELOPMENT ONLY: used only by a manager built
+with the virtrigaud_dev build tag and started with --dev-fencing-authority
+(which this chart does not set: it also needs the development operation
+signer). Off by default; see docs/fencing-authority.md.
+
+It renders:
+
+  - a Role in the release namespace for the manager: the election Lease by
+    name (get, update, patch; create cannot be limited by name), and
+    ConfigMaps get, create and patch (the per-Provider floor records,
+    initialised markers and retirement tombstones, whose names carry the
+    Provider's uid). No list, no watch, no delete. The cluster-wide Lease
+    rule of manager-rbac.yaml is not rendered while this is on.
+  - a ClusterRole for the manager to read the admission policy below and its
+    binding, by name (the manager holds every fencing Provider while they are
+    missing or changed).
+  - the ValidatingAdmissionPolicy virtrigaud-authority-objects and its
+    binding (admissionregistration.k8s.io/v1, Kubernetes 1.30+; rendering
+    fails on an older cluster): only the manager's ServiceAccount creates or
+    changes the Lease and the authority ConfigMaps; floor records, epochs and
+    the generation only rise; markers and tombstones never change; nobody
+    deletes them unless the release namespace is being deleted.
+
+Keep the CEL identical to fencing.AuthorityPolicy in
+internal/fencing/policy.go (internal/fencing/chart_test.go compares them).
+*/ -}}
+{{- $f := ((.Values.experimental | default dict).fencing | default dict) }}
+{{- if $f.enabled }}
+{{- if not $f.developmentBuild }}
+{{- fail "experimental.fencing.enabled needs experimental.fencing.developmentBuild=true: only a development build of the manager has the fencing authority" }}
+{{- end }}
+{{- if not .Values.rbac.create }}
+{{- fail "experimental.fencing.enabled needs rbac.create=true: the fencing authority's grants and admission policy are rendered with the manager's RBAC" }}
+{{- end }}
+{{- $vapAvailable := or (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) }}
+{{- if not $vapAvailable }}
+{{- fail "experimental.fencing.enabled needs Kubernetes 1.30 or later (admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy protects the authority objects)" }}
+{{- end }}
+{{- $ns := .Release.Namespace }}
+{{- $sa := include "virtrigaud.serviceAccountName" . }}
+{{- $user := printf "system:serviceaccount:%s:%s" $ns $sa }}
+{{- $lease := "8da97394.virtrigaud.io" }}
+{{- $name := printf "%s-fencing-authority" (include "virtrigaud.fullname" .) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fencing-authority
+rules:
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["create"]
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "update", "patch"]
+  resourceNames: [{{ $lease | quote }}]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "create", "patch"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fencing-authority
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-policy-reader
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fencing-authority
+rules:
+- apiGroups: ["admissionregistration.k8s.io"]
+  resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+  verbs: ["get"]
+  resourceNames: ["virtrigaud-authority-objects"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-policy-reader
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fencing-authority
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-policy-reader
+subjects:
+- kind: ServiceAccount
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: virtrigaud-authority-objects
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fencing-authority
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ $ns }}
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE", "DELETE"]
+      resources: ["configmaps"]
+    - apiGroups: ["coordination.k8s.io"]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE", "DELETE"]
+      resources: ["leases"]
+  variables:
+  - name: name
+    expression: "request.name != '' ? request.name : (request.operation == 'CREATE' && has(object.metadata.generateName) ? object.metadata.generateName : '')"
+  - name: kind
+    expression: "request.resource.resource == 'leases' ? (variables.name == '{{ $lease }}' ? 'lease' : '') : (variables.name.startsWith('virtrigaud-authority-floor-') ? 'floor' : variables.name.startsWith('virtrigaud-authority-init-') ? 'init' : variables.name.startsWith('virtrigaud-authority-retired-') ? 'retired' : '')"
+  - name: isManager
+    expression: "request.userInfo.username == '{{ $user }}'"
+  - name: terminating
+    expression: "namespaceObject != null && has(namespaceObject.status) && has(namespaceObject.status.phase) && namespaceObject.status.phase == 'Terminating'"
+  validations:
+  - expression: "variables.kind == '' || request.operation != 'CREATE' || variables.isManager"
+    message: "only the VirtRigaud manager may create a fencing authority object"
+  - expression: "variables.kind == '' || request.operation != 'DELETE' || variables.terminating"
+    message: "fencing authority objects are never deleted while their namespace is live"
+  - expression: "variables.kind == '' || request.operation != 'UPDATE' || variables.isManager"
+    message: "only the VirtRigaud manager may change a fencing authority object"
+  - expression: "!(variables.kind in ['init', 'retired']) || request.operation != 'UPDATE'"
+    message: "a fencing initialised marker or retirement tombstone is never changed"
+  - expression: "variables.kind != 'floor' || request.operation != 'UPDATE' || (has(object.data) && ['issued', 'generation', 'ealAppliedIncarnation', 'ealAppliedSeq'].all(k, k in object.data) && int(object.data['issued']) >= int(oldObject.data['issued']) && int(object.data['generation']) >= int(oldObject.data['generation']) && (int(object.data['ealAppliedIncarnation']) > int(oldObject.data['ealAppliedIncarnation']) || (int(object.data['ealAppliedIncarnation']) == int(oldObject.data['ealAppliedIncarnation']) && int(object.data['ealAppliedSeq']) >= int(oldObject.data['ealAppliedSeq']))))"
+    message: "a fencing floor record may only be raised"
+  - expression: "variables.kind != 'lease' || request.operation != 'UPDATE' || !has(oldObject.metadata.annotations) || (oldObject.metadata.annotations.all(k, !k.startsWith('fencing.virtrigaud.io/epoch.') || (has(object.metadata.annotations) && k in object.metadata.annotations && int(object.metadata.annotations[k]) >= int(oldObject.metadata.annotations[k]))) && (!('fencing.virtrigaud.io/generation' in oldObject.metadata.annotations) || (has(object.metadata.annotations) && 'fencing.virtrigaud.io/generation' in object.metadata.annotations && int(object.metadata.annotations['fencing.virtrigaud.io/generation']) >= int(oldObject.metadata.annotations['fencing.virtrigaud.io/generation']))))"
+    message: "fencing epochs and the authority generation on the leader Lease may only rise"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: virtrigaud-authority-objects
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fencing-authority
+spec:
+  policyName: virtrigaud-authority-objects
+  validationActions: ["Deny"]
+{{- end }}

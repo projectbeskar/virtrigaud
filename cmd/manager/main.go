@@ -47,6 +47,7 @@ import (
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/controller"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/custody"
@@ -256,6 +257,18 @@ func main() {
 	// The operation-grant custody signer's flags (development builds only).
 	var custodyFlags custody.Flags
 	registerCustodyFlags(flag.CommandLine, &custodyFlags)
+	var devFencingAuthority, devAuthorityHold bool
+	var devFencingNamespace string
+	flag.BoolVar(&devFencingAuthority, fencing.DevFencingAuthorityFlagName, false,
+		devOnly+"Enable the host-scoped fencing authority: the leader-election Lease carries one epoch counter per "+
+			"fencing Provider, written through a JSON-Patch lock, with per-Provider floor records and initialised markers "+
+			"in the manager namespace. Needs --leader-elect and the development operation signer. Without an external "+
+			"authority log every fencing Provider is held.")
+	flag.BoolVar(&devAuthorityHold, fencing.DevAuthorityHoldFlagName, false,
+		devOnly+"Hold every fencing Provider (no epoch is acquired). Needs --"+fencing.DevFencingAuthorityFlagName+".")
+	flag.StringVar(&devFencingNamespace, fencing.DevFencingNamespaceFlagName, "",
+		devOnly+"Namespace of the leader-election Lease and the fencing authority objects (empty: the pod's namespace). "+
+			"Needs --"+fencing.DevFencingAuthorityFlagName+".")
 	var hostLedgerKeyDir, hostLedgerKeySecret string
 	flag.StringVar(&hostLedgerKeyDir, controller.DevHostLedgerKeyDirFlagName, "",
 		devOnly+"Directory holding the host ledger keys (files current, optional previous, and identity, each 64 "+
@@ -429,6 +442,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The fencing authority (development builds only): refused in a
+	// release build, and without leader election or the signer.
+	if err := fencing.CheckStartup(devFencingAuthority, devAuthorityHold, devFencingNamespace, enableLeaderElection,
+		devOperationSigner != nil); err != nil {
+		setupLog.Error(err, "invalid fencing authority flags")
+		os.Exit(1)
+	}
+
 	// The client rate limits, checked before the manager connects to the
 	// cluster: an invalid value stops it rather than running with a limit
 	// client-go would replace (zero) or drop (negative).
@@ -567,7 +588,7 @@ func main() {
 	setupLog.Info("Kubernetes API client rate limits set (client-side, per REST client; not API-server limits)",
 		"client-qps", restConfig.QPS, "client-burst", restConfig.Burst)
 
-	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
+	mgrOptions := ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
@@ -592,7 +613,25 @@ func main() {
 		// if you are doing or is intended to do any operation such as perform cleanups
 		// after the manager stops then its usage might be unsafe.
 		// LeaderElectionReleaseOnCancel: true,
-	})
+	}
+	// A fencing manager elects through the fencing lock (epochs on the
+	// Lease, JSON Patch writes) and releases the Lease when it stops.
+	var fencingLock *fencing.LeaseLock
+	if devFencingAuthority {
+		ns, err := fencingNamespace(devFencingNamespace, serviceAccountNamespaceFile)
+		if err != nil {
+			setupLog.Error(err, "unable to determine the fencing namespace")
+			os.Exit(1)
+		}
+		if fencingLock, err = newFencingLock(restConfig, ns, devOperationSigner.AuthorityGeneration()); err != nil {
+			setupLog.Error(err, "unable to build the fencing election lock")
+			os.Exit(1)
+		}
+		fencingManagerOptions(&mgrOptions, fencingLock)
+		setupLog.Info("WARNING: the development fencing authority is enabled; this manager is not for production use",
+			"lease", fencingLock.Describe(), "identity", fencingLock.Identity())
+	}
+	mgr, err := ctrl.NewManager(restConfig, mgrOptions)
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
@@ -674,6 +713,20 @@ func main() {
 		}
 	}
 
+	// The fencing authority evaluates fencing Providers (held without an
+	// external authority log, which has no backend yet).
+	var providerFencing controller.ProviderFencing
+	if fencingLock != nil {
+		authority, err := newFencingAuthority(context.Background(), restConfig, fencingLock, mgr.GetAPIReader(),
+			devOperationSigner.InstallID(), devAuthorityHold)
+		if err != nil {
+			setupLog.Error(err, "unable to build the fencing authority")
+			os.Exit(1)
+		}
+		providerFencing = authority
+		setupLog.Info("WARNING: no external authority log is configured; every fencing Provider is held")
+	}
+
 	vmReconciler := &controller.VirtualMachineReconciler{
 		Client:           mgr.GetClient(),
 		Scheme:           mgr.GetScheme(),
@@ -721,6 +774,8 @@ func main() {
 		HostEnrolment:         hostEnrolment,
 		OperationSignerLoaded: devOperationSigner != nil,
 		HostInventory:         hostInventoryPolicy,
+		// Development builds with fencing only (nil otherwise).
+		Fencing: providerFencing,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Provider")
 		os.Exit(1)

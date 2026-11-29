@@ -1,0 +1,115 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"math"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
+)
+
+// ProviderFencing evaluates a fencing Provider's authority for the manager's
+// current leadership term (fencing.Authority; development builds started
+// with --dev-fencing-authority only).
+type ProviderFencing interface {
+	// Evaluate computes whether the Provider is held and, when it is not,
+	// its epoch for this term, acquiring one first if needed.
+	Evaluate(ctx context.Context, providerUID string) fencing.State
+}
+
+// Provider fencing condition and requeue intervals.
+const (
+	// ProviderConditionFencingAuthorityHeld is True while a fencing
+	// Provider is held: nothing may be signed for it.
+	ProviderConditionFencingAuthorityHeld = "FencingAuthorityHeld"
+	// providerFencingReasonNotHeld is the condition's reason while the
+	// Provider is not held.
+	providerFencingReasonNotHeld = "EpochCommitted"
+	// fencingHeldRecheck is how soon a held Provider is evaluated again.
+	fencingHeldRecheck = time.Minute
+	// fencingRecheck is how often a Provider that is not held is
+	// evaluated again (the authority log is re-read on every evaluation).
+	fencingRecheck = 10 * time.Minute
+)
+
+// fencingConditionReason turns a held reason (snake case) into a condition
+// reason (CamelCase), e.g. eal_ahead_uninitialised to
+// EALAheadUninitialised.
+func fencingConditionReason(r fencing.HeldReason) string {
+	var b strings.Builder
+	for _, part := range strings.Split(string(r), "_") {
+		switch {
+		case part == "eal":
+			b.WriteString("EAL")
+		case part != "":
+			b.WriteString(strings.ToUpper(part[:1]) + part[1:])
+		}
+	}
+	if b.Len() == 0 {
+		return "Unknown"
+	}
+	return b.String()
+}
+
+// clampInt64 converts a counter for the status (counters stay far below
+// 2^63; anything above is shown as the maximum).
+func clampInt64(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
+}
+
+// reconcileFencingStatus evaluates a fencing Provider's authority and
+// records it in status.fencing and the FencingAuthorityHeld condition. It
+// returns when the Provider should be evaluated again. It writes nothing
+// itself; the caller writes the status.
+func (r *ProviderReconciler) reconcileFencingStatus(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider) time.Duration {
+	st := r.Fencing.Evaluate(ctx, string(provider.UID))
+	configured := st.LogConfigured
+	status := &infravirtrigaudiov1beta1.ProviderFencingStatus{
+		EALConfigured:       &configured,
+		AuthorityGeneration: clampInt64(st.Generation),
+	}
+	cond := metav1.Condition{
+		Type:               ProviderConditionFencingAuthorityHeld,
+		ObservedGeneration: provider.Generation,
+	}
+	next := fencingRecheck
+	if st.Held {
+		status.HeldReason = string(st.Reason)
+		cond.Status = metav1.ConditionTrue
+		cond.Reason = fencingConditionReason(st.Reason)
+		cond.Message = st.Message
+		next = fencingHeldRecheck
+	} else {
+		status.Epoch = clampInt64(st.Epoch.Counter)
+		cond.Status = metav1.ConditionFalse
+		cond.Reason = providerFencingReasonNotHeld
+		cond.Message = "an epoch is committed for this Provider in the manager's current leadership term"
+	}
+	provider.Status.Fencing = status
+	meta.SetStatusCondition(&provider.Status.Conditions, cond)
+	return next
+}

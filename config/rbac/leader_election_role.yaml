@@ -1,4 +1,7 @@
-# permissions to do leader election.
+# permissions to do leader election. No delete on leases or ConfigMaps:
+# client-go's Lease lock never deletes, and with the development fencing
+# authority the election Lease and the authority ConfigMaps in this namespace
+# must never be deleted by the manager (an admission policy refuses it too).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -18,7 +21,6 @@ rules:
   - create
   - update
   - patch
-  - delete
 - apiGroups:
   - coordination.k8s.io
   resources:
@@ -30,7 +32,6 @@ rules:
   - create
   - update
   - patch
-  - delete
 - apiGroups:
   - ""
   resources:

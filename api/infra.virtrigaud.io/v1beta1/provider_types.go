@@ -554,6 +554,63 @@ type ProviderStatus struct {
 	// Adoption tracks VM adoption status
 	// +optional
 	Adoption *ProviderAdoptionStatus `json:"adoption,omitempty"`
+
+	// Fencing reports the host-scoped fencing authority of a fencing
+	// Provider, as the manager last evaluated it (development builds
+	// started with fencing only; absent otherwise). It is a report: the
+	// manager never reads it back to decide anything, and it holds no
+	// secret.
+	// +optional
+	Fencing *ProviderFencingStatus `json:"fencing,omitempty"`
+}
+
+// ProviderFencingStatus is the manager's view of a fencing Provider's
+// authority: whether it is held and why, the epoch counter committed for it
+// in the current leadership term, and how the authority is configured. Held
+// is computed on every evaluation, never stored; this is its last report.
+type ProviderFencingStatus struct {
+	// CustodyMode names how the grant-signing keys are kept. Not populated
+	// in this release.
+	// +optional
+	CustodyMode string `json:"custodyMode,omitempty"`
+
+	// IssuerRecord reports whether the custody backend keeps a certified
+	// record of generation issuers. Not populated in this release.
+	// +optional
+	IssuerRecord *bool `json:"issuerRecord,omitempty"`
+
+	// EALConfigured reports whether an external authority log is
+	// configured for the manager.
+	// +optional
+	EALConfigured *bool `json:"ealConfigured,omitempty"`
+
+	// EALObjectLock names the object-lock mode the external authority
+	// log's store reports. Not populated in this release.
+	// +optional
+	EALObjectLock string `json:"ealObjectLock,omitempty"`
+
+	// Epoch is the epoch counter committed for this Provider in the
+	// manager's current leadership term; 0 while held.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	Epoch int64 `json:"epoch,omitempty"`
+
+	// AuthorityGeneration is the install's authority generation.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	AuthorityGeneration int64 `json:"authorityGeneration,omitempty"`
+
+	// HeldReason says why the Provider is held (for example
+	// eal_unconfigured, eal_ahead_uninitialised, not_leader); empty when it
+	// is not held. The FencingAuthorityHeld condition carries the same.
+	// +optional
+	HeldReason string `json:"heldReason,omitempty"`
+
+	// RevocationsUnlogged counts host revocations applied but not yet
+	// written to the external authority log. Not populated in this release.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	RevocationsUnlogged int32 `json:"revocationsUnlogged,omitempty"`
 }
 
 // ReportedCapabilities mirrors the provider.v1 GetCapabilitiesResponse — the

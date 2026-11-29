@@ -38,6 +38,13 @@
 # guards of their own too; each must make a test of ./internal/operation/...
 # fail, in a release or a development build.
 #
+# The fencing authority (internal/fencing/mutation_guard.go: the election
+# lock's tests, floor-first, the initialised marker, the authority log head
+# comparison, the region and term-local guards) has guards of its own too;
+# each must make a test of ./internal/fencing fail. Those tests run against
+# envtest, so KUBEBUILDER_ASSETS must be set (the script refuses to run
+# without it rather than count skipped tests as surviving guards).
+#
 # MUTATION_GUARDS, when set, limits a run to the guards it names
 # (space-separated, agent or manager); the default is every guard.
 set -euo pipefail
@@ -113,6 +120,16 @@ run_operation_tests() {
 		go test -count=1 -tags "${DEV_TAGS}" ${OPERATION_PKGS}
 }
 
+# The fencing authority's guards and the tests that cover them (envtest; the
+# multi-process election test is left out for time).
+FENCING_PKG="./internal/fencing"
+FENCING_SKIP='^(TestMutationGuardsListed|TestElection_.*)$'
+
+# run_fencing_tests runs the fencing authority's tests.
+run_fencing_tests() {
+	go test -count=1 -tags "${TAGS}" -skip "${FENCING_SKIP}" "${FENCING_PKG}"
+}
+
 # selected reports whether guard $1 is in MUTATION_GUARDS (or that is unset).
 selected() {
 	[ -z "${MUTATION_GUARDS:-}" ] && return 0
@@ -135,6 +152,15 @@ operation_guards="$(sed -n 's/^[[:space:]]*[A-Za-z]* mutationGuard = "\([a-z-]*\
 	internal/operation/grantverify/mutation_guard.go internal/operation/custody/mutation_guard_dev.go)"
 if [ -z "${operation_guards}" ]; then
 	echo "agent-mutation: no verifier or custody guards found" >&2
+	exit 1
+fi
+fencing_guards="$(sed -n 's/^[[:space:]]*[A-Za-z]* mutationGuard = "\([a-z-]*\)"$/\1/p' internal/fencing/mutation_guard.go)"
+if [ -z "${fencing_guards}" ]; then
+	echo "agent-mutation: no fencing guards found" >&2
+	exit 1
+fi
+if [ -z "${KUBEBUILDER_ASSETS:-}" ]; then
+	echo "agent-mutation: KUBEBUILDER_ASSETS is not set; the fencing guards' tests need envtest" >&2
 	exit 1
 fi
 
@@ -163,6 +189,10 @@ if ! VIRTRIGAUD_MUTATION="" run_operation_tests >/dev/null; then
 	echo "agent-mutation: the verifier and custody tests fail with no guard off" >&2
 	exit 1
 fi
+if ! VIRTRIGAUD_MUTATION="" run_fencing_tests >/dev/null; then
+	echo "agent-mutation: the fencing tests fail with no guard off" >&2
+	exit 1
+fi
 
 survivors=()
 total=0
@@ -184,6 +214,16 @@ for g in ${operation_guards}; do
 		survivors+=("${g}")
 	else
 		echo "killed    ${g} (verifier/custody)"
+	fi
+done
+for g in ${fencing_guards}; do
+	selected "${g}" || continue
+	total=$((total + 1))
+	if VIRTRIGAUD_MUTATION="${g}" run_fencing_tests >/dev/null 2>&1; then
+		echo "SURVIVED  ${g} (fencing)"
+		survivors+=("${g}")
+	else
+		echo "killed    ${g} (fencing)"
 	fi
 done
 for g in ${guards}; do
