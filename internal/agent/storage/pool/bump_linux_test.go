@@ -129,7 +129,7 @@ func TestMarkerChangedUnderAgent(t *testing.T) {
 
 	err = h.m.AckFault(context.Background(), testPeer, testPool)
 	assert.Equal(t, ReasonMarkerChanged, ReasonOf(err), "a changed marker is not acknowledged away")
-	require.NoError(t, h.m.Reregister(context.Background(), testPeer, testPool, true, TakeOver{}))
+	require.NoError(t, h.m.Reregister(context.Background(), testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{}}))
 	h.m.RecoveryDone()
 	assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
 }

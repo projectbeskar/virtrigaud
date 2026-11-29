@@ -58,8 +58,15 @@ type AdminRequest struct {
 	// TakeOverFromHost names the other host a marker names (reregister,
 	// adopt).
 	TakeOverFromHost string `json:"takeOverFromHost,omitempty"`
-	// ConfirmHostDown confirms that that host is down (reregister, adopt).
+	// ConfirmHostDown confirms that that host is down (reregister, adopt);
+	// with NoMarker, that any other host that may use the pool is down.
 	ConfirmHostDown bool `json:"confirmHostDown,omitempty"`
+	// NoMarker acknowledges that the pool's marker is missing or invalid, so
+	// no host can be read from it (reregister).
+	NoMarker bool `json:"noMarker,omitempty"`
+	// ReplacedDevice acknowledges that the filesystem UUID differs from the
+	// record because the device or filesystem was replaced (reregister).
+	ReplacedDevice bool `json:"replacedDevice,omitempty"`
 }
 
 // AdminResponse is the answer to one command.

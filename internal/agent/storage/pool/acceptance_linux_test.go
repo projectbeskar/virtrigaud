@@ -184,7 +184,7 @@ func TestPoolAcceptance(t *testing.T) {
 			require.Equal(t, before+1, e)
 		}
 	case "reregister":
-		accExpectErr(t, expect, m.Reregister(ctx, peer, name, true, to))
+		accExpectErr(t, expect, m.Reregister(ctx, peer, name, ReregisterOptions{ConfirmOpsLost: true, TakeOver: to}))
 		status()
 	case "adopt":
 		rep, err := m.Adopt(ctx, peer, name, true, to)

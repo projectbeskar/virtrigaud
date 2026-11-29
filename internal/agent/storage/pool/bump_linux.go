@@ -201,7 +201,7 @@ func (m *Manager) Bump(ctx context.Context, name string, req BumpRequest) (uint6
 	defer func() { _ = dir.Close() }()
 
 	if !guard.Off(guard.PoolMarkerReread) {
-		mk, rerr := readMarker(dir)
+		mk, rerr := readMarker(dir, m.ownMarker)
 		if rerr != nil || !mk.sameWriter(rec.GetLastMarker()) || mk.HostID != host || mk.PoolUUID != rec.GetPoolUuid() {
 			m.setStatus(p, withReason(st, ReasonMarkerChanged))
 			if cerr := m.commitFault(ctx, p, rec, pb.StorageFaultKind_STORAGE_FAULT_KIND_MARKER_CHANGED, req.Ref, nil, req.Hold, HoldMarkerChanged); cerr != nil {

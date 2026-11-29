@@ -73,7 +73,7 @@ func TestRegisterAndStart(t *testing.T) {
 	assert.Equal(t, testPool, mk.PoolName)
 	fi, err := os.Stat(filepath.Join(h.dir, MarkerName))
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(markerMode), fi.Mode().Perm())
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm(), "only the agent reads the marker")
 	fi, err = os.Stat(filepath.Join(h.dir, MarkerPartName))
 	require.NoError(t, err, "the next marker is pre-allocated")
 	assert.Zero(t, fi.Size())

@@ -41,18 +41,38 @@ type TakeOver struct {
 	ConfirmHostDown bool
 }
 
+// ReregisterOptions are the operator's acknowledgements for Reregister.
+type ReregisterOptions struct {
+	// ConfirmOpsLost acknowledges that the pool's open storage operations
+	// become lost.
+	ConfirmOpsLost bool
+	// TakeOver is the foreign-host take-over; with NoMarker its
+	// ConfirmHostDown confirms that any other host is down.
+	TakeOver TakeOver
+	// NoMarker acknowledges a missing or invalid marker. It needs
+	// TakeOver.ConfirmHostDown: with no marker, no host can be read from the
+	// pool, and another host may be using it.
+	NoMarker bool
+	// ReplacedDevice acknowledges that the filesystem UUID differs from the
+	// record (the device or filesystem was replaced).
+	ReplacedDevice bool
+}
+
 // Reregister registers a pool again after its identity changed (a device
 // replaced, a filesystem restored) or its marker became invalid, keeping its
 // pool UUID: every unfinished storage operation of the pool is held
 // (pool_reregistered) and every binding on it is held until it is verified
 // again (reverify). confirm is the operator's acknowledgement that those
-// operations become lost. A marker of another host needs the take-over rule.
-// An fsync fault must be acknowledged first.
-func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, confirm bool, to TakeOver) error {
+// operations become lost. A marker of another host needs the take-over rule;
+// a missing or invalid marker needs NoMarker with the confirmation that any
+// other host is down; another filesystem UUID needs ReplacedDevice. An fsync
+// fault must be acknowledged first.
+func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, o ReregisterOptions) error {
 	return m.admin("reregister", name, peer, func() (string, error) {
-		if !confirm {
+		if !o.ConfirmOpsLost {
 			return "", refused(name, ReasonRefused, "--i-understand-ops-become-lost is required")
 		}
+		to := o.TakeOver
 		p, err := m.pool(name)
 		if err != nil {
 			return "", err
@@ -96,9 +116,15 @@ func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, confi
 		if err := m.checkTakeover(ctx, name, host, s.marker, to.FromHost, to.ConfirmHostDown); err != nil {
 			return "", err
 		}
+		if s.marker == nil && (!o.NoMarker || !to.ConfirmHostDown) && !guard.Off(guard.PoolReregisterNoMarker) {
+			return "", refused(name, ReasonMarkerInvalid, "the marker is missing or invalid: pass --no-marker and --confirm-host-down")
+		}
 		id, err := m.identify(name, s)
 		if err != nil {
 			return "", err
+		}
+		if id.FSUUID != rec.GetFsUuid() && !o.ReplacedDevice && !guard.Off(guard.PoolReregisterReplacedDevice) {
+			return "", refused(name, ReasonIdentityMismatch, "the filesystem UUID differs from the record: pass --replaced-device")
 		}
 		if err := m.ensureLayout(s); err != nil {
 			return "", err
@@ -107,10 +133,8 @@ func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, confi
 		if err != nil {
 			return "", err
 		}
-		if n, err := m.duplicates(rec.GetPoolUuid()); err != nil {
+		if err := m.checkDuplicates(name, rec.GetPoolUuid()); err != nil {
 			return "", err
-		} else if n > 1 && !guard.Off(guard.PoolDuplicateScan) {
-			return "", refused(name, ReasonDuplicatePool, "")
 		}
 		e := rec.GetEpochHw()
 		prev := rec.GetLastMarker()

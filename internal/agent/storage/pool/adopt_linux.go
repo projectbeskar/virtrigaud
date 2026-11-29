@@ -112,10 +112,8 @@ func (m *Manager) Adopt(ctx context.Context, peer *Peer, name string, purge bool
 				return "", refused(name, ReasonIdentityMismatch, f)
 			}
 		}
-		if n, err := m.duplicates(s.marker.PoolUUID); err != nil {
+		if err := m.checkDuplicates(name, s.marker.PoolUUID); err != nil {
 			return "", err
-		} else if n > 1 && !guard.Off(guard.PoolDuplicateScan) {
-			return "", refused(name, ReasonDuplicatePool, "")
 		}
 		if m.o.Evidence == nil {
 			return "", refused(name, ReasonRefused, "no VMM evidence source")

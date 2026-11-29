@@ -313,10 +313,8 @@ func (m *Manager) Register(ctx context.Context, peer *Peer, name, path string) e
 			if uuid, err = newPoolUUID(); err != nil {
 				return "", err
 			}
-		} else if n, err := m.duplicates(uuid); err != nil {
+		} else if err := m.checkDuplicates(name, uuid); err != nil {
 			return "", err
-		} else if n > 1 && !guard.Off(guard.PoolDuplicateScan) {
-			return "", refused(name, ReasonDuplicatePool, "")
 		}
 		next := &pb.StoragePool{PoolUuid: uuid, State: pb.StoragePoolState_STORAGE_POOL_STATE_REGISTERING}
 		m.identityRecord(next, p, s, id, probes)

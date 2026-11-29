@@ -66,9 +66,11 @@ func TestReregisterAfterIdentityChange(t *testing.T) {
 	h.open()
 	assert.Equal(t, ReasonIdentityMismatch, h.status().Reason)
 
-	err := h.m.Reregister(context.Background(), testPeer, testPool, false, TakeOver{})
+	err := h.m.Reregister(context.Background(), testPeer, testPool, ReregisterOptions{ConfirmOpsLost: false, TakeOver: TakeOver{}})
 	assert.Equal(t, ReasonRefused, ReasonOf(err), "the confirmation flag is required")
-	require.NoError(t, h.m.Reregister(context.Background(), testPeer, testPool, true, TakeOver{}))
+	err = h.m.Reregister(context.Background(), testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true})
+	assert.Equal(t, ReasonIdentityMismatch, ReasonOf(err), "another filesystem UUID needs the replaced-device acknowledgement")
+	require.NoError(t, h.m.Reregister(context.Background(), testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, ReplacedDevice: true}))
 	h.m.RecoveryDone()
 	assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
 	rec := h.rec()
@@ -110,17 +112,17 @@ func TestReregisterForeignHostRule(t *testing.T) {
 	assert.Equal(t, ReasonForeignHost, h.status().Reason)
 	ctx := context.Background()
 
-	err := h.m.Reregister(ctx, testPeer, testPool, true, TakeOver{})
+	err := h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{}})
 	assert.Equal(t, ReasonForeignHost, ReasonOf(err))
-	err = h.m.Reregister(ctx, testPeer, testPool, true, TakeOver{FromHost: "host-8", ConfirmHostDown: true})
+	err = h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{FromHost: "host-8", ConfirmHostDown: true}})
 	assert.Equal(t, ReasonForeignHost, ReasonOf(err), "the named host must be the marker's")
-	err = h.m.Reregister(ctx, testPeer, testPool, true, TakeOver{FromHost: "host-9"})
+	err = h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{FromHost: "host-9"}})
 	assert.Equal(t, ReasonForeignHost, ReasonOf(err), "not known to be revoked and not confirmed down")
 	assert.Equal(t, "host-9", h.markerOnDisk().HostID, "nothing is written")
 
 	h.o.HostRevoked = func(_ context.Context, id string) (bool, error) { return id == "host-9", nil }
 	h.open()
-	require.NoError(t, h.m.Reregister(ctx, testPeer, testPool, true, TakeOver{FromHost: "host-9"}))
+	require.NoError(t, h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{FromHost: "host-9"}}))
 	assert.Equal(t, testHost, h.markerOnDisk().HostID)
 
 	h2 := newHx(t)
@@ -129,20 +131,45 @@ func TestReregisterForeignHostRule(t *testing.T) {
 	mk.HostID = "host-9"
 	h2.writeMarkerFile(mk)
 	h2.open()
-	require.NoError(t, h2.m.Reregister(ctx, testPeer, testPool, true, TakeOver{FromHost: "host-9", ConfirmHostDown: true}))
+	require.NoError(t, h2.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{FromHost: "host-9", ConfirmHostDown: true}}))
 	evs := h2.auditEvents()
 	assert.Contains(t, evs[len(evs)-1].Detail, "take_over=true")
+}
+
+// Re-registration over a missing or invalid marker needs the no-marker flag
+// and the confirmation that any other host is down (guard
+// pool-reregister-no-marker); another filesystem UUID needs the
+// replaced-device acknowledgement (guard pool-reregister-replaced-device).
+func TestReregisterWithoutMarker(t *testing.T) {
+	ctx := context.Background()
+	h := newHx(t)
+	h.register()
+	require.NoError(t, os.Remove(filepath.Join(h.dir, MarkerName)))
+	h.open()
+	assert.Equal(t, ReasonMarkerInvalid, h.status().Reason)
+	err := h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true})
+	assert.Equal(t, ReasonMarkerInvalid, ReasonOf(err))
+	err = h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, NoMarker: true})
+	assert.Equal(t, ReasonMarkerInvalid, ReasonOf(err), "the confirmation that other hosts are down is required too")
+	err = h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{ConfirmHostDown: true}})
+	assert.Equal(t, ReasonMarkerInvalid, ReasonOf(err))
+	_, err = os.Stat(filepath.Join(h.dir, MarkerName))
+	assert.True(t, os.IsNotExist(err), "nothing is written")
+	require.NoError(t, h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, NoMarker: true, TakeOver: TakeOver{ConfirmHostDown: true}}))
+	h.m.RecoveryDone()
+	assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
+	assert.Equal(t, uint64(2), h.markerOnDisk().Epoch)
 }
 
 // Re-registration refusals.
 func TestReregisterRefusals(t *testing.T) {
 	ctx := context.Background()
 	h := newHx(t)
-	err := h.m.Reregister(ctx, testPeer, testPool, true, TakeOver{})
+	err := h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{}})
 	assert.Equal(t, ReasonNotRegistered, ReasonOf(err))
 	h.register()
 	require.NoError(t, h.m.RecordFault(ctx, testPool, opstore.OpRef{}, errors.New("EIO")))
-	err = h.m.Reregister(ctx, testPeer, testPool, true, TakeOver{})
+	err = h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{}})
 	assert.Equal(t, ReasonFsyncFault, ReasonOf(err), "an fsync fault is acknowledged first")
 }
 
@@ -412,7 +439,7 @@ func TestInterruptedCommandsAreFinishedByThemselves(t *testing.T) {
 	err = h.m.Register(ctx, testPeer, testPool, h.dir)
 	assert.Equal(t, ReasonRefused, ReasonOf(err))
 	assert.Contains(t, err.Error(), "incomplete")
-	err = h.m.Reregister(ctx, testPeer, testPool, true, TakeOver{})
+	err = h.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{}})
 	assert.Equal(t, ReasonRefused, ReasonOf(err))
 	assert.Contains(t, err.Error(), "adoption is incomplete")
 	_, err = os.Stat(filepath.Join(h.dir, "vms", "vm-a", bindA))
@@ -425,7 +452,7 @@ func TestInterruptedCommandsAreFinishedByThemselves(t *testing.T) {
 	h2.h.crash = nil
 	h2.o.Evidence = &fakeEvidence{quiet: true}
 	h2.open()
-	err = h2.m.Reregister(ctx, testPeer, testPool, true, TakeOver{})
+	err = h2.m.Reregister(ctx, testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, TakeOver: TakeOver{}})
 	assert.Equal(t, ReasonRefused, ReasonOf(err))
 	assert.Contains(t, err.Error(), "registration is incomplete")
 	_, err = h2.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})

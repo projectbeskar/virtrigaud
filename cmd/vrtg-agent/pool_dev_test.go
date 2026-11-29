@@ -70,6 +70,8 @@ func TestPoolCommandSendsTheRequest(t *testing.T) {
 		{[]string{"register", "--name=pool-a", "--path=/srv/pool-a"}, pool.AdminRequest{Command: "register", Name: "pool-a", Path: "/srv/pool-a"}},
 		{[]string{"reregister", "--name=pool-a", "--i-understand-ops-become-lost", "--take-over-from-host=h2", "--confirm-host-down"},
 			pool.AdminRequest{Command: "reregister", Name: "pool-a", ConfirmOpsLost: true, TakeOverFromHost: "h2", ConfirmHostDown: true}},
+		{[]string{"reregister", "--name=pool-a", "--i-understand-ops-become-lost", "--no-marker", "--confirm-host-down", "--replaced-device"},
+			pool.AdminRequest{Command: "reregister", Name: "pool-a", ConfirmOpsLost: true, NoMarker: true, ConfirmHostDown: true, ReplacedDevice: true}},
 		{[]string{"adopt", "--name=pool-a", "--purge"}, pool.AdminRequest{Command: "adopt", Name: "pool-a", Purge: true}},
 		{[]string{"ack-fault", "--name=pool-a"}, pool.AdminRequest{Command: "ack-fault", Name: "pool-a"}},
 		{[]string{"status"}, pool.AdminRequest{Command: "status"}},

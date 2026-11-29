@@ -28,6 +28,7 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -87,6 +88,9 @@ type hooks struct {
 	// crash, when it returns true for a point, stops the operation there as
 	// a crash would: nothing after it runs, nothing is committed.
 	crash func(point string) bool
+	// scan replaces the duplicate scan's walk; scanTimeout its bound.
+	scan        func(poolUUID string) (int, error)
+	scanTimeout time.Duration
 }
 
 // errCrashed is returned by a test crash point.
@@ -395,7 +399,7 @@ func (m *Manager) openSite(p *pool, latch *fsx.Latch) (*site, Reason, string, er
 		s.close()
 		return nil, ReasonNotMounted, "the opened root is not on the mounted device", nil
 	}
-	s.marker, s.markerErr = readMarker(s.dir)
+	s.marker, s.markerErr = readMarker(s.dir, m.ownMarker)
 	return s, "", "", nil
 }
 
@@ -403,9 +407,16 @@ func (m *Manager) openSite(p *pool, latch *fsx.Latch) (*site, Reason, string, er
 var errNoMarker = errors.New("pool: no marker")
 
 // readMarker reads and verifies the marker through the root directory handle
-// (openat2, no symlinks, a regular file with one link, at most 4 KiB).
-func readMarker(dir *fsx.File) (*Marker, error) {
-	f, err := dir.OpenFile(MarkerName, unix.O_RDONLY|unix.O_NOFOLLOW)
+// (openat2, no symlinks). The open does not block (O_NONBLOCK, O_NOCTTY), so
+// a FIFO or a device node in the marker's place cannot stall the agent; the
+// opened inode must be a regular file with one link, at most 4 KiB, owned by
+// a uid that trusted accepts.
+func readMarker(dir *fsx.File, trusted func(uid uint32) bool) (*Marker, error) {
+	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NOCTTY
+	if !guard.Off(guard.PoolMarkerNonBlocking) {
+		flags |= unix.O_NONBLOCK
+	}
+	f, err := dir.OpenFile(MarkerName, flags)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
 			return nil, errNoMarker
@@ -420,12 +431,21 @@ func readMarker(dir *fsx.File) (*Marker, error) {
 	if !st.IsRegular() || st.Nlink != 1 || st.Size <= 0 || st.Size > MaxMarkerSize {
 		return nil, fmt.Errorf("%w: not a regular file of at most %d bytes", ErrMarker, MaxMarkerSize)
 	}
+	if !trusted(st.UID) {
+		return nil, fmt.Errorf("%w: owned by uid %d", ErrMarker, st.UID)
+	}
 	buf := make([]byte, st.Size)
 	n, err := f.ReadAt(buf, 0)
 	if err != nil && n != len(buf) {
 		return nil, fmt.Errorf("%w: read: %w", ErrMarker, err)
 	}
 	return DecodeMarker(buf[:n])
+}
+
+// ownMarker accepts only the agent's own user as the owner of a pool's
+// marker: the agent writes it, with mode 0600.
+func (m *Manager) ownMarker(uid uint32) bool {
+	return int(uid) == m.agentUID || guard.Off(guard.PoolMarkerOwner)
 }
 
 // probeIdentity runs the identity probe on the site.
@@ -564,12 +584,13 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 	if !m.encryptedOK(id) {
 		return notReady(ReasonUnsupportedFS, detailNotEncrypted)
 	}
-	dup, err := m.duplicates(rec.GetPoolUuid())
-	if err != nil {
+	if err := m.checkDuplicates(name, rec.GetPoolUuid()); err != nil {
+		if r := ReasonOf(err); r != "" {
+			var re *RefusedError
+			_ = errors.As(err, &re)
+			return notReady(r, re.Detail)
+		}
 		return Status{}, err
-	}
-	if dup > 1 && !guard.Off(guard.PoolDuplicateScan) {
-		return notReady(ReasonDuplicatePool, fmt.Sprintf("%d mounted filesystems carry this pool", dup))
 	}
 	dec, err := m.decide(ctx, name, s.marker, rec)
 	if err != nil {

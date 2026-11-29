@@ -653,6 +653,20 @@ const (
 	PoolEncryptedEveryPath Name = "pool-encrypted-every-path"
 	// PoolEncryptedLUKSOnly: only LUKS1 or LUKS2 dm-crypt mappings count as encryption (plain dm-crypt does not).
 	PoolEncryptedLUKSOnly Name = "pool-encrypted-luks-only"
+	// PoolMarkerNonBlocking: a marker is opened without blocking, so a FIFO or device in its place cannot stall the agent.
+	PoolMarkerNonBlocking Name = "pool-marker-non-blocking"
+	// PoolMarkerOwner: a pool's own marker must be a regular file owned by the agent's user.
+	PoolMarkerOwner Name = "pool-marker-owner"
+	// PoolScanTrustedOwner: the duplicate scan counts only markers owned by the agent's user or root.
+	PoolScanTrustedOwner Name = "pool-scan-trusted-owner"
+	// PoolScanRootNotWritable: the duplicate scan ignores a mount root that is group- or world-writable.
+	PoolScanRootNotWritable Name = "pool-scan-root-not-writable"
+	// PoolScanBounded: the duplicate scan is bounded in time; one that does not finish leaves the pool not ready.
+	PoolScanBounded Name = "pool-scan-bounded"
+	// PoolReregisterNoMarker: re-registration over a missing or invalid marker needs the no-marker flag and the confirmation that any other host is down.
+	PoolReregisterNoMarker Name = "pool-reregister-no-marker"
+	// PoolReregisterReplacedDevice: re-registration onto another filesystem UUID needs the replaced-device acknowledgement.
+	PoolReregisterReplacedDevice Name = "pool-reregister-replaced-device"
 )
 
 // All lists every guard, in a fixed order.
@@ -706,5 +720,12 @@ func All() []Name {
 		PoolScopeRootPopulated,
 		PoolEncryptedEveryPath,
 		PoolEncryptedLUKSOnly,
+		PoolMarkerNonBlocking,
+		PoolMarkerOwner,
+		PoolScanTrustedOwner,
+		PoolScanRootNotWritable,
+		PoolScanBounded,
+		PoolReregisterNoMarker,
+		PoolReregisterReplacedDevice,
 	}
 }

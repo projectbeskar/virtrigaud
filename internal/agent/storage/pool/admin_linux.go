@@ -177,7 +177,8 @@ func (m *Manager) Exec(ctx context.Context, peer *Peer, req AdminRequest) AdminR
 	case CmdRegister:
 		err = m.Register(ctx, peer, req.Name, req.Path)
 	case CmdReregister:
-		err = m.Reregister(ctx, peer, req.Name, req.ConfirmOpsLost, TakeOver{FromHost: req.TakeOverFromHost, ConfirmHostDown: req.ConfirmHostDown})
+		err = m.Reregister(ctx, peer, req.Name, ReregisterOptions{ConfirmOpsLost: req.ConfirmOpsLost, NoMarker: req.NoMarker, ReplacedDevice: req.ReplacedDevice,
+			TakeOver: TakeOver{FromHost: req.TakeOverFromHost, ConfirmHostDown: req.ConfirmHostDown}})
 	case CmdAdopt:
 		var r AdoptReport
 		r, err = m.Adopt(ctx, peer, req.Name, req.Purge, TakeOver{FromHost: req.TakeOverFromHost, ConfirmHostDown: req.ConfirmHostDown})

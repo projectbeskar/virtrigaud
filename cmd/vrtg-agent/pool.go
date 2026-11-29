@@ -42,8 +42,11 @@ commands:
               register an empty, mounted XFS or ext4 filesystem as the pool n
   reregister  --name <n> --i-understand-ops-become-lost
               [--take-over-from-host <host> [--confirm-host-down]]
+              [--no-marker --confirm-host-down] [--replaced-device]
               register the pool again after its identity changed or its marker
-              became invalid; its open storage operations and bindings are held
+              became invalid; its open storage operations and bindings are held.
+              A missing or invalid marker needs --no-marker and
+              --confirm-host-down; a new filesystem UUID needs --replaced-device
   adopt       --name <n> --purge [--take-over-from-host <host> [--confirm-host-down]]
               re-attach a pool of a lost agent store: everything on it goes to
               the trash, binding by binding, only where no VM can be running
@@ -78,7 +81,9 @@ func poolCommand(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&req.Name, "name", "", "pool name")
 		fs.BoolVar(&req.ConfirmOpsLost, "i-understand-ops-become-lost", false, "acknowledge that open storage operations become lost")
 		fs.StringVar(&req.TakeOverFromHost, "take-over-from-host", "", "the other host the marker names")
-		fs.BoolVar(&req.ConfirmHostDown, "confirm-host-down", false, "confirm that the other host is down")
+		fs.BoolVar(&req.ConfirmHostDown, "confirm-host-down", false, "confirm that the other host (or, with --no-marker, any other host) is down")
+		fs.BoolVar(&req.NoMarker, "no-marker", false, "acknowledge that the pool's marker is missing or invalid")
+		fs.BoolVar(&req.ReplacedDevice, "replaced-device", false, "acknowledge that the filesystem UUID changed because the device or filesystem was replaced")
 	case pool.CmdAdopt:
 		fs.StringVar(&req.Name, "name", "", "pool name")
 		fs.BoolVar(&req.Purge, "purge", false, "acknowledge that the pool's content goes to the trash")
@@ -109,8 +114,8 @@ func poolCommand(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "--path is required")
 		return 2
 	}
-	if req.ConfirmHostDown && req.TakeOverFromHost == "" {
-		_, _ = fmt.Fprintln(stderr, "--confirm-host-down needs --take-over-from-host")
+	if req.ConfirmHostDown && req.TakeOverFromHost == "" && !req.NoMarker {
+		_, _ = fmt.Fprintln(stderr, "--confirm-host-down needs --take-over-from-host or --no-marker")
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

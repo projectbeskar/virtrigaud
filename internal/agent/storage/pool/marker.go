@@ -44,8 +44,8 @@ const (
 	MaxMarkerSize = 4096
 	// MarkerVersion is the marker format version.
 	MarkerVersion = 1
-	// markerMode is the mode of a written marker.
-	markerMode = 0o644
+	// markerMode is the mode of a written marker: only the agent reads it.
+	markerMode = 0o600
 )
 
 // ErrMarker reports a marker that does not decode, fails its seal or is not
