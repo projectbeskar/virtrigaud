@@ -29,6 +29,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 )
 
 // CgroupScope is the VMMEvidence of a cgroup v2 VM scope: VM leaves are the
@@ -37,8 +39,12 @@ import (
 type CgroupScope struct {
 	// Path is the scope directory in the cgroup v2 hierarchy.
 	Path string
-	// Ino, when non-zero, is the scope directory's inode recorded when the
-	// scope was created; another inode is unverifiable.
+	// Ino is the scope directory's inode, recorded when the scope was
+	// created; another inode is unverifiable. Zero skips the check, which
+	// only tests do: the agent must set it from the inode it journalled
+	// when it created the scope, so that a scope removed and created again
+	// (or another directory at the path) is never taken for the recorded
+	// one.
 	Ino uint64
 	// statfsType returns the filesystem magic of a path (tests replace it).
 	statfsType func(path string) (int64, error)
@@ -98,10 +104,19 @@ func populated(dir string) (bool, error) {
 	return false, fmt.Errorf("%w: %s/cgroup.events has no populated line", errScope, dir)
 }
 
-// ScopeQuiet implements VMMEvidence.
+// ScopeQuiet implements VMMEvidence. The scope is quiet when its own
+// cgroup.events reports "populated 0": that counts every process in every
+// descendant cgroup, VM leaves and anything else under the scope alike.
 func (c CgroupScope) ScopeQuiet(_ context.Context) (bool, error) {
 	if err := c.verify(); err != nil {
 		return false, err
+	}
+	if !guard.Off(guard.PoolScopeRootPopulated) {
+		pop, err := populated(c.Path)
+		if err != nil {
+			return false, err
+		}
+		return !pop, nil
 	}
 	ents, err := os.ReadDir(filepath.Join(c.Path, "vms"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -111,15 +126,8 @@ func (c CgroupScope) ScopeQuiet(_ context.Context) (bool, error) {
 		return false, fmt.Errorf("%w: %w", errScope, err)
 	}
 	for _, e := range ents {
-		if !e.IsDir() {
-			continue
-		}
-		pop, err := populated(filepath.Join(c.Path, "vms", e.Name()))
-		if err != nil {
+		if pop, err := populated(filepath.Join(c.Path, "vms", e.Name())); err != nil || pop {
 			return false, err
-		}
-		if pop {
-			return false, nil
 		}
 	}
 	return true, nil

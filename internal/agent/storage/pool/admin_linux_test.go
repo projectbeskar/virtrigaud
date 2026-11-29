@@ -181,34 +181,42 @@ func TestCgroupScope(t *testing.T) {
 	dir := t.TempDir()
 	cg := CgroupScope{Path: dir, statfsType: func(string) (int64, error) { return unix.CGROUP2_SUPER_MAGIC, nil }}
 	ctx := context.Background()
+	events := func(d, v string) {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(d, "cgroup.events"), []byte(v), 0o644))
+	}
+	events(dir, "populated 0\nfrozen 0\n")
 	quiet, err := cg.ScopeQuiet(ctx)
 	require.NoError(t, err)
-	assert.True(t, quiet, "no vms directory: no leaf")
+	assert.True(t, quiet)
 	ok, err := cg.LeafEmpty(ctx, "vm-a")
 	require.NoError(t, err)
 	assert.True(t, ok, "an absent leaf is empty")
 
-	leaf := filepath.Join(dir, "vms", "vm-a")
-	require.NoError(t, os.MkdirAll(leaf, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(leaf, "cgroup.events"), []byte("populated 1\nfrozen 0\n"), 0o644))
+	// A process anywhere under the scope, not only in a VM leaf, makes it
+	// not quiet (guard pool-scope-root-populated).
+	events(dir, "populated 1\n")
+	events(filepath.Join(dir, "helpers", "x"), "populated 1\n")
 	quiet, err = cg.ScopeQuiet(ctx)
 	require.NoError(t, err)
 	assert.False(t, quiet)
+
+	leaf := filepath.Join(dir, "vms", "vm-a")
+	events(leaf, "populated 1\nfrozen 0\n")
 	ok, err = cg.LeafEmpty(ctx, "vm-a")
 	require.NoError(t, err)
 	assert.False(t, ok)
-
-	require.NoError(t, os.WriteFile(filepath.Join(leaf, "cgroup.events"), []byte("populated 0\n"), 0o644))
-	quiet, err = cg.ScopeQuiet(ctx)
-	require.NoError(t, err)
-	assert.True(t, quiet)
+	events(leaf, "populated 0\n")
 	ok, err = cg.LeafEmpty(ctx, "vm-a")
 	require.NoError(t, err)
 	assert.True(t, ok)
 
-	require.NoError(t, os.WriteFile(filepath.Join(leaf, "cgroup.events"), []byte("frozen 0\n"), 0o644))
+	events(leaf, "frozen 0\n")
 	_, err = cg.LeafEmpty(ctx, "vm-a")
 	assert.ErrorIs(t, err, errScope, "an unreadable leaf is unknown, never empty")
+	events(dir, "frozen 0\n")
+	_, err = cg.ScopeQuiet(ctx)
+	assert.ErrorIs(t, err, errScope, "an unreadable scope is unknown, never quiet")
 	_, err = cg.LeafEmpty(ctx, "../etc")
 	assert.ErrorIs(t, err, errScope)
 

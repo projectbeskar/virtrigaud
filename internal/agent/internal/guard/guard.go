@@ -647,6 +647,8 @@ const (
 	PoolQuotaEnforced Name = "pool-quota-enforced"
 	// PoolAdoptResumeIdentity: an interrupted adoption resumes only on the filesystem and device it started on.
 	PoolAdoptResumeIdentity Name = "pool-adopt-resume-identity"
+	// PoolScopeRootPopulated: the VM scope is quiet only when its own cgroup.events (every descendant) reports populated 0.
+	PoolScopeRootPopulated Name = "pool-scope-root-populated"
 )
 
 // All lists every guard, in a fixed order.
@@ -697,5 +699,6 @@ func All() []Name {
 		PoolSyncAckRoot,
 		PoolQuotaEnforced,
 		PoolAdoptResumeIdentity,
+		PoolScopeRootPopulated,
 	}
 }
