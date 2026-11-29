@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/hostidentity/answer.go`: `hw_regressed` joins the ledger quarantine reasons the manager accepts in a state reason.
 - `internal/operation/grant.go`, `reexport.go`: The manager's minter refuses grant version 3 explicitly.
 - `docs/per-host-agent-development.md` (new "Host-scoped fencing (development builds)" section), `docs/operation-grants-wire-shape.md`, `docs/host-agent-enrolment.md` (new "Host-scoped fencing records" section), `docs/README.md`.
+- `hack/agent-mutation.sh`: Guard names may contain digits, and a guard declaration the script cannot parse now stops the run. Before, such a guard was skipped without a word and so never tested.
 
 ### Why
 Operation identity stops an operation from running twice, but not a deposed manager from mutating a host after a newer one took over. Host-scoped fencing puts the fence at the host: the agent accepts mutations only under the manager epoch it has durably activated on a manager-signed grant, raises it only within bounds, keeps manager-signed evidence of the authority log position, and lets an operation from an earlier term continue only once the current term adopts it. This change is the agent side only; the manager draws no fencing-mode record and signs no fencing grant yet, and release builds keep refusing every fencing shape.
