@@ -58,6 +58,13 @@ const (
 	RuleChain Rule = "chain"
 	// RuleSignature: the signature over the body does not verify.
 	RuleSignature Rule = "signature"
+	// RuleGenerationBinding: the issuer names no authority generation, the
+	// leaf names another authority than its issuer, or the body's
+	// authority_generation or install_id is not the one the issuer names.
+	RuleGenerationBinding Rule = "generation_binding"
+	// RuleLeafLifetime: the grant-signing leaf is valid for longer than
+	// MaxLeafLifetime.
+	RuleLeafLifetime Rule = "leaf_lifetime"
 	// RuleAuthorityGeneration: authority_generation is below the verifier's
 	// minimum.
 	RuleAuthorityGeneration Rule = "authority_generation"

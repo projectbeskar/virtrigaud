@@ -17,6 +17,8 @@ limitations under the License.
 package operation
 
 import (
+	"net/url"
+
 	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -64,6 +66,10 @@ const (
 	RuleChain = grantverify.RuleChain
 	// RuleSignature is grantverify.RuleSignature.
 	RuleSignature = grantverify.RuleSignature
+	// RuleGenerationBinding is grantverify.RuleGenerationBinding.
+	RuleGenerationBinding = grantverify.RuleGenerationBinding
+	// RuleLeafLifetime is grantverify.RuleLeafLifetime.
+	RuleLeafLifetime = grantverify.RuleLeafLifetime
 	// RuleAuthorityGeneration is grantverify.RuleAuthorityGeneration.
 	RuleAuthorityGeneration = grantverify.RuleAuthorityGeneration
 	// RuleValidity is grantverify.RuleValidity.
@@ -136,7 +142,27 @@ const (
 	// DefaultMaxClockSkew is how far in the future issued_at may be by the
 	// verifier's clock when VerifierConfig.MaxClockSkew is 0.
 	DefaultMaxClockSkew = grantverify.DefaultMaxClockSkew
+	// MaxAuthorityGeneration is grantverify.MaxAuthorityGeneration.
+	MaxAuthorityGeneration = grantverify.MaxAuthorityGeneration
+	// MaxLeafLifetime is grantverify.MaxLeafLifetime.
+	MaxLeafLifetime = grantverify.MaxLeafLifetime
 )
+
+// AuthorityName is grantverify.AuthorityName: the authority an issuer or a
+// grant-signing leaf names.
+type AuthorityName = grantverify.AuthorityName
+
+// AuthorityIssuerURI returns the issuer's authority name; see
+// grantverify.AuthorityIssuerURI.
+func AuthorityIssuerURI(trustDomain string, installID []byte, generation uint64) (*url.URL, error) {
+	return grantverify.AuthorityIssuerURI(trustDomain, installID, generation)
+}
+
+// GrantLeafURI returns a grant-signing leaf's authority name; see
+// grantverify.GrantLeafURI.
+func GrantLeafURI(trustDomain string, installID []byte, generation uint64) (*url.URL, error) {
+	return grantverify.GrantLeafURI(trustDomain, installID, generation)
+}
 
 // NewVerifier returns a verifier for cfg; see grantverify.NewVerifier.
 func NewVerifier(cfg VerifierConfig) (*Verifier, error) { return grantverify.NewVerifier(cfg) }

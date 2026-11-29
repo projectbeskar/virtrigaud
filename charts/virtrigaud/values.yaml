@@ -398,6 +398,45 @@ experimental:
     #   - namespace: infra
     #     name: ch
     providers: []
+  # Operation-grant signing custody (development builds only): an
+  # authority signer sidecar (vrtg-authority-signer) in the manager pod holds
+  # the generation issuer keys and certifies the leader manager's one-hour
+  # grant keys over a Unix socket. The key Secret is mounted into the sidecar
+  # container alone and nobody is granted RBAC read on it; the manager is
+  # started with the custody flags and refuses to sign while it may read the
+  # Secret. Off by default; see docs/authority-custody.md.
+  authorityCustody:
+    enabled: false
+    # Must be set to true together with enabled: an explicit statement that
+    # the manager and sidecar images are development builds. Rendering
+    # fails otherwise.
+    developmentBuild: false
+    # The sidecar image, holding /vrtg-authority-signer built with the
+    # virtrigaud_dev tag. Required: no default (the release manager image
+    # does not carry it).
+    image:
+      repository: ""
+      tag: ""
+      pullPolicy: IfNotPresent
+    # Name of the Secret in the release namespace holding anchor.crt and,
+    # per generation g, issuer-g<g>.crt and issuer-g<g>.key (see
+    # docs/authority-custody.md). Required. Mounted into the sidecar only
+    # (mode 0440, readable through the pod's fsGroup).
+    keySecret: ""
+    # Name of the Secret in the release namespace holding the manager's
+    # operation-intent MAC key (data key "intent": 64 lowercase hexadecimal
+    # characters). Required. Mounted into the manager container only.
+    intentKeySecret: ""
+    # The sidecar's own user, which must differ from the manager's. The
+    # sidecar accepts connections from the manager's user only.
+    runAsUser: 65533
+    resources:
+      limits:
+        cpu: 100m
+        memory: 64Mi
+      requests:
+        cpu: 10m
+        memory: 16Mi
 
 # Security configuration
 security:

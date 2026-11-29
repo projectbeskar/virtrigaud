@@ -101,12 +101,14 @@ the rule:
 | A grant body over 64 KiB, a signature over 160 bytes or a certificate over 8 KiB (checked before anything is parsed) | `GRANT_UNAUTHENTICATED` |
 | A request over 4 MiB | `GRANT_MISMATCH` |
 | No grant; a chain that is not exactly a leaf and a path length 0 issuer chaining to a pinned anchor; a leaf without the grant-signing profile (below); an issuer without `keyCertSign`; a certificate that is not valid now; a key that is not ECDSA P-256; a signature that does not verify | `GRANT_UNAUTHENTICATED` |
+| A leaf valid for longer than one hour and five minutes (rule `leaf_lifetime`); an issuer that names no authority generation, or a leaf that does not name the issuer's authority with the grant role (rule `generation_binding`; see [Generation binding](#generation-binding)) | `GRANT_UNAUTHENTICATED` |
 | `authority_generation` below the verifier's minimum; an expired grant, one issued in the future, or one valid for more than one hour | `GRANT_UNAUTHENTICATED` |
 | Unknown fields in the envelope, the grant, the body, any message nested in it, or the decoded request | `GRANT_MISMATCH` |
 | An `UNSPECIFIED` or unknown `grant_kind` or `kind`; an unknown enum value anywhere in the body or the request; a grant kind other than `OPERATION` | `GRANT_MISMATCH` |
 | `grant_version` 0 or not 1; field 26, 28 or 29 set; an administrative field (20–25) set | `GRANT_MISMATCH` |
 | A counter that is 0; an identifier of the wrong length; an empty Provider, host or VM uid; a missing timestamp | `GRANT_MISMATCH` |
 | Another installation, Provider, host or enrolment | `GRANT_MISMATCH` |
+| An `authority_generation` or `install_id` other than the ones the issuer names (checked after the binding above, rule `generation_binding`) | `GRANT_UNAUTHENTICATED` |
 | A kind that names another RPC or request type than the call; a request that does not decode as that type, carries an envelope of its own, or disagrees with the kind's fixed `op`; an `intent_digest` that does not match the request bytes | `GRANT_MISMATCH` |
 
 The signature is checked before the body is decoded, and the body is never re-encoded.
@@ -125,6 +127,33 @@ extended key usage at all**: a leaf with `serverAuth`, `clientAuth`, `anyExtende
 or any other EKU OID is refused. The issuer must be a CA with path length 0 and
 `keyCertSign`. A dedicated grant-signing EKU OID may replace the "no EKU" rule later.
 
+### Generation binding
+
+The authority generation is bound to the certificate chain. The path length 0 issuer
+carries exactly one subject alternative name, a URI naming one generation of one
+installation, and the grant-signing leaf names the same authority with the role `grant`:
+
+```text
+issuer: spiffe://<trust domain>/virtrigaud/authority/<install>/g<generation>
+leaf:   spiffe://<trust domain>/virtrigaud/authority/<install>/g<generation>/grant
+```
+
+`<install>` is the 32 lowercase hexadecimal characters of the 16-byte `install_id`, and
+`<generation>` a decimal number from 1 to 8388607 (2^23 − 1) without leading zeros. Any
+other form (another scheme, a port, a query, upper-case hexadecimal, a DNS name or
+e-mail address beside the URI, two URIs) is refused. A grant's `authority_generation` and
+`install_id` must equal the ones the issuer names. A leaf certified by an older
+generation's issuer therefore cannot claim a newer generation, so a verifier's minimum
+generation (`VerifierConfig.MinAuthorityGeneration`, up to 2^23 − 1) retires every older
+issuer's keys. The trust domain is checked for form and for agreement between the leaf
+and its issuer only; agents do not compare it with their own yet.
+
+The leaf is also refused when it is valid (`notAfter − notBefore`) for longer than one hour
+and five minutes, whatever its issuer signed: the custody sets the grant-key lifetime to
+one hour (see [Authority custody](authority-custody.md)), and the cap stops whoever holds
+an issuer key from minting a long-lived grant key. Changing the cap needs a new agent
+release.
+
 **The grant anchor and the host-agent CA share nothing.** Leaf profiles alone do not keep
 the two hierarchies apart: whoever holds the host-agent sub-CA key could otherwise issue a
 leaf with no EKU that verifies as a grant signer. A development manager with per-host agent
@@ -141,8 +170,11 @@ installation id from the file named by `--dev-operation-signer-key-file`, makes 
 self-signed anchor certificate from the key (stable for a key, so a verifier that pinned it
 keeps verifying after a manager restart), and mints in-process ECDSA P-256 keys for a path
 length 0 issuer and a one-hour grant-signing leaf, which it re-mints before they expire.
-`authority_generation` is always 1. The key is exportable by construction: never use it
-outside development.
+`authority_generation` is always 1, and the issuer and the leaf name it under the trust
+domain `virtrigaud-dev.invalid` ([Generation binding](#generation-binding)). The key is
+exportable by construction: never use it outside development. The custody signer
+([Authority custody](authority-custody.md)) replaces it: the manager then holds no
+long-lived key of the authority.
 
 The key file is PEM with exactly two blocks, a PKCS#8 `PRIVATE KEY` (P-256) and a
 `VIRTRIGAUD DEV INSTALL ID` holding 16 bytes:
@@ -851,9 +883,9 @@ until the next attempt is sent, and `OperationInProgress` while an attempt is in
   host-agent CA that both chain to an external issuer configured on neither side are not
   detected. Keep them under unrelated roots.
 - No fencing: the epoch fields carry identity only, with no ordering.
-- `authority_generation` is not yet bound to the generation the issuer certificate names;
-  it is only checked to be at least 1, and a verifier refuses a configured minimum above 1
-  until that binding exists.
+- The generation is bound to the chain, but the per-host agent still verifies with the
+  minimum generation 1: it keeps no durable per-enrolment minimum yet, so moving to a new
+  generation does not yet retire the older generations' keys at the agents.
 - Only the seven VM lifecycle kinds are sent as signed operations; snapshots, clones,
   image prepares, migrations and adoption are refused locally for a Provider that
   requires operation identity. No VirtualMachine field asks for a `Reboot` yet.

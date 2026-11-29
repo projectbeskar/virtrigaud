@@ -492,3 +492,74 @@ alone, never through the API.
 {{- $name -}}
 {{- end -}}
 {{- end }}
+
+{{/*
+Development builds only. Validates experimental.authorityCustody and returns
+"true" when it is enabled, "" otherwise. The custody key Secret holds the
+generation issuer keys: it is mounted into the authority signer sidecar alone,
+and the render fails wherever the chart would let the manager read Secrets in
+the release namespace (the cluster Secret scope, the release namespace listed
+in rbac.secrets.providerNamespaces or workloadNamespaces, or an
+rbac.additionalRules entry covering Secrets).
+*/}}
+{{- define "virtrigaud.authorityCustody" -}}
+{{- $ac := (dig "authorityCustody" dict (.Values.experimental | default dict)) | default dict -}}
+{{- if $ac.enabled -}}
+{{- if not $ac.developmentBuild -}}
+{{- fail "experimental.authorityCustody.enabled needs experimental.authorityCustody.developmentBuild=true: the custody signer works only with development builds of the manager and of the sidecar (built with the virtrigaud_dev tag); a release manager refuses its flags" -}}
+{{- end -}}
+{{- $image := $ac.image | default dict -}}
+{{- if not $image.repository -}}
+{{- fail "experimental.authorityCustody.image.repository is required: an image holding /vrtg-authority-signer built with the virtrigaud_dev tag" -}}
+{{- end -}}
+{{- if not $image.tag -}}
+{{- fail "experimental.authorityCustody.image.tag is required" -}}
+{{- end -}}
+{{- $nameRE := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" -}}
+{{- range $key := list "keySecret" "intentKeySecret" -}}
+{{- $v := toString (index $ac $key | default "") -}}
+{{- if or (eq $v "") (gt (len $v) 253) (not (regexMatch $nameRE $v)) -}}
+{{- fail (printf "experimental.authorityCustody.%s: %q is not a Secret name (it is required)" $key $v) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (toString $ac.keySecret) (toString $ac.intentKeySecret) -}}
+{{- fail "experimental.authorityCustody.keySecret and intentKeySecret must be different Secrets: the issuer keys go to the sidecar only, the intent key to the manager only" -}}
+{{- end -}}
+{{- $he := (dig "hostEnrolment" dict (.Values.experimental | default dict)) | default dict -}}
+{{- if and $he.ledgerKeySecret (eq (toString $he.ledgerKeySecret) (toString $ac.keySecret)) -}}
+{{- fail "experimental.authorityCustody.keySecret must not be the host ledger key Secret, which is mounted into the manager" -}}
+{{- end -}}
+{{- if ne (include "virtrigaud.secretsScope" .) "namespaced" -}}
+{{- fail "experimental.authorityCustody.enabled needs rbac.secrets.scope=namespaced: with the cluster scope the manager can read every Secret in the cluster, including the custody key Secret (see docs/manager-secret-access.md)" -}}
+{{- end -}}
+{{- $secrets := (dig "secrets" dict (.Values.rbac | default dict)) | default dict -}}
+{{- $granted := concat (splitList "," (include "virtrigaud.secretProviderNamespaces" .)) (splitList "," (include "virtrigaud.secretNamespaceList" (dict "value" $secrets.workloadNamespaces "name" "rbac.secrets.workloadNamespaces"))) -}}
+{{- if has .Release.Namespace $granted -}}
+{{- fail (printf "experimental.authorityCustody: the release namespace %q is listed in rbac.secrets.providerNamespaces or workloadNamespaces, so the manager could read the custody key Secret; keep it in a namespace whose Secrets no one but the sidecar uses" .Release.Namespace) -}}
+{{- end -}}
+{{- range $i, $rule := (.Values.rbac.additionalRules | default list) -}}
+{{- if not (kindIs "map" $rule) -}}
+{{- fail (printf "rbac.additionalRules[%d] must be a rule; it cannot be checked for Secret access, which experimental.authorityCustody.enabled requires" $i) -}}
+{{- end -}}
+{{- $groups := $rule.apiGroups | default list -}}
+{{- $resources := $rule.resources | default list -}}
+{{- if not (and (kindIs "slice" $groups) (kindIs "slice" $resources)) -}}
+{{- fail (printf "rbac.additionalRules[%d]: apiGroups and resources must be lists of strings; they cannot be checked for Secret access, which experimental.authorityCustody.enabled requires" $i) -}}
+{{- end -}}
+{{- if and (or (has "" $groups) (has "*" $groups)) (or (has "secrets" $resources) (has "*" $resources)) -}}
+{{- fail (printf "rbac.additionalRules[%d] grants Secret access in the core API group; it cannot be used with experimental.authorityCustody.enabled: the custody key Secret must not be readable by the manager" $i) -}}
+{{- end -}}
+{{- end -}}
+{{- $managerUID := (.Values.manager.securityContext | default dict).runAsUser | default (.Values.manager.podSecurityContext | default dict).runAsUser -}}
+{{- if not $managerUID -}}
+{{- fail "experimental.authorityCustody needs manager.securityContext.runAsUser (or podSecurityContext.runAsUser): the sidecar accepts connections from the manager's user only" -}}
+{{- end -}}
+{{- if not $ac.runAsUser -}}
+{{- fail "experimental.authorityCustody.runAsUser is required" -}}
+{{- end -}}
+{{- if eq (int64 $managerUID) (int64 $ac.runAsUser) -}}
+{{- fail "experimental.authorityCustody.runAsUser must differ from the manager's user: the sidecar runs as its own user" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end }}

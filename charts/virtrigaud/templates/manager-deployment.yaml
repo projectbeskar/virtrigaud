@@ -24,6 +24,14 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "virtrigaud.serviceAccountName" . }}
+      {{- $custody := include "virtrigaud.authorityCustody" . }}
+      {{- $ac := (dig "authorityCustody" dict (.Values.experimental | default dict)) | default dict }}
+      {{- if $custody }}
+      # Development builds only: no container gets the ServiceAccount token
+      # by default; it is projected into the manager container alone, so
+      # the authority signer sidecar holds no API credential.
+      automountServiceAccountToken: false
+      {{- end }}
       securityContext:
         {{- toYaml .Values.manager.podSecurityContext | nindent 8 }}
       containers:
@@ -83,6 +91,14 @@ spec:
         {{- $names = append $names (printf "%s/%s" .namespace .name) }}
         {{- end }}
         - --dev-agent-provider-inventory-watch={{ join "," $names }}
+        {{- end }}
+        {{- if $custody }}
+        # Development builds only: grants are signed with a one-hour grant key
+        # the authority signer sidecar certifies (docs/authority-custody.md).
+        # The manager refuses to sign while it may read the custody key Secret.
+        - --dev-authority-custody-socket=/var/run/virtrigaud-authority/custody.sock
+        - --dev-authority-custody-key-secret={{ .Release.Namespace }}/{{ $ac.keySecret }}
+        - --dev-operation-intent-key-file=/etc/virtrigaud/operation-intent/intent
         {{- end }}
         {{- if .Values.webhooks.enabled }}
         # Webhook serving certs are mounted at this path; the manager's certwatcher
@@ -146,9 +162,56 @@ spec:
           mountPath: /etc/virtrigaud/host-ledger-key
           readOnly: true
         {{- end }}
+        {{- if $custody }}
+        # Development builds only: the sidecar's socket directory and the
+        # manager's operation-intent key. The custody key Secret is not
+        # mounted here.
+        - name: authority-socket
+          mountPath: /var/run/virtrigaud-authority
+        - name: operation-intent-key
+          mountPath: /etc/virtrigaud/operation-intent
+          readOnly: true
+        - name: kube-api-access
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+        {{- end }}
         {{- with .Values.manager.volumeMounts }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+      {{- if $custody }}
+      # Development builds only: the authority signer sidecar. It runs as its
+      # own user, has no network listener, accepts the manager's user only on
+      # its Unix socket, and is the only container the custody key Secret is
+      # mounted into.
+      - name: authority-signer
+        image: "{{ $ac.image.repository }}:{{ $ac.image.tag }}"
+        imagePullPolicy: {{ $ac.image.pullPolicy | default "IfNotPresent" }}
+        command:
+        - /vrtg-authority-signer
+        args:
+        - serve
+        - --socket=/var/run/virtrigaud-authority/custody.sock
+        - --key-dir=/etc/virtrigaud/authority-custody
+        - --allowed-peer-uid={{ (.Values.manager.securityContext | default dict).runAsUser | default (.Values.manager.podSecurityContext | default dict).runAsUser }}
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: {{ $ac.runAsUser }}
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          {{- toYaml $ac.resources | nindent 10 }}
+        volumeMounts:
+        - name: authority-socket
+          mountPath: /var/run/virtrigaud-authority
+        - name: authority-custody-key
+          mountPath: /etc/virtrigaud/authority-custody
+          readOnly: true
+      {{- end }}
       volumes:
       - name: tmp
         emptyDir: {{ include "virtrigaud.tmpEmptyDir" (dict "value" .Values.manager.tmpSizeLimit "name" "manager.tmpSizeLimit") }}
@@ -162,6 +225,43 @@ spec:
         secret:
           secretName: {{ . }}
           defaultMode: 0400
+      {{- end }}
+      {{- if $custody }}
+      - name: authority-socket
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Mi
+      - name: authority-custody-key
+        secret:
+          secretName: {{ $ac.keySecret }}
+          defaultMode: 0440
+      - name: operation-intent-key
+        secret:
+          secretName: {{ $ac.intentKeySecret }}
+          defaultMode: 0440
+          items:
+          - key: intent
+            path: intent
+      # The ServiceAccount token, CA and namespace the kubelet would
+      # automount, for the manager container only.
+      - name: kube-api-access
+        projected:
+          defaultMode: 0440
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 3607
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
       {{- end }}
       {{- with .Values.manager.volumes }}
       {{- toYaml . | nindent 6 }}

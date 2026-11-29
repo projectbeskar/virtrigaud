@@ -37,12 +37,6 @@ import (
 // signer_cert_chain: the leaf and its path length 0 issuer.
 const chainLen = 2
 
-// maxEnforceableGeneration is the highest MinAuthorityGeneration a verifier
-// accepts. authority_generation is not yet bound to the generation the issuer
-// certificate names, so a higher floor would be a promise the verifier cannot
-// keep (a leaf from an older issuer could claim the current generation).
-const maxEnforceableGeneration = 1
-
 // DefaultMaxClockSkew is how far in the future issued_at may be by the
 // verifier's clock when VerifierConfig.MaxClockSkew is 0.
 const DefaultMaxClockSkew = 5 * time.Minute
@@ -90,8 +84,9 @@ type VerifierConfig struct {
 	// EnrolmentID is the expected 16-byte enrolment_id.
 	EnrolmentID []byte
 	// MinAuthorityGeneration is the lowest authority_generation accepted; 0
-	// means 1. Values above 1 are refused by NewVerifier until the generation
-	// is bound to the issuer certificate.
+	// means 1. It is enforceable because a grant's authority_generation must
+	// equal the generation its chain's issuer names; NewVerifier refuses a
+	// value above MaxAuthorityGeneration.
 	MinAuthorityGeneration uint64
 	// MaxClockSkew bounds how far in the future issued_at may be; 0 means
 	// DefaultMaxClockSkew.
@@ -159,9 +154,9 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 	if cfg.ProviderUID == "" || cfg.HostID == "" {
 		return nil, errors.New("new operation-grant verifier: provider uid and host id are required")
 	}
-	if cfg.MinAuthorityGeneration > maxEnforceableGeneration {
-		return nil, fmt.Errorf("new operation-grant verifier: a minimum authority generation above %d is not supported: "+
-			"authority_generation is not yet bound to the issuer certificate", maxEnforceableGeneration)
+	if cfg.MinAuthorityGeneration > MaxAuthorityGeneration {
+		return nil, fmt.Errorf("new operation-grant verifier: a minimum authority generation above %d is not supported",
+			MaxAuthorityGeneration)
 	}
 	v := &Verifier{
 		anchors:       pool,
@@ -211,9 +206,11 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 // encoding. A caller acts only on Verified.Request, never on its own decoding
 // of the outer request.
 //
-// authority_generation is checked against the configured minimum only; it is
-// not yet bound to the generation the issuer certificate names, which is why
-// NewVerifier refuses a minimum above 1.
+// authority_generation is bound to the chain: it must equal the generation
+// the issuer names (AuthorityIssuerURI), the leaf must name the same
+// authority with the grant role (GrantLeafURI) and be valid for at most
+// MaxLeafLifetime, so a configured minimum generation retires every older
+// issuer's keys.
 //
 // The rules, in order:
 //
@@ -222,7 +219,9 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 //     GRANT_MISMATCH);
 //  2. the grant is present, its chain is exactly a leaf and a path length 0
 //     issuer chaining to a pinned anchor, valid now, every key ECDSA P-256,
-//     and the signature over the exact body bytes verifies (else
+//     the leaf valid for at most MaxLeafLifetime, the issuer naming one
+//     authority generation and the leaf the same authority with the grant
+//     role, and the signature over the exact body bytes verifies (else
 //     GRANT_UNAUTHENTICATED);
 //  3. the envelope, the grant, the body and every message nested in it carry
 //     no unknown fields or unknown enum values; the version, grant kind,
@@ -230,11 +229,13 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 //     OPERATION grant (else GRANT_MISMATCH);
 //  4. authority_generation is at least the minimum, and the grant is within
 //     its validity (else GRANT_UNAUTHENTICATED);
-//  5. installation, Provider, host and enrolment are the verifier's; the
-//     kind names fullMethod and outer's type; the request decodes as that
-//     type with no unknown fields, no envelope of its own and the kind's
-//     fixed field; and intent_digest is SHA-256(digest_salt || request)
-//     (else GRANT_MISMATCH).
+//  5. installation, Provider, host and enrolment are the verifier's (else
+//     GRANT_MISMATCH), and then authority_generation and install_id are those
+//     the issuer names (else GRANT_UNAUTHENTICATED); the kind names
+//     fullMethod and outer's type; the request decodes as that type with no
+//     unknown fields, no envelope of its own and the kind's fixed field; and
+//     intent_digest is SHA-256(digest_salt || request) (else
+//     GRANT_MISMATCH).
 func (v *Verifier) Verify(fullMethod string, outer proto.Message) (*Verified, error) {
 	return v.verify(fullMethod, outer, true)
 }
@@ -282,7 +283,8 @@ func (v *Verifier) verifyAt(fullMethod string, outer proto.Message, bindAll bool
 	if now.IsZero() {
 		return nil, unauthenticated(RuleUntrustedClock, "the verifier's clock is not trustworthy")
 	}
-	if refusal := v.authenticate(grant, now); refusal != nil {
+	authority, refusal := v.authenticate(grant, now)
+	if refusal != nil {
 		return nil, refusal
 	}
 	if refusal := walkMessage(env.ProtoReflect(), "OperationEnvelope"); refusal != nil {
@@ -313,6 +315,12 @@ func (v *Verifier) verifyAt(fullMethod string, outer proto.Message, bindAll bool
 	}
 	if bindAll && (body.GetProviderUid() != v.providerUID || !bytes.Equal(body.GetEnrolmentId(), v.enrolmentID)) {
 		return nil, mismatch(RuleBinding, "the grant is for another installation, Provider, host or enrolment")
+	}
+	// The binding first, so a grant for another installation stays a
+	// mismatch; then the chain must name this body's generation and
+	// installation.
+	if refusal := checkGenerationBinding(authority, body.GetAuthorityGeneration(), body.GetInstallId()); refusal != nil {
+		return nil, refusal
 	}
 	row, _ := RowFor(body.GetKind()) // checkOperationBody refused an unknown kind
 	outerType := outer.ProtoReflect().Descriptor().FullName()
@@ -413,27 +421,28 @@ func envelopeOf(outer proto.Message) (*providerv1.OperationEnvelope, *Refusal) {
 	return env, nil
 }
 
-// authenticate checks the chain and the signature over the exact body bytes.
-func (v *Verifier) authenticate(g *providerv1.OperationGrant, now time.Time) *Refusal {
+// authenticate checks the chain, its authority names and the signature over
+// the exact body bytes, and returns the authority the issuer names.
+func (v *Verifier) authenticate(g *providerv1.OperationGrant, now time.Time) (AuthorityName, *Refusal) {
 	chain := g.GetSignerCertChain()
 	if len(chain) != chainLen {
-		return unauthenticated(RuleChain, "the chain has %d certificates, not %d", len(chain), chainLen)
+		return AuthorityName{}, unauthenticated(RuleChain, "the chain has %d certificates, not %d", len(chain), chainLen)
 	}
 	leaf, err := x509.ParseCertificate(chain[0])
 	if err != nil {
-		return unauthenticated(RuleChain, "the leaf certificate does not parse")
+		return AuthorityName{}, unauthenticated(RuleChain, "the leaf certificate does not parse")
 	}
 	issuer, err := x509.ParseCertificate(chain[1])
 	if err != nil {
-		return unauthenticated(RuleChain, "the issuer certificate does not parse")
+		return AuthorityName{}, unauthenticated(RuleChain, "the issuer certificate does not parse")
 	}
 	if !IsGrantSigningLeaf(leaf) {
-		return unauthenticated(RuleChain, "the leaf is not a grant-signing certificate (profile: not a CA, key usage "+
+		return AuthorityName{}, unauthenticated(RuleChain, "the leaf is not a grant-signing certificate (profile: not a CA, key usage "+
 			"digitalSignature only, no extended key usage, ECDSA P-256 key)")
 	}
 	if !issuer.IsCA || !issuer.BasicConstraintsValid || issuer.MaxPathLen != 0 || !issuer.MaxPathLenZero ||
 		issuer.KeyUsage&x509.KeyUsageCertSign == 0 || !isP256(issuer.PublicKey) {
-		return unauthenticated(RuleChain, "the issuer is not a path length 0 CA with an ECDSA P-256 key")
+		return AuthorityName{}, unauthenticated(RuleChain, "the issuer is not a path length 0 CA with an ECDSA P-256 key")
 	}
 	// The leaf has no extended key usage (IsGrantSigningLeaf), so
 	// ExtKeyUsageAny only stops x509.Verify from demanding serverAuth; it
@@ -447,7 +456,7 @@ func (v *Verifier) authenticate(g *providerv1.OperationGrant, now time.Time) *Re
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
 	if err != nil {
-		return unauthenticated(RuleChain, "the chain does not verify to a pinned anchor at the verifier's time")
+		return AuthorityName{}, unauthenticated(RuleChain, "the chain does not verify to a pinned anchor at the verifier's time")
 	}
 	through := false
 	for _, c := range chains {
@@ -458,17 +467,21 @@ func (v *Verifier) authenticate(g *providerv1.OperationGrant, now time.Time) *Re
 		}
 	}
 	if !through {
-		return unauthenticated(RuleChain, "the chain does not run leaf, sent issuer, pinned anchor")
+		return AuthorityName{}, unauthenticated(RuleChain, "the chain does not run leaf, sent issuer, pinned anchor")
+	}
+	authority, refusal := chainAuthority(leaf, issuer)
+	if refusal != nil {
+		return AuthorityName{}, refusal
 	}
 	pub, _ := leaf.PublicKey.(*ecdsa.PublicKey) // isP256 checked the type
 	digest := sha256.Sum256(g.GetBody())
 	if !ecdsa.VerifyASN1(pub, digest[:], g.GetSignature()) {
-		return unauthenticated(RuleSignature, "the signature over the body does not verify")
+		return AuthorityName{}, unauthenticated(RuleSignature, "the signature over the body does not verify")
 	}
 	if !IsLowS(g.GetSignature(), pub.Curve) {
-		return unauthenticated(RuleSignature, "the signature is not in low-S form")
+		return AuthorityName{}, unauthenticated(RuleSignature, "the signature is not in low-S form")
 	}
-	return nil
+	return authority, nil
 }
 
 // IsGrantSigningLeaf reports whether c has the grant-signing leaf profile:

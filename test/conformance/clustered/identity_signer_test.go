@@ -17,72 +17,54 @@ limitations under the License.
 package clustered_test
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
-	"errors"
 	"fmt"
 	"math/big"
 	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/operation/signtest"
 	"github.com/projectbeskar/virtrigaud/test/conformance/clustered"
 	"github.com/projectbeskar/virtrigaud/test/conformance/clustered/fake"
 )
 
-// testSigner is a test-only operation.Signer: an ECDSA P-256 anchor, a path
-// length 0 issuer and a grant-signing leaf, made in memory for one test. It
-// exists only in this test binary; release builds have no signer, and the
-// development signer is compiled only under the virtrigaud_dev build tag.
+// testSigner is a test-only operation.Signer: an ECDSA P-256 anchor made in
+// memory for one test, and a path length 0 issuer and short-lived
+// grant-signing leaf under it (signtest). It exists only in this test
+// binary; release builds have no signer, and the development signer is
+// compiled only under the virtrigaud_dev build tag.
 type testSigner struct {
-	anchor    *x509.Certificate
-	issuer    *x509.Certificate
-	leaf      *x509.Certificate
-	leafKey   *ecdsa.PrivateKey
-	installID []byte
+	*signtest.Signer
+	anchor *x509.Certificate
 }
 
 var _ operation.Signer = (*testSigner)(nil)
 
-// newTestSigner makes a fresh chain, valid from a minute ago for two hours.
+// newTestSigner makes a fresh anchor, valid from a minute ago for two hours,
+// and a signer under it.
 func newTestSigner() (*testSigner, error) {
 	now := time.Now()
-	from, to := now.Add(-time.Minute), now.Add(2*time.Hour)
 	anchorKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	anchor, err := makeCert(&x509.Certificate{
-		Subject: pkix.Name{CommonName: "conformance-anchor"}, NotBefore: from, NotAfter: to,
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{SerialNumber: serial,
+		Subject: pkix.Name{CommonName: "conformance-anchor"}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(2 * time.Hour),
 		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true, MaxPathLen: 1,
-	}, nil, &anchorKey.PublicKey, anchorKey)
-	if err != nil {
-		return nil, err
 	}
-	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &anchorKey.PublicKey, anchorKey)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create the anchor: %w", err)
 	}
-	issuer, err := makeCert(&x509.Certificate{
-		Subject: pkix.Name{CommonName: "conformance-issuer"}, NotBefore: from, NotAfter: to,
-		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true, MaxPathLen: 0, MaxPathLenZero: true,
-	}, anchor, &issuerKey.PublicKey, anchorKey)
-	if err != nil {
-		return nil, err
-	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	leaf, err := makeCert(&x509.Certificate{
-		Subject: pkix.Name{CommonName: "conformance-grant-signer"}, NotBefore: from, NotAfter: to,
-		KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true,
-	}, issuer, &leafKey.PublicKey, issuerKey)
+	anchor, err := x509.ParseCertificate(der)
 	if err != nil {
 		return nil, err
 	}
@@ -90,52 +72,11 @@ func newTestSigner() (*testSigner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &testSigner{anchor: anchor, issuer: issuer, leaf: leaf, leafKey: leafKey, installID: installID}, nil
-}
-
-// makeCert signs tmpl with parentKey (self-signed when parent is nil).
-func makeCert(tmpl, parent *x509.Certificate, pub *ecdsa.PublicKey, parentKey *ecdsa.PrivateKey) (*x509.Certificate, error) {
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	s, err := signtest.New(anchor, anchorKey, installID, signtest.Options{})
 	if err != nil {
 		return nil, err
 	}
-	tmpl.SerialNumber = serial
-	if parent == nil {
-		parent = tmpl
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, parentKey)
-	if err != nil {
-		return nil, fmt.Errorf("create %s: %w", tmpl.Subject.CommonName, err)
-	}
-	return x509.ParseCertificate(der)
-}
-
-// InstallID implements operation.Signer.
-func (s *testSigner) InstallID() []byte { return append([]byte(nil), s.installID...) }
-
-// AuthorityGeneration implements operation.Signer.
-func (s *testSigner) AuthorityGeneration() uint64 { return 1 }
-
-// Sign implements operation.Signer: an ECDSA P-256 signature over the body's
-// SHA-256 digest, in the low-S form verifiers accept.
-func (s *testSigner) Sign(_ context.Context, body []byte, notAfter time.Time) (operation.Signature, error) {
-	if notAfter.After(s.leaf.NotAfter) {
-		return operation.Signature{}, errors.New("test signer: not_after is past the leaf's validity")
-	}
-	digest := sha256.Sum256(body)
-	r, sv, err := ecdsa.Sign(rand.Reader, s.leafKey, digest[:])
-	if err != nil {
-		return operation.Signature{}, err
-	}
-	n := elliptic.P256().Params().N
-	if sv.Cmp(new(big.Int).Rsh(n, 1)) > 0 {
-		sv = new(big.Int).Sub(n, sv)
-	}
-	sig, err := asn1.Marshal(struct{ R, S *big.Int }{r, sv})
-	if err != nil {
-		return operation.Signature{}, err
-	}
-	return operation.Signature{Signature: sig, Chain: [][]byte{s.leaf.Raw, s.issuer.Raw}}, nil
+	return &testSigner{Signer: s, anchor: anchor}, nil
 }
 
 // identityFake returns a factory of fakes in operation-identity mode, each

@@ -100,7 +100,7 @@ The trust configuration directory holds four files, all required:
 |------|---------|
 | `host-ca.pem` | The CA certificate(s) that issue host identity certificates. |
 | `provider-ca.pem` | The CA certificate(s) that issue Provider identity certificates. This issuer is a development stand-in until the Provider identity path is defined. |
-| `grant-anchors.pem` | The operation grant anchors. |
+| `grant-anchors.pem` | The operation grant anchors. Under custody, the authority anchor's `anchor.crt` (see [Authority custody](authority-custody.md)). Grants are accepted only from a chain whose issuer names its authority generation and whose leaf is valid for at most one hour and five minutes ([Generation binding](operation-grants-manager.md#generation-binding)). |
 | `provider-sans` | The Providers the agent serves, one per line: `spiffe://<trust domain>/virtrigaud/provider/<namespace>/<name>`. Blank lines and `#` comments are ignored. |
 
 The grant anchors, the host identity CA and the Provider identity CA must be

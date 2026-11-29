@@ -980,6 +980,20 @@ current attestation session), and `LEDGER_MARK` and `RETIRE_IF_UNKNOWN` (their
 version 2 fields, under the activated epoch). At version 3, fields 26, 28 and 29 carry
 the meanings their comments give.
 
+**Implemented ahead of the rest, at every grant version: generation binding.** The grant
+verifier binds `authority_generation` (field 7) and `install_id` (field 3) to the chain in
+`signer_cert_chain`. The path length 0 issuer names exactly one authority generation in a
+URI subject alternative name,
+`spiffe://<trust domain>/virtrigaud/authority/<install>/g<generation>`, the leaf names the
+same authority with `/grant` appended, and the body's two fields must equal the ones the
+issuer names (rule `generation_binding`, reason `GRANT_UNAUTHENTICATED`). Generations run
+from 1 to 2^23 − 1. A leaf valid for longer than one hour and five minutes is refused
+(rule `leaf_lifetime`, reason `GRANT_UNAUTHENTICATED`). No field or number changes: a
+chain without these names is refused, which only development builds ever produce or
+accept. See
+[Generation binding](operation-grants-manager.md#generation-binding) and
+[Authority custody](authority-custody.md).
+
 Fields and values added to existing messages and enums:
 
 | Message or enum | Field or value | No. | Type |

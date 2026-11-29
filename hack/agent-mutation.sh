@@ -31,6 +31,13 @@
 # development build (the host ledger exists only there), filtered to the
 # retirement tests that cover them.
 #
+# The operation-grant verifier (internal/operation/grantverify: the
+# generation binding and the grant-key leaf lifetime cap the agent enforces)
+# and the signing custody (internal/operation/custody, development builds
+# only: the authority signer sidecar and the manager's grant-key signer) have
+# guards of their own too; each must make a test of ./internal/operation/...
+# fail, in a release or a development build.
+#
 # MUTATION_GUARDS, when set, limits a run to the guards it names
 # (space-separated, agent or manager); the default is every guard.
 set -euo pipefail
@@ -90,11 +97,20 @@ run_model() {
 # The manager's guards and the tests that cover them.
 MANAGER_PKG="./internal/controller"
 MANAGER_TAGS="virtrigaud_dev,virtrigaud_mutation"
-MANAGER_RUN='^(TestAgentIdentity_Retire.*|TestMutationGuardsListed)$'
+MANAGER_RUN='^(TestAgentIdentity_Retire.*|TestAuthorityCustodySecretAccess|TestMutationGuardsListed)$'
 
 # run_manager_tests runs the manager's retirement tests.
 run_manager_tests() {
 	go test -count=1 -tags "${MANAGER_TAGS}" -run "${MANAGER_RUN}" "${MANAGER_PKG}"
+}
+
+# The verifier's and the custody's guards and the tests that cover them.
+OPERATION_PKGS="./internal/operation/..."
+
+# run_operation_tests runs the operation tests in both builds.
+run_operation_tests() {
+	go test -count=1 -tags "${TAGS}" ${OPERATION_PKGS} &&
+		go test -count=1 -tags "${DEV_TAGS}" ${OPERATION_PKGS}
 }
 
 # selected reports whether guard $1 is in MUTATION_GUARDS (or that is unset).
@@ -112,6 +128,13 @@ fi
 manager_guards="$(sed -n 's/^[[:space:]]*[A-Za-z]* mutationGuard = "\([a-z-]*\)"$/\1/p' internal/controller/mutation_guard.go)"
 if [ -z "${manager_guards}" ]; then
 	echo "agent-mutation: no manager guards found" >&2
+	exit 1
+fi
+
+operation_guards="$(sed -n 's/^[[:space:]]*[A-Za-z]* mutationGuard = "\([a-z-]*\)"$/\1/p' \
+	internal/operation/grantverify/mutation_guard.go internal/operation/custody/mutation_guard_dev.go)"
+if [ -z "${operation_guards}" ]; then
+	echo "agent-mutation: no verifier or custody guards found" >&2
 	exit 1
 fi
 
@@ -136,6 +159,10 @@ if ! VIRTRIGAUD_MUTATION="" run_manager_tests >/dev/null; then
 	echo "agent-mutation: the manager tests fail with no guard off" >&2
 	exit 1
 fi
+if ! VIRTRIGAUD_MUTATION="" run_operation_tests >/dev/null; then
+	echo "agent-mutation: the verifier and custody tests fail with no guard off" >&2
+	exit 1
+fi
 
 survivors=()
 total=0
@@ -147,6 +174,16 @@ for g in ${manager_guards}; do
 		survivors+=("${g}")
 	else
 		echo "killed    ${g} (manager)"
+	fi
+done
+for g in ${operation_guards}; do
+	selected "${g}" || continue
+	total=$((total + 1))
+	if VIRTRIGAUD_MUTATION="${g}" run_operation_tests >/dev/null 2>&1; then
+		echo "SURVIVED  ${g} (verifier/custody)"
+		survivors+=("${g}")
+	else
+		echo "killed    ${g} (verifier/custody)"
 	fi
 done
 for g in ${guards}; do

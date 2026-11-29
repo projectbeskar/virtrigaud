@@ -49,6 +49,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
 	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/operation/custody"
 	"github.com/projectbeskar/virtrigaud/internal/resilience"
 	"github.com/projectbeskar/virtrigaud/internal/runtime/remote"
 	storagemigration "github.com/projectbeskar/virtrigaud/internal/storage/migration"
@@ -252,6 +253,9 @@ func main() {
 	flag.StringVar(&hostEnrolmentFlags.CABundleFile, controller.DevHostEnrolmentCABundleFileFlagName, "",
 		devOnly+"PEM file of the host-agent subordinate CA that issued agent certificates must chain to.")
 	registerDevHostEnrolmentCAKeySecretFlag(flag.CommandLine, &hostEnrolmentFlags)
+	// The operation-grant custody signer's flags (development builds only).
+	var custodyFlags custody.Flags
+	registerCustodyFlags(flag.CommandLine, &custodyFlags)
 	var hostLedgerKeyDir, hostLedgerKeySecret string
 	flag.StringVar(&hostLedgerKeyDir, controller.DevHostLedgerKeyDirFlagName, "",
 		devOnly+"Directory holding the host ledger keys (files current, optional previous, and identity, each 64 "+
@@ -331,6 +335,25 @@ func main() {
 	}
 	if devOperationSigner != nil {
 		setupLog.Info("WARNING: a development operation-grant signer is loaded; this manager is not for production use")
+	}
+	// The custody signer (development builds only): grants are signed with
+	// a short-lived grant key the authority signer sidecar certifies, held
+	// by the leader only. It replaces the development signer key file, and
+	// everything below that uses the signer uses it.
+	grantCustody, err := loadCustody(custodyFlags)
+	if err != nil {
+		setupLog.Error(err, "invalid operation-grant custody")
+		os.Exit(1)
+	}
+	if grantCustody != nil {
+		if devOperationSigner != nil {
+			setupLog.Error(errors.New("two operation-grant signers"), "--"+operation.DevSignerKeyFileFlagName+
+				" cannot be used together with --"+custody.SocketFlagName)
+			os.Exit(1)
+		}
+		devOperationSigner = grantCustody.signer
+		setupLog.Info("WARNING: the development operation-grant custody signer is in use; this manager is not for production use",
+			"authorityGeneration", devOperationSigner.AuthorityGeneration())
 	}
 	// The development enrolment stand-in, refused by a release build like
 	// the signer.
@@ -589,6 +612,16 @@ func main() {
 		checkCancel()
 		if err != nil {
 			setupLog.Error(err, "the manager's Secret grant does not cover its Secret cache namespaces")
+			os.Exit(1)
+		}
+	}
+
+	// The custody signer refuses to sign while the manager may read the
+	// custody key Secret (checked now, and again by its grant-key loop),
+	// and holds a grant key on the leader only.
+	if grantCustody != nil {
+		if err := grantCustody.attach(ctrl.LoggerInto(context.Background(), setupLog), restConfig, mgr); err != nil {
+			setupLog.Error(err, "refusing to sign operation grants under custody")
 			os.Exit(1)
 		}
 	}
