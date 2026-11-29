@@ -416,7 +416,6 @@ func TestFencingManager_SendVersion(t *testing.T) {
 // recordingAuthority records the orders of the grants it was asked for.
 type recordingAuthority struct {
 	countingAuthority
-	attestOrders []contracts.AttestOrder
 	markOrders   []contracts.LedgerMarkOrder
 	retireOrders []contracts.RetireOrder
 }
