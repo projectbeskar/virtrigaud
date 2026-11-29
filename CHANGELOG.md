@@ -37,6 +37,22 @@ A minimum authority generation was a promise the verifier could not keep: a leaf
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-11-28 19:00] - Fix two flaky tests: agent signer start-up and S3 error redaction
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/signer/run_test.go`: `TestRun` checked for the `READY=1` notification as soon as it could connect, but the signer accepts connections a moment before it sends the notification, so the check sometimes ran too early on a busy machine. The test now waits for the notification and still requires that it was sent exactly once.
+- `internal/storage/redact_test.go`, `internal/storage/refusedport_unix_test.go`, `internal/storage/refusedport_other_test.go`: `TestS3Errors_NameNoLocation` used the address of a closed test server as an unreachable endpoint. The client retries for several seconds, and in that time another process could take the freed port and answer, so a call expected to fail returned without an error. On Unix the test now binds the port with a socket that never listens, so connections are still refused and nothing else can take the port until the test ends.
+
+### Why
+Both races made CI fail intermittently on unrelated pull requests.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-28 15:30] - Agent storage records: security review fixes (development builds only)
 **Author:** @wrkode (William Rizzo)
 

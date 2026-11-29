@@ -93,9 +93,9 @@ func TestS3Errors_NameNoLocation(t *testing.T) {
 		assert.Contains(t, err.Error(), "S3 upload failed")
 	})
 	t.Run("the service cannot be reached", func(t *testing.T) {
-		srv := s3fake.New(bucket)
-		endpoint := srv.Endpoint()
-		srv.Close()
+		// The port stays bound for the whole test: a closed server's freed
+		// port can be taken by another process, which then answers.
+		endpoint := refusedEndpoint(t)
 		s := newClient(t, endpoint)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
