@@ -74,11 +74,21 @@ func TestFencingRecord_RoundTrip(t *testing.T) {
 			t.Fatalf("epoch %d: parsed %+v, want %+v", epoch, got, r)
 		}
 	}
-	// A floor up to the largest counter parses: the ceiling is the agent's.
+	// A floor below the ceiling parses; at or above it the record is
+	// refused.
 	r := fencingRecord()
-	r.FenceFloor = 1<<64 - 1
+	r.FenceFloor = hostidentity.MaxFenceFloor - 1
 	if _, err := hostidentity.RecordFromURIs(toURLs(t, hostidentity.RequestURIs(fencingTestHostURI, r)), fencingTestHostURI); err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range []uint64{hostidentity.MaxFenceFloor, 1<<64 - 1} {
+		r.FenceFloor = f
+		if _, err := hostidentity.RecordFromURIs(toURLs(t, hostidentity.RequestURIs(fencingTestHostURI, r)), fencingTestHostURI); err == nil {
+			t.Fatalf("floor %d parsed", f)
+		}
+		if err := r.Validate(); err == nil {
+			t.Fatalf("floor %d validates", f)
+		}
 	}
 	other := fencingRecord()
 	other.FenceFloor = 43

@@ -391,8 +391,9 @@ The floor is a decimal counter from 1 without leading zeros: the Provider's comm
 manager epoch counter when the record was drawn. A fencing-mode record carries exactly
 one floor URI after the mode URI (six URIs in all, or seven with a start epoch, which
 stays last); an identity-mode record carries none. The agent starts the enrolment's
-activated epoch at the floor with an all-zero holder, and refuses a record whose floor
-is at or above 2^63 (an absolute ceiling, beyond the epoch range of any authority
+activated epoch at the floor with an all-zero holder. A record whose floor is at or above
+2^63 is refused, by the record check every development build runs and again by the
+agent's store (an absolute ceiling, beyond the epoch range of any authority
 generation, so a wrong or poisoned record cannot start the epoch near 2^64). Start
 epochs keep their meaning and their bound: they order a host's enrolments, the floor
 orders manager terms, and the two are never compared. See

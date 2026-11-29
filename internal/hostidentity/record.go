@@ -84,11 +84,11 @@ const (
 	// it, as an older agent does.
 	ModeFencing = "fencing"
 
-	// MaxFenceFloor is the absolute ceiling of a fencing floor: the agent
-	// refuses a record whose floor is at or above it (2^63, beyond the epoch
-	// region of any authority generation), so that a wrong or poisoned
-	// record cannot start an enrolment's activated epoch near 2^64. The
-	// parser itself accepts any floor from 1.
+	// MaxFenceFloor is the absolute ceiling of a fencing floor: a record
+	// whose floor is at or above it (2^63, beyond the epoch region of any
+	// authority generation) is refused, by Validate and again by the agent
+	// when it enrols the store, so that a wrong or poisoned record cannot
+	// start an enrolment's activated epoch near 2^64.
 	MaxFenceFloor uint64 = 1 << 63
 
 	// hostURIScheme and hostURIPathPrefix shape a host URI identity; the
@@ -205,6 +205,9 @@ func (r Record) Validate() error {
 	case r.Mode == ModeFencing && FencingRecordsCompiled:
 		if r.FenceFloor == 0 {
 			return fmt.Errorf("%w: a fencing-mode record carries no fencing floor", ErrRecord)
+		}
+		if r.FenceFloor >= MaxFenceFloor {
+			return fmt.Errorf("%w: fencing floor at or above %d", ErrRecord, MaxFenceFloor)
 		}
 	case r.Mode != ModeIdentity:
 		return fmt.Errorf("%w: mode is not %q", ErrRecord, ModeIdentity)
@@ -438,7 +441,7 @@ func parseEpoch(s string) (uint64, error) {
 }
 
 // parseFenceFloor parses the counter of a fencing floor URI: decimal, no
-// sign, no leading zero, from 1 to the largest uint64. The agent applies the
+// sign, no leading zero, from 1 to the largest uint64. Validate applies the
 // ceiling (MaxFenceFloor); the parser only fixes the spelling.
 func parseFenceFloor(s string) (uint64, error) {
 	if s == "" || s[0] == '0' || strings.TrimLeft(s, "0123456789") != "" {
