@@ -403,3 +403,87 @@ func TestDefaultTotalTimeout(t *testing.T) {
 	assert.Equal(t, fixedSlack+time.Duration(DefaultMaxImageBytes/floorRate)*time.Second, DefaultTotalTimeout(DefaultMaxImageBytes))
 	assert.Equal(t, fixedSlack+24*time.Hour, DefaultTotalTimeout(1<<62))
 }
+
+// Non-global addresses are refused unless an entry's address ranges name
+// them: private, unique local, shared (carrier-grade NAT), "this network",
+// broadcast, reserved, and the IPv4-compatible, NAT64, 6to4 and Teredo
+// forms (which could reach an internal IPv4 address through a translator).
+// Private addresses are built from bytes so that no internal address is
+// written out.
+func TestFetchRefusesNonGlobalAddresses(t *testing.T) {
+	addrs := []netip.Addr{
+		netip.AddrFrom4([4]byte{10, 1, 2, 3}),
+		netip.AddrFrom4([4]byte{172, 16, 0, 9}),
+		netip.AddrFrom4([4]byte{192, 168, 1, 1}),
+		netip.MustParseAddr("100.100.100.200"),
+		netip.MustParseAddr("100.64.0.1"),
+		netip.MustParseAddr("0.1.2.3"),
+		netip.MustParseAddr("255.255.255.255"),
+		netip.MustParseAddr("240.0.0.1"),
+		netip.MustParseAddr("192.0.0.170"),
+		netip.MustParseAddr("198.18.0.1"),
+		netip.MustParseAddr("fd00:ec2::254"),
+		netip.MustParseAddr("fc00::1"),
+		netip.MustParseAddr("::7f00:1"),
+		netip.MustParseAddr("64:ff9b::7f00:1"),
+		netip.MustParseAddr("64:ff9b:1::1"),
+		netip.MustParseAddr("2002:7f00:1::1"),
+		netip.MustParseAddr("2001:0:4136:e378::1"),
+		netip.MustParseAddr("100::1"),
+	}
+	for _, a := range addrs {
+		f := newFx(t)
+		f.src.AllowedCIDRs = nil
+		f.res.answer = func(string, int) []netip.Addr { return []netip.Addr{a} }
+		_, err := f.fetch(context.Background(), f.fetcher(), f.url("/img/a.raw"), [32]byte{})
+		requireReason(t, err, ReasonSourceNotAllowed, SubAddress)
+		assert.Empty(t, f.dl.dialled(), a.String())
+	}
+	// Named by an entry's ranges, a private address is dialled.
+	f := newFx(t)
+	private := netip.AddrFrom4([4]byte{10, 1, 2, 3})
+	f.src.AllowedCIDRs = []string{netip.PrefixFrom(private, 32).String()}
+	f.res.answer = func(string, int) []netip.Addr { return []netip.Addr{private} }
+	_, err := f.fetch(context.Background(), f.fetcher(), f.url("/img/a.raw"), [32]byte{})
+	requireReason(t, err, ReasonFetchFailed, SubConnect)
+	assert.Equal(t, []string{net.JoinHostPort(private.String(), strconv.Itoa(f.port()))}, f.dl.dialled())
+}
+
+// IPv4-mapped answers are checked as the IPv4 address they carry: a mapped
+// loopback or a mapped own address is refused.
+func TestFetchUnmapsAddresses(t *testing.T) {
+	f := newFx(t)
+	f.src.AllowedCIDRs = nil
+	f.res.set(testHost, "::ffff:192.0.2.20")
+	f.o.OwnAddrs = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.20")} }
+	_, err := f.fetch(context.Background(), f.fetcher(), f.url("/img/a.raw"), [32]byte{})
+	requireReason(t, err, ReasonSourceNotAllowed, SubAddress)
+	assert.Empty(t, f.dl.dialled())
+
+	g := newFx(t)
+	img := testImage()
+	g.mux.HandleFunc("/img/a.raw", serveBytes(img))
+	g.res.set(testHost, "::ffff:127.0.0.1")
+	_, err = g.fetch(context.Background(), g.fetcher(), g.url("/img/a.raw"), sha256.Sum256(img))
+	require.NoError(t, err, "a mapped answer inside the entry's range is dialled as IPv4")
+	assert.Equal(t, []string{"127.0.0.1:" + strconv.Itoa(g.port())}, g.dl.dialled())
+}
+
+// A chunked body cut short is a connection failure, not a digest mismatch.
+func TestFetchTruncatedChunkedBody(t *testing.T) {
+	f := newFx(t)
+	img := testImage()
+	f.mux.HandleFunc("/img/a.raw", func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+		_, _ = buf.WriteString(strconv.FormatInt(int64(len(img)), 16) + "\r\n")
+		_, _ = buf.Write(img[:len(img)/2])
+		_ = buf.Flush()
+	})
+	_, err := f.fetch(context.Background(), f.fetcher(), f.url("/img/a.raw"), sha256.Sum256(img))
+	requireReason(t, err, ReasonFetchFailed, SubConnect)
+}

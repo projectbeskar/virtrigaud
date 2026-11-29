@@ -128,3 +128,26 @@ func TestAllowListValidation(t *testing.T) {
 	_, err = NewAllowList([]Source{good, good})
 	assert.Error(t, err, "duplicate id")
 }
+
+// Entries for one host and port must name the same address ranges: the
+// dialled address belongs to the host, so one entry's ranges must not be
+// widened (or a loopback range lent) by another entry's path.
+func TestAllowListCIDRsPerHost(t *testing.T) {
+	a := Source{ID: "a", Host: "mirror.example.org", PathPrefix: "/a/", AllowedCIDRs: []string{"203.0.113.0/24"}}
+	for _, b := range []Source{
+		{ID: "b", Host: "mirror.example.org", PathPrefix: "/b/"},
+		{ID: "b", Host: "mirror.example.org", PathPrefix: "/b/", AllowedCIDRs: []string{"127.0.0.0/8"}},
+		{ID: "b", Scheme: SchemeHTTP, Host: "mirror.example.org", Port: 443, PathPrefix: "/b/"},
+	} {
+		_, err := NewAllowList([]Source{a, b})
+		assert.Error(t, err, "%+v", b)
+	}
+	for _, b := range []Source{
+		{ID: "b", Host: "mirror.example.org", PathPrefix: "/b/", AllowedCIDRs: []string{"203.0.113.7/24"}},
+		{ID: "b", Host: "mirror.example.org", Port: 8443, PathPrefix: "/b/"},
+		{ID: "b", Host: "other.example.org", PathPrefix: "/b/"},
+	} {
+		_, err := NewAllowList([]Source{a, b})
+		assert.NoError(t, err, "%+v", b)
+	}
+}

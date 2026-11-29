@@ -102,9 +102,41 @@ func NewAllowList(srcs []Source) (*AllowList, error) {
 			return nil, fmt.Errorf("image source %d: duplicate id %q", i, e.id)
 		}
 		seen[e.id] = true
+		for _, o := range a.entries {
+			// The dialled address belongs to the host, not to a path: two
+			// entries for one host and port with different address ranges
+			// would let one widen the other (the dial sees only the host and
+			// port, whatever the scheme).
+			if o.host == e.host && o.port == e.port && !sameCIDRs(o.cidrs, e.cidrs) && !guard.Off(guard.CacheAllowCIDRsConsistent) {
+				return nil, fmt.Errorf("image source %d: %q and %q name the same host and port with different allowed CIDRs", i, o.id, e.id)
+			}
+		}
 		a.entries = append(a.entries, e)
 	}
 	return a, nil
+}
+
+// sameCIDRs reports whether a and b are the same set of ranges.
+func sameCIDRs(a, b []netip.Prefix) bool {
+	in := func(p netip.Prefix, set []netip.Prefix) bool {
+		for _, q := range set {
+			if p == q {
+				return true
+			}
+		}
+		return false
+	}
+	for _, p := range a {
+		if !in(p, b) {
+			return false
+		}
+	}
+	for _, p := range b {
+		if !in(p, a) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateSource(s Source) (entry, error) {

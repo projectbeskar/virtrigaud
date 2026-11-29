@@ -151,6 +151,44 @@ func special(ip netip.Addr) bool {
 		ip.IsMulticast() || ip.IsInterfaceLocalMulticast()
 }
 
+// nonGlobalRanges are ranges that are not reachable public addresses, or
+// that embed an IPv4 address (so that a translator could reach an internal
+// one): shared address space (carrier-grade NAT), "this network",
+// IETF protocol assignments, benchmarking, reserved and broadcast, the
+// IPv4-compatible and IPv4-mapped forms, NAT64, 6to4, Teredo and the
+// discard prefix. Private ranges (RFC 1918, unique local) are checked with
+// netip's IsPrivate.
+var nonGlobalRanges = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
+// nonGlobal reports whether ip is not a global unicast address: private,
+// shared, reserved, or a translation or tunnelling form. An internal mirror
+// must be named with an entry's address ranges.
+func nonGlobal(ip netip.Addr) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return true
+	}
+	for _, p := range nonGlobalRanges {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *Fetcher) own(ip netip.Addr) bool {
 	if f.o.OwnAddrs == nil {
 		return false
@@ -177,6 +215,9 @@ func (f *Fetcher) addrAllowed(ip netip.Addr, entries []entry) bool {
 			continue
 		}
 		if special(ip) && !guard.Off(guard.CacheIPRefuseSpecial) {
+			continue
+		}
+		if nonGlobal(ip) && !special(ip) && !guard.Off(guard.CacheIPRefuseNonGlobal) {
 			continue
 		}
 		if f.own(ip) && !guard.Off(guard.CacheIPRefuseOwn) {
@@ -223,7 +264,9 @@ func (f *Fetcher) dial(ctx context.Context, network, addr string) (net.Conn, err
 	}
 	var last error = fail(ReasonSourceNotAllowed, SubAddress)
 	for _, ip := range ips {
-		ip = ip.Unmap()
+		if !guard.Off(guard.CacheIPUnmap) {
+			ip = ip.Unmap()
+		}
 		if !f.addrAllowed(ip, entries) {
 			continue
 		}
@@ -347,13 +390,22 @@ func (r *Response) progress() {
 	}
 }
 
-// progressReader re-arms the idle timer on every read that returns bytes.
-type progressReader struct{ r *Response }
+// progressReader re-arms the idle timer on every read that returns bytes,
+// and remembers a body that ended early (a truncated chunked body is
+// reported by the transport as io.ErrUnexpectedEOF, which io.ReadFull would
+// otherwise pass off as a short last chunk).
+type progressReader struct {
+	r         *Response
+	truncated bool
+}
 
-func (p progressReader) Read(b []byte) (int, error) {
+func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.resp.Body.Read(b)
 	if n > 0 {
 		p.r.progress()
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		p.truncated = true
 	}
 	return n, err
 }
@@ -426,7 +478,7 @@ func (r *Response) Stream(sink Sink, want [sha256.Size]byte) (uint64, error) {
 	buf := make([]byte, chunkSize)
 	zero := make([]byte, chunkSize)
 	var n uint64
-	body := progressReader{r: r}
+	body := &progressReader{r: r}
 	for {
 		k, err := io.ReadFull(body, buf)
 		if k > 0 {
@@ -440,6 +492,9 @@ func (r *Response) Stream(sink Sink, want [sha256.Size]byte) (uint64, error) {
 					return n, &SinkError{Err: werr}
 				}
 			}
+		}
+		if body.truncated && !guard.Off(guard.CacheTruncatedBody) {
+			return n, fail(ReasonFetchFailed, SubConnect)
 		}
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			break
