@@ -100,7 +100,7 @@ func TestEncodeGoldenAndRoundTrip(t *testing.T) {
 func TestLargeIntegersAreExact(t *testing.T) {
 	r := sampleReady()
 	r.Files[0].Ino = 1<<64 - 1
-	r.Files[0].BtimeNS = -(1<<63 - 1)
+	r.Files[0].BtimeNS = 1<<63 - 1
 	r.Files[0].SizeMin = 1<<63 + 12345
 	got, err := Decode(mustEncode(t, r))
 	require.NoError(t, err)
@@ -180,6 +180,7 @@ func TestFieldRules(t *testing.T) {
 		{"data duplicate", func(r *Ready) { r.Files = append(r.Files, r.Files[1]) }},
 		{"ino zero", func(r *Ready) { r.Files[0].Ino = 0 }},
 		{"btime zero", func(r *Ready) { r.Files[0].BtimeNS = 0 }},
+		{"btime negative", func(r *Ready) { r.Files[0].BtimeNS = -5 }},
 		{"size_min zero", func(r *Ready) { r.Files[0].SizeMin = 0 }},
 		{"root with size", func(r *Ready) { r.Files[0].Size = 5 }},
 		{"root with hash", func(r *Ready) { r.Files[0].SHA256 = testSeedSum }},
@@ -360,4 +361,125 @@ func TestNoContentInErrors(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), testPool)
 	assert.NotContains(t, err.Error(), testVM)
+}
+
+// sealUnchecked seals r with its files in the given order and without any
+// field validation, as a damaged or hostile writer could.
+func sealUnchecked(t testing.TB, r *Ready, order ...int) []byte {
+	t.Helper()
+	w := r.wire(Version)
+	files := make([]fileWire, 0, len(order))
+	for _, i := range order {
+		files = append(files, w.Files[i])
+	}
+	w.Files = files
+	body, err := canonicalBody(w)
+	require.NoError(t, err)
+	return withCRC(body, crcOf(body))
+}
+
+// A record whose files are not in canonical order is refused even with a
+// valid seal and a spelling that is its own re-encoding (guard
+// ready-file-order); Verify holds it as unverifiable.
+func TestDecodeRefusesPermutedFiles(t *testing.T) {
+	r := sampleReady() // root, data, seed
+	_, err := Decode(sealUnchecked(t, r, 0, 1, 2))
+	require.NoError(t, err, "the unchecked sealer writes the canonical order too")
+	for _, order := range [][]int{{2, 1, 0}, {1, 0, 2}, {0, 2, 1}, {2, 0, 1}, {1, 2, 0}} {
+		b := sealUnchecked(t, r, order...)
+		_, err := Decode(b)
+		require.ErrorIs(t, err, ErrReady, "order %v", order)
+		v := Verify(b, sampleExpect(), sampleObserved(r))
+		assert.Equal(t, ReasonUnverifiable, v.Reason, "order %v", order)
+	}
+}
+
+// A sealed negative birth time is refused: the record has no sign.
+func TestDecodeRefusesNegativeBtime(t *testing.T) {
+	r := sampleReady()
+	r.Files[0].BtimeNS = -5
+	_, err := Decode(sealUnchecked(t, r, 0, 1, 2))
+	assert.ErrorIs(t, err, ErrReady)
+}
+
+// A record of MaxSize+1 bytes is refused before it is parsed.
+func TestDecodeRefusesOversize(t *testing.T) {
+	good := mustEncode(t, sampleReady())
+	big := append(append([]byte(nil), good...), bytes.Repeat([]byte{' '}, MaxSize+1-len(good))...)
+	require.Len(t, big, MaxSize+1)
+	_, err := Decode(big)
+	require.ErrorIs(t, err, ErrReady)
+	assert.Contains(t, err.Error(), "bytes")
+}
+
+// Check validates the record it is given: a nil one or one without files is
+// unverifiable (guard ready-check-validates).
+func TestCheckValidatesRecord(t *testing.T) {
+	assert.Equal(t, ReasonUnverifiable, Check(nil, sampleExpect(), nil).Reason)
+	empty := &Ready{PoolUUID: testPool, VM: testVM, Binding: testBinding, Gen: 3}
+	v := Check(empty, sampleExpect(), nil)
+	assert.False(t, v.Verified)
+	assert.Equal(t, ReasonUnverifiable, v.Reason)
+
+	r := sampleReady()
+	r.Files[0], r.Files[2] = r.Files[2], r.Files[0]
+	v = Check(r, sampleExpect(), sampleObserved(r))
+	assert.Equal(t, ReasonUnverifiable, v.Reason, "files out of order")
+}
+
+func storeFiles(r *Ready) []StoreFile {
+	var out []StoreFile
+	for _, f := range r.Files {
+		out = append(out, StoreFile{Name: f.Name, Ino: f.Ino, BtimeNS: f.BtimeNS, Stamp: f.Stamp, SHA256: f.SHA256})
+	}
+	return out
+}
+
+// With the store's identities supplied, the record must equal them (guard
+// ready-store-match).
+func TestVerifyAgainstStore(t *testing.T) {
+	r := sampleReady()
+	raw := mustEncode(t, r)
+	exp := sampleExpect()
+	exp.Files = storeFiles(r)
+	assert.True(t, Verify(raw, exp, sampleObserved(r)).Verified)
+
+	tests := []struct {
+		name string
+		edit func([]StoreFile) []StoreFile
+	}{
+		{"inode", func(f []StoreFile) []StoreFile { f[0].Ino++; return f }},
+		{"birth time", func(f []StoreFile) []StoreFile { f[1].BtimeNS++; return f }},
+		{"stamp", func(f []StoreFile) []StoreFile { f[2].Stamp = strings.Repeat("f", 32) + "/" + testCreate; return f }},
+		{"seed hash", func(f []StoreFile) []StoreFile { f[2].SHA256 = strings.Repeat("0", 64); return f }},
+		{"missing file", func(f []StoreFile) []StoreFile { return f[:2] }},
+		{"extra file", func(f []StoreFile) []StoreFile { return append(f, StoreFile{Name: "x.raw"}) }},
+		{"renamed file", func(f []StoreFile) []StoreFile { f[1].Name = "data-other.raw"; return f }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := sampleExpect()
+			e.Files = tt.edit(storeFiles(r))
+			v := Verify(raw, e, sampleObserved(r))
+			assert.False(t, v.Verified)
+			assert.Equal(t, ReasonStoreMismatch, v.Reason)
+		})
+	}
+
+	// A store without a seed hash does not compare it.
+	e := sampleExpect()
+	e.Files = storeFiles(r)
+	e.Files[2].SHA256 = ""
+	assert.True(t, Verify(raw, e, sampleObserved(r)).Verified)
+}
+
+// A hostile observed name is quoted in the detail, never echoed raw.
+func TestDetailQuotesObservedNames(t *testing.T) {
+	r := sampleReady()
+	obs := sampleObserved(r)
+	obs = append(obs, Observed{Name: "x\nFAKE LOG LINE", HasBtime: true}, Observed{Name: "x\nFAKE LOG LINE", HasBtime: true})
+	v := Verify(mustEncode(t, r), sampleExpect(), obs)
+	require.Equal(t, ReasonFileSet, v.Reason)
+	assert.NotContains(t, v.Detail, "\n")
+	assert.Contains(t, v.Detail, `\n`)
 }

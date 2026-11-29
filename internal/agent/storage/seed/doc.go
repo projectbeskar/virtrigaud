@@ -47,8 +47,8 @@ limitations under the License.
 //
 // # Determinism
 //
-// The same input gives the same bytes: every time stamp is the fixed date of
-// FixedTime, every owner is zero, and there is no padding beyond the sector
+// The same input gives the same bytes: every time stamp is the fixed date
+// 2000-01-01 00:00 UTC, every owner is zero, and there is no padding beyond the sector
 // boundary. A hash of the image can therefore be recomputed from a request.
 //
 // # Caps

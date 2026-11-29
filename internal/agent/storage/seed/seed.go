@@ -66,8 +66,8 @@ const (
 	volumeSpaceAt = 80
 )
 
-// FixedTime is the time stamp of every date in the image.
-var FixedTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+// fixedTime is the time stamp of every date in the image.
+var fixedTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // ErrInput reports an input the writer refuses: too large.
 var ErrInput = errors.New("seed: invalid input")
@@ -231,13 +231,13 @@ func put32both(b []byte, v uint32) {
 
 // recordDate is the 7-byte date of a directory record.
 func recordDate() []byte {
-	t := FixedTime.UTC()
+	t := fixedTime.UTC()
 	return []byte{byte(t.Year() - 1900), byte(t.Month()), byte(t.Day()), byte(t.Hour()), byte(t.Minute()), byte(t.Second()), 0}
 }
 
 // volumeDate is the 17-byte date of a volume descriptor.
 func volumeDate() []byte {
-	t := FixedTime.UTC()
+	t := fixedTime.UTC()
 	return append([]byte(t.Format("20060102150405")+"00"), 0)
 }
 

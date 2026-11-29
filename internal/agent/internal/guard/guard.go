@@ -726,6 +726,12 @@ const (
 	ReadySeedSize Name = "ready-seed-size"
 	// ReadySeedHash: at boot, the seed's SHA-256 equals the READY record's.
 	ReadySeedHash Name = "ready-seed-hash"
+	// ReadyFileOrder: a READY record lists its files root disk, data disks by name, seed (the order Encode writes).
+	ReadyFileOrder Name = "ready-file-order"
+	// ReadyCheckValidates: a record handed to Check is validated first, and one that breaks a field rule is unverifiable.
+	ReadyCheckValidates Name = "ready-check-validates"
+	// ReadyStoreMatch: when the store's file identities are supplied, the READY record must equal them.
+	ReadyStoreMatch Name = "ready-store-match"
 	// SeedCapUserData: the seed ISO writer refuses user-data above its cap.
 	SeedCapUserData Name = "seed-cap-user-data"
 	// SeedCapMetaData: the seed ISO writer refuses meta-data above its cap.
@@ -806,5 +812,6 @@ func All() []Name {
 		ReadyMatchVM, ReadyMatchBinding, ReadyGenAhead, ReadyGenBehind, ReadyBtimeMask, ReadyFileSet,
 		ReadyFileIno, ReadyFileBtime, ReadyFileStamp, ReadySizeMin, ReadySeedSize, ReadySeedHash,
 		SeedCapUserData, SeedCapMetaData, SeedCapNetworkConfig,
+		ReadyFileOrder, ReadyCheckValidates, ReadyStoreMatch,
 	}
 }

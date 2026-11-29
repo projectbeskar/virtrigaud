@@ -51,6 +51,14 @@ limitations under the License.
 // equal the record's; a disk is at least size_min; the seed has exactly the
 // recorded size and, at boot, the recorded SHA-256. A record that does not
 // decode is unverifiable, which callers treat as a hold, never as absent.
+// When the caller passes the store's file identities, the record must also
+// equal them (store_mismatch): the store is the authority, the record its
+// mirror.
+//
+// Verify does not make the checks that need the file itself: that it is a
+// regular file with link count 1, its owner, the exact ACL entry set, the
+// SELinux label and the absence of a default ACL on the directory. Those are
+// the caller's job, on the same descriptor the observations come from.
 //
 // # Secrets
 //

@@ -39,6 +39,7 @@ func seedInputs(f testing.TB) [][]byte {
 	add(append(append([]byte(nil), good...), '\n'))
 	add(bytes.Replace(good, []byte(`"gen":"3"`), []byte(`"gen":"03"`), 1))
 	add(bytes.Replace(good, []byte(`"v":2,`), []byte(`"v":2,"v":2,`), 1))
+	add(sealUnchecked(f, r, 2, 1, 0))
 	add([]byte(`{"v":2}`))
 	add([]byte(`{"v":99,"files":[]}`))
 	add([]byte(`[]`))

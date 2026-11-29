@@ -48,6 +48,9 @@ const (
 	// ReasonFileSize: a disk is smaller than size_min, or the seed's size
 	// differs.
 	ReasonFileSize Reason = "file_size"
+	// ReasonStoreMismatch: the record disagrees with the file identities the
+	// store holds (the store is the authority; the record is its mirror).
+	ReasonStoreMismatch Reason = "store_mismatch"
 	// ReasonSeedHash: the seed's SHA-256 differs.
 	ReasonSeedHash Reason = "seed_hash"
 )
@@ -60,10 +63,31 @@ type Expect struct {
 	RecordGen uint64
 	// Boot asks for the seed's SHA-256 to be compared too.
 	Boot bool
+	// Files, when not empty, are the file identities in the store's record of
+	// the binding. The READY record must list exactly these files with these
+	// identities: the record is a mirror and the store is the authority.
+	Files []StoreFile
+}
+
+// StoreFile is one file's identity in the store's record of a binding.
+type StoreFile struct {
+	// Name is the file name.
+	Name string
+	// Ino, BtimeNS and Stamp are the identity the store recorded.
+	Ino     uint64
+	BtimeNS int64
+	Stamp   string
+	// SHA256 is the seed's lower-case hex SHA-256; empty when the store does
+	// not hold one (then it is not compared).
+	SHA256 string
 }
 
 // Observed is what the caller read from one file of the binding directory
-// through one open descriptor.
+// through one open descriptor. Verify compares only the fields below. The
+// rest of a binding's file checks (a regular file, link count 1, the expected
+// owner, the exact ACL entry set, the SELinux label, no default ACL on the
+// directory) are the caller's job, not Verify's, and must be made on the same
+// descriptor.
 type Observed struct {
 	// Name is the file name.
 	Name string
@@ -113,7 +137,17 @@ func Verify(raw []byte, exp Expect, obs []Observed) Verdict {
 }
 
 // Check is Verify for a record that was already decoded.
+// A nil record, or one that breaks a field rule (including the canonical file
+// order), is unverifiable.
 func Check(r *Ready, exp Expect, obs []Observed) Verdict {
+	if r == nil {
+		return hold(ReasonUnverifiable, "no record")
+	}
+	if !guard.Off(guard.ReadyCheckValidates) {
+		if err := r.validate(); err != nil {
+			return hold(ReasonUnverifiable, "record breaks a field rule")
+		}
+	}
 	if fail(guard.ReadyMatchPool, r.PoolUUID != exp.PoolUUID) {
 		return hold(ReasonForeign, "pool_uuid")
 	}
@@ -129,10 +163,15 @@ func Check(r *Ready, exp Expect, obs []Observed) Verdict {
 	if fail(guard.ReadyGenBehind, r.Gen < exp.RecordGen) {
 		return hold(ReasonPoolBehind, "gen %d, record %d", r.Gen, exp.RecordGen)
 	}
+	if len(exp.Files) > 0 {
+		if v := checkStore(r, exp.Files); !v.Verified {
+			return v
+		}
+	}
 	seen := make(map[string]*Observed, len(obs))
 	for i := range obs {
 		if _, dup := seen[obs[i].Name]; dup && !guard.Off(guard.ReadyFileSet) {
-			return hold(ReasonFileSet, "%s observed twice", obs[i].Name)
+			return hold(ReasonFileSet, "%q observed twice", obs[i].Name)
 		}
 		seen[obs[i].Name] = &obs[i]
 	}
@@ -179,6 +218,34 @@ func checkFile(f *File, o *Observed, boot bool) Verdict {
 		}
 		if boot && fail(guard.ReadySeedHash, o.SHA256 != f.SHA256) {
 			return hold(ReasonSeedHash, "%s: sha256", f.Name)
+		}
+	}
+	return Verdict{Verified: true}
+}
+
+// checkStore requires the record's files to equal the store's.
+func checkStore(r *Ready, files []StoreFile) Verdict {
+	if fail(guard.ReadyStoreMatch, len(files) != len(r.Files)) {
+		return hold(ReasonStoreMismatch, "file count")
+	}
+	byName := make(map[string]*StoreFile, len(files))
+	for i := range files {
+		byName[files[i].Name] = &files[i]
+	}
+	for i := range r.Files {
+		f := &r.Files[i]
+		sf, ok := byName[f.Name]
+		if fail(guard.ReadyStoreMatch, !ok) {
+			return hold(ReasonStoreMismatch, "%s: not in the store", f.Name)
+		}
+		if !ok {
+			continue
+		}
+		if fail(guard.ReadyStoreMatch, sf.Ino != f.Ino || sf.BtimeNS != f.BtimeNS || sf.Stamp != f.Stamp) {
+			return hold(ReasonStoreMismatch, "%s: identity", f.Name)
+		}
+		if fail(guard.ReadyStoreMatch, f.Role == RoleSeed && sf.SHA256 != "" && sf.SHA256 != f.SHA256) {
+			return hold(ReasonStoreMismatch, "%s: sha256", f.Name)
 		}
 	}
 	return Verdict{Verified: true}

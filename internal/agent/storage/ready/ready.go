@@ -98,7 +98,7 @@ type File struct {
 	// Ino is the file's inode number.
 	Ino uint64
 	// BtimeNS is the file's birth time in nanoseconds since the epoch;
-	// never zero.
+	// positive.
 	BtimeNS int64
 	// Stamp is the value of the file's stamp attribute:
 	// "<binding>/<id of the operation that created the inode>".
@@ -229,10 +229,15 @@ func (r *Ready) validate() error {
 
 func (r *Ready) validateFiles() error {
 	var roots, seeds, data int
-	prev := ""
+	prev, prevRank := "", 0
 	for i := range r.Files {
 		f := &r.Files[i]
-		if f.Ino == 0 || f.BtimeNS == 0 {
+		if rk := roleRank(f.Role); fail(guard.ReadyFileOrder, rk < prevRank) {
+			return refuse("file %d out of order", i)
+		} else if rk > prevRank {
+			prevRank = rk
+		}
+		if f.Ino == 0 || f.BtimeNS <= 0 {
 			return refuse("file %d identity", i)
 		}
 		cut := strings.LastIndexByte(f.Stamp, '/')
@@ -275,22 +280,24 @@ func (r *Ready) validateFiles() error {
 	return nil
 }
 
+// roleRank is the position of a role in the canonical file order.
+func roleRank(role string) int {
+	switch role {
+	case RoleRoot:
+		return 0
+	case RoleData:
+		return 1
+	default:
+		return 2
+	}
+}
+
 // canonicalFiles returns a copy of files in canonical order: root, data disks
 // by name, seed.
 func canonicalFiles(files []File) []File {
 	out := slices.Clone(files)
-	rank := func(f File) int {
-		switch f.Role {
-		case RoleRoot:
-			return 0
-		case RoleData:
-			return 1
-		default:
-			return 2
-		}
-	}
 	slices.SortStableFunc(out, func(a, b File) int {
-		if ra, rb := rank(a), rank(b); ra != rb {
+		if ra, rb := roleRank(a.Role), roleRank(b.Role); ra != rb {
 			return ra - rb
 		}
 		return strings.Compare(a.Name, b.Name)

@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Added
-- `internal/agent/storage/ready`: Codec of the READY v2 record that mirrors a binding's file identities: canonical JSON with decimal-string integers and a CRC-32C seal, a decoder that accepts only the encoder's exact bytes (known members, one spelling, no trailing data, version 2 only, at most 64 KiB), and `Verify`, which compares a record with observed inode numbers, birth times, stamps, sizes and, at boot, the seed's SHA-256. A record that does not decode is unverifiable, never absent.
+- `internal/agent/storage/ready`: Codec of the READY v2 record that mirrors a binding's file identities: canonical JSON with decimal-string integers and a CRC-32C seal, a decoder that accepts only the encoder's exact bytes (known members, one spelling, no trailing data, version 2 only, at most 64 KiB), and `Verify`, which compares a record with observed inode numbers, birth times, stamps, sizes and, at boot, the seed's SHA-256. A record that does not decode, is out of canonical file order or breaks a field rule is unverifiable, never absent; when the store's file identities are supplied, the record must equal them. Verification details quote observed names and leave the file-type, owner, ACL and label checks to the caller.
 - `internal/agent/storage/seed`: Deterministic in-process ISO 9660 writer for the cloud-init NoCloud seed (label `cidata`, Joliet and Rock Ridge names, `user-data`, `meta-data` and optional `network-config`) with caps of 1 MiB, 64 KiB and 256 KiB. It streams to any `io.Writer`, runs no external tool and never quotes content in an error.
-- `internal/agent/internal/guard`: 22 new guards (`ready-*`, `seed-cap-*`), each killed by a test.
+- `internal/agent/internal/guard`: 25 new guards (`ready-*`, `seed-cap-*`), each killed by a test.
 - `cmd/vrtg-agent`: A release test that neither package has a Go file in a release build.
 - Fuzz targets with checked-in seed corpora for both packages' decoders, golden ISO images, and a read-back check against `isoinfo`, `xorriso` and `blkid` when they are installed.
 - `docs/per-host-agent-development.md`: A "Binding codecs" section.

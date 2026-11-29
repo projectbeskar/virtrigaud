@@ -231,12 +231,11 @@ func TestCrossCheckWithTools(t *testing.T) {
 		assert.Contains(t, d, "Volume id: cidata")
 		assert.Contains(t, d, "Joliet with UCS level 3 found")
 		assert.Contains(t, d, "Rock Ridge signatures version 1 found")
-		for flagName, want := range map[string]string{"-J": "user-data", "-R": "network-config"} {
+		for _, flagName := range []string{"-J", "-R"} {
 			l := run(flagName, "-l")
 			for _, n := range []string{"user-data", "meta-data", "network-config"} {
 				assert.Contains(t, l, n, "isoinfo %s -l", flagName)
 			}
-			_ = want
 		}
 		for flagName, files := range map[string]map[string]string{
 			"-J": {"/user-data": testUserData, "/meta-data": testMetaData, "/network-config": testNetwork},
@@ -340,4 +339,19 @@ func FuzzReadISO(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in []byte) {
 		_, _ = readISO(in)
 	})
+}
+
+// An empty file still gets a sector of its own, so that its extent never
+// points past the image or shares a sector with another file.
+func TestEmptyFileHasOwnSector(t *testing.T) {
+	img, err := Bytes(Input{})
+	require.NoError(t, err)
+	assert.Len(t, img, (secData+2)*SectorSize, "meta-data and user-data take one sector each")
+	es, total, err := plan(Input{})
+	require.NoError(t, err)
+	require.Len(t, es, 2)
+	assert.EqualValues(t, secData, es[0].lba)
+	assert.EqualValues(t, secData+1, es[1].lba)
+	assert.EqualValues(t, secData+2, total)
+	assert.EqualValues(t, 1, es[0].secs)
 }

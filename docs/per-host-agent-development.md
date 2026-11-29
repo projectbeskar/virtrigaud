@@ -1324,8 +1324,9 @@ store's binding record is.
 - A decoder accepts only what the encoder writes, byte for byte: unknown
   members, duplicate members, other letter case, escapes, white space,
   leading zeros, trailing data, a record over 64 KiB and any version other
-  than 2 are refused. Files are listed root disk, data disks by name, seed;
-  exactly one root disk and one seed; at most 64 data disks; every stamp is
+  than 2 are refused. Files are listed root disk, data disks by name, seed,
+  and a record in any other order is refused even with a valid seal; exactly
+  one root disk and one seed; a birth time is positive; at most 64 data disks; every stamp is
   `<binding>/<operation>` and names the record's own binding.
 - `Verify` decodes a record and compares it with what the caller observed
   through one open descriptor per file, in this order: pool, VM and binding
@@ -1335,8 +1336,14 @@ store's binding record is.
   file `unverifiable`, never a pass); inode, birth time and stamp equal
   (`file_identity`); a disk at least `size_min` and the seed exactly its
   size (`file_size`); at boot the seed's SHA-256 (`seed_hash`). A record that
-  does not decode is `unverifiable`. Every outcome other than verified is a
-  hold of the binding.
+  does not decode, or is handed to `Check` already broken, is `unverifiable`.
+  When the caller passes the store's file identities (inode, birth time,
+  stamp, seed hash), the record must equal them (`store_mismatch`): the store
+  is the authority and the record its mirror. Every outcome other than
+  verified is a hold of the binding. `Verify` does **not** check that a file
+  is a regular file with link count 1, its owner, the exact ACL entry set, the
+  SELinux label or the absence of a default ACL on the directory: those are
+  the caller's job, made on the same descriptor the observations come from.
 
 **Seed ISO** (`internal/agent/storage/seed`). A deterministic ISO 9660 image
 for cloud-init's NoCloud datasource, built in process and streamed to any
