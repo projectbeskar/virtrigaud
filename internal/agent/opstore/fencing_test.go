@@ -489,3 +489,70 @@ func TestFencing_GenerationOnEveryGrant(t *testing.T) {
 		t.Fatalf("retirement below the minimum: %v", err)
 	}
 }
+
+// TestFencing_InheritedPagesBySize: a page of inherited operations is bounded
+// by its encoded size with the two grants the answer carries, and the
+// cursor walks every operation.
+func TestFencing_InheritedPagesBySize(t *testing.T) {
+	h, c := fencingHarness(t)
+	e1 := opstore.Epoch{Counter: testFloor, Holder: zeroH()}
+	const n = 30
+	want := map[string]bool{}
+	for i := 0; i < n; i++ {
+		vm := fmt.Sprintf("%04d-%s", i, bytes.Repeat([]byte("v"), 1000))
+		r := fencedReq(h, vm, e1, c)
+		h.mustAccept(r)
+		want[string(r.OpID)] = true
+	}
+	g := grant(h, testFloor+1, holderOf(1), 1, 2)
+	g.Grant = bytes.Repeat([]byte{7}, 20<<10)
+	res, err := activate(t, h, c, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := opstore.MaxInheritedBytes - 2*len(g.Grant)
+	got := map[string]bool{}
+	pages := 0
+	for {
+		used := 0
+		for _, op := range res.Inherited {
+			used += opstore.InheritedEntrySize(op.View)
+			got[string(op.View.Ref.OpID)] = true
+		}
+		if used > budget {
+			t.Fatalf("page %d: %d bytes of entries, budget %d", pages, used, budget)
+		}
+		pages++
+		if !res.Truncated {
+			break
+		}
+		if len(res.Inherited) == 0 || pages > n {
+			t.Fatalf("page %d made no progress", pages)
+		}
+		last := res.Inherited[len(res.Inherited)-1].View.Ref.OpID
+		if res, err = h.s.Activate(t.Context(), opstore.ActivateRequest{Session: c, Grant: g, AfterOpID: last}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != n || pages < 4 {
+		t.Fatalf("%d operations in %d pages, want %d in several", len(got), pages, n)
+	}
+}
+
+// TestFencing_InheritedScanCap: a page scans a bounded number of VM records
+// and says truncated beyond them.
+func TestFencing_InheritedScanCap(t *testing.T) {
+	h, c := fencingHarness(t)
+	e1 := opstore.Epoch{Counter: testFloor, Holder: zeroH()}
+	for i := 0; i < 3; i++ {
+		h.mustAccept(fencedReq(h, fmt.Sprintf("vm-%d", i), e1, c))
+	}
+	opstore.SetInheritedScanCap(t, 2)
+	res, err := activate(t, h, c, grant(h, testFloor+1, holderOf(1), 1, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Inherited) != 2 || !res.Truncated {
+		t.Fatalf("inherited %d truncated %v, want 2 and truncated", len(res.Inherited), res.Truncated)
+	}
+}

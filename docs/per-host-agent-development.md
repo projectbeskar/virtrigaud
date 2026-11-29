@@ -543,8 +543,15 @@ store lock every activation takes:
   `JUMP_TOO_LARGE` (a larger jump needs a ceremony, which is not implemented), otherwise
   `APPLIED`. The new state is committed before the answer. The signed answer carries the
   activated epoch and its grant, the minimum generation, the log position and its grant,
-  and one page (at most 1024, ascending `op_id`) of the operations the new epoch has not
-  adopted, with `after_op_id` echoed for the next page.
+  and one page (ascending `op_id`) of the operations the new epoch has not
+  adopted, with `after_op_id` echoed for the next page. A page holds at most 1024
+  operations and at most 48 KiB of encoded entries together with the two grants the
+  answer carries, so the answer always fits the signed-answer bound; the rest follows
+  with `inherited_truncated` set. The operations are found through the VM records each
+  running operation holds, a scan bounded by the host's VMs (at most 65,536 records per
+  page): beyond that the page says truncated and may miss an operation, and the manager
+  falls back to its own markers. Grants of more than about 24 KiB each would leave no
+  room for entries; real grants are a few KiB.
 - **Attestation** at grant version 3: before the ledger position is acted on, an
   acknowledged epoch (`ledger_hw_acked`) above the store's activated epoch quarantines
   the store (`hw_regressed`; the answer says `HW_REGRESSED`), an epoch below the

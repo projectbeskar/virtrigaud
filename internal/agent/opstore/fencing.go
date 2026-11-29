@@ -21,11 +21,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
-	"google.golang.org/protobuf/proto"
+	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 )
 
 // Host-scoped fencing (development builds only, Options.Fencing): a
@@ -74,8 +77,10 @@ const (
 	// MaxFenceFloor is the absolute ceiling of a fencing floor (2^63): an
 	// enrolment whose floor is at or above it is refused.
 	MaxFenceFloor uint64 = 1 << 63
-	// maxGrantEvidenceBytes bounds a grant kept as evidence.
-	maxGrantEvidenceBytes = 80 << 10
+	// maxGrantEvidenceBytes bounds a grant kept as evidence: the largest
+	// grant a verifier accepts (body, signature and a two-certificate chain
+	// at their caps) with its encoding overhead.
+	maxGrantEvidenceBytes = grantverify.MaxGrantBodyBytes + grantverify.MaxSignatureBytes + 2*grantverify.MaxCertBytes + 64
 )
 
 // The fencing reasons, as the provider contract and the authority answers
@@ -582,36 +587,93 @@ func IsActivationApplied(err error) bool { return errors.Is(err, errInheritedUnr
 // errStopScan stops a bounded scan.
 var errStopScan = errors.New("scan bound reached")
 
+// Bounds of one page of inherited operations.
+const (
+	// MaxInheritedBytes bounds the encoded size of one page of inherited
+	// operations together with the two grants an answer also carries
+	// (hw_grant, eal_grant), so that an activation or attestation answer
+	// stays well below the largest body an agent signs.
+	MaxInheritedBytes = 48 << 10
+	// inheritedEntryOverhead bounds the encoded size of one
+	// InheritedOperation apart from its vm_uid: op_id and binding_id (16
+	// bytes each), kind, attempt, state and irreversible_started with their
+	// tags and lengths, and the entry's own tag and length.
+	inheritedEntryOverhead = 72
+)
+
+// maxInheritedScan bounds the VM records one page scans for the operations
+// they hold. Beyond it the page is truncated. A variable so that tests can
+// lower it.
+var maxInheritedScan = 1 << 16
+
+// InheritedEntrySize bounds the encoded size of the inherited entry of v
+// in an answer.
+func InheritedEntrySize(v OpView) int { return inheritedEntryOverhead + len(v.VMUID) }
+
+// inheritedBudget is the encoded size left for inherited entries in an
+// answer that also carries f's two grants.
+func inheritedBudget(f *pb.FencingState) int {
+	return max(MaxInheritedBytes-len(f.GetHwGrant())-len(f.GetEalGrant()), 0)
+}
+
 // inheritedTx lists, in tx, the operations of f's enrolment the activated
 // epoch has not adopted (not terminal, neither accepted nor adopted at hw),
-// in op_id order after the cursor after, at most MaxInherited; truncated is
-// set when another follows.
+// in op_id order after the cursor after: at most MaxInherited, and at most
+// inheritedBudget bytes encoded; truncated is set when another follows.
+//
+// Every operation that is not terminal holds its VM (the VM record names it
+// busy until its terminal transaction), so the candidates are found through
+// the VM records, a scan bounded by the host's VMs and not by its operation
+// history, and capped at maxInheritedScan records: beyond the cap the page
+// is truncated and may miss an operation (stated in the documentation).
 func inheritedTx(tx *journal.Tx, f *pb.FencingState, after []byte) (out []InheritedOp, truncated bool, err error) {
-	prefix := f.GetEnrolmentId()
-	var start []byte
-	if len(after) == idLen {
-		start = opKey(prefix, after)
-	}
-	hw := epochOf(f.GetHw())
-	err = tx.ForEachAfter(bucketOps, prefix, start, func(_, raw []byte) error {
-		rec := &pb.OpRecord{}
-		if err := unmarshalRecord(raw, rec); err != nil {
-			return err
-		}
-		if Terminal(rec.GetState()) || runsAtEpoch(rec, hw) {
-			return nil
-		}
-		if len(out) == MaxInherited {
+	enrolment := f.GetEnrolmentId()
+	var candidates [][]byte
+	scanned := 0
+	err = tx.ForEach(bucketVMs, nil, func(_, raw []byte) error {
+		if scanned == maxInheritedScan && !guard.Off(guard.InheritedScanCap) {
 			truncated = true
 			return errStopScan
 		}
-		out = append(out, InheritedOp{View: viewOfRecord(rec)})
+		scanned++
+		vm := &pb.VMRecord{}
+		if err := unmarshalRecord(raw, vm); err != nil {
+			return err
+		}
+		op := vm.GetBusyOpId()
+		if len(op) == idLen && sameBytes(vm.GetBusyEnrolmentId(), enrolment) && bytes.Compare(op, after) > 0 {
+			candidates = append(candidates, bytes.Clone(op))
+		}
 		return nil
 	})
 	if errors.Is(err, errStopScan) {
 		err = nil
 	}
-	return out, truncated, err
+	if err != nil {
+		return nil, false, err
+	}
+	slices.SortFunc(candidates, bytes.Compare)
+	hw := epochOf(f.GetHw())
+	budget := inheritedBudget(f)
+	used := 0
+	for _, op := range candidates {
+		rec := &pb.OpRecord{}
+		ok, err := get(tx, bucketOps, opKey(enrolment, op), rec)
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok || Terminal(rec.GetState()) || runsAtEpoch(rec, hw) {
+			continue
+		}
+		v := viewOfRecord(rec)
+		size := InheritedEntrySize(v)
+		if len(out) == MaxInherited || (used+size > budget && !guard.Off(guard.InheritedPageBytes)) {
+			return out, true, nil
+		}
+		used += size
+		out = append(out, InheritedOp{View: v})
+	}
+	return out, truncated, nil
 }
 
 // runsAtEpoch reports whether rec may start a step under the activated epoch

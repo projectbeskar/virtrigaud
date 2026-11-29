@@ -509,6 +509,12 @@ const (
 	// a restart, or retried) runs its witness and effect only while the
 	// operation was accepted or adopted at the activated epoch.
 	StepResumeEpoch Name = "step-resume-epoch"
+	// InheritedPageBytes: a page of inherited operations is bounded by its
+	// encoded size, so that the answer that carries it can be signed.
+	InheritedPageBytes Name = "inherited-page-bytes"
+	// InheritedScanCap: a page of inherited operations scans a bounded
+	// number of records under the store lock.
+	InheritedScanCap Name = "inherited-scan-cap"
 	// ConsumedRequest: an approved request is executed at most once per
 	// enrolment.
 	ConsumedRequest Name = "consumed-request"
@@ -561,6 +567,6 @@ func All() []Name {
 		StoragePutOpOwnerMatch,
 		FenceFloorBound, FenceFloorInit, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
-		StepResumeEpoch, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
+		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 	}
 }
