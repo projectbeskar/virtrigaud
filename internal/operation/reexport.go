@@ -120,6 +120,9 @@ const (
 	// LedgerGrantVersion is grantverify.LedgerGrantVersion, the
 	// grant_version of the host ledger protocol.
 	LedgerGrantVersion = grantverify.LedgerGrantVersion
+	// FencingGrantVersion is grantverify.FencingGrantVersion, the
+	// grant_version of host-scoped fencing, which this package never mints.
+	FencingGrantVersion = grantverify.FencingGrantVersion
 	// IDLen is the length of install_id, enrolment_id, binding_id, op_id and
 	// Epoch.holder.
 	IDLen = grantverify.IDLen

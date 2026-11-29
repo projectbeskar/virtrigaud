@@ -79,6 +79,14 @@ func (a *authProxy) RetireIfUnknown(ctx context.Context, r opstore.RetireRequest
 	return a.store().RetireIfUnknown(ctx, r)
 }
 
+func (a *authProxy) Activate(ctx context.Context, r opstore.ActivateRequest) (opstore.ActivateResult, error) {
+	return a.store().Activate(ctx, r)
+}
+
+func (a *authProxy) Inherited(ctx context.Context, after []byte) ([]opstore.InheritedOp, bool, error) {
+	return a.store().Inherited(ctx, after)
+}
+
 func (a *authProxy) Backlog() opstore.LedgerBacklog {
 	if st := a.store(); st != nil {
 		return st.Backlog()
@@ -107,11 +115,17 @@ func newAuthEnv(t *testing.T) *authEnv {
 // (the ledger gate is always on) and mods the server's.
 func newAuthEnvWith(t *testing.T, storeMod func(*opstore.Options), mods ...withOptions) *authEnv {
 	t.Helper()
+	return newAuthEnvPKI(t, nil, storeMod, mods...)
+}
+
+// newAuthEnvPKI is newAuthEnvWith for the PKI p (nil: a new one).
+func newAuthEnvPKI(t *testing.T, p *trusttest.PKI, storeMod func(*opstore.Options), mods ...withOptions) *authEnv {
+	t.Helper()
 	proxy := &authProxy{}
 	clock := &rawClock{}
 	clock.now.Store(int64(time.Hour))
 	all := append([]withOptions{func(o *server.Options) { o.Authority, o.ChallengeClock = proxy, clock }}, mods...)
-	e := newOpsEnvStore(t, nil, func(o *opstore.Options) {
+	e := newOpsEnvStorePKI(t, p, nil, func(o *opstore.Options) {
 		o.LedgerGate = true
 		if storeMod != nil {
 			storeMod(o)

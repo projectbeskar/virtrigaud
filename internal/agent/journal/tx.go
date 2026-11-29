@@ -454,6 +454,38 @@ func (t *Tx) RecordFirstAttestation(ledgerSeq uint64, enrolmentID []byte) (recor
 	return true, nil
 }
 
+// RaiseMinReader raises the store's min_reader_version to v in this
+// transaction when it is below v, so that from the commit on an agent that
+// reads only older schemas refuses the store (ErrSchemaTooNew). It reports
+// whether it raised it; it never lowers it. The caller must be able to read
+// schema v itself (Options.ReaderMax).
+func (t *Tx) RaiseMinReader(v uint32) (raised bool, err error) {
+	if !t.writable {
+		return false, errReadOnly
+	}
+	meta, err := t.storeMeta()
+	if err != nil {
+		return false, err
+	}
+	if meta.GetMinReaderVersion() >= v {
+		return false, nil
+	}
+	meta.MinReaderVersion = v
+	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(meta)
+	if err != nil {
+		return false, fmt.Errorf("journal: encode store meta: %w", err)
+	}
+	mb, err := t.bucket(bucketMeta)
+	if err != nil {
+		return false, err
+	}
+	if err := mb.Put(keyStoreMeta, b); err != nil {
+		return false, fmt.Errorf("journal: write store meta: %w", err)
+	}
+	t.writes = append(t.writes, write{op: writePut, bucket: bucketMeta, key: keyStoreMeta, value: b})
+	return true, nil
+}
+
 // storeMeta decodes the store meta of this transaction's snapshot.
 func (t *Tx) storeMeta() (*journalpb.StoreMeta, error) {
 	m := t.btx.Bucket([]byte(bucketMeta))

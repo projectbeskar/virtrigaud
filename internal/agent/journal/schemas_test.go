@@ -35,6 +35,12 @@ func TestSchemas_StrictlyIncreasingAndGapFree(t *testing.T) {
 	if got := journal.StorageMigration(); got.ToVersion != journal.SchemaStorage || got.MinReader != journal.SchemaStorage {
 		t.Fatalf("storage migration = %+v", got)
 	}
+	// The fencing schema leaves min_reader_version where it is: an agent
+	// without fencing cannot load a fencing-mode certificate, so it never
+	// serves the records the schema adds.
+	if got := journal.FencingMigration(); got.ToVersion != journal.SchemaFencing || got.MinReader != 0 || got.Apply != nil {
+		t.Fatalf("fencing migration = %+v", got)
+	}
 }
 
 // A fresh store written at the storage schema records the raised

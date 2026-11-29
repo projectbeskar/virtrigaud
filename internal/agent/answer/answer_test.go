@@ -196,14 +196,20 @@ func TestHostAnswer(t *testing.T) {
 	verify(t, blob, &providerv1.HostAnswer{})
 
 	for name, edit := range map[string]func(h *answer.Host){
-		"no nonce":             func(h *answer.Host) { h.Nonce = nil },
-		"short nonce":          func(h *answer.Host) { h.Nonce = h.Nonce[:15] },
-		"no enrolment":         func(h *answer.Host) { h.View.Enrolment = nil },
-		"other enrolment":      func(h *answer.Host) { h.View.Enrolment.ID = bytes.Repeat([]byte{1}, 16) },
-		"other provider":       func(h *answer.Host) { h.View.Enrolment.ProviderUID = "other" },
-		"other installation":   func(h *answer.Host) { h.View.Enrolment.InstallID = bytes.Repeat([]byte{1}, 16) },
-		"other host":           func(h *answer.Host) { h.HostID = "host-b" },
-		"unsupported mode":     func(h *answer.Host) { h.Record.Mode = "fencing" },
+		"no nonce":           func(h *answer.Host) { h.Nonce = nil },
+		"short nonce":        func(h *answer.Host) { h.Nonce = h.Nonce[:15] },
+		"no enrolment":       func(h *answer.Host) { h.View.Enrolment = nil },
+		"other enrolment":    func(h *answer.Host) { h.View.Enrolment.ID = bytes.Repeat([]byte{1}, 16) },
+		"other provider":     func(h *answer.Host) { h.View.Enrolment.ProviderUID = "other" },
+		"other installation": func(h *answer.Host) { h.View.Enrolment.InstallID = bytes.Repeat([]byte{1}, 16) },
+		"other host":         func(h *answer.Host) { h.HostID = "host-b" },
+		"unsupported mode":   func(h *answer.Host) { h.Record.Mode = "other" },
+		"fencing mode, unless the build implements it": func(h *answer.Host) {
+			h.Record.Mode = "fencing"
+			if answer.FencingMode(h.Record) {
+				h.Nonce = nil // a development build answers it: make the case refuse anyway
+			}
+		},
 		"empty store position": func(h *answer.Host) { h.View.Position = journal.Position{} },
 	} {
 		h := testHost(p)

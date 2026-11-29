@@ -67,6 +67,9 @@ type HostView struct {
 	// Attested is the store's attestation record: whether it was ever
 	// attested, and the first attestation's facts.
 	Attested journal.StoreAttestation
+	// Fencing is the fencing state of the active enrolment; nil when it is
+	// not in fencing mode (or none is active).
+	Fencing *FencingState
 }
 
 // HostView reads the active enrolment, the committed chain position, the
@@ -77,8 +80,16 @@ func (s *Store) HostView(ctx context.Context, continuitySeq uint64) (HostView, e
 	var v HostView
 	err := s.j.View(ctx, func(tx *journal.Tx) error {
 		var err error
-		v, err = hostViewTx(tx, continuitySeq)
-		return err
+		if v, err = hostViewTx(tx, continuitySeq); err != nil || v.Enrolment == nil {
+			return err
+		}
+		f, err := s.readFencing(tx, v.Enrolment.ID)
+		if err != nil || f == nil {
+			return err
+		}
+		st := fencingStateOf(f)
+		v.Fencing = &st
+		return nil
 	})
 	if err != nil {
 		return HostView{}, fmt.Errorf("read host view: %w", err)

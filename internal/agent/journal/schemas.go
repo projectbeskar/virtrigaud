@@ -32,6 +32,16 @@ const (
 	// client buckets). An agent without the storage executor must not open a
 	// store that holds them, so it raises min_reader_version.
 	SchemaStorage uint32 = 3
+	// SchemaFencing is the schema that adds host-scoped fencing (development
+	// builds only): the fencing state of fencing-mode enrolments and the
+	// accepted and adopted epochs of operation records. Its migration does
+	// not raise min_reader_version, so a store with identity-mode
+	// enrolments only stays readable by older agents; the transaction that
+	// first writes a fencing-mode enrolment raises it to SchemaFencing
+	// (Tx.RaiseMinReader), so that from then on an agent without fencing
+	// refuses the store instead of serving its operations without the
+	// fencing rules.
+	SchemaFencing uint32 = 4
 )
 
 // SchemaOwner names the feature that introduced one schema number.
@@ -47,6 +57,7 @@ func Schemas() []SchemaOwner {
 	return []SchemaOwner{
 		{Version: SchemaRecords, Feature: "record trailers and live-state digest"},
 		{Version: SchemaStorage, Feature: "storage records"},
+		{Version: SchemaFencing, Feature: "host-scoped fencing state"},
 	}
 }
 
@@ -57,6 +68,14 @@ func Schemas() []SchemaOwner {
 // answering for disks it does not know about.
 func StorageMigration() Migration {
 	return Migration{ToVersion: SchemaStorage, MinReader: SchemaStorage}
+}
+
+// FencingMigration is the migration to SchemaFencing. It writes nothing (the
+// operation store creates its fencing bucket through Options.Buckets) and
+// leaves min_reader_version where it is; the first fencing-mode enrolment
+// raises it (see SchemaFencing).
+func FencingMigration() Migration {
+	return Migration{ToVersion: SchemaFencing}
 }
 
 // minReaderFor returns the min_reader_version a new store written at schema

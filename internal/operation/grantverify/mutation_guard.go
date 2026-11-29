@@ -35,9 +35,29 @@ const (
 	// guardLeafLifetimeCap: a grant-signing leaf is valid for at most
 	// MaxLeafLifetime.
 	guardLeafLifetimeCap mutationGuard = "verify-leaf-lifetime-cap"
+	// guardOperationSessionRequired: an OPERATION grant at grant_version 3 names a
+	// 16-byte attestation session.
+	guardOperationSessionRequired mutationGuard = "verify-operation-session-required"
+	// guardAttestFencingFields: an attestation grant at grant_version 3 carries
+	// eal_seq, issued_floor and ledger_hw_acked.
+	guardAttestFencingFields mutationGuard = "verify-attest-fencing-fields"
+	// guardActivateFields: an activation grant carries eal_seq and a 16-byte
+	// attestation session.
+	guardActivateFields mutationGuard = "verify-activate-fields"
+	// guardCeremonyDigestRefused: a version 3 grant that names a ceremony
+	// record (29) is refused: this build verifies no ceremony record.
+	guardCeremonyDigestRefused mutationGuard = "verify-ceremony-digest-refused"
+	// guardCeremonyRecordRefused: a host authority request of a host in
+	// fencing mode that carries an authority record is refused.
+	guardCeremonyRecordRefused mutationGuard = "verify-ceremony-record-refused"
+	// guardEpochHolderNonzero: a version 3 grant's epoch has a holder that is
+	// not all zero.
+	guardEpochHolderNonzero mutationGuard = "verify-epoch-holder-nonzero"
 )
 
 // mutationGuards lists every verifier mutation guard.
 func mutationGuards() []mutationGuard {
-	return []mutationGuard{guardGenerationBinding, guardLeafAuthorityName, guardLeafLifetimeCap}
+	return []mutationGuard{guardGenerationBinding, guardLeafAuthorityName, guardLeafLifetimeCap, guardOperationSessionRequired,
+		guardAttestFencingFields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordRefused,
+		guardEpochHolderNonzero}
 }

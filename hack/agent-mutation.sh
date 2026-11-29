@@ -137,24 +137,41 @@ selected() {
 	return 1
 }
 
-guards="$(sed -n 's/^[[:space:]]*[A-Za-z]* Name = "\([a-z-]*\)"$/\1/p' internal/agent/internal/guard/guard.go)"
+# guard_names prints the guard names declared as `<ident> <type> = "<name>"`
+# in the given files. A declaration of that type that does not parse (for
+# example a name with characters other than a-z, 0-9 and "-") stops the run
+# instead of being skipped, which would leave the guard untested.
+guard_names() {
+	local type="$1"
+	shift
+	local declared parsed
+	declared="$(grep -hE "^[[:space:]]*[A-Za-z0-9_]+ ${type} = \"" "$@" | wc -l)"
+	parsed="$(sed -nE "s/^[[:space:]]*[A-Za-z0-9_]+ ${type} = \"([a-z0-9-]+)\"$/\1/p" "$@")"
+	if [ "$(printf '%s' "${parsed}" | grep -c .)" -ne "${declared}" ]; then
+		echo "agent-mutation: a ${type} declaration in $* does not parse; guard names use a-z, 0-9 and -" >&2
+		exit 1
+	fi
+	printf '%s\n' "${parsed}"
+}
+
+guards="$(guard_names Name internal/agent/internal/guard/guard.go)"
 if [ -z "${guards}" ]; then
 	echo "agent-mutation: no guards found" >&2
 	exit 1
 fi
-manager_guards="$(sed -n 's/^[[:space:]]*[A-Za-z]* mutationGuard = "\([a-z-]*\)"$/\1/p' internal/controller/mutation_guard.go)"
+manager_guards="$(guard_names mutationGuard internal/controller/mutation_guard.go)"
 if [ -z "${manager_guards}" ]; then
 	echo "agent-mutation: no manager guards found" >&2
 	exit 1
 fi
 
-operation_guards="$(sed -n 's/^[[:space:]]*[A-Za-z]* mutationGuard = "\([a-z-]*\)"$/\1/p' \
+operation_guards="$(guard_names mutationGuard \
 	internal/operation/grantverify/mutation_guard.go internal/operation/custody/mutation_guard_dev.go)"
 if [ -z "${operation_guards}" ]; then
 	echo "agent-mutation: no verifier or custody guards found" >&2
 	exit 1
 fi
-fencing_guards="$(sed -n 's/^[[:space:]]*[A-Za-z]* mutationGuard = "\([a-z-]*\)"$/\1/p' internal/fencing/mutation_guard.go)"
+fencing_guards="$(guard_names mutationGuard internal/fencing/mutation_guard.go)"
 if [ -z "${fencing_guards}" ]; then
 	echo "agent-mutation: no fencing guards found" >&2
 	exit 1

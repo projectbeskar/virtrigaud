@@ -165,9 +165,17 @@ var bodyTypes = []string{BodyTypeOperationAnswer, BodyTypeVMAnswer, BodyTypeHost
 	BodyTypeAuthorityAnswer}
 
 // Sign serialises body and signs it with signer, whose public key must be the
-// ECDSA P-256 key certDER certifies. The signature is verified before it is
-// returned.
+// ECDSA P-256 key certDER certifies, for a host in identity mode (SignAs).
+// The signature is verified before it is returned.
 func Sign(signer crypto.Signer, certDER []byte, body proto.Message) (*providerv1.SignedBlob, error) {
+	return SignAs(signer, certDER, hostidentity.Record{Mode: hostidentity.ModeIdentity}, body)
+}
+
+// SignAs is Sign for a host whose certificate carries the enrolment record
+// rec: a host in fencing mode (a development build) signs the fencing fields
+// where their rules allow them (checkFencingFields); a host in identity mode
+// never signs one.
+func SignAs(signer crypto.Signer, certDER []byte, rec hostidentity.Record, body proto.Message) (*providerv1.SignedBlob, error) {
 	bodyType := string(body.ProtoReflect().Descriptor().FullName())
 	if !slices.Contains(bodyTypes, bodyType) {
 		return nil, fmt.Errorf("%w: %s is not a host answer body", ErrSign, bodyType)
@@ -180,7 +188,11 @@ func Sign(signer crypto.Signer, certDER []byte, body proto.Message) (*providerv1
 	}
 	// Host-scoped fencing is not implemented: whatever built the answer, a
 	// field reserved for it is never signed.
-	if !guard.Off(guard.FencingFieldsNeverSigned) {
+	if FencingMode(rec) {
+		if err := checkFencingFields(body); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrSign, err)
+		}
+	} else if !guard.Off(guard.FencingFieldsNeverSigned) {
 		if err := hostidentity.CheckNoFencingFields(body); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrSign, err)
 		}
@@ -327,6 +339,11 @@ type Host struct {
 	// Backlog is what the ledger gate holds back (opstore.Store.Backlog),
 	// reported in the ledger state.
 	Backlog opstore.LedgerBacklog
+	// FencingRequested is the request's fencing_version; 0 when it asked for
+	// none. A host enrolled in fencing mode echoes it and, at 1 or more,
+	// carries its fencing state (View.Fencing) in a host or challenge
+	// answer; a host in identity mode answers as if it were 0.
+	FencingRequested uint32
 }
 
 // HostAnswer builds the HostAnswer for h. It returns ErrNoAnswer when h has no
@@ -344,11 +361,15 @@ func HostAnswer(h Host) (*providerv1.HostAnswer, error) {
 		Context:                 ctx,
 		AgentVersion:            h.AgentVersion,
 		AgentApiVersion:         AgentAPIVersion,
-		GrantVersions:           []uint32{GrantVersion},
+		GrantVersions:           []uint32{GrantVersionFor(h.Record)},
 		Ledger:                  hostLedger(h),
 		Mode:                    providerv1.AgentMode_AGENT_MODE_IDENTITY,
 		JournalSchemaVersion:    h.JournalSchemaVersion,
 		StagedCertificateSha256: bytes.Clone(h.StagedCertificateSHA256),
+	}
+	if FencingMode(h.Record) {
+		a.Mode = providerv1.AgentMode_AGENT_MODE_FENCING
+		a.Fencing = fencingState(h)
 	}
 	if !h.ClockFloor.IsZero() {
 		a.ClockFloor = timestamppb.New(h.ClockFloor)
@@ -409,7 +430,7 @@ func answerContext(h Host) (*providerv1.AnswerContext, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: the store has no active enrolment", ErrNoAnswer)
 	}
-	if h.Record.Mode != hostidentity.ModeIdentity {
+	if h.Record.Mode != hostidentity.ModeIdentity && !FencingMode(h.Record) {
 		return nil, fmt.Errorf("%w: the host certificate names no supported mode", ErrNoAnswer)
 	}
 	if !bytes.Equal(e.ID, h.Record.EnrolmentID) || e.ProviderUID != h.Record.ProviderUID ||
@@ -461,6 +482,12 @@ func answerContext(h Host) (*providerv1.AnswerContext, error) {
 	ctx.LedgerVersionEcho = h.LedgerRequested
 	if ledgerAware(h) && attested(h) {
 		ctx.AttestationId = bytes.Clone(h.Attestation.Session)
+	}
+	// Host-scoped fencing: the request's fencing_version, echoed by a host
+	// in fencing mode only (a host in identity mode answers as if the
+	// request asked for none).
+	if FencingMode(h.Record) {
+		ctx.FencingVersionEcho = h.FencingRequested
 	}
 	return ctx, nil
 }

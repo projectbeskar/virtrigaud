@@ -55,6 +55,11 @@ const (
 	// the enrolment, from 2. A record without it starts at epoch 1, so a
 	// first enrolment's names are unchanged.
 	RecordKindEpoch = "epoch"
+	// RecordKindFenceFloor names the fencing floor URI of a fencing-mode
+	// record (development builds only): the decimal epoch counter, from 1,
+	// that the Provider's manager had committed when the record was drawn.
+	// The agent starts the enrolment's activated epoch at it.
+	RecordKindFenceFloor = "fencefloor"
 
 	// AnnotationStartEpochFloor is the Host annotation that raises the start
 	// epoch of the first record the manager draws for a Host that holds no
@@ -69,8 +74,22 @@ const (
 	// MaxStartEpoch bounds the start epoch a record may carry.
 	MaxStartEpoch = 1 << 32
 
-	// ModeIdentity is the only enrolment mode.
+	// ModeIdentity is the identity enrolment mode: signed operation grants
+	// and at most one execution per operation, no fencing.
 	ModeIdentity = "identity"
+	// ModeFencing is the fencing enrolment mode: identity plus host-scoped
+	// fencing (grant version 3 only, mutations only under the epoch the host
+	// has activated). Only a development build parses or writes it
+	// (FencingRecordsCompiled); a release build refuses a record that names
+	// it, as an older agent does.
+	ModeFencing = "fencing"
+
+	// MaxFenceFloor is the absolute ceiling of a fencing floor: a record
+	// whose floor is at or above it (2^63, beyond the epoch region of any
+	// authority generation) is refused, by Validate and again by the agent
+	// when it enrols the store, so that a wrong or poisoned record cannot
+	// start an enrolment's activated epoch near 2^64.
+	MaxFenceFloor uint64 = 1 << 63
 
 	// hostURIScheme and hostURIPathPrefix shape a host URI identity; the
 	// record URIs share the scheme.
@@ -78,7 +97,8 @@ const (
 	hostURIPathPrefix = "/virtrigaud/host/"
 
 	// recordURICount is the number of URIs in a certificate: the host URI and
-	// the four record URIs, plus the epoch URI for a start epoch above 1.
+	// the four record URIs, plus the epoch URI for a start epoch above 1, plus
+	// the fencing floor URI of a fencing-mode record.
 	recordURICount = 5
 )
 
@@ -146,13 +166,22 @@ type Record struct {
 	ProviderUID string
 	// InstallID is the 16-byte identifier of the manager installation.
 	InstallID []byte
-	// Mode is the enrolment mode; only ModeIdentity exists.
+	// Mode is the enrolment mode: ModeIdentity, or ModeFencing in a
+	// development build.
 	Mode string
 	// StartEpoch is the epoch the host starts the enrolment at; zero or
 	// FirstStartEpoch is a first-epoch record, which carries no epoch URI.
 	// The manager chooses it and the CA signs it, so the host enrols at
 	// exactly this epoch and grants for the enrolment are minted at it.
 	StartEpoch uint64
+	// FenceFloor is the fencing floor of a ModeFencing record (at least 1):
+	// the Provider's committed epoch counter when the record was drawn, at
+	// which the agent starts the enrolment's activated epoch (with an all
+	// zero holder). Zero, and no fencing floor URI, in a ModeIdentity
+	// record. It is a different quantity from StartEpoch: start epochs order
+	// a host's enrolments, the floor orders manager terms, and the two are
+	// never compared.
+	FenceFloor uint64
 }
 
 // Epoch returns the record's start epoch: StartEpoch, or FirstStartEpoch
@@ -173,9 +202,19 @@ func (r Record) Validate() error {
 		return fmt.Errorf("%w: install id is not %d bytes", ErrRecord, IDLen)
 	case !providerUIDRE.MatchString(r.ProviderUID):
 		return fmt.Errorf("%w: provider uid is not a UID", ErrRecord)
+	case r.Mode == ModeFencing && FencingRecordsCompiled:
+		if r.FenceFloor == 0 {
+			return fmt.Errorf("%w: a fencing-mode record carries no fencing floor", ErrRecord)
+		}
+		if r.FenceFloor >= MaxFenceFloor {
+			return fmt.Errorf("%w: fencing floor at or above %d", ErrRecord, MaxFenceFloor)
+		}
 	case r.Mode != ModeIdentity:
 		return fmt.Errorf("%w: mode is not %q", ErrRecord, ModeIdentity)
-	case r.StartEpoch > MaxStartEpoch:
+	case r.FenceFloor != 0:
+		return fmt.Errorf("%w: an identity-mode record carries a fencing floor", ErrRecord)
+	}
+	if r.StartEpoch > MaxStartEpoch {
 		return fmt.Errorf("%w: start epoch above %d", ErrRecord, uint64(MaxStartEpoch))
 	}
 	return nil
@@ -184,7 +223,7 @@ func (r Record) Validate() error {
 // Equal reports whether two records are the same.
 func (r Record) Equal(o Record) bool {
 	return bytes.Equal(r.EnrolmentID, o.EnrolmentID) && bytes.Equal(r.InstallID, o.InstallID) &&
-		r.ProviderUID == o.ProviderUID && r.Mode == o.Mode && r.Epoch() == o.Epoch()
+		r.ProviderUID == o.ProviderUID && r.Mode == o.Mode && r.Epoch() == o.Epoch() && r.FenceFloor == o.FenceFloor
 }
 
 // RecordURI returns the record URI of kind with value under the trust
@@ -221,14 +260,29 @@ func TrustDomainOf(hostURI string) (string, error) {
 	return u.Host, nil
 }
 
+// FenceFloorURI returns the fencing floor URI under the trust domain.
+func FenceFloorURI(trustDomain string, floor uint64) string {
+	return RecordURI(trustDomain, RecordKindFenceFloor, strconv.FormatUint(floor, 10))
+}
+
 // URIs returns the record's URIs under the trust domain, in a fixed order:
-// four, and the epoch URI last for a start epoch above FirstStartEpoch.
+// four (the mode URI names the record's mode), then the fencing floor URI of
+// a fencing-mode record, and the epoch URI last for a start epoch above
+// FirstStartEpoch. A record of any other mode is written as identity mode;
+// Validate refuses it.
 func (r Record) URIs(trustDomain string) []string {
+	mode := ModeIdentity
+	if r.Mode == ModeFencing {
+		mode = ModeFencing
+	}
 	out := []string{
 		EnrolmentURI(trustDomain, hex.EncodeToString(r.EnrolmentID)),
 		RecordURI(trustDomain, RecordKindProvider, r.ProviderUID),
 		InstallURI(trustDomain, r.InstallID),
-		RecordURI(trustDomain, RecordKindMode, ModeIdentity),
+		RecordURI(trustDomain, RecordKindMode, mode),
+	}
+	if mode == ModeFencing {
+		out = append(out, FenceFloorURI(trustDomain, r.FenceFloor))
 	}
 	if r.Epoch() > FirstStartEpoch {
 		out = append(out, EpochURI(trustDomain, r.Epoch()))
@@ -256,16 +310,22 @@ func NewEnrolmentID(rand io.Reader) ([]byte, error) {
 
 // RecordFromURIs derives the enrolment record from the URI subject
 // alternative names of a certificate or request. The set must be exactly
-// hostURI plus one of each record URI under hostURI's trust domain, and at
-// most one epoch URI, with no other and no repeated URI. The epoch URI
-// names an epoch from 2, in decimal without leading zeros (one spelling per
-// epoch).
+// hostURI plus one of each record URI under hostURI's trust domain, at most
+// one epoch URI, and (a fencing-mode record, development builds only)
+// exactly one fencing floor URI, with no other and no repeated URI. The
+// epoch URI names an epoch from 2 and the fencing floor URI a counter from
+// 1, each in decimal without leading zeros (one spelling per value). A
+// release build refuses the fencing mode and the fencing floor URI.
 func RecordFromURIs(uris []*url.URL, hostURI string) (Record, error) {
 	td, err := TrustDomainOf(hostURI)
 	if err != nil {
 		return Record{}, fmt.Errorf("%w: the expected host URI: %v", ErrRecord, err)
 	}
-	if len(uris) != recordURICount && len(uris) != recordURICount+1 {
+	maxURIs := recordURICount + 1
+	if FencingRecordsCompiled {
+		maxURIs++
+	}
+	if len(uris) < recordURICount || len(uris) > maxURIs {
 		return Record{}, fmt.Errorf("%w: %d URIs, want exactly %d, or %d with a start epoch", ErrRecord, len(uris), recordURICount,
 			recordURICount+1)
 	}
@@ -299,10 +359,25 @@ func RecordFromURIs(uris []*url.URL, hostURI string) (Record, error) {
 			if rec.Mode != "" {
 				return Record{}, fmt.Errorf("%w: repeated mode URI", ErrRecord)
 			}
-			if value != ModeIdentity {
+			switch {
+			case value == ModeIdentity:
+			case value == ModeFencing && FencingRecordsCompiled:
+			default:
 				return Record{}, fmt.Errorf("%w: mode is not %q", ErrRecord, ModeIdentity)
 			}
-			rec.Mode = ModeIdentity
+			rec.Mode = value
+		case RecordKindFenceFloor:
+			if !FencingRecordsCompiled {
+				return Record{}, fmt.Errorf("%w: unexpected URI", ErrRecord)
+			}
+			if rec.FenceFloor != 0 {
+				return Record{}, fmt.Errorf("%w: repeated fencing floor URI", ErrRecord)
+			}
+			f, err := parseFenceFloor(value)
+			if err != nil {
+				return Record{}, fmt.Errorf("%w: fencing floor URI: %v", ErrRecord, err)
+			}
+			rec.FenceFloor = f
 		case RecordKindEnrolment:
 			if haveEnrol {
 				return Record{}, fmt.Errorf("%w: repeated enrolment URI", ErrRecord)
@@ -363,6 +438,20 @@ func parseEpoch(s string) (uint64, error) {
 		return 0, fmt.Errorf("not an epoch from %d to %d", FirstStartEpoch+1, uint64(MaxStartEpoch))
 	}
 	return e, nil
+}
+
+// parseFenceFloor parses the counter of a fencing floor URI: decimal, no
+// sign, no leading zero, from 1 to the largest uint64. Validate applies the
+// ceiling (MaxFenceFloor); the parser only fixes the spelling.
+func parseFenceFloor(s string) (uint64, error) {
+	if s == "" || s[0] == '0' || strings.TrimLeft(s, "0123456789") != "" {
+		return 0, errors.New("not a decimal counter without leading zeros")
+	}
+	f, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || f == 0 {
+		return 0, errors.New("not a counter from 1")
+	}
+	return f, nil
 }
 
 // decodeLowerHexID decodes a 16-byte identifier written as 32 lowercase

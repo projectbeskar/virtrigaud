@@ -62,7 +62,7 @@ func testAttestMint() AttestMintRequest {
 func TestNewVerifier_GrantVersion(t *testing.T) {
 	pki := validPKI(t)
 	_, err := NewVerifier(VerifierConfig{Anchors: []*x509.Certificate{pki.anchor}, InstallID: pki.installID,
-		ProviderUID: testProviderUID, HostID: testHostID, EnrolmentID: testEnrolment, GrantVersion: 3})
+		ProviderUID: testProviderUID, HostID: testHostID, EnrolmentID: testEnrolment, GrantVersion: 4})
 	require.Error(t, err, "an unimplemented grant version is refused")
 }
 

@@ -1,0 +1,199 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package grantverify
+
+import (
+	"google.golang.org/protobuf/proto"
+
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+)
+
+// The version 3 (host-scoped fencing) field rules. A release build never
+// reaches them: authorityVersion and knownVersion refuse FencingGrantVersion
+// there, so every body that names it is refused on its version first.
+
+// MaxInheritedCursorLen is the length of a non-empty
+// ActivateRequest.after_op_id: an op_id.
+const MaxInheritedCursorLen = IDLen
+
+// authorityVersion reports whether version is a grant_version at which this
+// build verifies authority grants.
+func authorityVersion(version uint32) bool {
+	return version == LedgerGrantVersion || (version == FencingGrantVersion && FencingCompiled)
+}
+
+// CheckStrictRequestAt is CheckStrictRequest for a host whose grant verifier
+// is at grant_version version. At FencingGrantVersion (a development build,
+// a host enrolled in fencing mode) a ChallengeRequest may carry a
+// fencing_version and an ActivateRequest is a request this host serves (an
+// after_op_id, when set, is one op_id); a TIME or RESET challenge, an
+// authority_record on any request (ceremonies are not yet implemented), and
+// any AdminRequest or TimeSyncRequest are still refused. At every other
+// version it is CheckStrictRequest. The error is a *Refusal.
+func CheckStrictRequestAt(m proto.Message, version uint32) error {
+	if version != FencingGrantVersion || !FencingCompiled {
+		return CheckStrictRequest(m)
+	}
+	if m == nil {
+		return mismatch(RuleNotMutatingRequest, "no request")
+	}
+	if r := walkMessage(m.ProtoReflect(), string(m.ProtoReflect().Descriptor().Name())); r != nil {
+		return r
+	}
+	if r := checkRequestShape(m, version); r != nil {
+		return r
+	}
+	return nil
+}
+
+// checkRequestShape refuses a host authority request that uses a shape the
+// verifier's grant_version does not implement: CheckNoFencingRequest below
+// FencingGrantVersion, checkFencingRequest at it.
+func checkRequestShape(m proto.Message, version uint32) *Refusal {
+	if version == FencingGrantVersion && FencingCompiled {
+		return checkFencingRequest(m)
+	}
+	return CheckNoFencingRequest(m)
+}
+
+// checkFencingRequest is the request shape rule of a host enrolled in
+// fencing mode (see CheckStrictRequestAt).
+func checkFencingRequest(m proto.Message) *Refusal {
+	const notYet = "; ceremonies, administrative grants and time synchronisation are not yet implemented"
+	switch r := m.(type) {
+	case *providerv1.ChallengeRequest:
+		switch r.GetPurpose() {
+		case providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET:
+			return mismatch(RuleFencingReserved, "ChallengeRequest names the reserved purpose %s"+notYet, r.GetPurpose())
+		}
+	case *providerv1.AttestRequest:
+		if r.GetAuthorityRecord() != nil && !mutationOff(guardCeremonyRecordRefused) {
+			return mismatch(RuleFencingReserved, "AttestRequest sets authority_record (4)"+notYet)
+		}
+	case *providerv1.ActivateRequest:
+		if r.GetAuthorityRecord() != nil && !mutationOff(guardCeremonyRecordRefused) {
+			return mismatch(RuleFencingReserved, "ActivateRequest sets authority_record (4)"+notYet)
+		}
+		if n := len(r.GetAfterOpId()); n != 0 && n != MaxInheritedCursorLen {
+			return mismatch(RuleMalformedField, "after_op_id is %d bytes, not 0 or %d", n, MaxInheritedCursorLen)
+		}
+	case *providerv1.AdminRequest, *providerv1.TimeSyncRequest:
+		return mismatch(RuleFencingReserved, "%s is reserved"+notYet, m.ProtoReflect().Descriptor().Name())
+	}
+	return nil
+}
+
+// checkEpochHolderAt refuses, at FencingGrantVersion, a grant whose epoch
+// (8) has an all-zero holder: that holder marks only the epoch a host
+// initialises at enrolment, which no manager term holds. It is allowed in
+// ledger_hw_acked, which may acknowledge exactly that epoch.
+func checkEpochHolderAt(b *providerv1.GrantBody, version uint32) *Refusal {
+	if version != FencingGrantVersion || mutationOff(guardEpochHolderNonzero) {
+		return nil
+	}
+	for _, x := range b.GetEpoch().GetHolder() {
+		if x != 0 {
+			return nil
+		}
+	}
+	return mismatch(RuleMalformedField, "epoch.holder is all zero in a version %d grant", FencingGrantVersion)
+}
+
+// checkAuthorityCommonV3 checks what the version 3 authority grant kinds
+// that carry the authority log position (ATTEST and ACTIVATE) share: the
+// common fields (1 to 8, 30 and 31), no operation or administrative field,
+// reset_floor (28) unset, and no ceremony_record_digest (29): a ceremony
+// record is never verified by this build, so a grant that names one is
+// refused rather than read as if it named none. what names the kind in
+// errors.
+func checkAuthorityCommonV3(b *providerv1.GrantBody, what string) *Refusal {
+	if r := checkCommonFields(b); r != nil {
+		return r
+	}
+	if r := checkEpochHolderAt(b, FencingGrantVersion); r != nil {
+		return r
+	}
+	if r := checkNoOperationOrAdminFields(b, what); r != nil {
+		return r
+	}
+	if b.GetResetFloor() != nil {
+		return mismatch(RuleFieldNotForKind, "reset_floor (28) is set in %s", what)
+	}
+	if len(b.GetCeremonyRecordDigest()) > 0 && !mutationOff(guardCeremonyDigestRefused) {
+		return mismatch(RuleFencingReserved, "ceremony_record_digest (29) is set in %s; ceremonies are not yet implemented", what)
+	}
+	return nil
+}
+
+// checkAttestFencingFields checks the host-scoped fencing fields of a
+// version 3 attestation grant: eal_seq (26) and issued_floor (35) at least
+// 1, and ledger_hw_acked (36) set with a counter of at least 1 and a 16-byte
+// holder (all zero for an epoch initialised at enrolment).
+func checkAttestFencingFields(b *providerv1.GrantBody) *Refusal {
+	if mutationOff(guardAttestFencingFields) {
+		return nil
+	}
+	if b.GetEalSeq() == 0 {
+		return mismatch(RuleCounterZero, "eal_seq is 0 in a version %d attestation grant", FencingGrantVersion)
+	}
+	if b.GetIssuedFloor() == 0 {
+		return mismatch(RuleCounterZero, "issued_floor is 0 in a version %d attestation grant", FencingGrantVersion)
+	}
+	return checkEpoch(b.GetLedgerHwAcked(), "ledger_hw_acked")
+}
+
+// CheckActivateBody applies every rule that a GRANT_KIND_ACTIVATE body at
+// FencingGrantVersion must satisfy on its own: the common fields (1 to 8, 30
+// and 31) set, counters at least 1 and lengths exact; eal_seq (26) at least
+// 1; attestation_id (34) of AttestationIDLen bytes (the host's current
+// attestation session); and every other field unset: the challenge nonce,
+// the ledger fields 32 and 33, reset_floor, issued_floor and
+// ledger_hw_acked. A ceremony_record_digest is refused: ceremonies are not
+// yet implemented. A release build refuses every body (FencingGrantVersion
+// is not implemented there).
+func CheckActivateBody(b *providerv1.GrantBody) *Refusal {
+	if r := walkMessage(b.ProtoReflect(), "GrantBody"); r != nil {
+		return r
+	}
+	if !FencingCompiled || b.GetGrantVersion() != FencingGrantVersion {
+		return versionNotImplemented(b.GetGrantVersion())
+	}
+	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_ACTIVATE {
+		return mismatch(RuleGrantKind, "grant_kind %s is not an activation grant", b.GetGrantKind())
+	}
+	if r := checkAuthorityCommonV3(b, "an activation grant"); r != nil {
+		return r
+	}
+	if len(b.GetSingleUseNonce()) > 0 {
+		return mismatch(RuleFieldNotForKind, "single_use_nonce is set in an activation grant")
+	}
+	if b.GetLedger() != nil || b.GetLedgerCheckpoint() != nil {
+		return mismatch(RuleFieldNotForKind, "ledger or ledger_checkpoint is set in an activation grant")
+	}
+	if b.GetIssuedFloor() != 0 || b.GetLedgerHwAcked() != nil {
+		return mismatch(RuleFieldNotForKind, "issued_floor or ledger_hw_acked is set in an activation grant")
+	}
+	if !mutationOff(guardActivateFields) {
+		if b.GetEalSeq() == 0 {
+			return mismatch(RuleCounterZero, "eal_seq is 0 in an activation grant")
+		}
+		if len(b.GetAttestationId()) != AttestationIDLen {
+			return mismatch(RuleMalformedField, "attestation_id is %d bytes, not %d", len(b.GetAttestationId()), AttestationIDLen)
+		}
+	}
+	return nil
+}

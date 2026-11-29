@@ -68,6 +68,14 @@ type PKI struct {
 // ProviderUID, and an allow-list naming ProviderNS/ProviderName.
 func New(t testing.TB) *PKI {
 	t.Helper()
+	return NewWithRecord(t, nil)
+}
+
+// NewWithRecord is New with edit adjusting the enrolment record before the
+// host certificate is issued (for example a fencing-mode record, in a
+// development build).
+func NewWithRecord(t testing.TB, edit func(*hostidentity.Record)) *PKI {
+	t.Helper()
 	p := &PKI{
 		HostCA:     hostidentitytest.NewConstrainedCA(t, TrustDomain),
 		ProviderCA: hostidentitytest.NewCA(t),
@@ -79,6 +87,9 @@ func New(t testing.TB) *PKI {
 		t.Fatal(err)
 	}
 	p.Record = hostidentity.Record{EnrolmentID: id(0x11), ProviderUID: ProviderUID, InstallID: id(0x22), Mode: hostidentity.ModeIdentity}
+	if edit != nil {
+		edit(&p.Record)
+	}
 	p.HostCertPEM = p.IssueHost(t, p.HostKey, hostidentity.RequestURIs(p.HostURI, p.Record), hostidentitytest.IssueOptions{})
 	p.ProviderSANs = "# Providers this host serves\n" + ProviderIdentity().String() + "\n"
 	return p

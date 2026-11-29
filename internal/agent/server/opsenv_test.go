@@ -295,6 +295,16 @@ func newOpsEnvEnrolled(t testing.TB, enrolment []byte, mods ...withOptions) *ops
 // options.
 func newOpsEnvStore(t testing.TB, enrolment []byte, storeMod func(*opstore.Options), mods ...withOptions) *opsEnv {
 	t.Helper()
+	return newOpsEnvStorePKI(t, nil, enrolment, storeMod, mods...)
+}
+
+// newOpsEnvStorePKI is newOpsEnvStore for the PKI p (nil: a new one). A
+// fencing-mode record enrols the store in fencing mode at its fencing floor.
+func newOpsEnvStorePKI(t testing.TB, p *trusttest.PKI, enrolment []byte, storeMod func(*opstore.Options), mods ...withOptions) *opsEnv {
+	t.Helper()
+	if p == nil {
+		p = trusttest.New(t)
+	}
 	x := newTestExec()
 	proxy := &opsProxy{exec: x}
 	logs := &logLines{}
@@ -303,7 +313,7 @@ func newOpsEnvStore(t testing.TB, enrolment []byte, storeMod func(*opstore.Optio
 		o.Freezes = proxy
 		o.Log = funcrLogger(logs)
 	}}, mods...)
-	e := newEnvWith(t, server.Throttle{}, all...)
+	e := newEnvWithPKI(t, p, server.Throttle{}, all...)
 	dir := filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -325,7 +335,8 @@ func newOpsEnvStore(t testing.TB, enrolment []byte, storeMod func(*opstore.Optio
 		enrolment = e.pki.Record.EnrolmentID
 	}
 	if err := st.Enrol(ctx, opstore.Enrolment{ID: enrolment, ProviderUID: e.pki.Record.ProviderUID,
-		HostID: trusttest.HostName, InstallID: e.pki.Record.InstallID, StartEpoch: startEpoch}); err != nil {
+		HostID: trusttest.HostName, InstallID: e.pki.Record.InstallID, StartEpoch: startEpoch,
+		FenceFloor: e.pki.Record.FenceFloor}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Recover(ctx); err != nil {

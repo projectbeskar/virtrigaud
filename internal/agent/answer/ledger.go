@@ -99,6 +99,12 @@ var outcomeReasons = []string{ReasonGrantInvalid, ReasonChallengeUnknown, Reason
 	ReasonEnrolmentNotActive, ReasonTraceScanUnavailable, string(journal.LostLedgerStoreMismatch),
 	string(journal.LostLedgerAhead), string(journal.LostLedgerMismatch), string(journal.LostLedgerUnverifiable)}
 
+// fencingOutcomeReasons are the upper-case outcome reasons of a grant at
+// grant version 3 (host-scoped fencing), signed only by a host in fencing
+// mode.
+var fencingOutcomeReasons = []string{opstore.ReasonStaleEpoch, opstore.ReasonStaleIssued, opstore.ReasonEpochNotActivated,
+	opstore.ReasonJumpTooLarge, opstore.ReasonEALBehind, opstore.ReasonHWRegressed}
+
 // ledgerAware reports whether h answers a request of the host ledger
 // protocol: one that asked for a ledger version, or a host authority
 // request.
@@ -206,6 +212,9 @@ func ChallengeAnswer(c Challenge) (*providerv1.ChallengeAnswer, error) {
 		NotIssuedReason: c.NotIssued,
 		Ledger:          ledgerState(h, LedgerVersion),
 	}
+	if FencingMode(h.Record) {
+		a.Fencing = fencingState(h)
+	}
 	if len(c.Nonce) != 0 {
 		a.ValidForSeconds = uint32(attest.Validity.Seconds())
 	}
@@ -234,11 +243,24 @@ type Authority struct {
 	// (RETIRED when it was retired; the record's state when it was not
 	// applicable); unspecified otherwise.
 	OpState providerv1.OperationRecordState
+	// Fencing is, for a host in fencing mode (a grant at grant version 3),
+	// its fencing state after the grant; nil otherwise. It fills the
+	// activation fields (hw, min_generation, eal_position, eal_grant,
+	// hw_grant).
+	Fencing *opstore.FencingState
+	// Inherited lists, in an activation or attestation answer of a host in
+	// fencing mode, the operations the activated epoch has not adopted.
+	Inherited []opstore.InheritedOp
+	// Truncated is set when more inherited operations follow.
+	Truncated bool
+	// AfterOpID is an activation request's after_op_id, echoed.
+	AfterOpID []byte
 }
 
 // authorityKinds is the closed set of grant kinds an authority answer names.
 var authorityKinds = []providerv1.GrantKind{providerv1.GrantKind_GRANT_KIND_ATTEST,
-	providerv1.GrantKind_GRANT_KIND_LEDGER_MARK, providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN}
+	providerv1.GrantKind_GRANT_KIND_LEDGER_MARK, providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN,
+	providerv1.GrantKind_GRANT_KIND_ACTIVATE}
 
 // AuthorityAnswer builds the AuthorityAnswer for a. It returns ErrNoAnswer
 // when no answer may be made (see HostAnswer), and an error wrapping ErrSign
@@ -258,7 +280,8 @@ func AuthorityAnswer(a Authority) (*providerv1.AuthorityAnswer, error) {
 		return nil, fmt.Errorf("%w: grant kind %v is not an authority grant", ErrSign, a.GrantKind)
 	case a.Outcome == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_UNSPECIFIED || providerv1.AuthorityOutcome_name[int32(a.Outcome)] == "":
 		return nil, fmt.Errorf("%w: authority outcome %v", ErrSign, a.Outcome)
-	case a.Reason != "" && !slices.Contains(outcomeReasons, a.Reason):
+	case a.Reason != "" && !slices.Contains(outcomeReasons, a.Reason) &&
+		(!FencingMode(h.Record) || !slices.Contains(fencingOutcomeReasons, a.Reason)):
 		return nil, fmt.Errorf("%w: outcome reason %q is not in the closed set", ErrSign, a.Reason)
 	case len(a.GrantDigest) != 0 && len(a.GrantDigest) != grantverify.DigestLen:
 		return nil, fmt.Errorf("%w: grant digest of %d bytes", ErrSign, len(a.GrantDigest))
@@ -285,6 +308,9 @@ func AuthorityAnswer(a Authority) (*providerv1.AuthorityAnswer, error) {
 	}
 	if attested(h) && a.GrantKind != providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN {
 		out.Mark = ledgerPosition(h.Attestation.Mark)
+	}
+	if err := setActivationFields(out, a); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

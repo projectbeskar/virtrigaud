@@ -118,7 +118,7 @@ var QuarantineReasons = []string{
 // ledger protocol (a ledger version of at least 1, or a host authority
 // request); an agent reports rolled_back to any other.
 var LedgerQuarantineReasons = []string{
-	"ledger_store_mismatch", "ledger_ahead", "ledger_mismatch", "ledger_unverifiable", "unknown_op_trace",
+	"ledger_store_mismatch", "ledger_ahead", "ledger_mismatch", "ledger_unverifiable", "unknown_op_trace", "hw_regressed",
 }
 
 // ErrAnswer is wrapped by every error VerifyAnswer returns. A caller treats

@@ -458,6 +458,94 @@ const (
 	// a held binding record when it is folded, so that its remnant stays
 	// explained.
 	StorageHeldBindingCreated Name = "storage-held-binding-created"
+
+	// Host-scoped fencing (development builds only).
+
+	// FenceFloorBound: an enrolment whose fencing floor is at or above the
+	// absolute ceiling (2^63) is refused.
+	FenceFloorBound Name = "fence-floor-bound"
+	// FenceFloorInit: a fencing-mode enrolment's activated epoch starts at
+	// its fencing floor.
+	FenceFloorInit Name = "fence-floor-init"
+	// FencingMinReader: the transaction that writes a fencing-mode
+	// enrolment raises the store's min_reader_version to the fencing schema.
+	FencingMinReader Name = "fencing-min-reader"
+	// MinGenerationCarried: a new fencing-mode enrolment starts at the
+	// highest minimum generation an earlier enrolment of the same Provider
+	// held in the store.
+	MinGenerationCarried Name = "min-generation-carried"
+	// MinGenerationSameInstall: the minimum generation is carried forward
+	// only from an enrolment of the same installation (generations restart
+	// with a new installation).
+	MinGenerationSameInstall Name = "min-generation-same-install"
+	// FencingStateTrimmed: the fencing state of a frozen or discarded
+	// enrolment keeps only its Provider, installation and minimum
+	// generation; its grant evidence and consumed request journal are
+	// dropped.
+	FencingStateTrimmed Name = "fencing-state-trimmed"
+	// FencingEpochEqualsHW: an operation, ledger mark or retirement grant of
+	// a fencing-mode enrolment is accepted only under the activated epoch.
+	FencingEpochEqualsHW Name = "fencing-epoch-equals-hw"
+	// ActivateJumpBound: an activation raises the activated epoch's counter
+	// by at most the jump bound.
+	ActivateJumpBound Name = "activate-jump-bound"
+	// HWDurableBeforeAck: an activation's new fencing state is committed
+	// before the host answers.
+	HWDurableBeforeAck Name = "hw-durable-before-ack"
+	// MinGeneration: a grant whose authority generation is below the
+	// host's minimum is refused.
+	MinGeneration Name = "min-generation"
+	// GenerationJumpBound: a grant's authority generation exceeds the
+	// host's minimum by at most the generation jump bound.
+	GenerationJumpBound Name = "generation-jump-bound"
+	// GenerationEveryGrant: an operation, ledger mark or retirement grant of a
+	// fencing-mode enrolment passes the minimum generation and its jump
+	// bound too, not only an activation.
+	GenerationEveryGrant Name = "generation-every-grant"
+	// EALPosition: an activation or attestation whose authority log
+	// position is below the host's is refused.
+	EALPosition Name = "eal-position"
+	// EALGrantKept: the grant that set the authority log position is kept
+	// with it.
+	EALGrantKept Name = "eal-grant-kept"
+	// ActivateSession: an activation is accepted only into the current
+	// attestation session.
+	ActivateSession Name = "activate-session"
+	// IssuedFloor: an attestation whose epoch is below the manager's issued
+	// floor is refused.
+	IssuedFloor Name = "issued-floor"
+	// HWAckedAtAttest: an attestation whose acknowledged epoch is above the
+	// store's activated epoch quarantines the store.
+	HWAckedAtAttest Name = "hw-acked-at-attest"
+	// StepStartEpoch: a step of an operation of a fencing-mode enrolment
+	// starts only while the operation was accepted or adopted at the
+	// activated epoch.
+	StepStartEpoch Name = "step-start-epoch"
+	// StepResumeEpoch: a step whose intent is already recorded (resumed after
+	// a restart, or retried) runs its witness and effect only while the
+	// operation was accepted or adopted at the activated epoch.
+	StepResumeEpoch Name = "step-resume-epoch"
+	// InheritedPageBytes: a page of inherited operations is bounded by its
+	// encoded size, so that the answer that carries it can be signed.
+	InheritedPageBytes Name = "inherited-page-bytes"
+	// InheritedScanCap: a page of inherited operations scans a bounded
+	// number of records under the store lock.
+	InheritedScanCap Name = "inherited-scan-cap"
+	// ConsumedRequest: an approved request is executed at most once per
+	// enrolment.
+	ConsumedRequest Name = "consumed-request"
+	// RequestJournalBound: a full consumed request journal refuses every
+	// further request.
+	RequestJournalBound Name = "request-journal-bound"
+	// OperationSessionCurrent: a new operation of a fencing-mode enrolment is
+	// accepted only into the current attestation session.
+	OperationSessionCurrent Name = "operation-session-current"
+	// FencingModeGrantVersion: a fencing-mode host verifies grants at grant
+	// version 3 only, an identity-mode host never at it.
+	FencingModeGrantVersion Name = "fencing-mode-grant-version"
+	// FencingStateOnlyWhenAsked: a host answer carries the fencing state
+	// only to a request that asked for it.
+	FencingStateOnlyWhenAsked Name = "fencing-state-only-when-asked"
 )
 
 // All lists every guard, in a fixed order.
@@ -493,5 +581,8 @@ func All() []Name {
 		StorageTombstoneKept, StorageBindingsKept, StoragePoolsKept, StorageCacheKept, StorageHoldFolded,
 		StorageHeldBindingCreated, StorageFoldAllHolds, StorageFoldReferencedKept, StorageFoldSkipsBadRecords,
 		StoragePutOpOwnerMatch,
+		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
+		GenerationJumpBound, GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
+		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 	}
 }

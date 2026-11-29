@@ -1,0 +1,297 @@
+//go:build virtrigaud_dev
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package operation
+
+import (
+	"context"
+	"crypto/x509"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+)
+
+// Grant version 3 (host-scoped fencing) in a development build: the field
+// rules a verifier configured for it applies. The host state checks (epoch
+// against the activated one, minimum generation, authority log position) are
+// the agent's and are tested there.
+
+// fencingVerifier verifies for pki at testEpoch at grant_version 3.
+func fencingVerifier(t testing.TB, pki *testPKI) *Verifier {
+	t.Helper()
+	v, err := NewVerifier(VerifierConfig{
+		Anchors: []*x509.Certificate{pki.anchor}, InstallID: pki.installID, ProviderUID: testProviderUID,
+		HostID: testHostID, EnrolmentID: testEnrolment, Now: func() time.Time { return testEpoch },
+		GrantVersion: grantverify.FencingGrantVersion,
+	})
+	require.NoError(t, err)
+	return v
+}
+
+// signBody signs b with pki.
+func signBody(t testing.TB, pki *testPKI, b *providerv1.GrantBody) *providerv1.OperationGrant {
+	t.Helper()
+	raw, err := proto.Marshal(b)
+	require.NoError(t, err)
+	sig, err := pki.Sign(context.Background(), raw, time.Time{})
+	require.NoError(t, err)
+	return &providerv1.OperationGrant{Body: raw, Signature: sig.Signature, SignerCertChain: sig.Chain}
+}
+
+// attestV3 is a valid version 3 attestation body edit.
+func attestV3(b *providerv1.GrantBody) {
+	b.GrantVersion = grantverify.FencingGrantVersion
+	b.EalSeq, b.IssuedFloor = 5, 7
+	b.LedgerHwAcked = &providerv1.Epoch{Counter: 7, Holder: make([]byte, IDLen)}
+}
+
+// activateBody is a valid activation body.
+func activateBody() *providerv1.GrantBody {
+	return &providerv1.GrantBody{
+		GrantVersion: grantverify.FencingGrantVersion, GrantKind: providerv1.GrantKind_GRANT_KIND_ACTIVATE,
+		InstallId: nil, ProviderUid: testProviderUID, HostId: testHostID, EnrolmentId: testEnrolment,
+		AuthorityGeneration: 1, Epoch: &providerv1.Epoch{Counter: 9, Holder: bytesOf(0xC9, IDLen)},
+		EalSeq: 3, AttestationId: bytesOf(0xA1, 16),
+		IssuedAt: timestamppb.New(testEpoch), NotAfter: timestamppb.New(testEpoch.Add(DefaultGrantLifetime)),
+	}
+}
+
+// activateCall signs b for pki as an ActivateRequest.
+func activateCall(t testing.TB, pki *testPKI, edit func(*providerv1.GrantBody)) *providerv1.ActivateRequest {
+	t.Helper()
+	b := activateBody()
+	b.InstallId = pki.installID
+	if edit != nil {
+		edit(b)
+	}
+	return &providerv1.ActivateRequest{TargetHostId: testHostID, AnswerNonce: bytesOf(0x11, 16), Grant: signBody(t, pki, b)}
+}
+
+func TestFencingV3_OperationGrant(t *testing.T) {
+	pki := validPKI(t)
+	v := fencingVerifier(t, pki)
+	kind := providerv1.OperationKind_OPERATION_KIND_CREATE
+	c := newCall(t, pki, kind)
+	c.body.GrantVersion = grantverify.FencingGrantVersion
+	c.body.AttestationId = bytesOf(3, 16)
+	got, err := v.Verify(c.method, c.outer(t, pki))
+	require.NoError(t, err)
+	assert.Equal(t, bytesOf(3, 16), got.Body.GetAttestationId())
+
+	for name, edit := range map[string]func(*providerv1.GrantBody){
+		"no session":    func(b *providerv1.GrantBody) { b.AttestationId = nil },
+		"short session": func(b *providerv1.GrantBody) { b.AttestationId = bytesOf(3, 8) },
+	} {
+		c := newCall(t, pki, kind)
+		c.body.GrantVersion = grantverify.FencingGrantVersion
+		c.body.AttestationId = bytesOf(3, 16)
+		edit(c.body)
+		_, err := v.Verify(c.method, c.outer(t, pki))
+		assert.Equal(t, RuleMalformedField, ruleOf(t, err), name)
+	}
+	for name, edit := range map[string]func(*providerv1.GrantBody){
+		"ledger":       func(b *providerv1.GrantBody) { b.Ledger = &providerv1.LedgerPosition{} },
+		"issued_floor": func(b *providerv1.GrantBody) { b.IssuedFloor = 1 },
+		"eal_seq":      func(b *providerv1.GrantBody) { b.EalSeq = 1 },
+		"version 2":    func(b *providerv1.GrantBody) { b.GrantVersion = LedgerGrantVersion },
+	} {
+		c := newCall(t, pki, kind)
+		c.body.GrantVersion = grantverify.FencingGrantVersion
+		c.body.AttestationId = bytesOf(3, 16)
+		edit(c.body)
+		_, err := v.Verify(c.method, c.outer(t, pki))
+		require.Error(t, err, name)
+	}
+	// A version 2 verifier (a host in identity mode) refuses version 3.
+	c = newCall(t, pki, kind)
+	c.body.GrantVersion = grantverify.FencingGrantVersion
+	c.body.AttestationId = bytesOf(3, 16)
+	_, err = ledgerVerifier(t, pki).Verify(c.method, c.outer(t, pki))
+	assert.Equal(t, RuleGrantVersion, ruleOf(t, err))
+}
+
+func TestFencingV3_Attest(t *testing.T) {
+	pki := validPKI(t)
+	v := fencingVerifier(t, pki)
+	attest := providerv1.HostAuthority_Attest_FullMethodName
+	got, err := v.VerifyAuthority(attest, attestCall(t, pki, attestV3), nil)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(7), got.Body.GetIssuedFloor())
+
+	cases := map[string]struct {
+		edit func(*providerv1.GrantBody)
+		rule Rule
+	}{
+		"no eal_seq":           {func(b *providerv1.GrantBody) { b.EalSeq = 0 }, RuleCounterZero},
+		"no issued_floor":      {func(b *providerv1.GrantBody) { b.IssuedFloor = 0 }, RuleCounterZero},
+		"no ledger_hw_acked":   {func(b *providerv1.GrantBody) { b.LedgerHwAcked = nil }, RuleMalformedField},
+		"hw_acked counter 0":   {func(b *providerv1.GrantBody) { b.LedgerHwAcked.Counter = 0 }, RuleCounterZero},
+		"ceremony digest":      {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, RuleFencingReserved},
+		"reset floor":          {func(b *providerv1.GrantBody) { b.ResetFloor = timestamppb.New(testEpoch) }, RuleFieldNotForKind},
+		"session":              {func(b *providerv1.GrantBody) { b.AttestationId = bytesOf(1, 16) }, RuleFieldNotForKind},
+		"version 2 on v3 host": {func(b *providerv1.GrantBody) { b.GrantVersion = LedgerGrantVersion }, RuleGrantVersion},
+	}
+	for name, c := range cases {
+		_, err := v.VerifyAuthority(attest, attestCall(t, pki, func(b *providerv1.GrantBody) { attestV3(b); c.edit(b) }), nil)
+		assert.Equal(t, c.rule, ruleOf(t, err), name)
+	}
+	// A record carried beside the grant is refused: ceremonies are not
+	// implemented.
+	req := attestCall(t, pki, attestV3)
+	req.AuthorityRecord = &providerv1.SignedBlob{}
+	_, err = v.VerifyAuthority(attest, req, nil)
+	assert.Equal(t, RuleFencingReserved, ruleOf(t, err))
+	assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(req, grantverify.FencingGrantVersion)))
+}
+
+func TestFencingV3_Activate(t *testing.T) {
+	pki := validPKI(t)
+	v := fencingVerifier(t, pki)
+	activate := providerv1.HostAuthority_Activate_FullMethodName
+	got, err := v.VerifyAuthority(activate, activateCall(t, pki, nil), nil)
+	require.NoError(t, err)
+	assert.Equal(t, providerv1.GrantKind_GRANT_KIND_ACTIVATE, got.Body.GetGrantKind())
+
+	cases := map[string]struct {
+		edit func(*providerv1.GrantBody)
+		rule Rule
+	}{
+		"no eal_seq":      {func(b *providerv1.GrantBody) { b.EalSeq = 0 }, RuleCounterZero},
+		"no session":      {func(b *providerv1.GrantBody) { b.AttestationId = nil }, RuleMalformedField},
+		"nonce":           {func(b *providerv1.GrantBody) { b.SingleUseNonce = bytesOf(1, 16) }, RuleFieldNotForKind},
+		"issued_floor":    {func(b *providerv1.GrantBody) { b.IssuedFloor = 1 }, RuleFieldNotForKind},
+		"ledger":          {func(b *providerv1.GrantBody) { b.Ledger = &providerv1.LedgerPosition{} }, RuleFieldNotForKind},
+		"ceremony digest": {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, RuleFencingReserved},
+		"operation field": {func(b *providerv1.GrantBody) { b.VmUid = "x" }, RuleFieldNotForKind},
+		"attest kind":     {func(b *providerv1.GrantBody) { b.GrantKind = providerv1.GrantKind_GRANT_KIND_ATTEST }, RuleGrantKind},
+		"version 2":       {func(b *providerv1.GrantBody) { b.GrantVersion = LedgerGrantVersion }, RuleGrantVersion},
+		"another host":    {func(b *providerv1.GrantBody) { b.HostId = "host-b" }, RuleBinding},
+	}
+	for name, c := range cases {
+		_, err := v.VerifyAuthority(activate, activateCall(t, pki, c.edit), nil)
+		assert.Equal(t, c.rule, ruleOf(t, err), name)
+	}
+	req := activateCall(t, pki, nil)
+	req.AuthorityRecord = &providerv1.SignedBlob{}
+	_, err = v.VerifyAuthority(activate, req, nil)
+	assert.Equal(t, RuleFencingReserved, ruleOf(t, err), "authority record")
+	req = activateCall(t, pki, nil)
+	req.AfterOpId = bytesOf(1, 8)
+	_, err = v.VerifyAuthority(activate, req, nil)
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "short cursor")
+	req.AfterOpId = bytesOf(1, 16)
+	_, err = v.VerifyAuthority(activate, req, nil)
+	require.NoError(t, err, "a 16-byte cursor")
+
+	// An identity-mode verifier carries no activation; an activation on the
+	// attestation method is refused on its kind.
+	_, err = ledgerVerifier(t, pki).VerifyAuthority(activate, activateCall(t, pki, nil), nil)
+	assert.Equal(t, RuleWrongRPC, ruleOf(t, err))
+	att := attestCall(t, pki, func(b *providerv1.GrantBody) { attestV3(b); b.GrantKind = providerv1.GrantKind_GRANT_KIND_ACTIVATE })
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Attest_FullMethodName, att, nil)
+	assert.Equal(t, RuleGrantKind, ruleOf(t, err))
+}
+
+// TestFencingV3_RequestShapes: the strict request check of a host in
+// fencing mode accepts a challenge with a fencing_version and an activation,
+// and still refuses the time and reset challenges and the administrative and
+// time synchronisation requests; the identity-mode check refuses all of
+// them as before.
+func TestFencingV3_RequestShapes(t *testing.T) {
+	nonce := bytesOf(0x11, 16)
+	ch := &providerv1.ChallengeRequest{TargetHostId: testHostID, AnswerNonce: nonce,
+		Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST, FencingVersion: 1}
+	require.NoError(t, grantverify.CheckStrictRequestAt(ch, grantverify.FencingGrantVersion))
+	assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(ch, LedgerGrantVersion)))
+	act := &providerv1.ActivateRequest{TargetHostId: testHostID, AnswerNonce: nonce}
+	require.NoError(t, grantverify.CheckStrictRequestAt(act, grantverify.FencingGrantVersion))
+	for name, m := range map[string]proto.Message{
+		"time":      &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME},
+		"reset":     &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET},
+		"admin":     &providerv1.AdminRequest{},
+		"time sync": &providerv1.TimeSyncRequest{},
+	} {
+		assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(m, grantverify.FencingGrantVersion)), name)
+	}
+}
+
+// TestFencingV3_MinterRefuses: the manager mints no version 3 grant yet.
+func TestFencingV3_MinterRefuses(t *testing.T) {
+	pki := validPKI(t)
+	kind := providerv1.OperationKind_OPERATION_KIND_CREATE
+	reqBytes, err := proto.Marshal(testRequest(kind))
+	require.NoError(t, err)
+	_, err = MintOperationGrant(context.Background(), pki, MintRequest{Identity: testIdentity(kind), DigestSalt: bytesOf(0x5A, SaltLen),
+		Request: reqBytes, IssuedAt: testEpoch, GrantVersion: grantverify.FencingGrantVersion})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not yet implemented")
+}
+
+// TestFencingV3_EpochHolderNotZero: at grant version 3 a grant's epoch may
+// not have an all-zero holder (only the epoch a host initialises at
+// enrolment has one); ledger_hw_acked may.
+func TestFencingV3_EpochHolderNotZero(t *testing.T) {
+	pki := validPKI(t)
+	v := fencingVerifier(t, pki)
+	zero := func(b *providerv1.GrantBody) { b.Epoch.Holder = make([]byte, IDLen) }
+
+	c := newCall(t, pki, providerv1.OperationKind_OPERATION_KIND_CREATE)
+	c.body.GrantVersion, c.body.AttestationId = grantverify.FencingGrantVersion, bytesOf(3, 16)
+	zero(c.body)
+	_, err := v.Verify(c.method, c.outer(t, pki))
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "operation")
+
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Attest_FullMethodName, attestCall(t, pki, func(b *providerv1.GrantBody) {
+		attestV3(b)
+		zero(b)
+	}), nil)
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "attestation")
+
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Activate_FullMethodName, activateCall(t, pki, zero), nil)
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "activation")
+
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_LedgerMark_FullMethodName, ledgerMarkCall(t, pki, func(b *providerv1.GrantBody) {
+		b.GrantVersion = grantverify.FencingGrantVersion
+		zero(b)
+	}), nil)
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "ledger mark")
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_LedgerMark_FullMethodName, ledgerMarkCall(t, pki, func(b *providerv1.GrantBody) {
+		b.GrantVersion = grantverify.FencingGrantVersion
+	}), nil)
+	require.NoError(t, err, "a ledger mark at version 3 with a holder")
+
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_RetireIfUnknown_FullMethodName, retireCall(t, pki, func(b *providerv1.GrantBody) {
+		b.GrantVersion = grantverify.FencingGrantVersion
+		zero(b)
+	}), nil)
+	assert.Equal(t, RuleMalformedField, ruleOf(t, err), "retirement")
+
+	// The acknowledged epoch may be the enrolment's initial one.
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Attest_FullMethodName, attestCall(t, pki, attestV3), nil)
+	require.NoError(t, err)
+	// A version 2 verifier keeps accepting any holder (unchanged).
+	_, err = ledgerVerifier(t, pki).VerifyAuthority(providerv1.HostAuthority_LedgerMark_FullMethodName, ledgerMarkCall(t, pki, zero), nil)
+	require.NoError(t, err)
+}

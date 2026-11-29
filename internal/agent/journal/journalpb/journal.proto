@@ -25,8 +25,13 @@
 //     unchanged.
 //   - A change that alters the meaning of an existing record raises the store's
 //     min_reader_version, so that an older agent refuses to open the store.
-//   - No message holds request bytes, user data, metadata documents or grant
-//     bytes. Records hold identity fields and the salted intent digest only.
+//   - No message holds request bytes, user data, metadata documents or the
+//     bytes of an operation grant. Records hold identity fields and the
+//     salted intent digest only. The one exception is FencingState, which
+//     keeps the exact bytes of the two manager-signed authority grants (an
+//     activation or an attestation) that set its activated epoch and its
+//     authority log position: signed evidence the host reports, which
+//     carries no request bytes and no secret.
 //
 // Regenerate with `make proto-agent-journal`.
 syntax = "proto3";
@@ -248,6 +253,14 @@ message OpRecord {
   uint64 accepted_seq = 6;
   // compacted is set when the step journal was dropped.
   bool compacted = 7;
+  // accepted_epoch is, for an operation accepted under host-scoped fencing,
+  // the epoch the host had activated when it accepted it (the grant's
+  // epoch); unset otherwise.
+  Epoch accepted_epoch = 8;
+  // adopted_epoch is the epoch at which a later manager term re-sent the
+  // operation with the same identity fields and the host adopted it under
+  // its activated epoch; unset until then. It only increases.
+  Epoch adopted_epoch = 9;
 }
 
 // Tombstone is the never-dropped trace of a finished operation, kept for the
@@ -662,4 +675,49 @@ message StorageCacheEntry {
   bytes publish_op = 6;
   // last_used_unix is the last use, coarse (updated at most hourly).
   int64 last_used_unix = 7;
+}
+
+// EALPosition is a position in the manager's external authority log for one
+// Provider, ordered by (generation, seq).
+message EALPosition {
+  // generation is the authority generation, at least 1.
+  uint64 generation = 1;
+  // seq is the record's sequence number in that generation, at least 1.
+  uint64 seq = 2;
+}
+
+// FencingState is the host-scoped fencing state of one fencing-mode
+// enrolment, keyed by its enrolment id. It is written in the transaction
+// that activates the enrolment and changed only under the store lock, each
+// change committed before the host answers.
+message FencingState {
+  // enrolment_id is the enrolment the state belongs to.
+  bytes enrolment_id = 1;
+  // provider_uid is the Provider of the enrolment.
+  string provider_uid = 2;
+  // fence_floor is the fencing floor of the enrolment record.
+  uint64 fence_floor = 3;
+  // hw is the epoch the host has activated for the Provider: (fence_floor,
+  // all-zero holder) at enrolment, raised only by an activation.
+  Epoch hw = 4;
+  // hw_grant is the exact serialised grant that set hw; empty for the epoch
+  // initialised at enrolment.
+  bytes hw_grant = 5;
+  // min_generation is the lowest authority generation the host accepts; 0
+  // until the first activation.
+  uint64 min_generation = 6;
+  // eal_position is the highest authority log position the host has
+  // accepted; unset until the first activation.
+  EALPosition eal_position = 7;
+  // eal_grant is the exact serialised grant that set eal_position; empty
+  // exactly when eal_position is unset.
+  bytes eal_grant = 8;
+  // consumed_request_uids are the approved requests the host has executed
+  // under this enrolment, at most a bounded number; each is accepted once.
+  repeated string consumed_request_uids = 9;
+  // install_id is the 16-byte installation of the enrolment. Authority
+  // generations belong to one installation, so a new enrolment carries the
+  // minimum generation forward only from one of the same Provider and
+  // installation.
+  bytes install_id = 10;
 }
