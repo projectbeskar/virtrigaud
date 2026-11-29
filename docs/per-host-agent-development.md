@@ -1337,9 +1337,10 @@ store's binding record is.
   (`file_identity`); a disk at least `size_min` and the seed exactly its
   size (`file_size`); at boot the seed's SHA-256 (`seed_hash`). A record that
   does not decode, or is handed to `Check` already broken, is `unverifiable`.
-  When the caller passes the store's file identities (inode, birth time,
-  stamp, seed hash), the record must equal them (`store_mismatch`): the store
-  is the authority and the record its mirror. Every outcome other than
+  The caller must always pass the store's file identities (inode, birth time,
+  stamp, seed hash), and the record must equal them (`store_mismatch`; an
+  empty list or a missing seed hash never verifies): the store is the
+  authority and the record its mirror. Every outcome other than
   verified is a hold of the binding. `Verify` does **not** check that a file
   is a regular file with link count 1, its owner, the exact ACL entry set, the
   SELinux label or the absence of a default ACL on the directory: those are

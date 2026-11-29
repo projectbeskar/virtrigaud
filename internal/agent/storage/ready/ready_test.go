@@ -63,7 +63,7 @@ func sampleObserved(r *Ready) []Observed {
 }
 
 func sampleExpect() Expect {
-	return Expect{PoolUUID: testPool, VM: testVM, Binding: testBinding, RecordGen: 3, Boot: true}
+	return Expect{PoolUUID: testPool, VM: testVM, Binding: testBinding, RecordGen: 3, Boot: true, Files: storeFiles(sampleReady())}
 }
 
 func mustEncode(t testing.TB, r *Ready) []byte {
@@ -435,8 +435,8 @@ func storeFiles(r *Ready) []StoreFile {
 	return out
 }
 
-// With the store's identities supplied, the record must equal them (guard
-// ready-store-match).
+// The record must equal the store's identities, which are always supplied
+// (guard ready-store-match).
 func TestVerifyAgainstStore(t *testing.T) {
 	r := sampleReady()
 	raw := mustEncode(t, r)
@@ -466,11 +466,13 @@ func TestVerifyAgainstStore(t *testing.T) {
 		})
 	}
 
-	// A store without a seed hash does not compare it.
+	// The store's files are required, and so is its seed hash.
 	e := sampleExpect()
-	e.Files = storeFiles(r)
+	e.Files = nil
+	assert.Equal(t, ReasonStoreMismatch, Verify(raw, e, sampleObserved(r)).Reason, "no store files")
+	e = sampleExpect()
 	e.Files[2].SHA256 = ""
-	assert.True(t, Verify(raw, e, sampleObserved(r)).Verified)
+	assert.Equal(t, ReasonStoreMismatch, Verify(raw, e, sampleObserved(r)).Reason, "no store seed hash")
 }
 
 // A hostile observed name is quoted in the detail, never echoed raw.

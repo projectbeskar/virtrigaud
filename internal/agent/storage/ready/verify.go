@@ -63,9 +63,10 @@ type Expect struct {
 	RecordGen uint64
 	// Boot asks for the seed's SHA-256 to be compared too.
 	Boot bool
-	// Files, when not empty, are the file identities in the store's record of
-	// the binding. The READY record must list exactly these files with these
-	// identities: the record is a mirror and the store is the authority.
+	// Files are the file identities in the store's record of the binding.
+	// They are required: the READY record must list exactly these files with
+	// these identities, since the record is a mirror and the store is the
+	// authority. An empty list never verifies.
 	Files []StoreFile
 }
 
@@ -77,8 +78,8 @@ type StoreFile struct {
 	Ino     uint64
 	BtimeNS int64
 	Stamp   string
-	// SHA256 is the seed's lower-case hex SHA-256; empty when the store does
-	// not hold one (then it is not compared).
+	// SHA256 is the seed's lower-case hex SHA-256 as the store recorded it.
+	// It is compared for the seed, and an empty value does not match.
 	SHA256 string
 }
 
@@ -163,10 +164,8 @@ func Check(r *Ready, exp Expect, obs []Observed) Verdict {
 	if fail(guard.ReadyGenBehind, r.Gen < exp.RecordGen) {
 		return hold(ReasonPoolBehind, "gen %d, record %d", r.Gen, exp.RecordGen)
 	}
-	if len(exp.Files) > 0 {
-		if v := checkStore(r, exp.Files); !v.Verified {
-			return v
-		}
+	if v := checkStore(r, exp.Files); !v.Verified {
+		return v
 	}
 	seen := make(map[string]*Observed, len(obs))
 	for i := range obs {
@@ -244,7 +243,7 @@ func checkStore(r *Ready, files []StoreFile) Verdict {
 		if fail(guard.ReadyStoreMatch, sf.Ino != f.Ino || sf.BtimeNS != f.BtimeNS || sf.Stamp != f.Stamp) {
 			return hold(ReasonStoreMismatch, "%s: identity", f.Name)
 		}
-		if fail(guard.ReadyStoreMatch, f.Role == RoleSeed && sf.SHA256 != "" && sf.SHA256 != f.SHA256) {
+		if fail(guard.ReadyStoreMatch, f.Role == RoleSeed && sf.SHA256 != f.SHA256) {
 			return hold(ReasonStoreMismatch, "%s: sha256", f.Name)
 		}
 	}
