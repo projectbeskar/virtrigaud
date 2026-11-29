@@ -238,6 +238,10 @@ const (
 	// CauseAwaitingAttestation: the agent has not been attested against the
 	// manager's host ledger since it started (development builds).
 	CauseAwaitingAttestation = "awaiting_attestation"
+	// CauseStaleAttestation is the cause, in a GRANT_MISMATCH refusal of a
+	// host in fencing mode, of a new operation whose grant names another
+	// attestation session than the host's current one (development builds).
+	CauseStaleAttestation = "stale_attestation"
 )
 
 // ReasonLedgerBehind is the ErrorInfo reason (in ErrorInfoDomain) of an
@@ -350,6 +354,12 @@ type Authority interface {
 	RetireIfUnknown(ctx context.Context, r opstore.RetireRequest) (opstore.RetireResult, error)
 	// Backlog is what the ledger gate holds back (opstore.Store.Backlog).
 	Backlog() opstore.LedgerBacklog
+	// Activate applies a verified activation (opstore.Store.Activate;
+	// host-scoped fencing, development builds only).
+	Activate(ctx context.Context, r opstore.ActivateRequest) (opstore.ActivateResult, error)
+	// Inherited lists the operations the activated epoch has not adopted
+	// (opstore.Store.Inherited).
+	Inherited(ctx context.Context, after []byte) ([]opstore.InheritedOp, bool, error)
 }
 
 // Renewals is the host's certificate renewal, as the server serves it.
@@ -676,7 +686,7 @@ func (s *Server) streamGate(srv any, ss grpc.ServerStream, info *grpc.StreamServ
 // made (no nonce, no matching enrolment, a store that cannot be read). It
 // carries no inventory and no renewal request.
 func (s *Server) hostAnswer(ctx context.Context, nonce []byte, continuitySeq uint64) *providerv1.SignedBlob {
-	return s.hostAnswerWithInventory(ctx, nonce, continuitySeq, 0, 0, 0, 0)
+	return s.hostAnswerWithInventory(ctx, nonce, continuitySeq, 0, 0, 0, 0, 0)
 }
 
 // attested reports whether the agent is attested; true when the server has
@@ -710,7 +720,7 @@ func (s *Server) helloAnswer(ctx context.Context, nonce []byte) *providerv1.Sign
 // store's view (Agent.StoreCapacity: two counters, not a scan); the answer
 // carries it only when the request asked for it (answer.HostAnswer).
 func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, continuitySeq uint64,
-	inventoryVersion, renewalVersion, storeCapacityVersion, ledgerVersion uint32) *providerv1.SignedBlob {
+	inventoryVersion, renewalVersion, storeCapacityVersion, ledgerVersion, fencingVersion uint32) *providerv1.SignedBlob {
 	return s.signAnswerUnder(ctx, s.answers, nonce, inventoryVersion, renewalVersion, func(h answer.Host) (proto.Message, error) {
 		view, err := s.opts.Agent.HostView(ctx, continuitySeq)
 		if err != nil {
@@ -719,6 +729,7 @@ func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, cont
 		h.View = view
 		h.StoreCapacityRequested, h.StoreCapacity = storeCapacityVersion, s.opts.Agent.StoreCapacity()
 		h.LedgerRequested = ledgerVersion
+		h.FencingRequested = fencingVersion
 		return answer.HostAnswer(h)
 	})
 }
@@ -785,7 +796,7 @@ func (s *Server) signWith(c *Credentials, h answer.Host, build func(answer.Host)
 		body, err := build(h)
 		if err == nil {
 			var blob *providerv1.SignedBlob
-			if blob, err = answer.Sign(c.Identity.Signer, c.Identity.Leaf.Raw, body); err == nil {
+			if blob, err = answer.SignAs(c.Identity.Signer, c.Identity.Leaf.Raw, c.Identity.Record, body); err == nil {
 				return blob
 			}
 		}

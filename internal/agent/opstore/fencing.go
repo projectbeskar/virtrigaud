@@ -745,3 +745,27 @@ func (s *Store) adoptLocked(ctx context.Context, key []byte, f *pb.FencingState)
 	s.wakeParked()
 	return nil
 }
+
+// Inherited lists the operations of the active fencing-mode enrolment the
+// activated epoch has not adopted, one page after the cursor after (see
+// Activate); ErrNotFencing when the active enrolment is not in fencing mode.
+func (s *Store) Inherited(ctx context.Context, after []byte) (ops []InheritedOp, truncated bool, err error) {
+	if n := len(after); n != 0 && n != idLen {
+		return nil, false, fmt.Errorf("inherited operations: %w: malformed cursor", ErrInvalidRequest)
+	}
+	err = s.j.View(ctx, func(tx *journal.Tx) error {
+		_, f, err := s.activeFencing(tx)
+		switch {
+		case err != nil:
+			return err
+		case f == nil:
+			return ErrNotFencing
+		}
+		ops, truncated, err = inheritedTx(tx, f, after)
+		return err
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("inherited operations: %w", err)
+	}
+	return ops, truncated, nil
+}

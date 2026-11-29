@@ -117,8 +117,9 @@ func (s *Server) verifier() (*grantverify.Verifier, error) {
 		EnrolmentID: c.Identity.Record.EnrolmentID,
 		Clock:       grantverify.ClockFunc(func() time.Time { c, _ := s.grantClock(); return c.Now() }),
 		// Agent API version 5 accepts the host ledger protocol's grant
-		// version only.
-		GrantVersion: answer.GrantVersion,
+		// version only; a host enrolled in fencing mode (development
+		// builds) grant version 3 only.
+		GrantVersion: answer.GrantVersionFor(c.Identity.Record),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("grant verifier: %w", err)
@@ -246,6 +247,11 @@ func (s *Server) operate(ctx context.Context, method string, req any) (any, erro
 		Actor:        truncate(actor, actorMax),
 		ExpectKnown:  body.GetExpectKnown(),
 		RequestBytes: verified.RequestBytes,
+	}
+	if s.fencingMode() {
+		// Host-scoped fencing: the store accepts only under the activated
+		// epoch, and a new operation only into the current session.
+		r.FencingEpoch, r.Session = s.fencingEpochOf(body), bytes.Clone(body.GetAttestationId())
 	}
 	d, err := s.opts.Operations.Admit(ctx, r)
 	if errors.Is(err, opstore.ErrInvalidRequest) {
@@ -433,6 +439,15 @@ func admissionRefusal(r opstore.Refusal) error {
 	case opstore.RefusalLedgerBehind:
 		return refusal(codes.ResourceExhausted, ReasonLedgerBehind, "the host holds back too many accepted operations whose "+
 			"acceptance the host ledger does not cover yet: the operation was not performed; retry once the ledger mark rises")
+	case opstore.RefusalStaleEpoch:
+		return refusal(codes.FailedPrecondition, opstore.ReasonStaleEpoch, "the grant's epoch is older than the epoch this host has "+
+			"activated: nothing was decided for the op_id")
+	case opstore.RefusalEpochNotActivated:
+		return refusal(codes.FailedPrecondition, opstore.ReasonEpochNotActivated, "the grant's epoch is not activated on this host: "+
+			"nothing was decided for the op_id; activate it first")
+	case opstore.RefusalStaleAttestation:
+		return refusalWith(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, "the grant names another attestation session "+
+			"than this host's current one: the operation was not performed", map[string]string{MetadataCause: CauseStaleAttestation})
 	case opstore.RefusalStoreFull:
 		return refusal(codes.ResourceExhausted, ReasonStoreFull, "the host's operation store is full: the operation was not "+
 			"performed and new operations are refused; re-keying the Host (a new enrolment) reclaims the space once its "+

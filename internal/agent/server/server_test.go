@@ -221,7 +221,12 @@ func (c *countingSigner) Sign(r io.Reader, d []byte, o crypto.SignerOpts) ([]byt
 
 func newEnvWith(t testing.TB, th server.Throttle, mods ...withOptions) *env {
 	t.Helper()
-	p := trusttest.New(t)
+	return newEnvWithPKI(t, trusttest.New(t), th, mods...)
+}
+
+// newEnvWithPKI is newEnvWith for the PKI p.
+func newEnvWithPKI(t testing.TB, p *trusttest.PKI, th server.Throttle, mods ...withOptions) *env {
+	t.Helper()
 	dir := t.TempDir()
 	p.WriteTrust(t, filepath.Join(dir, "trust"))
 	p.WritePKI(t, filepath.Join(dir, "pki"))

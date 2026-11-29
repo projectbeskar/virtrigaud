@@ -51,7 +51,7 @@ type authorityService struct {
 
 // checkAuthorityRequest applies the request rules of a host authority call.
 func (s *Server) checkAuthorityRequest(req proto.Message, target string, nonce []byte) error {
-	if err := grantverify.CheckStrictRequest(req); err != nil {
+	if err := grantverify.CheckStrictRequestAt(req, s.grantVersion()); err != nil {
 		return status.Error(codes.InvalidArgument, "the request carries a field or a value this agent does not know")
 	}
 	if target == "" || len(target) > maxHostIDLen || target != s.opts.Credentials.Load().Identity.HostID() {
@@ -99,6 +99,7 @@ func (a *authorityService) Challenge(ctx context.Context, req *providerv1.Challe
 			return nil, err
 		}
 		h.View = view
+		h.FencingRequested = req.GetFencingVersion()
 		return answer.ChallengeAnswer(answer.Challenge{Host: h, Purpose: purpose, Nonce: nonce, NotIssued: notIssued})
 	})
 	// Only a challenge the manager can see is held: an unsigned answer
@@ -135,7 +136,7 @@ func (a *authorityService) Attest(ctx context.Context, req *providerv1.AttestReq
 	}
 	s.attestMu.Lock()
 	defer s.attestMu.Unlock()
-	outcome, reason := s.attest(ctx, req)
+	outcome, reason, fencing := s.attest(ctx, req)
 	digest := decodedGrantDigest(req.GetGrant())
 	blob := s.signAnswer(ctx, req.GetAnswerNonce(), 0, func(h answer.Host) (proto.Message, error) {
 		view, err := s.opts.Agent.HostView(ctx, 0)
@@ -143,20 +144,41 @@ func (a *authorityService) Attest(ctx context.Context, req *providerv1.AttestReq
 			return nil, err
 		}
 		h.View = view
-		return answer.AuthorityAnswer(answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_ATTEST,
-			GrantDigest: digest, Outcome: outcome, Reason: reason})
+		au := answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_ATTEST,
+			GrantDigest: digest, Outcome: outcome, Reason: reason, Fencing: view.Fencing}
+		if fencing != nil {
+			au.Fencing = fencing
+		}
+		if s.fencingMode() && outcome == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED {
+			// The operations the activated epoch has not adopted, first
+			// page; the manager pages on with Activate.
+			if ops, truncated, err := s.opts.Authority.Inherited(ctx, nil); err == nil {
+				au.Inherited, au.Truncated = ops, truncated
+			} else {
+				au.Truncated = true
+			}
+		}
+		return answer.AuthorityAnswer(au)
 	})
 	s.opts.Log.Info("attestation", "outcome", outcome.String(), "reason", reason)
 	return &providerv1.AuthorityResponse{HostAnswer: blob}, nil
 }
 
 // attest decides on one attestation grant (Attest steps 2 to 5) and returns
-// the outcome and its reason.
-func (s *Server) attest(ctx context.Context, req *providerv1.AttestRequest) (providerv1.AuthorityOutcome, string) {
+// the outcome and its reason, and for a host in fencing mode whose
+// attestation applied, the fencing state after it.
+func (s *Server) attest(ctx context.Context, req *providerv1.AttestRequest) (providerv1.AuthorityOutcome, string, *opstore.FencingState) {
+	o, reason, res := s.attestDecide(ctx, req)
+	return o, reason, res.Fencing
+}
+
+// attestDecide is attest with the store's result (zero unless the store
+// applied the attestation or recorded a quarantine).
+func (s *Server) attestDecide(ctx context.Context, req *providerv1.AttestRequest) (providerv1.AuthorityOutcome, string, opstore.AttestResult) {
 	refused := providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED
 	v, err := s.verifier()
 	if err != nil {
-		return refused, answer.ReasonGrantInvalid
+		return refused, answer.ReasonGrantInvalid, opstore.AttestResult{}
 	}
 	clock, _ := s.grantClock()
 	got, err := v.VerifyAuthority(providerv1.HostAuthority_Attest_FullMethodName, req, clock)
@@ -164,33 +186,33 @@ func (s *Server) attest(ctx context.Context, req *providerv1.AttestRequest) (pro
 		if r, ok := grantverify.AsRefusal(err); ok {
 			s.opts.Log.Info("attestation grant refused", "rule", string(r.Rule))
 		}
-		return refused, answer.ReasonGrantInvalid
+		return refused, answer.ReasonGrantInvalid, opstore.AttestResult{}
 	}
 	if state, _ := s.opts.Agent.TrustState(); state == providerv1.AgentState_AGENT_STATE_QUARANTINED {
-		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""
+		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, "", opstore.AttestResult{}
 	}
 	nonce := got.Body.GetSingleUseNonce()
 	purpose, found := s.challenges.Find(nonce)
 	switch found {
 	case attest.Unknown:
-		return refused, answer.ReasonChallengeUnknown
+		return refused, answer.ReasonChallengeUnknown, opstore.AttestResult{}
 	case attest.Expired:
-		return refused, answer.ReasonChallengeExpired
+		return refused, answer.ReasonChallengeExpired, opstore.AttestResult{}
 	}
 	_, attested := s.opts.Authority.Attestation()
 	reattest := purpose == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST
 	if !guard.Off(guard.ChallengePurpose) {
 		switch {
 		case !reattest && attested:
-			return refused, answer.ReasonAlreadyAttested
+			return refused, answer.ReasonAlreadyAttested, opstore.AttestResult{}
 		case reattest && !attested:
-			return refused, answer.ReasonNotAttested
+			return refused, answer.ReasonNotAttested, opstore.AttestResult{}
 		}
 	} else {
 		reattest = attested
 	}
 	if !s.challenges.Consume(purpose, nonce) {
-		return refused, answer.ReasonChallengeUnknown
+		return refused, answer.ReasonChallengeUnknown, opstore.AttestResult{}
 	}
 	l, cp := got.Body.GetLedger(), got.Body.GetLedgerCheckpoint()
 	r := opstore.AttestRequest{Session: bytes.Clone(nonce), Ledger: position(l), Reattest: reattest}
@@ -198,24 +220,37 @@ func (s *Server) attest(ctx context.Context, req *providerv1.AttestRequest) (pro
 		p := position(cp)
 		r.Checkpoint = &p
 	}
+	if s.fencingMode() {
+		g, err := authorityGrant(got.Body, req.GetGrant())
+		if err != nil {
+			return refused, answer.ReasonGrantInvalid, opstore.AttestResult{}
+		}
+		r.Fencing = &opstore.AttestFencing{Grant: g, IssuedFloor: got.Body.GetIssuedFloor(), HWAcked: epochOf(got.Body.GetLedgerHwAcked())}
+	}
 	res, err := s.opts.Authority.Attest(ctx, r)
+	if o, reason, ok := fencingOutcome(err); ok {
+		return o, reason, opstore.AttestResult{}
+	}
 	switch {
 	case errors.Is(err, journal.ErrLost):
-		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""
+		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, "", opstore.AttestResult{}
 	case errors.Is(err, opstore.ErrAttestState) && reattest:
-		return refused, answer.ReasonNotAttested
+		return refused, answer.ReasonNotAttested, opstore.AttestResult{}
 	case errors.Is(err, opstore.ErrAttestState):
-		return refused, answer.ReasonAlreadyAttested
+		return refused, answer.ReasonAlreadyAttested, opstore.AttestResult{}
 	case err != nil:
 		s.logNoAnswer(err, "the attestation could not be checked against the store")
-		return refused, answer.ReasonStoreBusy
+		return refused, answer.ReasonStoreBusy, opstore.AttestResult{}
+	case res.Quarantined == journal.LostHWRegressed:
+		s.opts.Log.Error(nil, "an attestation found an acknowledged activated epoch the store lost, and quarantined it")
+		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, opstore.ReasonHWRegressed, res
 	case res.Quarantined != "":
 		s.opts.Log.Error(nil, "an attestation quarantined the store", "reason", string(res.Quarantined))
-		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, string(res.Quarantined)
+		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, string(res.Quarantined), res
 	case reattest:
-		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, answer.ReasonSessionReplaced
+		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, answer.ReasonSessionReplaced, res
 	}
-	return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, ""
+	return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, "", res
 }
 
 // position is the store form of a verified ledger position (its lengths are
@@ -297,7 +332,10 @@ func (s *Server) ledgerMark(ctx context.Context, req *providerv1.LedgerMarkReque
 		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""
 	}
 	res, err := s.opts.Authority.LedgerMark(ctx, opstore.LedgerMarkRequest{Session: bytes.Clone(got.Body.GetAttestationId()),
-		Ledger: position(got.Body.GetLedger())})
+		Ledger: position(got.Body.GetLedger()), Epoch: s.fencingEpochOf(got.Body)})
+	if o, reason, ok := fencingOutcome(err); ok {
+		return o, reason
+	}
 	switch {
 	case errors.Is(err, journal.ErrLost):
 		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""
@@ -421,7 +459,11 @@ func (s *Server) retireVerified(ctx context.Context, b *providerv1.GrantBody) re
 	res, err := s.opts.Authority.RetireIfUnknown(ctx, opstore.RetireRequest{Session: bytes.Clone(b.GetAttestationId()),
 		Op: opstore.Request{ProviderUID: b.GetProviderUid(), EnrolmentID: b.GetEnrolmentId(), OpID: b.GetOpId(), VMUID: b.GetVmUid(),
 			BindingID: b.GetBindingId(), Kind: b.GetKind(), Attempt: b.GetAttempt(), IntentDigest: b.GetIntentDigest(),
-			MintEpoch: opstore.Epoch{Counter: b.GetMintEpoch().GetCounter(), Holder: b.GetMintEpoch().GetHolder()}}})
+			MintEpoch: opstore.Epoch{Counter: b.GetMintEpoch().GetCounter(), Holder: b.GetMintEpoch().GetHolder()}},
+		Epoch: s.fencingEpochOf(b)})
+	if o, reason, ok := fencingOutcome(err); ok {
+		return retireDecision{outcome: o, reason: reason}
+	}
 	switch {
 	case errors.Is(err, journal.ErrLost):
 		return quarantined

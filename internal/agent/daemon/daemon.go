@@ -418,6 +418,16 @@ func (a *attestation) RetireIfUnknown(ctx context.Context, r opstore.RetireReque
 // Backlog implements server.Authority: opstore.Store.Backlog.
 func (a *attestation) Backlog() opstore.LedgerBacklog { return a.st.Backlog() }
 
+// Activate implements server.Authority: opstore.Store.Activate.
+func (a *attestation) Activate(ctx context.Context, r opstore.ActivateRequest) (opstore.ActivateResult, error) {
+	return a.st.Activate(ctx, r)
+}
+
+// Inherited implements server.Authority: opstore.Store.Inherited.
+func (a *attestation) Inherited(ctx context.Context, after []byte) ([]opstore.InheritedOp, bool, error) {
+	return a.st.Inherited(ctx, after)
+}
+
 var _ server.Authority = (*attestation)(nil)
 
 var _ server.Agent = (*agentState)(nil)
