@@ -183,9 +183,10 @@ func NewAuthority(cfg Config) (*Authority, error) {
 // Every write still tests what it read, so a concurrent call costs a retry,
 // never a lowered counter.
 func (a *Authority) Evaluate(ctx context.Context, providerUID string) State {
-	mu, _ := a.serial.LoadOrStore(providerUID, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
+	v, _ := a.serial.LoadOrStore(providerUID, &sync.Mutex{})
+	mu, _ := v.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
 	st := a.evaluate(ctx, providerUID)
 	st.Generation = a.generation
 	st.LogConfigured = a.cfg.Log != nil
