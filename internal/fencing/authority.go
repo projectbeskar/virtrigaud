@@ -206,6 +206,17 @@ func (a *Authority) Evaluate(ctx context.Context, providerUID string) State {
 	return st
 }
 
+// Forget drops what this process keeps about providerUID (its term epoch,
+// last evaluation and evaluation lock): the Provider is being deleted and is
+// not evaluated again. It writes nothing.
+func (a *Authority) Forget(providerUID string) {
+	a.mu.Lock()
+	delete(a.terms, providerUID)
+	delete(a.last, providerUID)
+	a.mu.Unlock()
+	a.serial.Delete(providerUID)
+}
+
 // TermEpoch returns this term's epoch for providerUID and the authority log
 // head the last evaluation verified, without reading anything: ok only when
 // the manager still holds the term the epoch was committed in (the

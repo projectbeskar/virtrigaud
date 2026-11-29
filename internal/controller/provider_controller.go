@@ -352,6 +352,11 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	// runtime kept up; it is released (runtime torn down, finalizer removed)
 	// only once nothing does, or on force-delete (ADR-0010).
 	if !provider.DeletionTimestamp.IsZero() {
+		// Its fencing state in this process is dropped: a Provider being
+		// deleted is never evaluated again.
+		if f, ok := r.Fencing.(interface{ Forget(providerUID string) }); ok {
+			f.Forget(string(provider.UID))
+		}
 		return r.handleDeletion(ctx, &provider)
 	}
 

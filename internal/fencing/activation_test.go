@@ -204,3 +204,19 @@ func TestAuthority_NoAcquisitionUnderGrace(t *testing.T) {
 	after := floorOf(t, cs, ns, uid)
 	assert.Equal(t, before.writeCounter, after.writeCounter, "nothing written")
 }
+
+// Forget drops the process's state of a Provider without writing anything.
+func TestAuthority_Forget(t *testing.T) {
+	cs, ns := testClient(t)
+	log := &DirLog{Dir: t.TempDir()}
+	_, a := nextTerm(t, cs, ns, log)
+	uid := newUID()
+	requireEpoch(t, a, uid)
+	appends := log.Appends()
+	a.Forget(uid)
+	_, _, ok := a.TermEpoch(uid)
+	assert.False(t, ok)
+	_, held := a.serial.Load(uid)
+	assert.False(t, held)
+	assert.Equal(t, appends, log.Appends())
+}
