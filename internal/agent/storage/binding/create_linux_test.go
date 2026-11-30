@@ -29,7 +29,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/ready"
 )
@@ -201,4 +203,18 @@ func TestCreateExistenceGuard(t *testing.T) {
 	ev, err := x.m.ResolvePrepare(context.Background(), ref)
 	require.NoError(t, err)
 	assert.Equal(t, executor.EvidenceUnknown, ev, "a held step is unknown, never absent (guard storage-hold-unknown)")
+}
+
+// A step whose own record is gone (compacted) while the binding it
+// published stands is done again without preparing anything.
+func TestCreateRerunAfterCompactedRecord(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	ref := x.mustCreate(s)
+	_, err := x.j.Update(context.Background(), func(tx *journal.Tx) error { return storage.DeleteOp(tx, ref.opRef(), ref.Step) })
+	require.NoError(t, err)
+	x.resetEvents()
+	require.NoError(t, x.m.PrepareBinding(context.Background(), ref, s))
+	assert.Equal(t, -1, index(x.trace(), "commit:intent"), "nothing is recorded or prepared again")
+	assert.Empty(t, x.names("staging"))
 }

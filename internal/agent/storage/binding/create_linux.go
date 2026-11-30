@@ -195,6 +195,9 @@ func (c *createRun) run(ctx context.Context) error {
 		return notPerformed(ReasonStorageNotReady, err)
 	}
 	if err := c.preconditions(ctx); err != nil {
+		if errors.Is(err, errAlreadyDone) {
+			return nil
+		}
 		return err
 	}
 	intentFirst := !guard.Off(guard.StorageIntentFirst)
@@ -261,7 +264,7 @@ func (c *createRun) preconditions(ctx context.Context) error {
 			bytes.Equal(br.GetCreateOp().GetEnrolmentId(), c.ref.EnrolmentID) {
 			v := c.m.verifyLocked(ctx, s.VMUID, s.BindingID, br, false)
 			if v.Verified {
-				return nil
+				return errAlreadyDone
 			}
 		}
 		return c.holdNoIntent(ctx, HoldInconsistentStore, errors.New("the binding already has a record"))
@@ -277,6 +280,10 @@ func (c *createRun) preconditions(ctx context.Context) error {
 	}
 	return nil
 }
+
+// errAlreadyDone ends a create whose binding this very step already
+// published (its own record compacted): the step is done.
+var errAlreadyDone = errors.New("binding already published by this step")
 
 // holdNoIntent records a hold of the step before any intent: nothing was
 // created, and the binding's state is in doubt.
