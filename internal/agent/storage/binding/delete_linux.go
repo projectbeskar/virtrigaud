@@ -124,6 +124,8 @@ type deleteRun struct {
 	rec       *pb.StorageOp
 	tombstone bool
 	frozen    bool
+	// recovery is set when the bindings' recovery resumes the delete.
+	recovery bool
 }
 
 func (m *Manager) deleteBinding(ctx context.Context, ref StepRef, vm string, b []byte, tombstone bool) error {
@@ -169,7 +171,7 @@ func (m *Manager) deleteBinding(ctx context.Context, ref StepRef, vm string, b [
 		return m.deleteWithoutRecord(ctx, ref, vm, b, tomb, tombstone)
 	}
 	d := &deleteRun{m: m, ref: ref, vm: vm, b: b, pool: br.GetPool(), tombstone: tombstone}
-	if d.root, err = m.root(d.pool); err != nil {
+	if d.root, err = m.root(d.pool, false); err != nil {
 		return notPerformed(ReasonStorageNotReady, err)
 	}
 	// The intent, the storage tombstone and the binding's deleting state,
@@ -226,7 +228,7 @@ func (m *Manager) deleteWithoutRecord(ctx context.Context, ref StepRef, vm strin
 			if poolName == poolNone {
 				poolName = st.Name
 			}
-			root, err := m.root(st.Name)
+			root, err := m.root(st.Name, false)
 			if err != nil {
 				return inDoubt(string(HoldPoolNotReady), err)
 			}
@@ -354,7 +356,7 @@ func (d *deleteRun) steps(ctx context.Context) error {
 	}
 	tombstone := d.tombstone
 	createOp := d.ref.opRef()
-	if err := m.finishDone(ctx, d.pool, d.ref, d.rec, func(tx *journal.Tx) error {
+	if err := m.finishDone(ctx, d.pool, d.ref, d.rec, d.recovery, func(tx *journal.Tx) error {
 		if tombstone {
 			return storage.RemoveBinding(tx, d.vm, d.b)
 		}
@@ -387,7 +389,7 @@ func (d *deleteRun) removeVMDir() error {
 func (d *deleteRun) trash(ctx context.Context, rel string) error {
 	m := d.m
 	if !guard.Off(guard.StorageVMMEvidence) {
-		if d.tombstone {
+		if d.tombstone || guard.Off(guard.StorageUndoNoKill) {
 			if err := m.o.Fence.KillAndWait(ctx, d.vm); err != nil {
 				return inDoubt(string(HoldVMMEvidenceUnknown), err)
 			}

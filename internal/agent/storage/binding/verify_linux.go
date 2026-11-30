@@ -296,12 +296,12 @@ func (m *Manager) readBinding(ctx context.Context, vm string, b []byte) (*pb.Sto
 }
 
 // verifyLocked verifies a binding whose lock the caller holds.
-func (m *Manager) verifyLocked(_ context.Context, vm string, b []byte, br *pb.StorageBinding, boot bool) Verification {
+func (m *Manager) verifyLocked(_ context.Context, vm string, b []byte, br *pb.StorageBinding, boot, recovery bool) Verification {
 	st, ok := m.o.Pools.PoolStatus(br.GetPool())
 	if !ok {
 		return Verification{Exists: true, Pool: br.GetPool(), Hold: HoldPoolNotReady}
 	}
-	root, err := m.root(br.GetPool())
+	root, err := m.root(br.GetPool(), recovery)
 	if err != nil {
 		return Verification{Exists: true, Pool: br.GetPool(), Hold: HoldPoolNotReady}
 	}
@@ -337,7 +337,7 @@ func (m *Manager) Verify(ctx context.Context, vm string, b []byte) (Verification
 		return Verification{}, err
 	}
 	defer held.Release()
-	return m.verifyLocked(ctx, vm, b, br, false), nil
+	return m.verifyLocked(ctx, vm, b, br, false, false), nil
 }
 
 // BootHandle holds a binding's lock from Boot until Release or Abort, with

@@ -95,6 +95,9 @@ type hooks struct {
 	afterIntent func()
 	// beforePublishing is called before a create records its publish.
 	beforePublishing func()
+	// afterRecoverSnapshot is called after recovery listed the pool's
+	// operations, before it resolves them.
+	afterRecoverSnapshot func()
 	// fileOwner, when set, replaces the owner checkFile reads.
 	fileOwner func(f *fsx.File, st fsx.Stat) uint32
 	// beforePublishRename is called, under the pool mutex, before a publish
@@ -108,10 +111,9 @@ type Manager struct {
 	h      hooks
 	locker *fsx.Locker
 
-	mu         sync.Mutex
-	recovering map[string]bool
-	closed     bool
-	inflight   sync.WaitGroup
+	mu       sync.Mutex
+	closed   bool
+	inflight sync.WaitGroup
 }
 
 // Open returns a Manager. It starts nothing; Recover runs at start, the
@@ -159,7 +161,7 @@ func openWith(o Options, h hooks) (*Manager, error) {
 		return nil, fmt.Errorf("storage bindings: the binding lock file: %w", err)
 	}
 	sem := fsx.NewSemaphore(o.MaxConcurrent)
-	return &Manager{o: o, h: h, locker: fsx.NewLocker(o.Locks, o.LockFile, sem), recovering: map[string]bool{}}, nil
+	return &Manager{o: o, h: h, locker: fsx.NewLocker(o.Locks, o.LockFile, sem)}, nil
 }
 
 // Close refuses new storage operations and waits for the running ones to
@@ -246,16 +248,14 @@ func (m *Manager) audit(ev AuditEvent) {
 		"op", ev.Op, "reason", ev.Reason, "detail", ev.Detail)
 }
 
-func (m *Manager) isRecovering(pool string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.recovering[pool]
-}
-
-// root returns the pool's root for a step: a ready pool, or, while the
-// pool's start-up recovery runs here, that pool.
-func (m *Manager) root(pool string) (*fsx.Root, error) {
-	return m.o.Pools.Root(pool, m.isRecovering(pool))
+// root returns the pool's root: for a live operation a ready pool only;
+// with recovery set (only the bindings' recovery passes it) also a pool
+// whose storage recovery runs or must run again.
+func (m *Manager) root(pool string, recovery bool) (*fsx.Root, error) {
+	if !recovery && guard.Off(guard.StorageLiveRootReadyOnly) {
+		recovery = true
+	}
+	return m.o.Pools.Root(pool, recovery)
 }
 
 // opRef is the operation store's reference of a step.

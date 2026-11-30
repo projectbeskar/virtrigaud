@@ -691,6 +691,14 @@ const (
 	PoolRecoveryNeededSticky Name = "pool-recovery-needed-sticky"
 	// StorageRecoveryFailureHoldsPool: a pool whose cache or binding recovery fails is marked RECOVERY_FAILED (not ready).
 	StorageRecoveryFailureHoldsPool Name = "storage-recovery-failure-holds-pool"
+	// StorageLiveRootReadyOnly: a live storage operation uses only a ready pool, never the recovery-mode root of a recovering or failed pool.
+	StorageLiveRootReadyOnly Name = "storage-live-root-ready-only"
+	// StorageRecoverReread: recovery resumes an operation only when its record, read again under the binding lock, is still open.
+	StorageRecoverReread Name = "storage-recover-reread"
+	// StorageRetryHelpersScoped: a runtime recovery kills only the helpers of the pool's own operations.
+	StorageRetryHelpersScoped Name = "storage-retry-helpers-scoped"
+	// StorageUndoNoKill: an undo never kills a VMM.
+	StorageUndoNoKill Name = "storage-undo-no-kill"
 	// StoragePublishVMDirOwner: a publish requires vms/<vm-uid> to be an agent-owned directory.
 	StoragePublishVMDirOwner Name = "storage-publish-vm-dir-owner"
 	// StorageDeleteBothPlaces: a delete holds when the binding is both published and in the trash.
@@ -1099,7 +1107,7 @@ func All() []Name {
 		PoolAdminSocketCleanup,
 		PoolRecoveryFailedKept,
 		PoolRecoveryNeededSticky,
-		StorageRecoveryFailureHoldsPool,
+		StorageRecoveryFailureHoldsPool, StorageLiveRootReadyOnly, StorageRecoverReread, StorageRetryHelpersScoped, StorageUndoNoKill,
 		StoragePublishVMDirOwner, StorageDeleteBothPlaces, StorageUndoNeverBooted, StorageUndoNoVMM, StorageStepKindMatch, StorageDoneShortcutVerified, StorageSizeOverflow, StorageSizeCap, StorageVerifyReadyPrivate, StorageVerifyDirOwner, StorageVerifyRole, StorageBootInputCheck, StorageBootLiveOnly, StorageBootReleaseConfirmed, StorageRecoverReadyOp, StorageRecoverStagedCount, StorageRecoverStagedIdentity, StorageGCHeldStagingKept,
 		CacheURLNoUserinfo,
 		CacheURLNoFragment,

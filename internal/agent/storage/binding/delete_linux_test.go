@@ -187,6 +187,7 @@ func TestUndoCreate(t *testing.T) {
 	assert.DirExists(t, x.bindingDir(s))
 
 	require.NoError(t, x.m.UndoCreate(context.Background(), undo, s.VMUID, s.BindingID))
+	assert.Equal(t, 0, x.fence.kills, "an undo never kills (guard storage-undo-no-kill)")
 	assert.NoDirExists(t, x.bindingDir(s))
 	_, ok := x.binding(s.VMUID, s.BindingID)
 	assert.False(t, ok)

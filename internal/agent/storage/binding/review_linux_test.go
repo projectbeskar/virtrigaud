@@ -354,3 +354,80 @@ func TestDeleteDoesNotRemoveVMDirUnderAPublish(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, v.Verified, v.Detail)
 }
+
+// A live delete never uses the recovery-mode root of a pool that is not
+// ready (recovering, or whose recovery failed): it is not performed, even
+// while that pool's recovery runs (guard storage-live-root-ready-only).
+func TestLiveDeleteNeedsAReadyPool(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	x.pools.SetState(false, true)
+	ref, _ := x.runnable()
+	err := x.m.DeleteBinding(context.Background(), ref, s.VMUID, s.BindingID)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.Equal(t, ReasonStorageNotReady, ReasonOf(err))
+	assert.DirExists(t, x.bindingDir(s))
+	assert.False(t, x.tombstoned(s.VMUID, s.BindingID))
+}
+
+// Recovery reads an operation's record again under its binding lock: one
+// that a live operation held after recovery listed it is not resumed, and
+// its hold is not overwritten (guard storage-recover-reread).
+func TestRecoveryRereadsUnderTheLock(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	x.h.crash = func(p string) bool { return p == "after-delete-intent" }
+	x.open()
+	ref, _ := x.runnable()
+	require.ErrorIs(t, x.m.DeleteBinding(context.Background(), ref, s.VMUID, s.BindingID), errCrashed)
+	x.h.crash = nil
+	x.h.afterRecoverSnapshot = func() {
+		_, err := x.j.Update(context.Background(), func(tx *journal.Tx) error {
+			op, _, err := storage.GetOp(tx, ref.opRef(), ref.Step)
+			if err != nil {
+				return err
+			}
+			op.SubStep, op.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, string(HoldVMMEvidenceUnknown)
+			return storage.PutOp(tx, ref.opRef(), ref.Step, op)
+		})
+		require.NoError(t, err)
+	}
+	x.restart()
+	op, _ := x.op(ref)
+	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, op.GetSubStep())
+	assert.Equal(t, string(HoldVMMEvidenceUnknown), op.GetHoldReason())
+	assert.DirExists(t, x.bindingDir(s))
+	assert.Equal(t, 0, x.fence.kills)
+}
+
+// A runtime recovery kills only the helpers of the pool's own operations
+// (named by its records and staging entries), never every helper; the
+// start-up recovery kills them all (guard storage-retry-helpers-scoped).
+func TestRuntimeRecoveryKillsOnlyThePoolsHelpers(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	ref := x.crashCreate(s, "after-staged")
+	x.pools.Reopen()
+	x.pools.SetState(false, true)
+	x.open()
+	x.fence.mu.Lock()
+	x.fence.helperOps = nil
+	x.fence.mu.Unlock()
+	require.NoError(t, x.m.RecoverAgain(context.Background(), testPool))
+	x.fence.mu.Lock()
+	ops := x.fence.helperOps
+	x.fence.mu.Unlock()
+	require.NotEmpty(t, ops)
+	for _, op := range ops {
+		assert.Equal(t, ref.OpID, op, "only the pool's operation's helpers")
+	}
+	x.fence.mu.Lock()
+	x.fence.helperOps = nil
+	x.fence.mu.Unlock()
+	require.NoError(t, x.m.Recover(context.Background(), testPool))
+	x.fence.mu.Lock()
+	assert.Contains(t, x.fence.helperOps, []byte(nil), "start-up kills every helper")
+	x.fence.mu.Unlock()
+}

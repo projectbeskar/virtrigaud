@@ -277,6 +277,14 @@ type recoverer interface {
 	Recover(ctx context.Context, pool string) error
 }
 
+// recoverAgain is the bindings' runtime recovery of a pool whose recovery
+// failed (it kills only that pool's helpers).
+type recoverAgain struct{ b *binding.Manager }
+
+func (r recoverAgain) Recover(ctx context.Context, pool string) error {
+	return r.b.RecoverAgain(ctx, pool)
+}
+
 // Details of a failed pool recovery.
 const (
 	recoveryFailedCache    = "image_cache"
@@ -334,7 +342,7 @@ func (s *agentStorage) maintain(ctx context.Context) {
 				if ps.Reason != pool.ReasonRecoveryFailed || ctx.Err() != nil {
 					continue
 				}
-				if err := recoverPool(ctx, s.pools, s.cache, s.bindings, ps.Name); err != nil {
+				if err := recoverPool(ctx, s.pools, s.cache, recoverAgain{s.bindings}, ps.Name); err != nil {
 					failed = true
 					log.Error(err, "storage recovery failed again; retried later", "pool", ps.Name, "after", retryWait)
 				} else {

@@ -82,16 +82,6 @@ func (m *Manager) poolOps(ctx context.Context, poolName string) ([]storedOp, err
 	return out, nil
 }
 
-func (m *Manager) setRecovering(poolName string, on bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if on {
-		m.recovering[poolName] = true
-	} else {
-		delete(m.recovering, poolName)
-	}
-}
-
 // Recover runs the bindings' start-up recovery of one pool, after the pool's
 // own checks and the image cache's recovery, before the operation store's
 // recovery asks the executor anything and before the pool becomes ready:
@@ -110,26 +100,36 @@ func (m *Manager) setRecovering(poolName string, on bool) {
 // A failure of one operation does not stop the others; the errors are
 // returned joined.
 func (m *Manager) Recover(ctx context.Context, poolName string) error {
+	return m.recoverPool(ctx, poolName, true)
+}
+
+// RecoverAgain runs the same recovery on a pool whose earlier recovery
+// failed, while the agent runs (other pools serve operations). It kills only
+// the helpers of this pool's operations (those its records and staging
+// entries name), never every helper on the host.
+func (m *Manager) RecoverAgain(ctx context.Context, poolName string) error {
+	return m.recoverPool(ctx, poolName, false)
+}
+
+func (m *Manager) recoverPool(ctx context.Context, poolName string, startup bool) error {
 	done, err := m.begin()
 	if err != nil {
 		return err
 	}
 	defer done()
-	m.setRecovering(poolName, true)
-	defer m.setRecovering(poolName, false)
 	root, err := m.o.Pools.Root(poolName, true)
 	if err != nil {
 		return fmt.Errorf("recover bindings of pool %q: %w", poolName, err)
 	}
-	if !guard.Off(guard.StorageHelperKillFirst) {
-		if err := m.o.Fence.KillHelpers(ctx, nil); err != nil {
-			return fmt.Errorf("recover bindings of pool %q: kill helpers: %w", poolName, err)
-		}
-		m.trace("helpers-killed")
-	}
 	ops, err := m.poolOps(ctx, poolName)
 	if err != nil {
 		return err
+	}
+	if !guard.Off(guard.StorageHelperKillFirst) {
+		if err := m.killPoolHelpers(ctx, root, ops, startup); err != nil {
+			return fmt.Errorf("recover bindings of pool %q: kill helpers: %w", poolName, err)
+		}
+		m.trace("helpers-killed")
 	}
 	var todo []storedOp
 	if rr, ok := m.o.Pools.RepairPending(poolName); ok {
@@ -143,6 +143,9 @@ func (m *Manager) Recover(ctx context.Context, poolName string) error {
 		if open(o.op) && (len(todo) == 0 || !bytes.Equal(todo[0].ref.OpID, o.ref.OpID) || todo[0].ref.Step != o.ref.Step) {
 			todo = append(todo, o)
 		}
+	}
+	if m.h.afterRecoverSnapshot != nil {
+		m.h.afterRecoverSnapshot()
 	}
 	var errs []error
 	for _, o := range todo {
@@ -166,6 +169,39 @@ func (m *Manager) Recover(ctx context.Context, poolName string) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// killPoolHelpers kills the helpers recovery must stop first: at start-up
+// every helper leaf (nothing runs yet), at runtime only those of the pool's
+// operations, named by its records and its staging entries.
+func (m *Manager) killPoolHelpers(ctx context.Context, root *fsx.Root, ops []storedOp, startup bool) error {
+	if startup || guard.Off(guard.StorageRetryHelpersScoped) {
+		return m.o.Fence.KillHelpers(ctx, nil)
+	}
+	ids := map[string][]byte{}
+	for _, o := range ops {
+		ids[hexID(o.ref.OpID)] = o.ref.OpID
+	}
+	if sd, err := root.OpenDir(dirStaging); err == nil {
+		names, err := sd.ReadDirNames()
+		_ = sd.Close()
+		if err != nil {
+			return err
+		}
+		for _, n := range names {
+			if op, ok := opOfStaging(n); ok {
+				if b, err := hex.DecodeString(op); err == nil {
+					ids[op] = b
+				}
+			}
+		}
+	}
+	for _, id := range ids {
+		if err := m.o.Fence.KillHelpers(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // enrolmentCurrent reports whether enrolmentID is the active enrolment and
@@ -192,6 +228,19 @@ func (m *Manager) recoverOp(ctx context.Context, root *fsx.Root, o storedOp) err
 		return err
 	}
 	defer held.Release()
+	if !guard.Off(guard.StorageRecoverReread) {
+		// The list was read before the lock: a live operation may have
+		// changed the record since (held it, finished it). Only a record
+		// that is still open, read again under the lock, is resumed.
+		cur, ok, err := getOp(ctx, m.o.Journal, o.ref)
+		if err != nil {
+			return err
+		}
+		if !ok || !open(cur) {
+			return nil
+		}
+		o.op = cur
+	}
 	cur, err := m.enrolmentCurrent(ctx, o.ref.EnrolmentID)
 	if err != nil {
 		return err
@@ -202,7 +251,7 @@ func (m *Manager) recoverOp(ctx context.Context, root *fsx.Root, o storedOp) err
 		err = m.recoverCreate(ctx, root, o, frozen)
 	case pb.StorageOpKind_STORAGE_OP_KIND_DELETE:
 		d := &deleteRun{m: m, ref: o.ref, vm: o.op.GetVmUid(), b: o.op.GetBindingId(), pool: o.op.GetPool(), root: root,
-			rec: o.op, tombstone: !storage.IsCompensationSubKey(o.ref.Step), frozen: frozen}
+			rec: o.op, tombstone: !storage.IsCompensationSubKey(o.ref.Step), frozen: frozen, recovery: true}
 		err = d.resume(ctx)
 	default:
 		return nil
@@ -277,7 +326,7 @@ func (m *Manager) recoverCreate(ctx context.Context, root *fsx.Root, o storedOp,
 	st, _ := m.o.Pools.PoolStatus(op.GetPool())
 	vm, b := op.GetVmUid(), op.GetBindingId()
 	if rd, ok := m.candidate(root, bindingRel(vm, b), st.PoolUUID, o); ok {
-		p := &publish{m: m, pool: op.GetPool(), root: root, ref: o.ref, rec: op, vm: vm, b: b, files: bindingFiles(rd)}
+		p := &publish{m: m, pool: op.GetPool(), root: root, ref: o.ref, rec: op, vm: vm, b: b, files: bindingFiles(rd), recovery: true}
 		if err := p.terminal(ctx); err != nil {
 			return c.fail(ctx, err)
 		}
@@ -308,7 +357,7 @@ func (m *Manager) recoverCreate(ctx context.Context, root *fsx.Root, o storedOp,
 			return err
 		}
 		c.stagingD = sd
-		p := &publish{m: m, pool: op.GetPool(), root: root, ref: o.ref, rec: op, vm: vm, b: b, name: c.name, files: bindingFiles(rd)}
+		p := &publish{m: m, pool: op.GetPool(), root: root, ref: o.ref, rec: op, vm: vm, b: b, name: c.name, files: bindingFiles(rd), recovery: true}
 		if err := p.run(ctx, sd); err != nil {
 			return c.fail(ctx, err)
 		}
@@ -401,7 +450,7 @@ func (m *Manager) CollectTrash(ctx context.Context, poolName string) (int, error
 		return 0, err
 	}
 	defer done()
-	root, err := m.root(poolName)
+	root, err := m.root(poolName, false)
 	if err != nil {
 		return 0, err
 	}
@@ -520,7 +569,7 @@ func (m *Manager) verifyAll(ctx context.Context, poolName string) error {
 		if err != nil {
 			return err
 		}
-		v := m.verifyLocked(ctx, k.vm, k.b, brs[i], false)
+		v := m.verifyLocked(ctx, k.vm, k.b, brs[i], false, true)
 		held.Release()
 		if !v.Verified {
 			m.audit(AuditEvent{Event: "binding_unverified", Pool: poolName, VM: k.vm, Binding: hexID(k.b), Reason: string(v.Hold), Detail: v.Detail})

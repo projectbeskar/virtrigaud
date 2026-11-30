@@ -262,7 +262,7 @@ func (c *createRun) preconditions(ctx context.Context) error {
 		// overwrite, never guess.
 		if br.GetCreateOp() != nil && bytes.Equal(br.GetCreateOp().GetOpId(), c.ref.OpID) &&
 			bytes.Equal(br.GetCreateOp().GetEnrolmentId(), c.ref.EnrolmentID) {
-			v := c.m.verifyLocked(ctx, s.VMUID, s.BindingID, br, false)
+			v := c.m.verifyLocked(ctx, s.VMUID, s.BindingID, br, false, false)
 			if v.Verified || guard.Off(guard.StorageDoneShortcutVerified) {
 				return errAlreadyDone
 			}
@@ -894,6 +894,9 @@ type publish struct {
 	vm   string
 	b    []byte
 	name string
+	// recovery is set when the bindings' recovery rolls the publish
+	// forward: its terminal bump is then admitted on a recovering pool.
+	recovery bool
 
 	files []*pb.StorageBindingFile
 }
@@ -966,7 +969,7 @@ func (p *publish) terminal(ctx context.Context) error {
 	br := &pb.StorageBinding{Pool: p.pool, CreateOp: &pb.StorageOpRef{EnrolmentId: ref.EnrolmentID, OpId: ref.OpID},
 		CreateEnrolment: ref.EnrolmentID, ReadyGen: 1, Files: p.files, State: pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE,
 		LastOp: &pb.StorageOpRef{EnrolmentId: ref.EnrolmentID, OpId: ref.OpID}}
-	if err := p.m.finishDone(ctx, p.pool, ref, p.rec, func(tx *journal.Tx) error {
+	if err := p.m.finishDone(ctx, p.pool, ref, p.rec, p.recovery, func(tx *journal.Tx) error {
 		return storage.PutBinding(tx, p.vm, p.b, br)
 	}); err != nil {
 		return err
@@ -980,7 +983,7 @@ func (p *publish) terminal(ctx context.Context) error {
 // marker names, else with a marker bump. A bump that fails holds the
 // operation (written by the pool layer) and is in doubt; a pool that refuses
 // the bump leaves the operation at its durable sub-step for recovery.
-func (m *Manager) finishDone(ctx context.Context, poolName string, ref StepRef, rec *pb.StorageOp, extra func(tx *journal.Tx) error) error {
+func (m *Manager) finishDone(ctx context.Context, poolName string, ref StepRef, rec *pb.StorageOp, recovery bool, extra func(tx *journal.Tx) error) error {
 	op, _ := proto.Clone(rec).(*pb.StorageOp)
 	op.SubStep, op.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_DONE, ""
 	terminal := func(tx *journal.Tx) error {
@@ -1005,7 +1008,7 @@ func (m *Manager) finishDone(ctx context.Context, poolName string, ref StepRef, 
 		return putOpTx(tx, ref, h)
 	}
 	_, err := m.o.Pools.Bump(ctx, poolName, pool.BumpRequest{Ref: ref.opRef(), Step: ref.Step, Terminal: terminal, Hold: hold,
-		Recovery: m.isRecovering(poolName)})
+		Recovery: recovery})
 	if err != nil {
 		if held != "" {
 			return &settled{err: inDoubt(held, err)}

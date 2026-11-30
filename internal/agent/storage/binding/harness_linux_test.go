@@ -173,12 +173,13 @@ func (f *fakeImages) Available(pool string) (uint64, error) {
 
 // fakeFence is a controllable no-VMM evidence source.
 type fakeFence struct {
-	mu      sync.Mutex
-	absent  bool
-	err     error
-	kills   int
-	helpers int
-	rec     func(string)
+	mu        sync.Mutex
+	absent    bool
+	err       error
+	kills     int
+	helpers   int
+	helperOps [][]byte
+	rec       func(string)
 }
 
 func (f *fakeFence) Absent(context.Context, string) (bool, error) {
@@ -194,9 +195,10 @@ func (f *fakeFence) KillAndWait(context.Context, string) error {
 	return f.err
 }
 
-func (f *fakeFence) KillHelpers(context.Context, []byte) error {
+func (f *fakeFence) KillHelpers(_ context.Context, op []byte) error {
 	f.mu.Lock()
 	f.helpers++
+	f.helperOps = append(f.helperOps, append([]byte(nil), op...))
 	f.mu.Unlock()
 	if f.rec != nil {
 		f.rec("fence:kill-helpers")
