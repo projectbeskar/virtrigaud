@@ -1734,13 +1734,22 @@ reopens a held grow whose reason is retryable and resumes it: `fsync_error`,
 `pool_not_ready`, `unverifiable` and `binding_missing`. Resuming decides from
 `READY` and the store's generation and never extends a disk, so it is safe:
 the grow ends done (READY and the store agree, the mark is cleared and the VM
-boots) or is held again. After an fsync fault, acknowledge the pool and
-restart the agent (or let its retry run) and the grow completes. The other
-holds are *hard* and stay held through every recovery: `ready_gen_mismatch`,
-`inconsistent_store`, `frozen_resize` and `grow_size_below_target` need
-operator action, and today the only resolver of a hard hold is a fenced
-Delete, which destroys the binding's data. A held binding refuses another
-grow and a boot until then.
+boots) or is held again. Two limits apply in this build:
+
+- The pool's recovery runs at agent start and, at runtime, only for a pool
+  whose recovery failed. A retryable hold written while the pool stays ready
+  (`unverifiable`, `pool_not_ready`, `binding_missing`) is therefore retried
+  at the next agent start, and the VM cannot boot until then.
+- An fsync fault latches the pool, and `ack-fault` refuses a pool that holds
+  bindings. A grow held with `fsync_error` on such a pool stays held until
+  acknowledging a pool with bindings is supported.
+
+Every other reason is *hard* and stays held through every recovery, among
+them `ready_gen_mismatch`, `inconsistent_store`, `frozen_resize`,
+`grow_size_below_target`, `pool_reregistered` (a grow that was open during a
+reregister) and `marker_changed`. Hard holds need operator action, and today
+the only resolver of a hard hold is a fenced Delete, which destroys the
+binding's data. A held binding refuses another grow and a boot until then.
 
 Recovery of a grow refuses a tombstoned binding (`BINDING_TOMBSTONED`, not
 performed, since the disk is going away) and holds one that is not live
