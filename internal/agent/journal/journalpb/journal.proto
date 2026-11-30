@@ -646,6 +646,28 @@ message StorageBinding {
   // first (hold). A second hold is never dropped: its record is the only
   // explanation of what that operation may have left.
   repeated StorageHold extra_holds = 9;
+  // pending_ready_rewrite is a disk grow whose completion-marker rewrite did
+  // not fit on the pool (no space): the grow is done and the binding's
+  // size_min already holds it, the marker still carries the old generation
+  // and size. Set in the grow's terminal commit, cleared by the commit of the
+  // rewrite. Absent when nothing is pending.
+  StoragePendingReady pending_ready_rewrite = 10;
+}
+
+// StoragePendingReady is a completion-marker rewrite still to be done after a
+// disk grow.
+message StoragePendingReady {
+  // op is the grow operation that made the disk grow; the rewritten marker
+  // names it as its writer.
+  StorageOpRef op = 1;
+  // file is the name of the grown file inside the binding directory.
+  string file = 2;
+  // size_min is the file's new smallest size, which the rewritten marker
+  // carries.
+  uint64 size_min = 3;
+  // gen is the generation the rewritten marker carries: the binding's
+  // ready_gen plus one.
+  uint64 gen = 4;
 }
 
 // StorageTombstone records that a binding's Delete began. It is written at

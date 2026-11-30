@@ -253,11 +253,15 @@ func (m *Manager) recoverOp(ctx context.Context, root *fsx.Root, o storedOp) err
 		d := &deleteRun{m: m, ref: o.ref, vm: o.op.GetVmUid(), b: o.op.GetBindingId(), pool: o.op.GetPool(), root: root,
 			rec: o.op, tombstone: !storage.IsCompensationSubKey(o.ref.Step), frozen: frozen, recovery: true}
 		err = d.resume(ctx)
+	case pb.StorageOpKind_STORAGE_OP_KIND_RESIZE:
+		r := &resizeRun{m: m, ref: o.ref, vm: o.op.GetVmUid(), b: o.op.GetBindingId(), pool: o.op.GetPool(), root: root, rec: o.op,
+			target: o.op.GetTarget().GetSizeBytes(), online: o.op.GetTarget().GetFormat() == growOnline, frozen: frozen, recovery: true}
+		err = r.resume(ctx)
 	default:
 		return nil
 	}
 	var se *Error
-	if errors.As(err, &se) && !se.Definite && se.Reason != "delete" && se.Reason != "store" && se.Reason != "discard" {
+	if errors.As(err, &se) && !se.Definite && se.Reason != "delete" && se.Reason != "grow" && se.Reason != "store" && se.Reason != "discard" {
 		m.audit(AuditEvent{Event: "binding_recovered", Pool: o.op.GetPool(), VM: o.op.GetVmUid(), Binding: hexID(o.op.GetBindingId()),
 			Op: hexID(o.ref.OpID), Reason: se.Reason})
 		return nil
@@ -569,7 +573,21 @@ func (m *Manager) verifyAll(ctx context.Context, poolName string) error {
 		if err != nil {
 			return err
 		}
-		v := m.verifyLocked(ctx, k.vm, k.b, brs[i], false, true)
+		br := brs[i]
+		if br.GetPendingReadyRewrite() != nil && !guard.Off(guard.StorageGrowPendingCompletes) {
+			// A grow whose READY rewrite did not fit is completed now, so
+			// that the verification below sees the rewritten record.
+			switch nb, err := m.completePending(ctx, k.vm, k.b, true); {
+			case err != nil:
+				m.audit(AuditEvent{Event: "binding_ready_pending", Pool: poolName, VM: k.vm, Binding: hexID(k.b), Reason: "retry", Detail: err.Error()})
+			case nb == nil || nb.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE:
+				held.Release()
+				continue
+			default:
+				br = nb
+			}
+		}
+		v := m.verifyLocked(ctx, k.vm, k.b, br, false, true)
 		held.Release()
 		if !v.Verified {
 			m.audit(AuditEvent{Event: "binding_unverified", Pool: poolName, VM: k.vm, Binding: hexID(k.b), Reason: string(v.Hold), Detail: v.Detail})

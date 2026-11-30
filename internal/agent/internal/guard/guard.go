@@ -1035,6 +1035,38 @@ const (
 	StorageSyncDeleteVMs Name = "storage-sync-delete-vms"
 	// StorageSyncGCTrash: durability point: fsync(trash/) after trash collection removed an entry.
 	StorageSyncGCTrash Name = "storage-sync-gc-trash"
+	// StorageGrowShrinkRefused: a grow refuses a target below the disk's recorded smallest size.
+	StorageGrowShrinkRefused Name = "storage-grow-shrink-refused"
+	// StorageGrowNoTruncateDown: a grow truncates only a file below its target, never one already at or above it.
+	StorageGrowNoTruncateDown Name = "storage-grow-no-truncate-down"
+	// StorageGrowBindingLive: a grow refuses a binding that is not live (deleting, held) or whose delete began.
+	StorageGrowBindingLive Name = "storage-grow-binding-live"
+	// StorageGrowOwnerCheck: a grow's intent is committed only while its owning operation is still runnable.
+	StorageGrowOwnerCheck Name = "storage-grow-owner-check"
+	// StorageGrowSizeBelowTarget: the record of an online grow holds when the disk is below the target.
+	StorageGrowSizeBelowTarget Name = "storage-grow-size-below-target"
+	// StorageSyncGrow: durability point: fsync of the grown disk before its completion marker is rewritten.
+	StorageSyncGrow Name = "storage-sync-grow"
+	// StorageSyncReadyRewritePart: durability point: fsync of READY.part before a rewrite renames it over READY.
+	StorageSyncReadyRewritePart Name = "storage-sync-ready-rewrite-part"
+	// StorageSyncReadyRewriteDir: durability point: fsync of the binding directory after a rewrite renamed READY.part over READY.
+	StorageSyncReadyRewriteDir Name = "storage-sync-ready-rewrite-dir"
+	// StorageReadyRewriteGen: a completion-marker rewrite advances the generation by one and names its operation as writer.
+	StorageReadyRewriteGen Name = "storage-ready-rewrite-gen"
+	// StorageReadyRewriteStalePart: a completion-marker rewrite first removes a stale READY.part.
+	StorageReadyRewriteStalePart Name = "storage-ready-rewrite-stale-part"
+	// StorageGrowRecoverGen: recovery of a grow holds on a completion-marker generation that is neither the record's nor the next one.
+	StorageGrowRecoverGen Name = "storage-grow-recover-gen"
+	// StorageGrowRecoverSize: recovery completes a grow only when the disk reached the target; otherwise the grow is not performed.
+	StorageGrowRecoverSize Name = "storage-grow-recover-size"
+	// StorageGrowPendingRecorded: a completion-marker rewrite that did not fit on the pool is recorded as pending in the grow's terminal commit.
+	StorageGrowPendingRecorded Name = "storage-grow-pending-recorded"
+	// StorageGrowPendingCompletes: the start-up verification pass completes a pending completion-marker rewrite.
+	StorageGrowPendingCompletes Name = "storage-grow-pending-completes"
+	// StorageGrowPendingFirst: a grow completes the binding's pending completion-marker rewrite before it starts.
+	StorageGrowPendingFirst Name = "storage-grow-pending-first"
+	// StorageGrowFrozenHold: recovery never performs the completion-marker rewrite of a grow of a frozen or retired enrolment.
+	StorageGrowFrozenHold Name = "storage-grow-frozen-hold"
 )
 
 // All lists every guard, in a fixed order.
@@ -1195,5 +1227,6 @@ func All() []Name {
 		SeedCapUserData, SeedCapMetaData, SeedCapNetworkConfig,
 		ReadyFileOrder, ReadyCheckValidates, ReadyStoreMatch,
 		StorageIntentFirst, StoragePositiveEvidence, StorageFsyncLatch, StorageTombstoneRecheck, StorageDeleteTombstones, StorageVMMEvidence, StoragePin, StorageHelperKillFirst, StorageBindingLock, StoragePublishOwnerCheck, StorageRecheckAfterWait, StorageHoldUnknown, StorageGoalHoldError, StorageSpacePrecheck, StorageSizeBelowImage, StorageExistenceGuard, StorageFrozenNoRollForward, StorageUndoOwnBinding, StorageTrashGCOpenKept, StorageVerifyACL, StorageVerifyNlink, StorageVerifyOwner, StorageVerifyRegular, StorageBootSeedHash, StorageBootUIDMatch, StorageBootEvidence, StorageSyncStagingMkdir, StorageSyncDisk, StorageSyncDataDisk, StorageSyncSeed, StorageSyncStagingFiles, StorageSyncReady, StorageSyncStagingReady, StorageSyncVMsMkdir, StorageSyncVMPublish, StorageSyncStagingPublish, StorageSyncDiscard, StorageSyncDeleteVM, StorageSyncDeleteTrash, StorageSyncDeleteStaging, StorageSyncDeleteRmtree, StorageSyncDeleteVMs, StorageSyncGCTrash,
+		StorageGrowShrinkRefused, StorageGrowNoTruncateDown, StorageGrowBindingLive, StorageGrowOwnerCheck, StorageGrowSizeBelowTarget, StorageSyncGrow, StorageSyncReadyRewritePart, StorageSyncReadyRewriteDir, StorageReadyRewriteGen, StorageReadyRewriteStalePart, StorageGrowRecoverGen, StorageGrowRecoverSize, StorageGrowPendingRecorded, StorageGrowPendingCompletes, StorageGrowPendingFirst, StorageGrowFrozenHold,
 	}
 }

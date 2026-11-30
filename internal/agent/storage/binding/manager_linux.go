@@ -103,6 +103,12 @@ type hooks struct {
 	// beforePublishRename is called, under the pool mutex, before a publish
 	// renames its staging into vms/<vm-uid>.
 	beforePublishRename func()
+	// beforeGrowIntent is called after a grow's checks, before its intent
+	// is committed.
+	beforeGrowIntent func()
+	// readyWriteErr, when it returns an error, replaces the write of
+	// READY.part (a pool without space, for one).
+	readyWriteErr func() error
 }
 
 // Manager is the disk bindings of the agent's pools.
