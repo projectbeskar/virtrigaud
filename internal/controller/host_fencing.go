@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	obsmetrics "github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
@@ -262,6 +263,12 @@ type hostFencingState struct {
 	// ended without completing the run.
 	retryAt time.Time
 	backoff time.Duration
+	// providerUID is the Provider the host belongs to.
+	providerUID string
+	// refusals counts, per adoption request, the re-sends the host or the
+	// Provider refused, and adoptRetryAt is when the next may go.
+	refusals     map[string]int
+	adoptRetryAt map[string]time.Time
 }
 
 // fencingOf returns a copy of the fencing state of a host.
@@ -274,7 +281,8 @@ func (h *HostAnswers) fencingOf(provider *infravirtrigaudiov1beta1.Provider, hos
 	}
 	return hostFencingState{enrolment: bytes.Clone(st.enrolment), activated: st.activated, complete: st.complete,
 		cursor: bytes.Clone(st.cursor), orphans: maps.Clone(st.orphans), adopt: maps.Clone(st.adopt), sent: maps.Clone(st.sent),
-		incompleteSince: st.incompleteSince, incompleteLoggedAt: st.incompleteLoggedAt, retryAt: st.retryAt, backoff: st.backoff}
+		incompleteSince: st.incompleteSince, incompleteLoggedAt: st.incompleteLoggedAt, retryAt: st.retryAt, backoff: st.backoff,
+		providerUID: st.providerUID, refusals: maps.Clone(st.refusals), adoptRetryAt: maps.Clone(st.adoptRetryAt)}
 }
 
 // updateFencing applies f to the fencing state of a host.
@@ -290,6 +298,7 @@ func (h *HostAnswers) updateFencing(provider *infravirtrigaudiov1beta1.Provider,
 		st = &hostFencingState{}
 		h.fencingHosts[key] = st
 	}
+	st.providerUID = string(provider.UID)
 	f(st)
 }
 
@@ -449,6 +458,7 @@ func (h *HostAnswers) activationAnswer(ctx context.Context, provider *infravirtr
 		h.updateFencing(provider, hostID, func(st *hostFencingState) {
 			st.complete, st.cursor = true, nil
 			st.orphans, st.adopt, st.sent = st.runOrphans, st.runAdopt, nil
+			st.refusals, st.adoptRetryAt = nil, nil
 			st.runOrphans, st.runAdopt = nil, nil
 			st.incompleteSince, st.retryAt, st.backoff = time.Time{}, time.Time{}, 0
 		})
@@ -611,7 +621,53 @@ func (h *HostAnswers) adoptionPending(provider *infravirtrigaudiov1beta1.Provide
 	if h == nil || h.Fencing == nil {
 		return false
 	}
-	return h.fencingOf(provider, hostID).adopt[opID]
+	st := h.fencingOf(provider, hostID)
+	return st.adopt[opID] && !h.now().Before(st.adoptRetryAt[opID])
+}
+
+// Bounds of refused adoption re-sends.
+const (
+	// adoptionMaxRefusals is how many re-sends of one adoption request the
+	// host or the Provider may refuse before its VM is held as an orphan.
+	adoptionMaxRefusals = 5
+	// adoptionRetryMin is the wait after the first refused re-send; each
+	// further refusal doubles it, up to adoptionRetryMax.
+	adoptionRetryMin = 2 * time.Second
+	adoptionRetryMax = 5 * time.Minute
+)
+
+// adoptionRefused records that a re-send at grant version 3 of the adoption
+// request opID (an operation of the VM vmUID) was refused: the next re-send
+// waits (2 s doubling to 5 minutes), and after adoptionMaxRefusals refusals
+// the request becomes an orphan hold of the VM.
+func (h *HostAnswers) adoptionRefused(provider *infravirtrigaudiov1beta1.Provider, hostID, opID, vmUID string) {
+	if h == nil {
+		return
+	}
+	now := h.now()
+	h.updateFencing(provider, hostID, func(st *hostFencingState) {
+		if !st.adopt[opID] {
+			return
+		}
+		if st.refusals == nil {
+			st.refusals, st.adoptRetryAt = map[string]int{}, map[string]time.Time{}
+		}
+		st.refusals[opID]++
+		n := st.refusals[opID]
+		if n >= adoptionMaxRefusals && !mutationOff(guardAdoptionRefusalBound) {
+			delete(st.adopt, opID)
+			delete(st.adoptRetryAt, opID)
+			if st.orphans == nil {
+				st.orphans = map[string][]string{}
+			}
+			if !slices.Contains(st.orphans[vmUID], opID) {
+				st.orphans[vmUID] = append(st.orphans[vmUID], opID)
+			}
+			return
+		}
+		wait := adoptionRetryMin << min(n-1, 20)
+		st.adoptRetryAt[opID] = now.Add(min(wait, adoptionRetryMax))
+	})
 }
 
 // adoptionSent records that the attempt opID was re-sent to the host at grant
@@ -626,6 +682,8 @@ func (h *HostAnswers) adoptionSent(provider *infravirtrigaudiov1beta1.Provider, 
 			return
 		}
 		delete(st.adopt, opID)
+		delete(st.refusals, opID)
+		delete(st.adoptRetryAt, opID)
 		if mutationOff(guardAdoptionVerified) {
 			// The mutant takes the send as the adoption.
 			return
@@ -655,10 +713,19 @@ func (h *HostAnswers) verifyAdoptions(ctx context.Context, provider *infravirtri
 	if !ok || h.Fencing == nil {
 		return errors.New("the Provider client cannot deliver activation grants")
 	}
-	st := h.Fencing.Evaluate(ctx, string(provider.UID))
-	if st.Held || st.LogHead.Seq == 0 {
-		return fmt.Errorf("the Provider is held (%s); no adoption is checked", st.Reason)
+	// The check reuses the term's epoch the host activated, read without
+	// evaluating (which could acquire a new one): it never changes the
+	// host's activated epoch.
+	e, head, ok := h.Fencing.TermEpoch(string(provider.UID))
+	fs := h.fencingOf(provider, hostID)
+	if !ok || head.Seq == 0 || (compareEpoch(e, fs.activated) != 0 || !bytes.Equal(fs.enrolment, t.Enrolment.EnrolmentID)) &&
+		!mutationOff(guardAdoptionCheckAtActivated) {
+		return errors.New("the host has not activated the term's epoch; no adoption is checked")
 	}
+	st := struct {
+		Epoch   operation.Epoch
+		LogHead fencing.LogPosition
+	}{e, head}
 	listed := map[string]bool{}
 	var cursor []byte
 	for range maxActivationPages {
@@ -796,10 +863,15 @@ func (h *HostAnswers) afterActivation(ctx context.Context, provider *infravirtri
 	now := h.now()
 	var since time.Time
 	logIt := false
+	e, ok := h.termEpoch(provider)
 	h.updateFencing(provider, hostID, func(st *hostFencingState) {
-		if st.complete {
+		if completeAtTerm(st, e, ok) {
 			st.retryAt, st.backoff = time.Time{}, 0
 			return
+		}
+		if st.incompleteSince.IsZero() {
+			// The first failed drive at a new epoch.
+			st.incompleteSince = now
 		}
 		st.backoff = min(max(2*st.backoff, activationRetryMin), activationRetryMax)
 		st.retryAt = now.Add(st.backoff)
@@ -815,6 +887,16 @@ func (h *HostAnswers) afterActivation(ctx context.Context, provider *infravirtri
 	h.recordActivationMetrics()
 }
 
+// completeAtTerm reports whether st's activation run is complete at the
+// term's epoch e (ok: the manager holds one): a run completed at an earlier
+// epoch does not count.
+func completeAtTerm(st *hostFencingState, e operation.Epoch, ok bool) bool {
+	if mutationOff(guardActivationPacingAtTerm) {
+		return st.complete
+	}
+	return st.complete && ok && compareEpoch(st.activated, e) == 0
+}
+
 // recordActivationMetrics records how many hosts have an incomplete
 // activation run and how long the oldest has been incomplete.
 func (h *HostAnswers) recordActivationMetrics() {
@@ -822,7 +904,12 @@ func (h *HostAnswers) recordActivationMetrics() {
 	h.fmu.Lock()
 	n, oldest := 0, time.Duration(0)
 	for _, st := range h.fencingHosts {
-		if st.complete || st.incompleteSince.IsZero() {
+		var e operation.Epoch
+		ok := false
+		if h.Fencing != nil {
+			e, _, ok = h.Fencing.TermEpoch(st.providerUID)
+		}
+		if completeAtTerm(st, e, ok) || st.incompleteSince.IsZero() {
 			continue
 		}
 		n++

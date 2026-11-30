@@ -92,6 +92,15 @@ const (
 	// guardFencingSendVersion: attestations, ledger marks and retirements
 	// to a host in fencing mode go at grant version 3.
 	guardFencingSendVersion mutationGuard = "fencing-authority-grants-v3"
+	// guardActivationPacingAtTerm: the pacing and the metrics of activation
+	// runs count a run as complete only at the term's epoch.
+	guardActivationPacingAtTerm mutationGuard = "activation-pacing-at-term"
+	// guardAdoptionCheckAtActivated: an adoption check runs only at the
+	// term's epoch the host activated, read without evaluating.
+	guardAdoptionCheckAtActivated mutationGuard = "adoption-check-at-activated"
+	// guardAdoptionRefusalBound: an adoption request whose re-sends are
+	// refused adoptionMaxRefusals times holds its VM as an orphan.
+	guardAdoptionRefusalBound mutationGuard = "adoption-refusal-bound"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -100,5 +109,5 @@ func mutationGuards() []mutationGuard {
 		guardMintEpochIsStartEpoch, guardGrantEpochIsTermEpoch, guardIntentMintEpoch, guardHWAckedReset, guardOrphanHold,
 		guardOperationSession, guardActivationComplete, guardFencingStateScope, guardMarkerListFailClosed, guardInheritedIdentity,
 		guardAdoptionVerified, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
-		guardFencingSendVersion}
+		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound}
 }

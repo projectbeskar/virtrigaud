@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,14 +43,16 @@ import (
 
 // fakeFencingAuthority is a FencingAuthority with a fixed term epoch per Provider.
 type fakeFencingAuthority struct {
-	epochs  map[string]operation.Epoch
-	head    fencing.LogPosition
-	floor   uint64
-	current uint64
-	err     error
+	epochs      map[string]operation.Epoch
+	head        fencing.LogPosition
+	floor       uint64
+	current     uint64
+	err         error
+	evaluations int
 }
 
 func (f *fakeFencingAuthority) Evaluate(_ context.Context, uid string) fencing.State {
+	f.evaluations++
 	e, ok := f.epochs[uid]
 	if !ok {
 		return fencing.State{Held: true, Reason: fencing.HeldNotLeader}
@@ -535,4 +538,32 @@ func TestFencingManager_NoEpochHoldsVM(t *testing.T) {
 	require.NotNil(t, cond)
 	assert.Contains(t, cond.Message, "fencing mode")
 	assert.Empty(t, got.Status.OperationAttempts, "no marker")
+}
+
+// TestFencingManager_AdoptionRefusals: a refused re-send of an adoption
+// request waits before the next (doubling), and after adoptionMaxRefusals
+// refusals the request becomes an orphan hold of its VM (guard
+// adoption-refusal-bound); a re-send that is answered clears the count.
+func TestFencingManager_AdoptionRefusals(t *testing.T) {
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	now := time.Now()
+	h := &HostAnswers{Fencing: &fakeFencingAuthority{}, Now: func() time.Time { return now }}
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.adopt = map[string]bool{"op": true, "op2": true} })
+	for i := 1; i < adoptionMaxRefusals; i++ {
+		require.True(t, h.adoptionPending(provider, "h1", "op"), "refusal %d", i)
+		h.adoptionRefused(provider, "h1", "op", "vm-uid")
+		assert.False(t, h.adoptionPending(provider, "h1", "op"), "waits after refusal %d", i)
+		now = now.Add(adoptionRetryMax)
+	}
+	assert.Empty(t, h.orphanHold(provider, "h1", "vm-uid"))
+	h.adoptionRefused(provider, "h1", "op", "vm-uid")
+	assert.False(t, h.adoptionPending(provider, "h1", "op"))
+	now = now.Add(adoptionRetryMax)
+	assert.False(t, h.adoptionPending(provider, "h1", "op"), "no longer an adoption request")
+	assert.Equal(t, []string{"op"}, h.orphanHold(provider, "h1", "vm-uid"), "the VM is held")
+
+	h.adoptionRefused(provider, "h1", "op2", "vm-uid")
+	now = now.Add(adoptionRetryMax)
+	h.adoptionSent(provider, "h1", "op2")
+	assert.Empty(t, h.fencingOf(provider, "h1").refusals["op2"], "an answered re-send clears the count")
 }

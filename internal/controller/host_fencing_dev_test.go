@@ -325,3 +325,44 @@ func (c *markerListCounter) List(ctx context.Context, l client.ObjectList, o ...
 	c.lists++
 	return c.Reader.List(ctx, l, o...)
 }
+
+// TestFencingManager_PacingAtTerm: a run completed at an earlier epoch does
+// not count after a term change: a failed drive at the new epoch is paced
+// and counted as incomplete from then (guard activation-pacing-at-term).
+func TestFencingManager_PacingAtTerm(t *testing.T) {
+	f := newActivationFixture(t)
+	act := f.activator(t)
+	require.NoError(t, f.activate(act))
+	require.True(t, f.ready())
+	next := operation.Epoch{Counter: f.term.Counter + 1, Holder: bytes.Repeat([]byte{0xE8}, 16)}
+	f.h.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{trusttest.ProviderUID: next}, head: fencing.LogPosition{Incarnation: 1, Seq: 4}}
+	act.fail[len(act.orders)+1] = true
+	require.Error(t, f.activate(act))
+	st := f.h.fencingOf(f.provider, trusttest.HostName)
+	assert.False(t, st.retryAt.IsZero(), "the next drive is paced")
+	assert.False(t, st.incompleteSince.IsZero(), "incomplete from the first failed drive at the new epoch")
+	sent := len(act.orders)
+	require.Error(t, f.activate(act))
+	assert.Len(t, act.orders, sent, "nothing sent while paced")
+}
+
+// TestFencingManager_AdoptionCheckAtActivated: an adoption check runs only at
+// the term's epoch the host activated, read without evaluating: after a term
+// change it is skipped, nothing is sent and nothing is acquired (guard
+// adoption-check-at-activated).
+func TestFencingManager_AdoptionCheckAtActivated(t *testing.T) {
+	f := newActivationFixture(t)
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid")})
+	require.NoError(t, f.activate(act))
+	opID := hex.EncodeToString(f.opOpen)
+	f.h.adoptionSent(f.provider, trusttest.HostName, opID)
+	auth := &fakeFencingAuthority{epochs: map[string]operation.Epoch{trusttest.ProviderUID: {Counter: f.term.Counter + 1,
+		Holder: bytes.Repeat([]byte{0xE8}, 16)}}, head: fencing.LogPosition{Incarnation: 1, Seq: 4}}
+	f.h.Fencing = auth
+	sent := len(act.orders)
+	require.Error(t, f.h.verifyAdoptions(context.Background(), f.provider, act, trusttest.HostName, f.tr, f.rec))
+	assert.Len(t, act.orders, sent, "nothing sent")
+	assert.Zero(t, auth.evaluations, "nothing evaluated (no acquisition)")
+	assert.True(t, f.h.adoptionsToVerify(f.provider, trusttest.HostName), "the request waits for a check at the activated epoch")
+	assert.Equal(t, f.term, f.h.fencingOf(f.provider, trusttest.HostName).activated, "the activated epoch is unchanged")
+}
