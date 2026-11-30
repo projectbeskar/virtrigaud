@@ -91,8 +91,10 @@ type hooks struct {
 	// crash, when it returns true for a point, stops the operation there as
 	// a crash would.
 	crash func(point string) bool
-	// waiting is called while a create waits for the image cache.
+	// afterIntent is called after a create's intent is committed.
 	afterIntent func()
+	// beforePublishing is called before a create records its publish.
+	beforePublishing func()
 }
 
 // Manager is the disk bindings of the agent's pools.

@@ -673,6 +673,9 @@ func (c *createRun) staged(ctx context.Context) error {
 func (c *createRun) markPublishing(ctx context.Context) error {
 	op, _ := proto.Clone(c.rec).(*pb.StorageOp)
 	op.SubStep = pb.StorageSubStep_STORAGE_SUB_STEP_PUBLISHING
+	if c.m.h.beforePublishing != nil {
+		c.m.h.beforePublishing()
+	}
 	var abort string
 	err := c.m.update(ctx, "publishing", func(tx *journal.Tx) error {
 		abort = ""
@@ -736,7 +739,7 @@ func (c *createRun) fail(ctx context.Context, err error) error {
 	reason := ReasonStagingFailed
 	switch {
 	case isStep:
-		reason = se.Reason
+		reason, err = se.Reason, se.Err
 	case ctx.Err() != nil:
 		reason = ReasonDeadline
 	case isNoSpace(err):

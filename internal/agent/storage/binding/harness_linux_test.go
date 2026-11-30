@@ -325,6 +325,8 @@ type fakeImages struct {
 	wait   func()
 	err    error
 	after  func()
+	// hit serves without releasing the requester's lock (a cache hit).
+	hit bool
 }
 
 func (f *fakeImages) add(img []byte) [32]byte {
@@ -338,7 +340,7 @@ func (f *fakeImages) add(img []byte) [32]byte {
 func (f *fakeImages) Acquire(ctx context.Context, req cache.Request, w cache.Waiter) (*cache.Image, error) {
 	f.mu.Lock()
 	img, ok := f.images[req.Digest]
-	wait, ferr, after := f.wait, f.err, f.after
+	wait, ferr, after, hit := f.wait, f.err, f.after, f.hit
 	f.mu.Unlock()
 	if ferr != nil {
 		return nil, ferr
@@ -346,7 +348,7 @@ func (f *fakeImages) Acquire(ctx context.Context, req cache.Request, w cache.Wai
 	if !ok {
 		return nil, &cache.Error{Reason: cache.ReasonDigestMismatch}
 	}
-	if w != nil {
+	if w != nil && !hit {
 		w.Release()
 		if wait != nil {
 			wait()
@@ -667,13 +669,13 @@ func (x *bx) bindingDir(s *BindingSpec) string {
 	return x.path("vms", s.VMUID, hex.EncodeToString(s.BindingID))
 }
 
-// requireOrder requires want to appear in trace in order (other events may
-// come between).
+// requireOrder requires events starting with each of want to appear in
+// trace in order (other events may come between).
 func requireOrder(t *testing.T, trace, want []string) {
 	t.Helper()
 	i := 0
 	for _, ev := range trace {
-		if i < len(want) && ev == want[i] {
+		if i < len(want) && strings.HasPrefix(ev, want[i]) {
 			i++
 		}
 	}
