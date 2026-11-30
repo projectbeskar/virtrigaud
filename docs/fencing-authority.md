@@ -14,8 +14,9 @@ the epochs live, how a new leader acquires one, when a Provider is **held** (no
 epoch, nothing may be signed for it), the admission policy and RBAC that protect
 the state, and what uninstalling does to it.
 
-What this release does **not** do yet: no external authority log backend exists (so
-every fencing Provider is held, see [Held Providers](#held-providers)); the manager
+What this release does **not** do yet: the external authority log has an object-store
+backend ([fencing-authority-log.md](fencing-authority-log.md)), but until a qualified
+log is configured every fencing Provider is held (see [Held Providers](#held-providers)); the manager
 signs nothing with the epoch, and no agent checks it; there is no restore ceremony
 to bring a held Provider back after an etcd restore.
 
@@ -90,9 +91,10 @@ size limit puts the ceiling at roughly 3,000 fencing Providers per install.
 append-only log kept outside etcd's failure domain (an object store with object
 lock). A new counter is written to the log before the floor record is raised, so an
 etcd restore that takes the floor record back leaves the log ahead of it, and the
-Provider is held instead of issuing a counter twice. The manager uses the log
-through an interface; its object store backend is separate work, and until it
-exists no log is configured.
+Provider is held instead of issuing a counter twice. Its object-store backend, how a
+store qualifies and how the manager reads and writes it are described in
+[fencing-authority-log.md](fencing-authority-log.md); without a qualified log every
+fencing Provider is held.
 
 ## The election lock
 
@@ -214,9 +216,9 @@ it is never stored (a stored flag would be restored with etcd). Reasons:
 | `authority_state_missing` | the marker exists but the floor record is gone; or a counter was reserved but the Lease carries no epoch annotation for the Provider (the Lease was deleted and re-created); or the Lease carries epochs but no generation |
 | `authority_state_mismatch` | the marker names another install or Provider; a floor record exists without a marker; the generations disagree; the floor record's issued counter is below a counter the log reserved up to its applied position; a malformed counter |
 | `retired` | the Provider has a retirement tombstone |
-| `eal_unconfigured` | no external authority log is configured (always, in this release), or its store lacks a property it needs |
+| `eal_unconfigured` | no external authority log is configured, or its store does not qualify ([fencing-authority-log.md](fencing-authority-log.md#qualification)) |
 | `eal_unreadable` | the log cannot be read or written |
-| `eal_jammed` | the log holds something no legitimate writer leaves (a gap, an out-of-order record, a record of another Provider) |
+| `eal_jammed` | the log holds something no legitimate writer leaves (a delete marker, a second version, a gap, a record that does not verify or chain, a record written with too short a retention) |
 | `eal_ahead` | the log is ahead of the floor record by more than one re-appliable record (for example after an etcd restore) |
 | `eal_behind` | the log is behind the floor record |
 | `eal_ahead_uninitialised` | no marker, but the log has history other than this install's genesis |
@@ -237,7 +239,8 @@ and it holds no secret.
 | `epoch` | the epoch counter committed for the Provider in the current term; 0 while held |
 | `authorityGeneration` | the install's authority generation |
 | `ealConfigured` | whether an external authority log is configured |
-| `custodyMode`, `issuerRecord`, `ealObjectLock`, `revocationsUnlogged` | not populated in this release |
+| `ealObjectLock`, `revocationsUnlogged` | the store's retention mode and the queued revocations ([fencing-authority-log.md](fencing-authority-log.md#provider-status)) |
+| `custodyMode`, `issuerRecord` | not populated in this release |
 
 The condition `FencingAuthorityHeld` carries the same: `True` with the reason in
 CamelCase (for example `EALUnconfigured`, `EALAheadUninitialised`, `NotLeader`) and
@@ -374,11 +377,12 @@ Lease has lost its epoch annotations, and stays held until a restore ceremony.
 
 ## Limits
 
-- No external authority log backend: every fencing Provider is held
-  `eal_unconfigured`. Acquisition is exercised in tests only, against a stand-in log.
+- Without a qualified external authority log every fencing Provider is held
+  `eal_unconfigured`; the object-store backend is described in
+  [fencing-authority-log.md](fencing-authority-log.md).
 - The epoch is what the manager's grants to hosts in fencing mode carry, and what the
-  agents activate: see [Fencing activation](fencing-activation.md). With no log backend,
-  no host is activated outside tests.
+  agents activate: see [Fencing activation](fencing-activation.md). Without a
+  qualified log, no host is activated outside tests.
 - No restore ceremony: a Provider held by `eal_ahead`, `eal_behind`,
   `eal_ahead_uninitialised`, `authority_state_missing` or `authority_state_mismatch`
   stays held.
