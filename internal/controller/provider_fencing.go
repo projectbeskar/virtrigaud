@@ -93,7 +93,7 @@ const (
 	ProviderConditionAuthorityLogStaticCredentials = "AuthorityLogStaticCredentials"
 	// providerLogStaticCredentials and providerLogWorkloadIdentity are its
 	// reasons.
-	providerLogStaticCredentials = "StaticCredentials"
+	providerLogStaticCredentials = "StaticCredentials" // #nosec G101 -- a condition reason, not a credential
 	providerLogWorkloadIdentity  = "WorkloadIdentity"
 	// fencingHeldRecheck is how soon a held Provider is evaluated again.
 	fencingHeldRecheck = time.Minute

@@ -59,7 +59,7 @@ const (
 	headerDeleteMarker = "x-amz-delete-marker"
 	headerLockMode     = "x-amz-object-lock-mode"
 	headerRetainUntil  = "x-amz-object-lock-retain-until-date"
-	headerBypass       = "x-amz-bypass-governance-retention"
+	headerBypass       = "x-amz-bypass-governance-retention" // #nosec G101 -- an S3 header name, not a credential
 	headerContentSHA   = "x-amz-content-sha256"
 	streamingPayload   = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"
 	xmlNamespace       = "http://s3.amazonaws.com/doc/2006-03-01/"

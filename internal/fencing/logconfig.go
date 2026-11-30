@@ -45,7 +45,7 @@ const (
 	// DevAuthorityLogCredentialsDirFlagName names a directory (a Secret
 	// volume) holding static credentials; empty uses the workload's
 	// identity.
-	DevAuthorityLogCredentialsDirFlagName = "dev-authority-log-credentials-dir"
+	DevAuthorityLogCredentialsDirFlagName = "dev-authority-log-credentials-dir" // #nosec G101 -- a flag name, not a credential
 	// DevAuthorityLogRetentionFlagName is the retention records are written
 	// with.
 	DevAuthorityLogRetentionFlagName = "dev-authority-log-retention"

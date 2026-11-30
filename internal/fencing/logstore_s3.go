@@ -42,7 +42,7 @@ const maxLogObjectBytes = 4 << 20
 // The workload identity's environment: a projected web identity token and
 // the role to assume with it.
 const (
-	envWebIdentityTokenFile = "AWS_WEB_IDENTITY_TOKEN_FILE"
+	envWebIdentityTokenFile = "AWS_WEB_IDENTITY_TOKEN_FILE" // #nosec G101 -- an environment variable name, not a credential
 	envRoleARN              = "AWS_ROLE_ARN"
 )
 
