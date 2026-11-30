@@ -267,7 +267,7 @@ func TestFencingManager_InheritedOrphanHold(t *testing.T) {
 	}
 	run := func(ops ...*providerv1.InheritedOperation) {
 		h.updateFencing(provider, "h1", func(st *hostFencingState) { st.runOrphans, st.runAdopt = nil, nil })
-		require.NoError(t, h.classifyInherited(ctx, provider, "h1", ops))
+		require.NoError(t, h.classifyInherited(ctx, provider, "h1", ops, nil))
 		h.updateFencing(provider, "h1", func(st *hostFencingState) { st.orphans, st.adopt = st.runOrphans, st.runAdopt })
 	}
 	run(op(opOpen), op(opClosed), op(opNone), op(opOther))
@@ -284,24 +284,25 @@ func TestFencingManager_InheritedOrphanHold(t *testing.T) {
 		attempt: 1, binding: hex.EncodeToString(binding)}), "another kind")
 
 	hf := &HostAnswers{VMs: failingReader{}, Fencing: &fakeFencingAuthority{}}
-	require.Error(t, hf.classifyInherited(ctx, provider, "h1", []*providerv1.InheritedOperation{op(opOpen)}))
+	require.Error(t, hf.classifyInherited(ctx, provider, "h1", []*providerv1.InheritedOperation{op(opOpen)}, nil))
 	assert.Empty(t, hf.fencingOf(provider, "h1").runOrphans, "nothing is classified without the markers")
 }
 
-// TestFencingManager_AdoptionUntilReceipt: an adoption request is cleared
-// only by a verified receipt of a delivery at grant version 3 (guard
-// adoption-until-receipt).
-func TestFencingManager_AdoptionUntilReceipt(t *testing.T) {
-	assert.True(t, adoptionTaken(true, grantverify.FencingGrantVersion))
-	assert.False(t, adoptionTaken(false, grantverify.FencingGrantVersion), "no verified receipt")
-	assert.False(t, adoptionTaken(true, grantverify.LedgerGrantVersion), "not under the activated epoch")
+// TestFencingManager_AdoptionSent: a re-sent adoption request is no longer
+// pending (not sent again) and waits for an adoption check (guard
+// adoption-until-verified); a send of an operation that was not to adopt
+// changes nothing.
+func TestFencingManager_AdoptionSent(t *testing.T) {
 	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
 	h := &HostAnswers{Fencing: &fakeFencingAuthority{}}
 	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.adopt = map[string]bool{"op": true} })
-	assert.True(t, h.adoptionPending(provider, "h1", "op"), "checking does not clear it")
-	assert.True(t, h.adoptionPending(provider, "h1", "op"))
-	h.adopted(provider, "h1", "op")
-	assert.False(t, h.adoptionPending(provider, "h1", "op"))
+	assert.True(t, h.adoptionPending(provider, "h1", "op"), "checking does not change it")
+	assert.False(t, h.adoptionsToVerify(provider, "h1"))
+	h.adoptionSent(provider, "h1", "other")
+	assert.False(t, h.adoptionsToVerify(provider, "h1"), "not an adoption request")
+	h.adoptionSent(provider, "h1", "op")
+	assert.False(t, h.adoptionPending(provider, "h1", "op"), "not sent again on the next reconcile")
+	assert.True(t, h.adoptionsToVerify(provider, "h1"), "waits for an adoption check")
 }
 
 // TestFencingManager_StateScopedToEnrolment: a host's activation, orphans
@@ -313,7 +314,7 @@ func TestFencingManager_StateScopedToEnrolment(t *testing.T) {
 	h := &HostAnswers{Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}}
 	readyFencingHost(h, provider, "h1", fid(1), term)
 	h.updateFencing(provider, "h1", func(st *hostFencingState) {
-		st.orphans, st.adopt = map[string][]string{"vm": {"op"}}, map[string]bool{"op2": true}
+		st.orphans, st.adopt, st.sent = map[string][]string{"vm": {"op"}}, map[string]bool{"op2": true}, map[string]bool{"op3": true}
 	})
 	require.True(t, h.readyAtTerm(provider, "h1", fid(1)))
 	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.scopeTo(fid(2)) })
@@ -322,6 +323,7 @@ func TestFencingManager_StateScopedToEnrolment(t *testing.T) {
 	assert.False(t, st.complete)
 	assert.Empty(t, st.orphans)
 	assert.Empty(t, st.adopt)
+	assert.Empty(t, st.sent)
 	assert.False(t, h.readyAtTerm(provider, "h1", fid(2)))
 	assert.False(t, h.readyAtTerm(provider, "h1", fid(1)))
 	h.forgetFencing(provider, "h1")

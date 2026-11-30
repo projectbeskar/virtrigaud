@@ -26,11 +26,14 @@ import (
 	"maps"
 	"slices"
 
+	"time"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	obsmetrics "github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
@@ -243,9 +246,22 @@ type hostFencingState struct {
 	// complete run.
 	orphans map[string][]string
 	// adopt are the op_ids (hex) of inherited operations a matching open
-	// marker names, to re-send at the term's epoch until a verified
-	// receipt shows the host took them at it.
+	// marker names, to re-send at the term's epoch.
 	adopt map[string]bool
+	// sent are adoption requests re-sent at the term's epoch whose adoption
+	// is not verified yet: an adoption check (a listing of the inherited
+	// operations, signed by the host) clears each one the host no longer
+	// lists, and turns each one it still lists back into a request.
+	sent map[string]bool
+	// incompleteSince is when the activation run at activated started,
+	// while it is incomplete (zero once complete), and incompleteLoggedAt
+	// when that was last logged.
+	incompleteSince    time.Time
+	incompleteLoggedAt time.Time
+	// retryAt and backoff pace the next activation drive after one that
+	// ended without completing the run.
+	retryAt time.Time
+	backoff time.Duration
 }
 
 // fencingOf returns a copy of the fencing state of a host.
@@ -257,7 +273,8 @@ func (h *HostAnswers) fencingOf(provider *infravirtrigaudiov1beta1.Provider, hos
 		return hostFencingState{}
 	}
 	return hostFencingState{enrolment: bytes.Clone(st.enrolment), activated: st.activated, complete: st.complete,
-		cursor: bytes.Clone(st.cursor), orphans: maps.Clone(st.orphans), adopt: maps.Clone(st.adopt)}
+		cursor: bytes.Clone(st.cursor), orphans: maps.Clone(st.orphans), adopt: maps.Clone(st.adopt), sent: maps.Clone(st.sent),
+		incompleteSince: st.incompleteSince, incompleteLoggedAt: st.incompleteLoggedAt, retryAt: st.retryAt, backoff: st.backoff}
 }
 
 // updateFencing applies f to the fencing state of a host.
@@ -386,7 +403,7 @@ const (
 // complete only on a page with nothing more to follow. It returns the next
 // cursor and what is left.
 func (h *HostAnswers) activationAnswer(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, hostID string, t HostTrust,
-	store, session [16]byte, e operation.Epoch, cursor []byte, va hostidentity.VerifiedAnswer) ([]byte, pageResult, error) {
+	store, session [16]byte, e operation.Epoch, cursor []byte, va hostidentity.VerifiedAnswer, markers *markerCache) ([]byte, pageResult, error) {
 	a := va.Authority
 	enrol := t.Enrolment.EnrolmentID
 	switch a.GetOutcome() {
@@ -418,18 +435,22 @@ func (h *HostAnswers) activationAnswer(ctx context.Context, provider *infravirtr
 			// A new run: at a new epoch, or from the first page again.
 			st.activated, st.complete, st.cursor = hw, false, nil
 			st.runOrphans, st.runAdopt = map[string][]string{}, map[string]bool{}
+			if st.incompleteSince.IsZero() {
+				st.incompleteSince = h.now()
+			}
 		}
 	})
 	ops := a.GetInherited()
-	if err := h.classifyInherited(ctx, provider, hostID, ops); err != nil {
+	if err := h.classifyInherited(ctx, provider, hostID, ops, markers); err != nil {
 		return nil, 0, err
 	}
 	switch {
 	case !a.GetInheritedTruncated():
 		h.updateFencing(provider, hostID, func(st *hostFencingState) {
 			st.complete, st.cursor = true, nil
-			st.orphans, st.adopt = st.runOrphans, st.runAdopt
+			st.orphans, st.adopt, st.sent = st.runOrphans, st.runAdopt, nil
 			st.runOrphans, st.runAdopt = nil, nil
+			st.incompleteSince, st.retryAt, st.backoff = time.Time{}, time.Time{}, 0
 		})
 		return nil, pageDone, nil
 	case len(ops) == 0 && !mutationOff(guardActivationComplete):
@@ -487,12 +508,15 @@ func judgeInherited(op *providerv1.InheritedOperation, m *openMarker) inheritedO
 // uncached; when they cannot be read the page is not classified and the run
 // fails (it is retried from the same cursor).
 func (h *HostAnswers) classifyInherited(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, hostID string,
-	ops []*providerv1.InheritedOperation) error {
+	ops []*providerv1.InheritedOperation, cache *markerCache) error {
 	if len(ops) == 0 {
 		return nil
 	}
 	logger := log.FromContext(ctx).WithValues("host", hostID)
-	markers, err := h.openMarkers(ctx, provider)
+	if cache == nil {
+		cache = &markerCache{}
+	}
+	markers, err := cache.get(ctx, h, provider)
 	if err != nil && !mutationOff(guardMarkerListFailClosed) {
 		return fmt.Errorf("read the attempt markers of the inherited operations: %w", err)
 	}
@@ -554,6 +578,24 @@ func (h *HostAnswers) openMarkers(ctx context.Context, provider *infravirtrigaud
 	return out, nil
 }
 
+// markerCache reads the open attempt markers of a Provider's namespace once
+// for one activation drive, whatever number of pages it reads.
+type markerCache struct {
+	loaded  bool
+	markers map[string]map[string]openMarker
+	err     error
+}
+
+// get returns the markers, reading them at the first call.
+func (c *markerCache) get(ctx context.Context, h *HostAnswers, provider *infravirtrigaudiov1beta1.Provider) (
+	map[string]map[string]openMarker, error) {
+	if !c.loaded {
+		c.markers, c.err = h.openMarkers(ctx, provider)
+		c.loaded = c.err == nil
+	}
+	return c.markers, c.err
+}
+
 // orphanHold returns the op_ids of the orphan operations that hold the VM
 // vmUID on the host, empty when none.
 func (h *HostAnswers) orphanHold(provider *infravirtrigaudiov1beta1.Provider, hostID, vmUID string) []string {
@@ -572,71 +614,222 @@ func (h *HostAnswers) adoptionPending(provider *infravirtrigaudiov1beta1.Provide
 	return h.fencingOf(provider, hostID).adopt[opID]
 }
 
-// adopted clears the adoption request of opID on the host: a verified receipt
-// of a delivery at grant version 3 (under the activated epoch) showed the
-// host took the operation.
-func (h *HostAnswers) adopted(provider *infravirtrigaudiov1beta1.Provider, hostID, opID string) {
+// adoptionSent records that the attempt opID was re-sent to the host at grant
+// version 3, the send answered: its adoption request waits for an adoption
+// check (verifyAdoptions) instead of being sent again on every reconcile.
+func (h *HostAnswers) adoptionSent(provider *infravirtrigaudiov1beta1.Provider, hostID, opID string) {
 	if h == nil {
 		return
 	}
-	h.updateFencing(provider, hostID, func(st *hostFencingState) { delete(st.adopt, opID) })
+	h.updateFencing(provider, hostID, func(st *hostFencingState) {
+		if !st.adopt[opID] {
+			return
+		}
+		delete(st.adopt, opID)
+		if mutationOff(guardAdoptionVerified) {
+			// The mutant takes the send as the adoption.
+			return
+		}
+		if st.sent == nil {
+			st.sent = map[string]bool{}
+		}
+		st.sent[opID] = true
+	})
 }
 
-// adoptionTaken reports whether a delivery clears the adoption request of its
-// attempt: only one at grant version 3 whose receipt verified (the host took
-// the operation under its activated epoch); a failed or unverified delivery
-// keeps the request, so the attempt is re-sent.
-func adoptionTaken(receiptVerified bool, version uint32) bool {
-	if mutationOff(guardAdoptionUntilReceipt) {
-		return true
+// adoptionsToVerify reports whether the host has adoption requests re-sent
+// and not verified yet.
+func (h *HostAnswers) adoptionsToVerify(provider *infravirtrigaudiov1beta1.Provider, hostID string) bool {
+	return len(h.fencingOf(provider, hostID).sent) > 0
+}
+
+// verifyAdoptions checks the adoption requests the host was re-sent: it lists
+// the operations the activated epoch has not adopted (an activation at the
+// same epoch, which changes nothing at the host, paged to its end; the
+// answers are signed by the host and verified). An operation no longer listed
+// was adopted, and its request is cleared; one still listed was not, and is
+// re-sent. An incomplete listing changes nothing (checked again later).
+func (h *HostAnswers) verifyAdoptions(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, auth contracts.HostAuthorityCaller,
+	hostID string, t HostTrust, rec *HostLedgerRecord) error {
+	act, ok := auth.(contracts.HostActivator)
+	if !ok || h.Fencing == nil {
+		return errors.New("the Provider client cannot deliver activation grants")
 	}
-	return receiptVerified && version == grantverify.FencingGrantVersion
+	st := h.Fencing.Evaluate(ctx, string(provider.UID))
+	if st.Held || st.LogHead.Seq == 0 {
+		return fmt.Errorf("the Provider is held (%s); no adoption is checked", st.Reason)
+	}
+	listed := map[string]bool{}
+	var cursor []byte
+	for range maxActivationPages {
+		va, err := h.activationPage(ctx, provider, act, hostID, t, rec, st.Epoch, st.LogHead.Seq, cursor)
+		if err != nil {
+			return err
+		}
+		a := va.Authority
+		if a.GetOutcome() != providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED &&
+			a.GetOutcome() != providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED {
+			return fmt.Errorf("the host refused the adoption check (%s, %s)", a.GetOutcome(), a.GetOutcomeReason())
+		}
+		if compareEpoch(operation.Epoch{Counter: a.GetHw().GetCounter(), Holder: a.GetHw().GetHolder()}, st.Epoch) != 0 {
+			return errors.New("the host reports another activated epoch than the term's")
+		}
+		for _, op := range a.GetInherited() {
+			listed[hex.EncodeToString(op.GetOpId())] = true
+		}
+		ops := a.GetInherited()
+		switch {
+		case !a.GetInheritedTruncated():
+			h.updateFencing(provider, hostID, func(fs *hostFencingState) {
+				for opID := range fs.sent {
+					if listed[opID] {
+						if fs.adopt == nil {
+							fs.adopt = map[string]bool{}
+						}
+						fs.adopt[opID] = true
+					}
+				}
+				fs.sent = nil
+			})
+			return nil
+		case len(ops) == 0:
+			return errors.New("the host's inherited list is not complete now; the adoptions are checked again later")
+		}
+		cursor = bytes.Clone(ops[len(ops)-1].GetOpId())
+	}
+	return errors.New("the adoption check did not reach the end of the inherited list; it is checked again later")
+}
+
+// activationPage delivers one activation at epoch e with log position seq and
+// the inherited cursor to the host, and verifies its signed answer.
+func (h *HostAnswers) activationPage(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, act contracts.HostActivator,
+	hostID string, t HostTrust, rec *HostLedgerRecord, e operation.Epoch, seq uint64, cursor []byte) (hostidentity.VerifiedAnswer, error) {
+	if !h.buckets.allow(trafficActivation, h.now()) {
+		return hostidentity.VerifiedAnswer{}, errLedgerBucket
+	}
+	ar, err := act.Activate(ctx, contracts.ActivateOrder{HostID: hostID, ProviderUID: string(provider.UID),
+		EnrolmentID: bytes.Clone(t.Enrolment.EnrolmentID), Epoch: contracts.OperationEpoch{Counter: e.Counter,
+			Holder: bytes.Clone(e.Holder)}, EALSeq: seq, AttestationID: bytes.Clone(rec.AttestationID[:]), AfterOpID: cursor})
+	if ar.Answer == nil {
+		return hostidentity.VerifiedAnswer{}, fmt.Errorf("no signed answer to the activation: %w", err)
+	}
+	exp := t.expectation(provider, hostID, hostidentity.BodyTypeAuthorityAnswer, ar.Nonce, h.now())
+	exp.GrantKind, exp.GrantDigest, exp.AfterOpID = providerv1.GrantKind_GRANT_KIND_ACTIVATE, ar.GrantDigest, cursor
+	va, err := hostidentity.VerifyAnswer(blobOf(ar.Answer), exp)
+	if err != nil {
+		return hostidentity.VerifiedAnswer{}, fmt.Errorf("the answer to the activation did not verify: %w", err)
+	}
+	return va, nil
 }
 
 // activate activates the term's epoch at the host of trust t, attested in
 // the ledger's session rec, and pages through its inherited operations,
 // resuming an incomplete run at the same epoch from its cursor. A failed
 // page, an empty truncated page or the page bound leave the run incomplete
-// with its cursor, to resume at the next drive.
+// with its cursor, to resume at a later drive, paced per host (doubling up to
+// activationRetryMax); the markers are read once per drive.
 func (h *HostAnswers) activate(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, auth contracts.HostAuthorityCaller,
 	hostID string, t HostTrust, rec *HostLedgerRecord) error {
 	act, ok := auth.(contracts.HostActivator)
 	if !ok || h.Fencing == nil {
 		return errors.New("the Provider client cannot deliver activation grants")
 	}
-	if !h.buckets.allow(trafficAttest, h.now()) {
-		return errLedgerBucket
+	fs := h.fencingOf(provider, hostID)
+	if now := h.now(); bytes.Equal(fs.enrolment, t.Enrolment.EnrolmentID) && now.Before(fs.retryAt) {
+		return fmt.Errorf("the host's activation run is retried at %s", fs.retryAt.Format(time.RFC3339))
 	}
 	st := h.Fencing.Evaluate(ctx, string(provider.UID))
 	if st.Held || st.LogHead.Seq == 0 {
 		return fmt.Errorf("the Provider is held (%s); nothing is activated", st.Reason)
 	}
 	var cursor []byte
-	if fs := h.fencingOf(provider, hostID); bytes.Equal(fs.enrolment, t.Enrolment.EnrolmentID) &&
-		compareEpoch(fs.activated, st.Epoch) == 0 && !fs.complete {
+	if bytes.Equal(fs.enrolment, t.Enrolment.EnrolmentID) && compareEpoch(fs.activated, st.Epoch) == 0 && !fs.complete {
 		cursor = fs.cursor
 	}
-	for range maxActivationPages {
-		ar, err := act.Activate(ctx, contracts.ActivateOrder{HostID: hostID, ProviderUID: string(provider.UID),
-			EnrolmentID: bytes.Clone(t.Enrolment.EnrolmentID), Epoch: contracts.OperationEpoch{Counter: st.Epoch.Counter,
-				Holder: bytes.Clone(st.Epoch.Holder)}, EALSeq: st.LogHead.Seq, AttestationID: bytes.Clone(rec.AttestationID[:]),
-			AfterOpID: cursor})
-		if ar.Answer == nil {
-			return fmt.Errorf("no signed answer to the activation: %w", err)
+	markers := &markerCache{}
+	err := func() error {
+		for range maxActivationPages {
+			va, err := h.activationPage(ctx, provider, act, hostID, t, rec, st.Epoch, st.LogHead.Seq, cursor)
+			if err != nil {
+				return err
+			}
+			next, res, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, rec.AttestationID, st.Epoch, cursor, va, markers)
+			if err != nil {
+				return err
+			}
+			switch res {
+			case pageDone:
+				return nil
+			case pageAgain:
+				return errActivationIncomplete
+			}
+			cursor = next
 		}
-		exp := t.expectation(provider, hostID, hostidentity.BodyTypeAuthorityAnswer, ar.Nonce, h.now())
-		exp.GrantKind, exp.GrantDigest, exp.AfterOpID = providerv1.GrantKind_GRANT_KIND_ACTIVATE, ar.GrantDigest, cursor
-		va, err := hostidentity.VerifyAnswer(blobOf(ar.Answer), exp)
-		if err != nil {
-			return fmt.Errorf("the answer to the activation did not verify: %w", err)
-		}
-		next, res, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, rec.AttestationID, st.Epoch, cursor, va)
-		if err != nil || res != pageNext {
-			return err
-		}
-		cursor = next
+		return errActivationIncomplete
+	}()
+	h.afterActivation(ctx, provider, hostID)
+	if errors.Is(err, errActivationIncomplete) {
+		return nil
 	}
-	return nil
+	return err
+}
+
+// errActivationIncomplete ends a drive whose run is left incomplete (an
+// empty truncated page, or the page bound).
+var errActivationIncomplete = errors.New("the activation run is incomplete")
+
+// Pacing of an incomplete activation run.
+const (
+	// activationRetryMin is the first wait before a drive after one that
+	// left the run incomplete; each further one doubles it.
+	activationRetryMin = 2 * time.Second
+	// activationRetryMax bounds the wait.
+	activationRetryMax = 5 * time.Minute
+	// activationIncompleteLogEvery bounds how often an incomplete run is
+	// logged per host.
+	activationIncompleteLogEvery = 5 * time.Minute
+)
+
+// afterActivation paces the host's next drive when its run is still
+// incomplete, logs that (rate-limited) and records the metrics.
+func (h *HostAnswers) afterActivation(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, hostID string) {
+	now := h.now()
+	var since time.Time
+	logIt := false
+	h.updateFencing(provider, hostID, func(st *hostFencingState) {
+		if st.complete {
+			st.retryAt, st.backoff = time.Time{}, 0
+			return
+		}
+		st.backoff = min(max(2*st.backoff, activationRetryMin), activationRetryMax)
+		st.retryAt = now.Add(st.backoff)
+		since = st.incompleteSince
+		if now.Sub(st.incompleteLoggedAt) >= activationIncompleteLogEvery {
+			st.incompleteLoggedAt, logIt = now, true
+		}
+	})
+	if logIt && !since.IsZero() {
+		log.FromContext(ctx).Info("The host's activation run at the term's epoch is not complete; nothing is sent to it at grant version 3",
+			"host", hostID, "incompleteFor", now.Sub(since).Round(time.Second).String())
+	}
+	h.recordActivationMetrics()
+}
+
+// recordActivationMetrics records how many hosts have an incomplete
+// activation run and how long the oldest has been incomplete.
+func (h *HostAnswers) recordActivationMetrics() {
+	now := h.now()
+	h.fmu.Lock()
+	n, oldest := 0, time.Duration(0)
+	for _, st := range h.fencingHosts {
+		if st.complete || st.incompleteSince.IsZero() {
+			continue
+		}
+		n++
+		oldest = max(oldest, now.Sub(st.incompleteSince))
+	}
+	h.fmu.Unlock()
+	obsmetrics.SetFencingActivationIncomplete(n, oldest.Seconds())
 }
 
 // fencingEpochFor re-mints the grant epoch of a send at grant version 3: the

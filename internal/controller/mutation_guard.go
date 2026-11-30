@@ -73,9 +73,10 @@ const (
 	// guardInheritedIdentity: an open marker names an inherited operation
 	// only with the same kind, attempt and binding.
 	guardInheritedIdentity mutationGuard = "inherited-marker-identity"
-	// guardAdoptionUntilReceipt: an adoption request is cleared only by a
-	// verified receipt of a delivery at grant version 3.
-	guardAdoptionUntilReceipt mutationGuard = "adoption-until-receipt"
+	// guardAdoptionVerified: a re-sent adoption request is cleared only by an
+	// adoption check (the host's signed inherited list no longer naming it);
+	// one still listed is re-sent.
+	guardAdoptionVerified mutationGuard = "adoption-until-verified"
 	// guardAckNeverLowered: the acknowledged activated epoch of an
 	// enrolment is never lowered.
 	guardAckNeverLowered mutationGuard = "ack-never-lowered"
@@ -98,6 +99,6 @@ func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardRetireLedgerRaise, guardRetireAnswerPosition, guardCustodySecretReadReview, guardFenceFloorRecheck,
 		guardMintEpochIsStartEpoch, guardGrantEpochIsTermEpoch, guardIntentMintEpoch, guardHWAckedReset, guardOrphanHold,
 		guardOperationSession, guardActivationComplete, guardFencingStateScope, guardMarkerListFailClosed, guardInheritedIdentity,
-		guardAdoptionUntilReceipt, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
+		guardAdoptionVerified, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
 		guardFencingSendVersion}
 }

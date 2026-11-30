@@ -95,6 +95,11 @@ const (
 	heartbeatMarkBurst      = 100
 	operationBucketRate     = 200
 	operationBucketBurst    = 400
+	// activationBucketRate and activationBucketBurst bound the activation
+	// grants of hosts in fencing mode (activations, inherited pages and
+	// adoption checks), apart from attestations.
+	activationBucketRate  = 20
+	activationBucketBurst = 40
 )
 
 // LedgerReasonAgentQuarantined is the hold reason while the host's agent reports its store
@@ -151,15 +156,19 @@ const (
 	// trafficHeartbeatMark: the ledger marks of agents whose mark is behind
 	// the ledger, seen at a heartbeat.
 	trafficHeartbeatMark
+	// trafficActivation: activation grants of hosts in fencing mode (each
+	// inherited page and each adoption check is one).
+	trafficActivation
 )
 
 // ledgerBuckets are the split token buckets of the host ledger.
 type ledgerBuckets struct {
-	once      sync.Once
-	attest    tokenBucket
-	heartbeat tokenBucket
-	mark      tokenBucket
-	operation tokenBucket
+	once       sync.Once
+	attest     tokenBucket
+	heartbeat  tokenBucket
+	mark       tokenBucket
+	operation  tokenBucket
+	activation tokenBucket
 }
 
 // allow takes a token of traffic t at now.
@@ -169,8 +178,11 @@ func (b *ledgerBuckets) allow(t ledgerTraffic, now time.Time) bool {
 		b.heartbeat.rate, b.heartbeat.burst = heartbeatBucketRate, heartbeatBucketBurst
 		b.mark.rate, b.mark.burst = heartbeatMarkBucketRate, heartbeatMarkBurst
 		b.operation.rate, b.operation.burst = operationBucketRate, operationBucketBurst
+		b.activation.rate, b.activation.burst = activationBucketRate, activationBucketBurst
 	})
 	switch t {
+	case trafficActivation:
+		return b.activation.allow(now)
 	case trafficOperation:
 		return b.operation.allow(now)
 	case trafficHeartbeat:
@@ -367,6 +379,12 @@ func (h *HostAnswers) inSession(ctx context.Context, provider *infravirtrigaudio
 		if err := h.activate(ctx, provider, auth, hostID, t, rec); err != nil {
 			logger.Info("The term's epoch was not activated at the host", "error", err.Error())
 		}
+	} else if t.FencingMode && auth != nil && h.adoptionsToVerify(provider, hostID) {
+		// Operations re-sent for adoption: the host's signed inherited list
+		// says which it adopted.
+		if err := h.verifyAdoptions(ctx, provider, auth, hostID, t, rec); err != nil {
+			logger.Info("The host's adoptions were not checked", "error", err.Error())
+		}
 	}
 	h.markReady(ctx, provider, hostID, rec.StoreID, v)
 }
@@ -485,7 +503,7 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 				// operations (the next pages by activation).
 				// An incomplete run is resumed from its cursor by the next
 				// drive (inSession).
-				if _, _, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, s, fe, nil, va); err != nil {
+				if _, _, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, s, fe, nil, va, nil); err != nil {
 					logger.Info("The attestation's activation was not recorded", "error", err.Error())
 				}
 			}

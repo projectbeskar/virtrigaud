@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -59,6 +60,8 @@ type fakeActivator struct {
 	fail   map[int]bool
 	empty  map[int]bool
 	orders []contracts.ActivateOrder
+	// adopted are op_ids the host adopted: no longer listed.
+	adopted map[string]bool
 }
 
 func (f *fakeActivator) Activate(_ context.Context, o contracts.ActivateOrder) (contracts.AuthorityRead, error) {
@@ -87,7 +90,11 @@ func (f *fakeActivator) Activate(_ context.Context, o contracts.ActivateOrder) (
 	if f.empty[n] {
 		truncated = true
 	} else if page < len(f.pages) {
-		inherited = f.pages[page]
+		for _, op := range f.pages[page] {
+			if !f.adopted[hex.EncodeToString(op.View.Ref.OpID)] {
+				inherited = append(inherited, op)
+			}
+		}
 	}
 	digest := bytes.Repeat([]byte{7}, 32)
 	a, err := answer.AuthorityAnswer(answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_ACTIVATE, GrantDigest: digest,
@@ -118,6 +125,7 @@ type activationFixture struct {
 	rec      *HostLedgerRecord
 	h        *HostAnswers
 	opOpen   []byte
+	now      time.Time
 }
 
 func newActivationFixture(t *testing.T) *activationFixture {
@@ -134,8 +142,9 @@ func newActivationFixture(t *testing.T) *activationFixture {
 			{OpID: hex.EncodeToString(f.opOpen), Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate, Attempt: 1,
 				BindingID: hex.EncodeToString(bytes.Repeat([]byte{2}, 16)), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseAccepted}}}}
 	c := fake.NewClientBuilder().WithScheme(cloudInitScheme(t)).WithObjects(vm).WithStatusSubresource(vm).Build()
+	f.now = time.Now()
 	f.h = &HostAnswers{VMs: c, Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{trusttest.ProviderUID: f.term},
-		head: fencing.LogPosition{Incarnation: 1, Seq: 4}}}
+		head: fencing.LogPosition{Incarnation: 1, Seq: 4}}, Now: func() time.Time { return f.now }}
 	f.tr = HostTrust{Enrolment: operation.Enrolment{EnrolmentID: p.Record.EnrolmentID, Epoch: f.term}, InstallID: p.Record.InstallID,
 		Pins: []string{pin}, Anchors: p.HostCAPool(), HostURI: p.HostURI, HostName: trusttest.HostName, FencingMode: true, FenceFloor: 9}
 	return f
@@ -143,8 +152,11 @@ func newActivationFixture(t *testing.T) *activationFixture {
 
 func (f *activationFixture) activator(t *testing.T, pages ...[]opstore.InheritedOp) *fakeActivator {
 	return &fakeActivator{t: t, p: f.p, cert: f.cert, hw: opstore.Epoch{Counter: f.term.Counter, Holder: f.term.Holder}, pages: pages,
-		fail: map[int]bool{}, empty: map[int]bool{}}
+		fail: map[int]bool{}, empty: map[int]bool{}, adopted: map[string]bool{}}
 }
+
+// later moves the fixture's clock past any drive pacing.
+func (f *activationFixture) later() { f.now = f.now.Add(activationRetryMax + time.Second) }
 
 func (f *activationFixture) activate(act *fakeActivator) error {
 	return f.h.activate(context.Background(), f.provider, act, trusttest.HostName, f.tr, f.rec)
@@ -205,6 +217,9 @@ func TestFencingManager_ActivationEmptyTruncatedPage(t *testing.T) {
 	assert.True(t, f.h.activatedAtTerm(f.provider, trusttest.HostName, f.p.Record.EnrolmentID))
 	assert.False(t, f.ready(), "an empty truncated page is not the end")
 	assert.Empty(t, f.h.orphanHold(f.provider, trusttest.HostName, "vm-uid"), "orphans count only once the run is complete")
+	require.Error(t, f.activate(act), "the next drive is paced")
+	require.Len(t, act.orders, 2, "nothing sent while paced")
+	f.later()
 	require.NoError(t, f.activate(act))
 	require.Len(t, act.orders, 3)
 	assert.Equal(t, f.opOpen, act.orders[2].AfterOpID, "the same cursor is asked again")
@@ -221,6 +236,7 @@ func TestFencingManager_ActivationErrorOnSecondPage(t *testing.T) {
 	act.fail[2] = true
 	require.Error(t, f.activate(act))
 	assert.False(t, f.ready())
+	f.later()
 	require.NoError(t, f.activate(act))
 	require.Len(t, act.orders, 3)
 	assert.Equal(t, f.opOpen, act.orders[2].AfterOpID, "resumed from the cursor")
@@ -239,7 +255,73 @@ func TestFencingManager_ActivationPageCap(t *testing.T) {
 	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid")}, []opstore.InheritedOp{inheritedOp(f.p, orphan, "vm-uid")})
 	require.NoError(t, f.activate(act))
 	assert.False(t, f.ready(), "one page read of two")
+	f.later()
 	require.NoError(t, f.activate(act))
 	assert.Equal(t, f.opOpen, act.orders[1].AfterOpID)
 	assert.True(t, f.ready())
+}
+
+// TestFencingManager_AdoptionVerified: after the activation, an operation a
+// matching open marker names is to adopt; once re-sent (the VM controller's
+// send records it) it is not sent again, and the next adoption check, an
+// activation at the same epoch answered and signed by the host, decides:
+// still listed (the re-send did not reach the host) makes it a request again;
+// no longer listed (the host adopted it) clears it for good (guard
+// adoption-until-verified).
+func TestFencingManager_AdoptionVerified(t *testing.T) {
+	f := newActivationFixture(t)
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid")})
+	require.NoError(t, f.activate(act))
+	require.True(t, f.ready())
+	opID := hex.EncodeToString(f.opOpen)
+	require.True(t, f.h.adoptionPending(f.provider, trusttest.HostName, opID))
+
+	// The re-send is answered but never reached the host.
+	f.h.adoptionSent(f.provider, trusttest.HostName, opID)
+	assert.False(t, f.h.adoptionPending(f.provider, trusttest.HostName, opID), "not sent again before the check")
+	require.NoError(t, f.h.verifyAdoptions(context.Background(), f.provider, act, trusttest.HostName, f.tr, f.rec))
+	assert.True(t, f.h.adoptionPending(f.provider, trusttest.HostName, opID), "still listed: sent again")
+	assert.False(t, f.h.adoptionsToVerify(f.provider, trusttest.HostName))
+
+	// Sent again; the host adopts it.
+	f.h.adoptionSent(f.provider, trusttest.HostName, opID)
+	act.adopted[opID] = true
+	before := len(act.orders)
+	require.NoError(t, f.h.verifyAdoptions(context.Background(), f.provider, act, trusttest.HostName, f.tr, f.rec))
+	assert.Len(t, act.orders, before+1, "one signed listing")
+	assert.False(t, f.h.adoptionPending(f.provider, trusttest.HostName, opID), "adopted: never sent again")
+	assert.False(t, f.h.adoptionsToVerify(f.provider, trusttest.HostName))
+	assert.True(t, f.ready(), "the check does not reopen the run")
+
+	// An incomplete listing changes nothing.
+	f.h.updateFencing(f.provider, trusttest.HostName, func(st *hostFencingState) { st.sent = map[string]bool{opID: true} })
+	act.empty[len(act.orders)+1] = true
+	require.Error(t, f.h.verifyAdoptions(context.Background(), f.provider, act, trusttest.HostName, f.tr, f.rec))
+	assert.True(t, f.h.adoptionsToVerify(f.provider, trusttest.HostName))
+}
+
+// TestFencingManager_ActivationMarkersReadOnce: one drive reads the attempt
+// markers once, whatever number of pages it classifies.
+func TestFencingManager_ActivationMarkersReadOnce(t *testing.T) {
+	f := newActivationFixture(t)
+	counting := &markerListCounter{Reader: f.h.VMs}
+	f.h.VMs = counting
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid")},
+		[]opstore.InheritedOp{inheritedOp(f.p, bytes.Repeat([]byte{0x0b}, 16), "vm-uid")},
+		[]opstore.InheritedOp{inheritedOp(f.p, bytes.Repeat([]byte{0x0c}, 16), "vm-uid")})
+	require.NoError(t, f.activate(act))
+	require.True(t, f.ready())
+	assert.Len(t, act.orders, 3)
+	assert.Equal(t, 1, counting.lists)
+}
+
+// markerListCounter counts List calls.
+type markerListCounter struct {
+	client.Reader
+	lists int
+}
+
+func (c *markerListCounter) List(ctx context.Context, l client.ObjectList, o ...client.ListOption) error {
+	c.lists++
+	return c.Reader.List(ctx, l, o...)
 }
