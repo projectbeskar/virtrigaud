@@ -252,6 +252,32 @@ func TestObjectLog_ChainAndPositionAnomalies(t *testing.T) {
 	}
 }
 
+// Raising the configured retention (or a rolling upgrade with mixed
+// settings) does not jam records written under the old one: the read check
+// is against MinLogRetention, the guaranteed floor.
+func TestObjectLog_RaisedRetentionReadsOldRecords(t *testing.T) {
+	f := newLogFixture(t)
+	uid := newUID()
+	f.appendRec(t, uid, LogRecordGenesis, pos(1), 0)
+	f.appendRec(t, uid, LogRecordReserve, pos(2), 5)
+	l, err := NewObjectLog(ObjectLogConfig{Store: f.store, Prefix: testLogPrefix, InstallID: testInstallID, Signer: f.signer,
+		Anchors: anchorsOf(f.anchor), Retention: DefaultLogRetention, Now: f.srv.Now})
+	require.NoError(t, err)
+	_, err = l.Qualify(context.Background())
+	require.NoError(t, err)
+	recs, err := l.Records(context.Background(), uid)
+	require.NoError(t, err)
+	assert.Len(t, recs, 2)
+	_, err = l.Append(context.Background(), LogRecord{Kind: LogRecordReserve, InstallID: testInstallHex, ProviderUID: uid,
+		Position: pos(3), Generation: 1, Counter: 6, TermNonce: testNonce})
+	require.NoError(t, err)
+	v := f.srv.Versions(f.key(uid, pos(3)))[0]
+	assert.GreaterOrEqual(t, v.RetainUntil.Sub(v.LastModified), DefaultLogRetention, "writes use the configured period")
+	// And the manager with the shorter setting still reads the longer one.
+	_, err = f.log.Records(context.Background(), uid)
+	require.NoError(t, err)
+}
+
 // Records before the newest checkpoint may expire; the log reads from the
 // newest checkpoint on (remembering where it is) and a gap before it is no
 // anomaly.

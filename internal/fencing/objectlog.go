@@ -523,9 +523,12 @@ func (l *ObjectLog) openVersion(ctx context.Context, providerUID string, kv keyV
 	if o.rec.ProviderUID != providerUID && !mutationOff(guardLogRecordProvider) {
 		return openedAt{}, &LogJamError{Position: kv.pos, Reason: "a record of another Provider"}
 	}
-	if (obj.Mode != LogRetentionCompliance || obj.RetainUntil.Sub(obj.LastModified) < l.cfg.Retention) &&
+	// Read against the guaranteed floor, not the configured period: a
+	// record written while the period was shorter (raised since, or written
+	// by another manager in a rolling upgrade) is still a sound record.
+	if (obj.Mode != LogRetentionCompliance || obj.RetainUntil.Sub(obj.LastModified) < MinLogRetention) &&
 		!mutationOff(guardLogRetentionAtWrite) {
-		return openedAt{}, &LogJamError{Position: kv.pos, Reason: "a record written without COMPLIANCE retention of at least the configured period"}
+		return openedAt{}, &LogJamError{Position: kv.pos, Reason: "a record written without COMPLIANCE retention of at least the minimum period"}
 	}
 	o.rec.StoredAt = obj.LastModified
 	return openedAt{openedRecord: o, obj: obj}, nil
