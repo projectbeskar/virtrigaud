@@ -563,6 +563,11 @@ type hostEnrolmentState struct {
 	// RenewalAttempts are the failure histories of renewed keys, oldest
 	// first, at most maxRenewalAttempts (failRenewal).
 	RenewalAttempts []renewalAttempt `json:"renewalAttempts,omitempty"`
+	// UnloggedRevocations are the enrolment ids of a fencing Provider's
+	// Host retired by a revocation whose record the external authority log
+	// does not hold yet (nor queues): the Host controller records them
+	// until it does (development builds with the fencing authority).
+	UnloggedRevocations []string `json:"unloggedRevocations,omitempty"`
 	// Unknown are the members a newer manager wrote that this one does
 	// not know, written back unchanged (host_state_compat.go).
 	Unknown unknownMembers `json:"-"`
@@ -1081,6 +1086,9 @@ type HostEnrolmentReconciler struct {
 	// external authority log (development builds started with the fencing
 	// authority; nil: revocations are local only).
 	Revocations FencingRevocations
+	// unloggedPacing paces each Host's unlogged revocations
+	// (unloggedBackoff by Host namespace/name).
+	unloggedPacing sync.Map
 
 	// freezeWaits counts, per Host, the consecutive checks a predecessor
 	// stayed blocked (the recheck backoff). The zero value is ready.
@@ -1179,11 +1187,16 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		// The log first: its record, then the effect (applied and saved
 		// by the authority), then the floor record. The state is read
 		// again afterwards.
-		revokeRequeue = r.revokeInLog(ctx, host, provider, st.Current.Record.EnrolmentID)
+		id := st.Current.Record.EnrolmentID
+		var recorded bool
+		revokeRequeue, recorded = r.revokeInLog(ctx, host, provider, id)
 		if l, err = loadHostEnrolment(ctx, r.Client, r.Config, host); err != nil {
 			return ctrl.Result{}, err
 		}
 		st, changed = &l.state, false
+		if recorded && st.clearUnlogged(id) {
+			changed = true
+		}
 	}
 	if !host.Spec.Revoked && st.Current != nil && r.fencingRevocations(provider) &&
 		r.Revocations.RevokedKnown(string(provider.UID), st.Current.Record.EnrolmentID) {
@@ -1200,6 +1213,11 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	switch {
 	case host.Spec.Revoked:
 		if st.Current != nil || st.Pending != nil || st.Authorised != nil {
+			if r.fencingRevocations(provider) {
+				// Retired here without the log (an enrolment the authority
+				// did not take, or an unpinned record): recorded later.
+				st.markUnlogged(st.liveEnrolmentIDs()...)
+			}
 			if st.Current != nil {
 				st.retire(st.Current.Record.EnrolmentID)
 			}
@@ -1345,6 +1363,11 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	// Only after the save: finished renewal requests beyond the retained
 	// ones go (decided on a live read of the pins Secret).
 	r.collectRenewalRequests(ctx, host)
+	if len(st.UnloggedRevocations) > 0 && r.fencingRevocations(provider) {
+		if d := r.recordUnloggedRevocations(ctx, host, provider); d > 0 && (revokeRequeue == 0 || d < revokeRequeue) {
+			revokeRequeue = d
+		}
+	}
 	res := ctrl.Result{}
 	res.RequeueAfter = freezeRecheckAfter
 	if fencingWait > 0 && (res.RequeueAfter == 0 || fencingWait < res.RequeueAfter) {

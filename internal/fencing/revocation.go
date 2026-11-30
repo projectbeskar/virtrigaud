@@ -207,6 +207,9 @@ func (a *Authority) queueRevocation(ctx context.Context, providerUID string, flo
 			return "", false, err
 		}
 	}
+	if a.hook != nil && a.hook(hookAfterFailSafeEffect) != nil {
+		return "", false, errHookAbort
+	}
 	pending := append(slices.Clone(floor.pending), pendingRevocation(r))
 	st, retry, failed := a.patchFloorWith(ctx, providerUID, floor, floor.issued, floor.applied, &pending)
 	if failed {

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,6 +101,12 @@ func (r *HostEnrolmentReconciler) RevocationEffect(ctx context.Context, _ string
 	if !retireEnrolmentByID(&l.state, rv.EnrolmentID) {
 		return nil
 	}
+	// Kept until the log holds (or queues) the record: a revocation whose
+	// record is lost (no term, no floor record, a crash before the queue
+	// write) is recorded again from here.
+	if !mutationOff(guardUnloggedRevocationKept) {
+		l.state.markUnlogged(rv.EnrolmentID)
+	}
 	if err := saveHostEnrolment(ctx, r.Client, r.Config, host, &l); err != nil {
 		return fmt.Errorf("revocation effect: %w", err)
 	}
@@ -146,21 +153,135 @@ func (r *HostEnrolmentReconciler) RevocationQueued(providerUID string, rv fencin
 // revokeInLog records the revocation of the current enrolment of host, of a
 // fencing Provider, in the external authority log, which applies its effect
 // (RevocationEffect: the state is saved there). It returns the requeue to
-// ask for while the revocation is not recorded.
+// ask for while the revocation is not recorded, and whether the log holds
+// or queues its record.
 func (r *HostEnrolmentReconciler) revokeInLog(ctx context.Context, host *infravirtrigaudiov1beta1.Host,
-	provider *infravirtrigaudiov1beta1.Provider, enrolmentID string) time.Duration {
+	provider *infravirtrigaudiov1beta1.Provider, enrolmentID string) (time.Duration, bool) {
 	out, err := r.Revocations.Revoke(ctx, string(provider.UID), fencing.Revocation{HostID: hostRevocationID(host), EnrolmentID: enrolmentID})
 	logger := log.FromContext(ctx)
-	if err != nil {
+	if !revocationRecorded(out, err) {
 		logger.Info("The revocation of a host enrolment is not recorded in the external authority log yet; retrying",
-			"host", hostRevocationID(host), "enrolment", enrolmentID, "error", err.Error())
-		return revocationRetry
+			"host", hostRevocationID(host), "enrolment", enrolmentID, "error", errString(err))
+		return revocationRetry, false
 	}
 	logger.Info("Recorded a host revocation", "host", hostRevocationID(host), "enrolment", enrolmentID, "outcome", string(out))
 	if out == fencing.RevocationQueued {
+		return revocationRetry, true
+	}
+	return 0, true
+}
+
+// revocationRecorded reports whether Revoke's outcome means the log holds
+// the record (logged, already logged), queues it, or needs none (a retired
+// Provider): only then is the enrolment dropped from the unlogged list.
+func revocationRecorded(out fencing.RevocationOutcome, err error) bool {
+	if err != nil && !mutationOff(guardRevocationRecordedOnly) {
+		return false
+	}
+	switch out {
+	case fencing.RevocationLogged, fencing.RevocationAlreadyLogged, fencing.RevocationQueued, fencing.RevocationEffectOnly:
+		return true
+	}
+	return mutationOff(guardRevocationRecordedOnly)
+}
+
+// Pacing of the unlogged revocations of one Host.
+const (
+	// unloggedRetryMax bounds the doubling wait between attempts.
+	unloggedRetryMax = 10 * time.Minute
+)
+
+// unloggedBackoff is the pacing state of one Host's unlogged revocations.
+type unloggedBackoff struct {
+	next  time.Time
+	delay time.Duration
+}
+
+// recordUnloggedRevocations asks the authority to record every enrolment of
+// host's unlogged list (paced: 30 seconds doubling up to 10 minutes), then
+// drops from the list each one the log now holds or queues. It returns
+// when to try again (0: the list is empty).
+func (r *HostEnrolmentReconciler) recordUnloggedRevocations(ctx context.Context, host *infravirtrigaudiov1beta1.Host,
+	provider *infravirtrigaudiov1beta1.Provider) time.Duration {
+	key := hostRevocationID(host)
+	now := r.now()
+	b := unloggedBackoff{delay: revocationRetry / 2}
+	if v, ok := r.unloggedPacing.Load(key); ok {
+		b, _ = v.(unloggedBackoff)
+		if now.Before(b.next) {
+			return b.next.Sub(now)
+		}
+	}
+	l, err := loadHostEnrolment(ctx, r.Client, r.Config, host)
+	if err != nil {
 		return revocationRetry
 	}
-	return 0
+	var done []string
+	for _, id := range l.state.UnloggedRevocations {
+		out, err := r.Revocations.Revoke(ctx, string(provider.UID), fencing.Revocation{HostID: key, EnrolmentID: id})
+		if revocationRecorded(out, err) {
+			done = append(done, id)
+			continue
+		}
+		log.FromContext(ctx).Info("A retired host enrolment is not recorded in the external authority log yet; retrying",
+			"host", key, "enrolment", id, "error", errString(err))
+	}
+	if len(done) > 0 {
+		// The effects of those calls saved nothing new (the enrolments are
+		// retired already); read again before dropping them.
+		if l, err = loadHostEnrolment(ctx, r.Client, r.Config, host); err != nil {
+			return revocationRetry
+		}
+		if l.state.clearUnlogged(done...) {
+			if err := saveHostEnrolment(ctx, r.Client, r.Config, host, &l); err != nil {
+				return revocationRetry
+			}
+		}
+	}
+	if len(l.state.UnloggedRevocations) == 0 {
+		r.unloggedPacing.Delete(key)
+		return 0
+	}
+	b.delay = min(max(2*b.delay, revocationRetry), unloggedRetryMax)
+	b.next = now.Add(b.delay)
+	r.unloggedPacing.Store(key, b)
+	return b.delay
+}
+
+// markUnlogged adds ids to the unlogged list (once each).
+func (st *hostEnrolmentState) markUnlogged(ids ...string) {
+	for _, id := range ids {
+		if id != "" && !slices.Contains(st.UnloggedRevocations, id) {
+			st.UnloggedRevocations = append(st.UnloggedRevocations, id)
+		}
+	}
+}
+
+// clearUnlogged drops ids from the unlogged list and reports whether it
+// changed.
+func (st *hostEnrolmentState) clearUnlogged(ids ...string) bool {
+	n := len(st.UnloggedRevocations)
+	st.UnloggedRevocations = slices.DeleteFunc(st.UnloggedRevocations, func(id string) bool { return slices.Contains(ids, id) })
+	if len(st.UnloggedRevocations) == 0 {
+		st.UnloggedRevocations = nil
+	}
+	return len(st.UnloggedRevocations) != n
+}
+
+// liveEnrolmentIDs are the ids of the current enrolment and the open
+// records.
+func (st *hostEnrolmentState) liveEnrolmentIDs() []string {
+	var ids []string
+	if st.Current != nil {
+		ids = append(ids, st.Current.Record.EnrolmentID)
+	}
+	if st.Pending != nil {
+		ids = append(ids, st.Pending.EnrolmentID)
+	}
+	if st.Authorised != nil {
+		ids = append(ids, st.Authorised.Record.EnrolmentID)
+	}
+	return ids
 }
 
 // fencingRevocations reports whether host revocations of provider go

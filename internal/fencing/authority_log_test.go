@@ -539,3 +539,52 @@ func TestAuthority_RevokedFailsClosedBehindFloor(t *testing.T) {
 	requireHeld(t, b, uid, HeldLogBehind)
 	assert.False(t, b.RevokedKnown(uid, e), "a held read is not taken as what the log revokes")
 }
+
+// Every way a revocation's effect is applied without its record being held
+// or queued returns an error (so the caller keeps the enrolment on its
+// unlogged list): no term, no floor record, a crash after the fail-safe
+// effect and before the queue write.
+func TestFencing_UnrecordedRevocationsReturnErrors(t *testing.T) {
+	cs, ns := testClient(t)
+	f := newLogFixture(t)
+	sink := newRevocationSink()
+	ctx := context.Background()
+
+	// No term: a manager that never became leader.
+	idle := logAuthority(t, cs, ns2Lock(t, cs, ns), f.log, sink, nil)
+	_, err := idle.Revoke(ctx, newUID(), Revocation{HostID: "ns/h", EnrolmentID: testEnrolment(1)})
+	require.ErrorIs(t, err, ErrRevocationNotRecorded)
+	assert.Equal(t, 1, sink.count(testEnrolment(1)), "fail-safe")
+
+	// No floor record: a Provider never evaluated.
+	_, a := logTerm(t, cs, ns, f.log, sink, nil)
+	_, err = a.Revoke(ctx, newUID(), Revocation{HostID: "ns/h", EnrolmentID: testEnrolment(2)})
+	require.ErrorIs(t, err, ErrRevocationNotRecorded)
+	assert.Equal(t, 1, sink.count(testEnrolment(2)))
+
+	// A crash between the fail-safe effect and the queue write.
+	uid := newUID()
+	requireEpoch(t, a, uid)
+	f.srv.FailWith("", http.StatusServiceUnavailable)
+	a.hook = func(p hookPoint) error {
+		if p == hookAfterFailSafeEffect {
+			return errHookAbort
+		}
+		return nil
+	}
+	_, err = a.Revoke(ctx, uid, Revocation{HostID: "ns/h", EnrolmentID: testEnrolment(3)})
+	a.hook = nil
+	require.Error(t, err)
+	assert.Equal(t, 1, sink.count(testEnrolment(3)))
+	assert.Empty(t, floorOf(t, cs, ns, uid).pending, "nothing queued: the caller keeps it")
+	f.srv.FailWith("", 0)
+	out, err := a.Revoke(ctx, uid, Revocation{HostID: "ns/h", EnrolmentID: testEnrolment(3)})
+	require.NoError(t, err)
+	assert.Equal(t, RevocationLogged, out, "recorded when asked again")
+}
+
+// ns2Lock is a lock in ns that never takes the Lease.
+func ns2Lock(t *testing.T, cs kubernetes.Interface, ns string) *LeaseLock {
+	t.Helper()
+	return newTestLock(t, cs, ns, "idle-"+newUID()[:8])
+}

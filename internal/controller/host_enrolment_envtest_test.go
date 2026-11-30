@@ -1198,6 +1198,23 @@ var _ = Describe("Per-host agent enrolment (envtest)", func() {
 		Expect(rec.revoked).To(HaveLen(1), "a retired enrolment is not revoked again")
 	})
 
+	It("records the unpinned record of a revoked fencing Provider's Host in the authority log too", func() {
+		e := newEnv()
+		createHost(e, "host-a", "serial-0001", "ch")
+		h := reconcileHost(e, "host-a")
+		before, _ := loadState(e, "host-a")
+		Expect(before.Pending).NotTo(BeNil())
+		rec := &revocationRecorder{effect: e.hostR.RevocationEffect, outcome: fencing.RevocationLogged}
+		e.hostR.Revocations = rec
+		h.Spec.Revoked = true
+		Expect(k8sClient.Update(ctx, h)).To(Succeed())
+		reconcileHost(e, "host-a")
+		Expect(rec.revoked).To(ContainElement(fencing.Revocation{HostID: e.hostNS + "/host-a", EnrolmentID: before.Pending.EnrolmentID}))
+		st, _ := loadState(e, "host-a")
+		Expect(st.Pending).To(BeNil())
+		Expect(st.UnloggedRevocations).To(BeEmpty(), "recorded, then dropped from the unlogged list")
+	})
+
 	It("retries a revocation queued during a log outage, with its effect already applied", func() {
 		e := newEnv()
 		createHost(e, "host-a", "serial-0001", "ch")

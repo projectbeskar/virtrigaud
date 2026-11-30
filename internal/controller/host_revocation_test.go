@@ -20,11 +20,15 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 )
 
@@ -93,4 +97,104 @@ func TestFencingManager_NoRepinRevokedEnrolment(t *testing.T) {
 	refused, err = revokedBeforePin(ctx, nil, rec)
 	require.NoError(t, err)
 	assert.NoError(t, refused)
+}
+
+// revocationFixture is a fake API with one Host of a fencing Provider whose
+// pins Secret holds a current enrolment.
+func revocationFixture(t *testing.T) (*HostEnrolmentReconciler, *infravirtrigaudiov1beta1.Host, *infravirtrigaudiov1beta1.Provider) {
+	t.Helper()
+	host := &infravirtrigaudiov1beta1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h", Namespace: "ns", UID: "host-uid"},
+		Spec: infravirtrigaudiov1beta1.HostSpec{Identity: "serial-1"}}
+	c := fake.NewClientBuilder().WithScheme(cloudInitScheme(t)).WithObjects(host).Build()
+	r := &HostEnrolmentReconciler{Client: c, Config: &HostEnrolmentConfig{Namespace: "enrol"}}
+	l, err := loadHostEnrolment(context.Background(), c, r.Config, host)
+	require.NoError(t, err)
+	l.state.Current = &currentEnrolment{Record: enrolmentRecord{EnrolmentID: "0123456789abcdef0123456789abcdef", ProviderUID: "p-uid"},
+		KeyPins: []string{"pin"}}
+	require.NoError(t, saveHostEnrolment(context.Background(), c, r.Config, host, &l))
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{UID: "p-uid"},
+		Spec: infravirtrigaudiov1beta1.ProviderSpec{Type: infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor}}
+	return r, host, provider
+}
+
+// stateOf reads the Host's enrolment state.
+func stateOf(t *testing.T, r *HostEnrolmentReconciler, host *infravirtrigaudiov1beta1.Host) hostEnrolmentState {
+	t.Helper()
+	l, err := loadHostEnrolment(context.Background(), r.Client, r.Config, host)
+	require.NoError(t, err)
+	return l.state
+}
+
+// TestFencingManager_UnloggedRevocations: the revocation effect keeps the
+// retired enrolment on the Host's unlogged list (guard
+// unlogged-revocation-kept), so a revocation whose record the authority
+// could not write (no term, no floor record, a crash before the queue write)
+// is recorded later; it leaves the list only on an outcome that means the
+// log holds or queues it (guard revocation-recorded-only), paced between
+// attempts.
+func TestFencingManager_UnloggedRevocations(t *testing.T) {
+	ctx := context.Background()
+	r, host, provider := revocationFixture(t)
+	id := "0123456789abcdef0123456789abcdef"
+	unrecorded := &scriptedRevocations{effect: r.RevocationEffect, errs: []error{errors.New("no current term"),
+		errors.New("no floor record")}}
+	r.Revocations = unrecorded
+	now := time.Now()
+	r.Now = func() time.Time { return now }
+
+	d, recorded := r.revokeInLog(ctx, host, provider, id)
+	assert.False(t, recorded)
+	assert.Equal(t, revocationRetry, d)
+	st := stateOf(t, r, host)
+	assert.Nil(t, st.Current, "fail-safe: the effect is applied")
+	assert.Equal(t, []string{id}, st.UnloggedRevocations, "kept until the log holds it")
+
+	// Still unrecorded (no floor record yet): kept, paced.
+	d = r.recordUnloggedRevocations(ctx, host, provider)
+	assert.Positive(t, d)
+	assert.Equal(t, []string{id}, stateOf(t, r, host).UnloggedRevocations)
+	calls := len(unrecorded.calls)
+	assert.Positive(t, r.recordUnloggedRevocations(ctx, host, provider), "within the pacing: no call")
+	assert.Equal(t, calls, len(unrecorded.calls))
+
+	// A term arrives, the floor record exists: logged, dropped.
+	now = now.Add(unloggedRetryMax)
+	assert.Zero(t, r.recordUnloggedRevocations(ctx, host, provider))
+	assert.Empty(t, stateOf(t, r, host).UnloggedRevocations)
+	assert.Equal(t, id, unrecorded.calls[len(unrecorded.calls)-1].EnrolmentID)
+}
+
+// TestFencingManager_RevocationRecorded: only logged, already logged,
+// queued or (retired Provider) effect-only outcomes, without error, count as
+// recorded (guard revocation-recorded-only).
+func TestFencingManager_RevocationRecorded(t *testing.T) {
+	for out, want := range map[fencing.RevocationOutcome]bool{fencing.RevocationLogged: true, fencing.RevocationAlreadyLogged: true,
+		fencing.RevocationQueued: true, fencing.RevocationEffectOnly: true, "": false} {
+		assert.Equal(t, want, revocationRecorded(out, nil), out)
+	}
+	assert.False(t, revocationRecorded(fencing.RevocationLogged, errors.New("raising the floor record failed")),
+		"a record written whose floor write failed is confirmed later as already logged")
+	assert.False(t, revocationRecorded("", errors.New("no term")))
+}
+
+// scriptedRevocations applies effect on every Revoke and answers the
+// scripted errors in turn, then RevocationLogged.
+type scriptedRevocations struct {
+	revocationRecorder
+	effect func(context.Context, string, fencing.Revocation) error
+	errs   []error
+	calls  []fencing.Revocation
+}
+
+func (s *scriptedRevocations) Revoke(ctx context.Context, providerUID string, rv fencing.Revocation) (fencing.RevocationOutcome, error) {
+	s.calls = append(s.calls, rv)
+	if err := s.effect(ctx, providerUID, rv); err != nil {
+		return "", err
+	}
+	if len(s.errs) > 0 {
+		err := s.errs[0]
+		s.errs = s.errs[1:]
+		return "", err
+	}
+	return fencing.RevocationLogged, nil
 }

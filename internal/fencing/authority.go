@@ -64,6 +64,7 @@ const (
 	hookDrawFloorRead
 	hookAfterRevokeRecord
 	hookAfterRevokeEffect
+	hookAfterFailSafeEffect
 )
 
 // errHookAbort is returned by a test hook to stop acquisition at a point, as

@@ -112,6 +112,12 @@ const (
 	// guardNoRepinRevokedEnrolment: a fencing-mode record the external
 	// authority log revokes is never pinned.
 	guardNoRepinRevokedEnrolment mutationGuard = "no-repin-revoked-enrolment"
+	// guardUnloggedRevocationKept: a revocation's effect keeps the retired
+	// enrolment on the Host's unlogged list until the log holds it.
+	guardUnloggedRevocationKept mutationGuard = "unlogged-revocation-kept"
+	// guardRevocationRecordedOnly: an enrolment leaves the unlogged list
+	// only on an outcome that means the log holds or queues its record.
+	guardRevocationRecordedOnly mutationGuard = "revocation-recorded-only"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -121,5 +127,6 @@ func mutationGuards() []mutationGuard {
 		guardOperationSession, guardActivationComplete, guardFencingStateScope, guardMarkerListFailClosed, guardInheritedIdentity,
 		guardAdoptionVerified, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
 		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound,
-		guardPositionQuarantine, guardRevocationThroughLog, guardNoRepinRevokedEnrolment}
+		guardPositionQuarantine, guardRevocationThroughLog, guardNoRepinRevokedEnrolment,
+		guardUnloggedRevocationKept, guardRevocationRecordedOnly}
 }
