@@ -222,6 +222,10 @@ const (
 	// only from a log whose head is at or after the floor record's applied
 	// position.
 	guardRevokedHeadCaughtUp mutationGuard = "fencing-revoked-head-caught-up"
+	// guardPositionAheadBound: a proved host position in another
+	// incarnation than the head's, or more than MaxProvenPositionAhead
+	// beyond it, quarantines the host instead of holding the Provider.
+	guardPositionAheadBound mutationGuard = "fencing-position-ahead-bound"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -239,5 +243,5 @@ func mutationGuards() []mutationGuard {
 		guardCheckpointDue, guardSignedPositionOnly, guardLogRecordIssuerProfile, guardLogRecordProvider, guardRevokeFailSafe,
 		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace,
 		guardHostPositionHold, guardLogGenerationIsIncarnation, guardLogGenerationMonotone, guardLogCheckpointContent,
-		guardLogCheckpointHead, guardRevokedHeadCaughtUp}
+		guardLogCheckpointHead, guardRevokedHeadCaughtUp, guardPositionAheadBound}
 }

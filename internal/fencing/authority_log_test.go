@@ -399,8 +399,17 @@ func TestJudgeHostPosition(t *testing.T) {
 	assert.Equal(t, HostPositionQuarantineHost, JudgeHostPosition(head, pos(6), []byte("g"), bad), "a grant that does not verify")
 	assert.Equal(t, HostPositionQuarantineHost, JudgeHostPosition(head, pos(7), []byte("g"), ok(pos(6))), "a grant naming another position")
 	assert.Equal(t, HostPositionHoldProvider, JudgeHostPosition(head, pos(6), []byte("g"), ok(pos(6))))
-	assert.Equal(t, HostPositionHoldProvider, JudgeHostPosition(head, LogPosition{Incarnation: 2, Seq: 1}, []byte("g"),
+	// Another incarnation (generations do not advance yet) or a claim
+	// beyond the bound only quarantines the host (guard
+	// fencing-position-ahead-bound).
+	assert.Equal(t, HostPositionQuarantineHost, JudgeHostPosition(head, LogPosition{Incarnation: 2, Seq: 1}, []byte("g"),
 		ok(LogPosition{Incarnation: 2, Seq: 1})))
+	far := LogPosition{Incarnation: 1, Seq: head.Seq + MaxProvenPositionAhead + 1}
+	assert.Equal(t, HostPositionQuarantineHost, JudgeHostPosition(head, far, []byte("g"), ok(far)))
+	huge := LogPosition{Incarnation: 1, Seq: 1 << 63}
+	assert.Equal(t, HostPositionQuarantineHost, JudgeHostPosition(head, huge, []byte("g"), ok(huge)))
+	edge := LogPosition{Incarnation: 1, Seq: head.Seq + MaxProvenPositionAhead}
+	assert.Equal(t, HostPositionHoldProvider, JudgeHostPosition(head, edge, []byte("g"), ok(edge)))
 }
 
 // While the outage grace stands in for an unreadable log, an evaluation

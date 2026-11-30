@@ -26,6 +26,14 @@ import "github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 // log and quarantines only the host that made it, so one compromised host
 // cannot hold a whole Provider.
 
+// MaxProvenPositionAhead bounds how far beyond the log head a proved host
+// position may be and still hold the Provider. A legitimate position is at
+// most a few records ahead of a head taken back (a restore loses what was
+// written after its snapshot); a claim further ahead, even under a grant
+// that verifies (an old grant key that leaked can sign any eal_seq), only
+// quarantines the host that made it.
+const MaxProvenPositionAhead = 4096
+
 // HostPositionVerdict is what a host's reported log position means.
 type HostPositionVerdict int
 
@@ -53,6 +61,13 @@ func JudgeHostPosition(head, claimed LogPosition, grant []byte, verifyGrant func
 	}
 	if mutationOff(guardSignedPositionOnly) {
 		return HostPositionHoldProvider
+	}
+	// A grant's position is (authority generation, eal_seq): it names the
+	// head's incarnation only while generations never advance. Another
+	// incarnation, or a claim beyond the bound, cannot be taken as evidence.
+	if (claimed.Incarnation != head.Incarnation || claimed.Seq-head.Seq > MaxProvenPositionAhead) &&
+		!mutationOff(guardPositionAheadBound) {
+		return HostPositionQuarantineHost
 	}
 	if len(grant) == 0 || verifyGrant == nil {
 		return HostPositionQuarantineHost
