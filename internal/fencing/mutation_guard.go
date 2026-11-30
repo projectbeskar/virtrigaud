@@ -122,6 +122,47 @@ const (
 	// guardQualifyExtension: a store whose retention extension does not
 	// read back does not qualify.
 	guardQualifyExtension mutationGuard = "fencing-qualify-extension"
+
+	// The external authority log's records.
+
+	// guardLogRecordAnchor: a record's signer must be a generation issuer
+	// certified by the authority anchor.
+	guardLogRecordAnchor mutationGuard = "fencing-log-record-anchor"
+	// guardLogRecordSignature: a record's signature must verify under its
+	// signer's key.
+	guardLogRecordSignature mutationGuard = "fencing-log-record-signature"
+	// guardLogRecordGeneration: a record's authority generation must be
+	// its signer's.
+	guardLogRecordGeneration mutationGuard = "fencing-log-record-generation"
+	// guardLogRecordPosition: a record must be stored at its own position.
+	guardLogRecordPosition mutationGuard = "fencing-log-record-position"
+	// guardLogDeleteMarker: a delete marker from the newest checkpoint on
+	// jams the log.
+	guardLogDeleteMarker mutationGuard = "fencing-log-delete-marker"
+	// guardLogSecondVersion: a second version of a record key from the
+	// newest checkpoint on jams the log.
+	guardLogSecondVersion mutationGuard = "fencing-log-second-version"
+	// guardLogRetentionAtWrite: a record written without COMPLIANCE
+	// retention of at least the configured period jams the log.
+	guardLogRetentionAtWrite mutationGuard = "fencing-log-retention-at-write"
+	// guardLogGap: a gap after the newest checkpoint jams the log.
+	guardLogGap mutationGuard = "fencing-log-gap"
+	// guardLogChain: a record must chain to the record before it.
+	guardLogChain mutationGuard = "fencing-log-chain"
+	// guardLogRetentionExtend: the retention of the newest checkpoint and
+	// every record after it is extended before it falls below half the
+	// configured period.
+	guardLogRetentionExtend mutationGuard = "fencing-log-retention-extend"
+	// guardJamExitVersionAware: a jam is classified on every version of
+	// every key from the anomaly on, so a masked valid record is never
+	// taken for a consistent jam.
+	guardJamExitVersionAware mutationGuard = "fencing-jam-exit-version-aware"
+	// guardLogConfigRecheck: the store's configuration is read again every
+	// ten minutes, and a store that no longer qualifies is refused.
+	guardLogConfigRecheck mutationGuard = "fencing-log-config-recheck"
+	// guardLogQualifiedOnly: nothing is read from or appended to a store
+	// that has not passed qualification.
+	guardLogQualifiedOnly mutationGuard = "fencing-log-qualified-only"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -131,5 +172,8 @@ func mutationGuards() []mutationGuard {
 		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV, guardLogGraceBound, guardLogGraceApplied,
 		guardFloorDrawCommitted, guardNoAcquireInGrace, guardLogExtendOnly, guardQualifyObjectLock, guardQualifyNoGovernance,
 		guardQualifyVersioning, guardQualifyLifecycle, guardQualifyCreateIfAbsent, guardQualifyReadAfterWrite,
-		guardQualifyCompliance, guardQualifyVersionListing, guardQualifyExtendOnly, guardQualifyExtension}
+		guardQualifyCompliance, guardQualifyVersionListing, guardQualifyExtendOnly, guardQualifyExtension,
+		guardLogRecordAnchor, guardLogRecordSignature, guardLogRecordGeneration, guardLogRecordPosition,
+		guardLogDeleteMarker, guardLogSecondVersion, guardLogRetentionAtWrite, guardLogGap, guardLogChain,
+		guardLogRetentionExtend, guardJamExitVersionAware, guardLogConfigRecheck, guardLogQualifiedOnly}
 }

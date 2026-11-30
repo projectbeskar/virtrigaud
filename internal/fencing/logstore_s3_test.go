@@ -191,10 +191,10 @@ func TestQualifyLogStore_Passes(t *testing.T) {
 // qualify, and the refusal names the property (each guard's test).
 func TestQualifyLogStore_RefusesEachMissingProperty(t *testing.T) {
 	cases := []struct {
-		name  string
-		guard mutationGuard
+		name   string
+		guard  mutationGuard
 		break_ func(*s3lockfake.Server)
-		want  string
+		want   string
 	}{
 		{"no object lock", guardQualifyObjectLock, func(s *s3lockfake.Server) { s.SetObjectLock(false, "") }, "object lock is not enabled"},
 		{"governance default", guardQualifyNoGovernance, func(s *s3lockfake.Server) { s.SetObjectLock(true, s3lockfake.ModeGovernance) }, "GOVERNANCE"},

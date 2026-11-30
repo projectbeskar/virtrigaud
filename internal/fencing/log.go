@@ -19,11 +19,12 @@ package fencing
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // The external authority log is a per-Provider, append-only log kept outside
-// etcd's failure domain (an object store with object lock; that backend is
-// separate work). Acquisition reads its head before reserving a counter and
+// etcd's failure domain (an object store with object lock: ObjectLog on a
+// qualified LogStore). Acquisition reads its head before reserving a counter and
 // appends the reservation before raising the floor record, so an etcd restore
 // that lowered the floor record leaves the log ahead of it, and the Provider
 // is held instead of issuing a counter twice.
@@ -64,7 +65,30 @@ const (
 	LogRecordReserve LogRecordKind = "reserve"
 	// LogRecordRetireProvider retires the Provider.
 	LogRecordRetireProvider LogRecordKind = "retire_provider"
+	// LogRecordCheckpoint summarises the log up to the record before it;
+	// older records may expire behind it.
+	LogRecordCheckpoint LogRecordKind = "checkpoint"
+	// LogRecordRevokeHost revokes a host enrolment.
+	LogRecordRevokeHost LogRecordKind = "revoke_host"
 )
+
+// LogCheckpoint is the content of a checkpoint record: a summary of the log
+// up to the record before it.
+type LogCheckpoint struct {
+	// Head is the position of the record before the checkpoint.
+	Head LogPosition
+	// HeadDigest is that record's digest (hex).
+	HeadDigest string
+	// HighestCounter is the highest counter reserved in this and every
+	// older incarnation.
+	HighestCounter uint64
+	// HighestGeneration is the highest authority generation the log names.
+	HighestGeneration uint64
+	// RevokedEnrolments are the revoked enrolment ids (hex), ascending.
+	RevokedEnrolments []string
+	// ProviderRetired reports that the Provider was retired.
+	ProviderRetired bool
+}
 
 // LogRecord is one authority log record, as far as acquisition reads it.
 type LogRecord struct {
@@ -86,6 +110,16 @@ type LogRecord struct {
 	// on append (hex); it is what the initialised marker binds the genesis
 	// record by.
 	Digest string
+	// HostID and EnrolmentID (hex, 16 bytes) name the host enrolment of a
+	// host-scoped record (revoke_host).
+	HostID      string
+	EnrolmentID string
+	// Checkpoint is the content of a checkpoint record.
+	Checkpoint *LogCheckpoint
+	// StoredAt is when the store wrote the record, on the store's clock,
+	// set by the log on read and append. It only schedules checkpoints;
+	// nothing about authority is decided on it.
+	StoredAt time.Time
 }
 
 // AuthorityLog is the external authority log, as acquisition uses it. An
@@ -93,9 +127,9 @@ type LogRecord struct {
 // position, and classify its failures with the errors below.
 type AuthorityLog interface {
 	// Records returns every readable record of providerUID's log, in every
-	// incarnation, in position order (from the newest checkpoint on, once
-	// the backend keeps checkpoints). An empty log returns no record and no
-	// error.
+	// incarnation, in position order, from the newest checkpoint on (the
+	// checkpoint first) or from the genesis when there is no checkpoint.
+	// An empty log returns no record and no error.
 	Records(ctx context.Context, providerUID string) ([]LogRecord, error)
 	// Append creates rec at rec.Position if nothing is there, and returns
 	// it as stored (with its Digest). A taken position is ErrLogPositionTaken.
