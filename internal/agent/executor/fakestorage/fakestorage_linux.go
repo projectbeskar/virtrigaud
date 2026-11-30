@@ -416,4 +416,3 @@ func (e *Executor) vmUID(vm string) uint32 {
 	_, _ = h.Write([]byte(vm))
 	return e.o.UIDBase + h.Sum32()%e.o.UIDCount
 }
-

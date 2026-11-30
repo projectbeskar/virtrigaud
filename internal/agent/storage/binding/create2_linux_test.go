@@ -21,6 +21,7 @@ package binding
 import (
 	"context"
 	"errors"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -126,6 +127,7 @@ func TestCreateDeadlineDiscardsSynchronously(t *testing.T) {
 	s := x.spec(1 << 20)
 	ref, _ := x.runnable()
 	before := runtime.NumGoroutine()
+	fds := openFDs(t)
 	x.resetEvents()
 	err := x.m.PrepareBinding(ctx, ref, s)
 	require.ErrorIs(t, err, executor.ErrNotPerformed)
@@ -137,8 +139,17 @@ func TestCreateDeadlineDiscardsSynchronously(t *testing.T) {
 	assert.Less(t, kill, rm, "helpers are killed before the staging is removed")
 	requireOrder(t, tr, []string{"fs:rmtree:staging/", "sync:storage-sync-discard", "commit:not-performed"})
 	assert.LessOrEqual(t, runtime.NumGoroutine(), before+1, "no goroutine is left running")
+	assert.Equal(t, fds, openFDs(t), "no descriptor is left open")
 	op, _ := x.op(ref)
 	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_NOT_PERFORMED, op.GetSubStep())
+}
+
+// openFDs counts the process's open descriptors.
+func openFDs(t *testing.T) int {
+	t.Helper()
+	es, err := os.ReadDir("/proc/self/fd")
+	require.NoError(t, err)
+	return len(es)
 }
 
 // Two operations on one binding in one process are serialised by the
