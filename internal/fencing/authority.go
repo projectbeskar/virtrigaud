@@ -408,6 +408,10 @@ func (a *Authority) read(ctx context.Context, providerUID string) (view, *State)
 		st := held(HeldLogJammed, err.Error())
 		return v, &st
 	}
+	if err := checkUnverifiedCheckpoint(v.recs, v.floor); err != nil {
+		st := held(HeldLogJammed, err.Error())
+		return v, &st
+	}
 	return v, nil
 }
 
@@ -672,7 +676,7 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 	sameGeneration := head.Generation == a.generation || mutationOff(guardAbsorbForeign)
 	absorbable := head.Position == applied.Next() && sameInstall &&
 		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider ||
-			head.Kind == LogRecordCheckpoint && sameGeneration ||
+			head.Kind == LogRecordCheckpoint && sameGeneration && !head.Unverified ||
 			head.Kind == LogRecordRevokeHost && sameGeneration && (a.revocationEffect() != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))
 	if !absorbable && mutationOff(guardAbsorbOnlyOne) && applied.Less(head.Position) {
 		absorbable = true
@@ -717,10 +721,33 @@ func (a *Authority) absorb(ctx context.Context, providerUID string, v view, head
 		pending = &rest
 	}
 	issued := max(v.floor.issued, head.Counter)
-	if st, retry, failed := a.patchFloorWith(ctx, providerUID, v.floor, issued, head.Position, pending); failed {
+	cpDigest := ""
+	if head.Kind == LogRecordCheckpoint {
+		cpDigest = head.Digest
+	}
+	if st, retry, failed := a.patchFloorFull(ctx, providerUID, v.floor, issued, head.Position, pending, cpDigest); failed {
 		return st, retry, true
 	}
 	return State{}, true, true
+}
+
+// checkUnverifiedCheckpoint refuses a newest checkpoint whose content the
+// log could not verify (the records before it expired) unless this
+// authority applied it: its digest is the one the floor record keeps, or,
+// for a floor record written before that was kept, it lies at or before the
+// floor record's applied position. A forged checkpoint therefore stays a
+// jam after the records it misrepresents expire.
+func checkUnverifiedCheckpoint(recs []LogRecord, floor floorRecord) error {
+	if len(recs) == 0 || recs[0].Kind != LogRecordCheckpoint || !recs[0].Unverified || mutationOff(guardUnverifiedCheckpoint) {
+		return nil
+	}
+	cp := recs[0]
+	if floor.exists && (cp.Digest == floor.checkpointDigest ||
+		(floor.checkpointDigest == "" && !floor.applied.Less(cp.Position))) {
+		return nil
+	}
+	return fmt.Errorf("the checkpoint at %d/%d cannot be verified (the records before it expired) and this authority never applied it",
+		cp.Position.Incarnation, cp.Position.Seq)
 }
 
 // initialise handles a Provider without an initialised marker: an empty log
@@ -915,6 +942,13 @@ func (a *Authority) patchFloor(ctx context.Context, providerUID string, floor fl
 // revocations when pending is not nil.
 func (a *Authority) patchFloorWith(ctx context.Context, providerUID string, floor floorRecord, issued uint64,
 	at LogPosition, pending *[]pendingRevocation) (State, bool, bool) {
+	return a.patchFloorFull(ctx, providerUID, floor, issued, at, pending, "")
+}
+
+// patchFloorFull is patchFloorWith that also records cpDigest, when not
+// empty, as the digest of the last verified checkpoint applied.
+func (a *Authority) patchFloorFull(ctx context.Context, providerUID string, floor floorRecord, issued uint64,
+	at LogPosition, pending *[]pendingRevocation, cpDigest string) (State, bool, bool) {
 	if _, ok := a.cfg.Lock.Term(); !ok {
 		return held(HeldNotLeader, "the term may have ended"), false, true
 	}
@@ -936,6 +970,9 @@ func (a *Authority) patchFloorWith(ctx context.Context, providerUID string, floo
 		// "add" replaces the key when present; the writeCounter test above
 		// makes the write conditional on the queue as read.
 		p.str(opAdd, dataPath(floorKeyPending), raw)
+	}
+	if cpDigest != "" {
+		p.str(opAdd, dataPath(floorKeyCheckpoint), cpDigest)
 	}
 	body, err := p.bytes()
 	if err != nil {

@@ -232,6 +232,10 @@ const (
 	// guardQualifyBackoff: a store that fails qualification is probed again
 	// only after a doubling back-off.
 	guardQualifyBackoff mutationGuard = "fencing-qualify-backoff"
+	// guardUnverifiedCheckpoint: a checkpoint whose content cannot be
+	// verified is trusted only as one this authority applied, and never
+	// absorbed.
+	guardUnverifiedCheckpoint mutationGuard = "fencing-unverified-checkpoint"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -250,5 +254,5 @@ func mutationGuards() []mutationGuard {
 		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace,
 		guardHostPositionHold, guardLogGenerationIsIncarnation, guardLogGenerationMonotone, guardLogCheckpointContent,
 		guardLogCheckpointHead, guardRevokedHeadCaughtUp, guardPositionAheadBound,
-		guardLogNoInstanceRole, guardQualifyBackoff}
+		guardLogNoInstanceRole, guardQualifyBackoff, guardUnverifiedCheckpoint}
 }

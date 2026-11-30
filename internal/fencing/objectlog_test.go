@@ -316,9 +316,14 @@ func TestObjectLog_CheckpointBoundsReads(t *testing.T) {
 	assert.Contains(t, listed, "key-marker=", "the listing starts after the remembered checkpoint")
 	assert.Contains(t, listed, "00000000000000000003")
 
-	// A fresh reader (no memory) reads the same.
+	// A fresh reader (no memory) reads the same records, but can no longer
+	// verify the checkpoint's content (the records before it expired): it
+	// says so, and the authority decides whether it applied it.
 	recs2, err := f.newLog(t, f.signer).Records(ctx, uid)
 	require.NoError(t, err)
+	assert.False(t, recs[0].Unverified, "verified while its segment was listed")
+	assert.True(t, recs2[0].Unverified)
+	recs2[0].Unverified = false
 	assert.Equal(t, recs, recs2)
 
 	// A gap after the checkpoint is a jam.

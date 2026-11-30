@@ -110,8 +110,9 @@ type ObjectLog struct {
 	configAt    time.Time
 	mode        string
 	cache       map[string]*providerCache
-	// checkedCheckpoints are the digests (hex) of checkpoints whose content
-	// was verified against the records before them.
+	// checkedCheckpoints are, by digest (hex), the checkpoints whose
+	// content was checked: true when verified against the records before
+	// them, false when those records had expired.
 	checkedCheckpoints map[string]bool
 	// requalify is the current back-off after a failed qualification.
 	requalify time.Duration
@@ -388,9 +389,11 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 	if err := checkChain(out); err != nil {
 		return nil, err
 	}
-	if err := l.checkCheckpoint(ctx, providerUID, pp, out[0]); err != nil {
+	verified, err := l.checkCheckpoint(ctx, providerUID, pp, out[0])
+	if err != nil {
 		return nil, err
 	}
+	out[0].rec.Unverified = out[0].rec.Kind == LogRecordCheckpoint && !verified
 	return out, nil
 }
 
@@ -400,25 +403,26 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 // highest generation, revoked enrolments and retirement (checkpointOf), and
 // chain. A record in that segment with a delete marker or a second version
 // is a jam too. When the segment is no longer complete (its oldest records
-// expired), the content cannot be verified and is taken as written. A
-// verified checkpoint is remembered by its digest.
-func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string, cp openedAt) error {
+// expired), the content cannot be verified: verified is false, and the
+// authority trusts the checkpoint only as one it already applied. The
+// outcome is remembered by the checkpoint's digest.
+func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string, cp openedAt) (bool, error) {
 	if cp.rec.Kind != LogRecordCheckpoint || cp.rec.Checkpoint == nil || mutationOff(guardLogCheckpointContent) {
-		return nil
+		return true, nil
 	}
 	l.mu.Lock()
-	done := l.checkedCheckpoints[cp.rec.Digest]
+	verdict, done := l.checkedCheckpoints[cp.rec.Digest]
 	l.mu.Unlock()
 	if done {
-		return nil
+		return verdict, nil
 	}
 	listing, err := l.cfg.Store.ListVersions(ctx, pp, "")
 	if err != nil {
-		return err
+		return false, err
 	}
 	keys, err := groupVersions(pp, listing)
 	if err != nil {
-		return err
+		return false, err
 	}
 	idx := -1
 	for i, kv := range keys {
@@ -435,11 +439,11 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 			break // an expired record: the segment is incomplete
 		}
 		if err := l.checkVersions(ctx, kv, keys[i:]); err != nil {
-			return err
+			return false, err
 		}
 		o, err := l.openVersion(ctx, providerUID, kv)
 		if err != nil {
-			return err
+			return false, err
 		}
 		back = append(back, o)
 		want = kv.pos
@@ -456,16 +460,16 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 			recs = append(recs, back[i].rec)
 		}
 		if err := checkChain(append(seg, cp)); err != nil {
-			return err
+			return false, err
 		}
 		if !sameSummary(checkpointOf(recs), *cp.rec.Checkpoint) {
-			return &LogJamError{Position: cp.rec.Position, Reason: "a checkpoint that does not summarise the records before it"}
+			return false, &LogJamError{Position: cp.rec.Position, Reason: "a checkpoint that does not summarise the records before it"}
 		}
 	}
 	l.mu.Lock()
-	l.checkedCheckpoints[cp.rec.Digest] = true
+	l.checkedCheckpoints[cp.rec.Digest] = complete
 	l.mu.Unlock()
-	return nil
+	return complete, nil
 }
 
 // sameSummary reports whether checkpoint b carries summary a: the highest

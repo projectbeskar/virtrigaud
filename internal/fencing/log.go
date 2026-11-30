@@ -116,6 +116,10 @@ type LogRecord struct {
 	EnrolmentID string
 	// Checkpoint is the content of a checkpoint record.
 	Checkpoint *LogCheckpoint
+	// Unverified marks a checkpoint whose content could not be verified
+	// against the records before it (they expired): it may be trusted only
+	// as one this authority already applied.
+	Unverified bool
 	// StoredAt is when the store wrote the record, on the store's clock,
 	// set by the log on read and append. It only schedules checkpoints;
 	// nothing about authority is decided on it.

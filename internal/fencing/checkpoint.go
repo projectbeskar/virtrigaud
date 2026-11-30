@@ -62,7 +62,7 @@ func (a *Authority) logUpkeep(ctx context.Context, providerUID, nonce string, v 
 	if err != nil {
 		return logHold(err), false, true
 	}
-	if st, retry, failed := a.patchFloor(ctx, providerUID, v.floor, v.floor.issued, rec.Position); failed && !retry {
+	if st, retry, failed := a.patchFloorFull(ctx, providerUID, v.floor, v.floor.issued, rec.Position, nil, rec.Digest); failed && !retry {
 		return st, false, true
 	}
 	return State{}, true, true

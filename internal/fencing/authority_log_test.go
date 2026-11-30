@@ -27,6 +27,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -612,4 +613,91 @@ func TestAuthority_RevokedFailsClosedWithoutFloor(t *testing.T) {
 	f.srv.FailWith("", http.StatusServiceUnavailable)
 	_, err = a.Revoked(context.Background(), uid, testEnrolment(1))
 	require.ErrorIs(t, err, ErrLogUnavailable)
+}
+
+// expireBefore removes every version of uid's records before pos, as an
+// expiry (or the store's operator after it) would.
+func expireBefore(t *testing.T, f *logFixture, uid string, p LogPosition) {
+	t.Helper()
+	f.srv.Advance(MinLogRetention + 2*logRetentionSkewMargin)
+	for s := uint64(1); s < p.Seq; s++ {
+		k := f.key(uid, LogPosition{Incarnation: p.Incarnation, Seq: s})
+		for _, v := range f.srv.Versions(k) {
+			f.srv.RemoveVersion(k, v.ID)
+		}
+	}
+}
+
+// A forged checkpoint (the current key, an empty revoked set) jams the log,
+// and stays jammed once the records before it expire: a checkpoint whose
+// content cannot be verified is trusted only as one this authority applied
+// (guard fencing-unverified-checkpoint).
+func TestAuthority_ForgedCheckpointStaysJammedAfterExpiry(t *testing.T) {
+	cs, ns := testClient(t)
+	f := newLogFixture(t)
+	sink := newRevocationSink()
+	_, a := logTerm(t, cs, ns, f.log, sink, nil)
+	uid := newUID()
+	requireEpoch(t, a, uid)
+	e := testEnrolment(1)
+	_, err := a.Revoke(context.Background(), uid, Revocation{HostID: "ns/h", EnrolmentID: e})
+	require.NoError(t, err)
+	recs, err := f.log.Records(context.Background(), uid)
+	require.NoError(t, err)
+	head := recs[len(recs)-1]
+	at := head.Position.Next()
+	f.forge(t, f.signer, f.key(uid, at), LogRecord{Kind: LogRecordCheckpoint, InstallID: testInstallHex, ProviderUID: uid,
+		Position: at, Generation: 1, Checkpoint: &LogCheckpoint{Head: head.Position, HeadDigest: head.Digest, HighestCounter: 2,
+			HighestGeneration: 1}}, digestOf(t, head), 0)
+	requireHeld(t, a, uid, HeldLogJammed)
+
+	expireBefore(t, f, uid, at)
+	fresh := f.newLog(t, f.signer)
+	_, err = fresh.Qualify(context.Background())
+	require.NoError(t, err)
+	_, b := logTerm(t, cs, ns, fresh, sink, nil)
+	requireHeld(t, b, uid, HeldLogJammed)
+	_, err = b.Revoked(context.Background(), uid, e)
+	require.Error(t, err, "nor does the revocation check take it")
+}
+
+// A checkpoint the authority wrote (its digest kept in the floor record) is
+// trusted after the records before it expire; so is one at or before the
+// applied position of a floor record written before the digest was kept.
+func TestAuthority_OwnCheckpointTrustedAfterExpiry(t *testing.T) {
+	cs, ns := testClient(t)
+	f := newLogFixture(t)
+	sink := newRevocationSink()
+	tune := func(c *Config) { c.CheckpointEvery = 2 }
+	uid := newUID()
+	_, a := logTerm(t, cs, ns, f.log, sink, tune)
+	requireEpoch(t, a, uid)
+	_, err := a.Revoke(context.Background(), uid, Revocation{HostID: "ns/h", EnrolmentID: testEnrolment(2)})
+	require.NoError(t, err)
+	requireEpoch(t, a, uid) // writes the checkpoint
+	recs, err := f.log.Records(context.Background(), uid)
+	require.NoError(t, err)
+	require.Equal(t, LogRecordCheckpoint, recs[0].Kind)
+	fl := floorOf(t, cs, ns, uid)
+	assert.Equal(t, recs[0].Digest, fl.checkpointDigest, "the floor record keeps the checkpoint it applied")
+
+	expireBefore(t, f, uid, recs[0].Position)
+	fresh := f.newLog(t, f.signer)
+	_, err = fresh.Qualify(context.Background())
+	require.NoError(t, err)
+	_, b := logTerm(t, cs, ns, fresh, sink, tune)
+	requireEpoch(t, b, uid)
+	revoked, err := b.Revoked(context.Background(), uid, testEnrolment(2))
+	require.NoError(t, err)
+	assert.True(t, revoked, "kept by the trusted checkpoint")
+
+	// A floor record from before the digest was kept: trusted when at or
+	// before its applied position.
+	cm, err := cs.CoreV1().ConfigMaps(ns).Get(context.Background(), FloorName(uid), metav1.GetOptions{})
+	require.NoError(t, err)
+	delete(cm.Data, floorKeyCheckpoint)
+	_, err = cs.CoreV1().ConfigMaps(ns).Update(context.Background(), cm, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	_, c := logTerm(t, cs, ns, f.newLog(t, f.signer), sink, tune)
+	requireEpoch(t, c, uid)
 }

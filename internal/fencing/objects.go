@@ -41,6 +41,10 @@ type floorRecord struct {
 	// pending are the revocations applied during an authority log outage
 	// and not yet appended to the log, oldest first.
 	pending []pendingRevocation
+	// checkpointDigest is the digest (hex) of the last checkpoint this
+	// authority applied after verifying its content ("" when none is
+	// recorded: a floor record written before it was kept).
+	checkpointDigest string
 	// data is the ConfigMap data as read: the values the next patch tests.
 	data map[string]string
 }
@@ -164,6 +168,7 @@ func (o *objects) readFloor(ctx context.Context, providerUID string) (floorRecor
 			return f, err
 		}
 	}
+	f.checkpointDigest = cm.Data[floorKeyCheckpoint]
 	if raw, ok := cm.Data[floorKeyPending]; ok && raw != "" {
 		if err := json.Unmarshal([]byte(raw), &f.pending); err != nil {
 			return f, fmt.Errorf("floor record %s: the pending revocations are not a JSON list", cm.Name)

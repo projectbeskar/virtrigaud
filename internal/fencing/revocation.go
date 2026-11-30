@@ -290,6 +290,9 @@ func (a *Authority) Revoked(ctx context.Context, providerUID, enrolmentID string
 	if err != nil && !mutationOff(guardRevokedFailClosed) {
 		return false, fmt.Errorf("revocation check: %w", err)
 	}
+	if err := checkUnverifiedCheckpoint(recs, floor); err != nil {
+		return false, fmt.Errorf("revocation check: %w: %w", ErrLogJammed, err)
+	}
 	if revokedIn(recs, enrolmentID) && !mutationOff(guardNoRepinRevoked) {
 		return true, nil
 	}
