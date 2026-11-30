@@ -643,7 +643,8 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 	sameGeneration := head.Generation == a.generation || mutationOff(guardAbsorbForeign)
 	absorbable := head.Position == applied.Next() && sameInstall &&
 		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider ||
-			head.Kind == LogRecordCheckpoint || head.Kind == LogRecordRevokeHost && a.cfg.RevocationEffect != nil)
+			head.Kind == LogRecordCheckpoint ||
+			head.Kind == LogRecordRevokeHost && (a.cfg.RevocationEffect != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))
 	if !absorbable && mutationOff(guardAbsorbOnlyOne) && applied.Less(head.Position) {
 		absorbable = true
 	}
@@ -678,7 +679,7 @@ func (a *Authority) absorb(ctx context.Context, providerUID string, v view, head
 		// raise the floor record, dropping the revocation from the queue
 		// if it was a queued one.
 		r := Revocation{HostID: head.HostID, EnrolmentID: head.EnrolmentID}
-		if !mutationOff(guardRevokeEffectBeforeApplied) {
+		if !mutationOff(guardRevokeEffectBeforeApplied) && a.cfg.RevocationEffect != nil {
 			if err := a.cfg.RevocationEffect(ctx, providerUID, r); err != nil {
 				return held(HeldAuthorityUnreadable, fmt.Sprintf("re-apply the revocation of %s: %v", head.HostID, err)), false, true
 			}

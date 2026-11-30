@@ -43,7 +43,8 @@ limitations under the License.
 //     objects, the external authority log and the manager's configuration;
 //     it is never stored (a stored flag would be restored with etcd).
 //
-// The external authority log is an interface (AuthorityLog): its object
-// store backend is separate work, so a manager without one holds every
-// fencing Provider.
+// The external authority log is an interface (AuthorityLog); ObjectLog is
+// its backend on an object store with versioning and object lock, which
+// must qualify (QualifyLogStore) before any Provider leaves held mode. A
+// manager without a qualified log holds every fencing Provider.
 package fencing

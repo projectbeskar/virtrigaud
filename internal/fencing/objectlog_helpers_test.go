@@ -83,6 +83,13 @@ type testRecordSigner struct {
 // newTestRecordSigner issues generation gen's issuer under a for install.
 func newTestRecordSigner(t *testing.T, a *testAnchor, install []byte, gen uint64) *testRecordSigner {
 	t.Helper()
+	return newTestRecordSignerCA(t, a, install, gen, true)
+}
+
+// newTestRecordSignerCA is newTestRecordSigner whose certificate is a CA
+// (an issuer) or not (a leaf naming the issuer's authority).
+func newTestRecordSignerCA(t *testing.T, a *testAnchor, install []byte, gen uint64, ca bool) *testRecordSigner {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	u, err := grantverify.AuthorityIssuerURI(testAuthorityTD, install, gen)
@@ -90,8 +97,11 @@ func newTestRecordSigner(t *testing.T, a *testAnchor, install []byte, gen uint64
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(int64(gen) + 100), Subject: pkix.Name{CommonName: "test issuer"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true, MaxPathLen: 0, MaxPathLenZero: true,
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: ca, MaxPathLen: 0, MaxPathLenZero: ca,
 		URIs: []*url.URL{u},
+	}
+	if !ca {
+		tmpl.KeyUsage = x509.KeyUsageDigitalSignature
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.cert, &key.PublicKey, a.key)
 	require.NoError(t, err)

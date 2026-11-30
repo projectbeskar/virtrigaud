@@ -226,6 +226,15 @@ func TestObjectLog_ChainAndPositionAnomalies(t *testing.T) {
 			f.srv.RemoveVersion(f.key(uid, pos(3)), id)
 			f.srv.PutVersion(f.key(uid, pos(3)), forged, s3lockfake.ModeCompliance, f.srv.Now().Add(2*MinLogRetention))
 		}, "signature does not verify"},
+		{"issuer profile", guardLogRecordIssuerProfile, func(t *testing.T, f *logFixture, uid string, _, r LogRecord) {
+			leaf := newTestRecordSignerCA(t, f.anchor, testInstallID, 1, false)
+			f.forge(t, leaf, f.key(uid, pos(3)), LogRecord{Kind: LogRecordReserve, InstallID: testInstallHex, ProviderUID: uid,
+				Position: pos(3), Generation: 1, Counter: 3, TermNonce: testNonce}, digestOf(t, r), 0)
+		}, "not an authority generation issuer"},
+		{"provider", guardLogRecordProvider, func(t *testing.T, f *logFixture, uid string, _, r LogRecord) {
+			f.forge(t, f.signer, f.key(uid, pos(3)), LogRecord{Kind: LogRecordReserve, InstallID: testInstallHex, ProviderUID: "other",
+				Position: pos(3), Generation: 1, Counter: 3, TermNonce: testNonce}, digestOf(t, r), 0)
+		}, "another Provider"},
 		{"foreign object", "", func(t *testing.T, f *logFixture, uid string, _, _ LogRecord) {
 			f.srv.PutVersion(testLogPrefix+"/"+testInstallHex+"/"+uid+"/stray", []byte("x"), "", time.Time{})
 		}, "not a record"},

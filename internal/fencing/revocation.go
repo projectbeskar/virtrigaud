@@ -202,8 +202,10 @@ func (a *Authority) revokeOnce(ctx context.Context, providerUID, nonce string, r
 // tells OnRevocationQueued.
 func (a *Authority) queueRevocation(ctx context.Context, providerUID string, floor floorRecord, r Revocation,
 	effect func() error) (RevocationOutcome, bool, error) {
-	if err := effect(); err != nil {
-		return "", false, err
+	if !mutationOff(guardRevokeFailSafe) {
+		if err := effect(); err != nil {
+			return "", false, err
+		}
 	}
 	pending := append(slices.Clone(floor.pending), pendingRevocation(r))
 	st, retry, failed := a.patchFloorWith(ctx, providerUID, floor, floor.issued, floor.applied, &pending)
@@ -282,7 +284,7 @@ func (a *Authority) Revoked(ctx context.Context, providerUID, enrolmentID string
 		return true, nil
 	}
 	recs, err := a.cfg.Log.Records(ctx, providerUID)
-	if err != nil {
+	if err != nil && !mutationOff(guardRevokedFailClosed) {
 		return false, fmt.Errorf("revocation check: %w", err)
 	}
 	return revokedIn(recs, enrolmentID) && !mutationOff(guardNoRepinRevoked), nil

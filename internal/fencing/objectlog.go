@@ -431,7 +431,7 @@ func (l *ObjectLog) openVersion(ctx context.Context, providerUID string, kv keyV
 	if o.rec.Position != kv.pos && !mutationOff(guardLogRecordPosition) {
 		return openedAt{}, &LogJamError{Position: kv.pos, Reason: "a record stored at another position than its own"}
 	}
-	if o.rec.ProviderUID != providerUID {
+	if o.rec.ProviderUID != providerUID && !mutationOff(guardLogRecordProvider) {
 		return openedAt{}, &LogJamError{Position: kv.pos, Reason: "a record of another Provider"}
 	}
 	if (obj.Mode != LogRetentionCompliance || obj.RetainUntil.Sub(obj.LastModified) < l.cfg.Retention) &&

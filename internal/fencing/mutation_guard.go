@@ -184,6 +184,21 @@ const (
 	// guardSignedPositionOnly: only a host position set by a verified
 	// grant holds the Provider; a bare claim quarantines the host.
 	guardSignedPositionOnly mutationGuard = "fencing-signed-position-only"
+	// guardLogRecordIssuerProfile: a record's signer must have the
+	// generation issuer profile (a path-length-0 CA).
+	guardLogRecordIssuerProfile mutationGuard = "fencing-log-record-issuer-profile"
+	// guardLogRecordProvider: a record must name the Provider whose log
+	// holds it.
+	guardLogRecordProvider mutationGuard = "fencing-log-record-provider"
+	// guardRevokeFailSafe: a revocation queued during a log outage has its
+	// effect applied at once.
+	guardRevokeFailSafe mutationGuard = "fencing-revoke-fail-safe"
+	// guardRevokedFailClosed: the revocation check is an error while the
+	// log cannot be read.
+	guardRevokedFailClosed mutationGuard = "fencing-revoked-fail-closed"
+	// guardAbsorbRevokeNeedsEffect: a revocation record is absorbed only by
+	// a manager that can apply its effect.
+	guardAbsorbRevokeNeedsEffect mutationGuard = "fencing-absorb-revoke-needs-effect"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -198,5 +213,6 @@ func mutationGuards() []mutationGuard {
 		guardLogDeleteMarker, guardLogSecondVersion, guardLogRetentionAtWrite, guardLogGap, guardLogChain,
 		guardLogRetentionExtend, guardJamExitVersionAware, guardLogConfigRecheck, guardLogQualifiedOnly,
 		guardRevokeEffectBeforeApplied, guardRevokeQueueFirst, guardRevocationQueuedEvent, guardNoRepinRevoked,
-		guardCheckpointDue, guardSignedPositionOnly}
+		guardCheckpointDue, guardSignedPositionOnly, guardLogRecordIssuerProfile, guardLogRecordProvider, guardRevokeFailSafe,
+		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect}
 }

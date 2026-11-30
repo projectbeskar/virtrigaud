@@ -223,7 +223,8 @@ func openRecord(blob []byte, anchors []*x509.Certificate, installID []byte) (ope
 	if err != nil {
 		return openedRecord{}, fmt.Errorf("%w: the signer certificate does not parse", errRecordInvalid)
 	}
-	if !cert.IsCA || !cert.MaxPathLenZero || cert.MaxPathLen != 0 || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+	if (!cert.IsCA || !cert.MaxPathLenZero || cert.MaxPathLen != 0 || cert.KeyUsage&x509.KeyUsageCertSign == 0) &&
+		!mutationOff(guardLogRecordIssuerProfile) {
 		return openedRecord{}, fmt.Errorf("%w: the signer is not an authority generation issuer", errRecordInvalid)
 	}
 	name, err := grantverify.CertAuthorityName(cert, "")
