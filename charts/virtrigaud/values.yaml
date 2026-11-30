@@ -398,6 +398,37 @@ experimental:
     # Must be set to true together with enabled: an explicit statement that
     # the manager image is a development build. Rendering fails otherwise.
     developmentBuild: false
+    # External authority log (development builds only): an S3 bucket with
+    # versioning and object lock that keeps each fencing Provider's signed,
+    # hash-chained authority records outside etcd. Enabling it starts the
+    # manager with --dev-fencing-authority and the log flags, so it needs
+    # fencing.enabled and authorityCustody.enabled (the generation issuer
+    # signs the records). The store must qualify (object lock, COMPLIANCE
+    # retention, extend-only retention, versioning, conditional create,
+    # read-after-write, no expiring lifecycle rule) before any fencing
+    # Provider leaves held mode. Off by default; see
+    # docs/fencing-authority-log.md.
+    authorityLog:
+      enabled: false
+      # The bucket (required).
+      bucket: ""
+      # The S3 endpoint URL (https://host[:port]; http:// only for a
+      # development store; empty: AWS).
+      endpoint: ""
+      # The bucket's region (empty: us-east-1).
+      region: ""
+      # Path-style addressing (most stores other than AWS).
+      pathStyle: false
+      # Key prefix of this install's logs.
+      prefix: virtrigaud-authority-log
+      # COMPLIANCE retention of each record (a Go duration, at least 8784h;
+      # empty: 17568h, two years).
+      retention: ""
+      # Name of a Secret in the release namespace holding static credentials
+      # (keys accessKeyID and secretAccessKey), mounted into the manager
+      # only. Empty: the manager's workload identity (web identity token or
+      # instance role). Static credentials are a development convenience.
+      credentialsSecret: ""
   # Inventory Secret watch of the clustered Provider for per-host agents
   # (provider-cloudhypervisor started with --hosts-secret, development
   # builds only). For each listed Provider, its own ServiceAccount gets get

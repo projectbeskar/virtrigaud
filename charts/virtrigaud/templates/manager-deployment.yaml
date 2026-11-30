@@ -100,6 +100,31 @@ spec:
         - --dev-authority-custody-key-secret={{ .Release.Namespace }}/{{ $ac.keySecret }}
         - --dev-operation-intent-key-file=/etc/virtrigaud/operation-intent/intent
         {{- end }}
+        {{- if include "virtrigaud.authorityLog" . }}
+        {{- $al := .Values.experimental.fencing.authorityLog }}
+        # Development builds only: the fencing authority on the external
+        # authority log, an S3 bucket with versioning and object lock that must
+        # qualify before any fencing Provider leaves held mode
+        # (docs/fencing-authority-log.md).
+        - --dev-fencing-authority
+        - --dev-authority-log-s3-bucket={{ $al.bucket }}
+        - --dev-authority-log-prefix={{ $al.prefix | default "virtrigaud-authority-log" }}
+        {{- with $al.endpoint }}
+        - --dev-authority-log-s3-endpoint={{ . }}
+        {{- end }}
+        {{- with $al.region }}
+        - --dev-authority-log-s3-region={{ . }}
+        {{- end }}
+        {{- if $al.pathStyle }}
+        - --dev-authority-log-s3-path-style
+        {{- end }}
+        {{- with $al.retention }}
+        - --dev-authority-log-retention={{ . }}
+        {{- end }}
+        {{- if $al.credentialsSecret }}
+        - --dev-authority-log-credentials-dir=/etc/virtrigaud/authority-log-credentials
+        {{- end }}
+        {{- end }}
         {{- if .Values.webhooks.enabled }}
         # Webhook serving certs are mounted at this path; the manager's certwatcher
         # loads tls.crt/tls.key from here and serves on controller-runtime's default
@@ -175,6 +200,13 @@ spec:
           mountPath: /var/run/secrets/kubernetes.io/serviceaccount
           readOnly: true
         {{- end }}
+        {{- if and (include "virtrigaud.authorityLog" .) .Values.experimental.fencing.authorityLog.credentialsSecret }}
+        # Development builds only: the external authority log's static S3
+        # credentials, mounted into the manager container alone.
+        - name: authority-log-credentials
+          mountPath: /etc/virtrigaud/authority-log-credentials
+          readOnly: true
+        {{- end }}
         {{- with .Values.manager.volumeMounts }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -225,6 +257,17 @@ spec:
         secret:
           secretName: {{ . }}
           defaultMode: 0400
+      {{- end }}
+      {{- if and (include "virtrigaud.authorityLog" .) .Values.experimental.fencing.authorityLog.credentialsSecret }}
+      - name: authority-log-credentials
+        secret:
+          secretName: {{ .Values.experimental.fencing.authorityLog.credentialsSecret }}
+          defaultMode: 0440
+          items:
+          - key: accessKeyID
+            path: accessKeyID
+          - key: secretAccessKey
+            path: secretAccessKey
       {{- end }}
       {{- if $custody }}
       - name: authority-socket

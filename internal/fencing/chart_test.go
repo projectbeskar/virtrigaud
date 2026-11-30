@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
 )
@@ -211,4 +212,95 @@ func TestChart_ProviderFencingLeaseGrant(t *testing.T) {
 	out, err = renderChart(t, base...)
 	require.NoError(t, err, out)
 	assert.NotContains(t, out, "fencing-lease", "no lease grant without fencingLease")
+}
+
+// authorityLogChartValues enable the fencing authority, the custody signer
+// and the external authority log.
+var authorityLogChartValues = []string{
+	"--set", "experimental.fencing.enabled=true", "--set", "experimental.fencing.developmentBuild=true",
+	"--set", "rbac.secrets.scope=namespaced", "--set", "rbac.secrets.providerNamespaces={virt-a}",
+	"--set", "experimental.authorityCustody.enabled=true",
+	"--set", "experimental.authorityCustody.developmentBuild=true",
+	"--set", "experimental.authorityCustody.image.repository=registry.invalid/vrtg-authority-signer",
+	"--set", "experimental.authorityCustody.image.tag=dev",
+	"--set", "experimental.authorityCustody.keySecret=authority-custody",
+	"--set", "experimental.authorityCustody.intentKeySecret=operation-intent-key",
+	"--set", "experimental.fencing.authorityLog.enabled=true",
+	"--set", "experimental.fencing.authorityLog.bucket=authority-log",
+}
+
+// managerArgsAndMounts returns the manager container's arguments, volume
+// mounts and the pod's volumes, as rendered text.
+func managerArgsAndMounts(t *testing.T, raw string) (args []string, mounts, volumes string) {
+	t.Helper()
+	for _, d := range chartDocs(t, raw)["Deployment"] {
+		var dep appsv1.Deployment
+		require.NoError(t, yaml.Unmarshal([]byte(d), &dep))
+		if dep.Labels["app.kubernetes.io/component"] != "manager" {
+			continue
+		}
+		for _, c := range dep.Spec.Template.Spec.Containers {
+			if c.Name != "manager" {
+				continue
+			}
+			m, err := yaml.Marshal(c.VolumeMounts)
+			require.NoError(t, err)
+			v, err := yaml.Marshal(dep.Spec.Template.Spec.Volumes)
+			require.NoError(t, err)
+			return c.Args, string(m), string(v)
+		}
+	}
+	t.Fatal("no manager container rendered")
+	return nil, "", ""
+}
+
+// The chart's authority log values start the manager with the fencing
+// authority and the log flags, mount a static credentials Secret into the
+// manager container only, and refuse what the manager would refuse; the
+// default renders none of it.
+func TestChart_AuthorityLog(t *testing.T) {
+	raw, err := renderChart(t, append(slices.Clone(authorityLogChartValues),
+		"--set", "experimental.fencing.authorityLog.endpoint=https://store.invalid:9000",
+		"--set", "experimental.fencing.authorityLog.pathStyle=true",
+		"--set", "experimental.fencing.authorityLog.retention=17568h",
+		"--set", "experimental.fencing.authorityLog.credentialsSecret=authority-log-creds")...)
+	require.NoError(t, err, raw)
+	args, mounts, volumes := managerArgsAndMounts(t, raw)
+	for _, want := range []string{"--dev-fencing-authority", "--" + DevAuthorityLogBucketFlagName + "=authority-log",
+		"--" + DevAuthorityLogPrefixFlagName + "=" + DefaultLogPrefix, "--" + DevAuthorityLogEndpointFlagName + "=https://store.invalid:9000",
+		"--" + DevAuthorityLogPathStyleFlagName, "--" + DevAuthorityLogRetentionFlagName + "=17568h",
+		"--" + DevAuthorityLogCredentialsDirFlagName + "=/etc/virtrigaud/authority-log-credentials", "--leader-elect"} {
+		assert.Contains(t, args, want)
+	}
+	assert.Contains(t, mounts, "/etc/virtrigaud/authority-log-credentials")
+	assert.Contains(t, volumes, "secretName: authority-log-creds")
+	assert.Equal(t, 1, strings.Count(raw, "secretName: authority-log-creds"), "mounted into the manager only")
+
+	// Workload identity: no credentials mount.
+	raw, err = renderChart(t, authorityLogChartValues...)
+	require.NoError(t, err, raw)
+	args, mounts, _ = managerArgsAndMounts(t, raw)
+	assert.NotContains(t, strings.Join(args, " "), DevAuthorityLogCredentialsDirFlagName)
+	assert.NotContains(t, mounts, "authority-log-credentials")
+
+	// Default: nothing.
+	raw, err = renderChart(t)
+	require.NoError(t, err, raw)
+	assert.NotContains(t, raw, "dev-authority-log")
+	assert.NotContains(t, raw, "--dev-fencing-authority")
+
+	// Refusals.
+	for set, want := range map[string]string{
+		"experimental.fencing.authorityLog.bucket=":                             "not an S3 bucket name",
+		"experimental.fencing.authorityLog.bucket=Bad_Bucket":                   "not an S3 bucket name",
+		"experimental.fencing.authorityLog.prefix=/x":                           "leading or trailing slash",
+		"experimental.fencing.authorityLog.endpoint=https://h/path":             "no path",
+		"experimental.fencing.authorityLog.credentialsSecret=authority-custody": "its own Secret",
+		"experimental.authorityCustody.enabled=false":                           "authorityCustody.enabled=true",
+		"experimental.fencing.enabled=false":                                    "fencing.enabled=true",
+	} {
+		out, err := renderChart(t, append(slices.Clone(authorityLogChartValues), "--set", set)...)
+		require.Error(t, err, set)
+		assert.Contains(t, out, want, set)
+	}
 }

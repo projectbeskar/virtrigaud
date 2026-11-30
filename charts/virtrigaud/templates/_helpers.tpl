@@ -563,3 +563,48 @@ rbac.additionalRules entry covering Secrets).
 true
 {{- end -}}
 {{- end }}
+
+{{/*
+External authority log of the fencing authority (development builds only).
+Validates experimental.fencing.authorityLog and renders "true" when it is
+enabled. Enabling it starts the manager with --dev-fencing-authority and the
+log flags, so it needs experimental.fencing.enabled (the authority objects'
+RBAC and admission policy) and experimental.authorityCustody.enabled (the
+signer whose generation issuer signs the log's records). The S3 credentials
+Secret, when named, is mounted into the manager container only.
+*/}}
+{{- define "virtrigaud.authorityLog" -}}
+{{- $f := ((.Values.experimental | default dict).fencing | default dict) -}}
+{{- $al := ($f.authorityLog | default dict) -}}
+{{- if $al.enabled -}}
+{{- if not $f.enabled -}}
+{{- fail "experimental.fencing.authorityLog.enabled needs experimental.fencing.enabled=true: the authority objects' RBAC and admission policy" -}}
+{{- end -}}
+{{- if not (include "virtrigaud.authorityCustody" .) -}}
+{{- fail "experimental.fencing.authorityLog.enabled needs experimental.authorityCustody.enabled=true: the generation issuer that signs the log's records" -}}
+{{- end -}}
+{{- $bucket := toString ($al.bucket | default "") -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" $bucket) -}}
+{{- fail (printf "experimental.fencing.authorityLog.bucket: %q is not an S3 bucket name (it is required)" $bucket) -}}
+{{- end -}}
+{{- $prefix := toString ($al.prefix | default "virtrigaud-authority-log") -}}
+{{- if or (hasPrefix "/" $prefix) (hasSuffix "/" $prefix) (not (regexMatch "^[A-Za-z0-9!_.*'()/-]+$" $prefix)) -}}
+{{- fail (printf "experimental.fencing.authorityLog.prefix: %q must be a key prefix without a leading or trailing slash" $prefix) -}}
+{{- end -}}
+{{- $endpoint := toString ($al.endpoint | default "") -}}
+{{- if and $endpoint (not (regexMatch "^https?://[^/?#@ ]+/?$" $endpoint)) -}}
+{{- fail "experimental.fencing.authorityLog.endpoint must be a plain http:// or https:// URL with no path" -}}
+{{- end -}}
+{{- $cs := toString ($al.credentialsSecret | default "") -}}
+{{- if $cs -}}
+{{- if or (gt (len $cs) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $cs)) -}}
+{{- fail (printf "experimental.fencing.authorityLog.credentialsSecret: %q is not a Secret name" $cs) -}}
+{{- end -}}
+{{- $ac := (dig "authorityCustody" dict (.Values.experimental | default dict)) | default dict -}}
+{{- if or (eq $cs (toString $ac.keySecret)) (eq $cs (toString $ac.intentKeySecret)) -}}
+{{- fail "experimental.fencing.authorityLog.credentialsSecret must be its own Secret, not a custody Secret" -}}
+{{- end -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
