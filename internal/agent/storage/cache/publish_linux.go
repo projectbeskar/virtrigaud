@@ -498,8 +498,20 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 		SubStep: pb.StorageSubStep_STORAGE_SUB_STEP_INTENT, StagingName: p.op,
 		Target:    &pb.StorageTarget{Digest: req.Digest[:], Format: string(req.Format), SizeBytes: expected},
 		UrlSha256: urlSum[:], ReservedBytes: need, Waiters: uint32(waiters), OpId: id} // #nosec G115 -- a waiter count fits
+	if c.h.beforeIntent != nil {
+		c.h.beforeIntent(func() { fl.cancel(errSuperseded) })
+	}
 	if !guard.Off(guard.CacheIntentFirst) {
 		if err := c.commit(ctx, "publish-intent", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, id, p.rec) }); err != nil {
+			// A download cancelled just before its intent (another URL
+			// published the image, or it was abandoned) ends the way its
+			// context ended, not as an internal error.
+			if superseded(ctx) {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctxFailure(ctx)
+			}
 			return fail(ReasonInternal, "")
 		}
 	}

@@ -121,6 +121,9 @@ type hooks struct {
 	// abandonChecked is called after each abandonment check with whether
 	// it abandoned the download.
 	abandonChecked func(abandoned bool)
+	// beforeIntent is called just before a download commits its intent,
+	// with a function that cancels the download as superseded.
+	beforeIntent func(supersede func())
 	// afterStream is called once a download's body is complete, with a
 	// function that abandons the download.
 	afterStream func(abandon func())

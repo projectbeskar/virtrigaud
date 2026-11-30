@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -451,4 +452,20 @@ func TestHeldQuarantineKeepsItsName(t *testing.T) {
 	assert.True(t, isQuarantine(ev[0]), ev[0].GetHoldReason())
 	x.restart()
 	assert.Contains(t, x.trace(), "evict-resume:"+opName(ev[0].GetOpId())+quarantineSuffix)
+}
+
+// A download superseded just before it commits its intent ends without
+// error: its waiter joins again and gets the image, never CACHE_INTERNAL.
+func TestSupersededBeforeIntent(t *testing.T) {
+	x := newCx(t)
+	img := testImage()
+	x.serve("/img/a.raw", img)
+	var once sync.Once
+	x.h.beforeIntent = func(supersede func()) { once.Do(supersede) }
+	x.open()
+	r := x.req("/img/a.raw", img)
+	got := x.mustAcquire(r)
+	require.NoError(t, got.Close())
+	_, ok := x.cacheEntry(r)
+	assert.True(t, ok)
 }
