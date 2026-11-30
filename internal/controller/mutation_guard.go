@@ -101,6 +101,10 @@ const (
 	// guardAdoptionRefusalBound: an adoption request whose re-sends are
 	// refused adoptionMaxRefusals times holds its VM as an orphan.
 	guardAdoptionRefusalBound mutationGuard = "adoption-refusal-bound"
+	// guardPositionQuarantine: a host that reported an authority log
+	// position beyond the head without a grant naming it gets nothing at
+	// grant version 3.
+	guardPositionQuarantine mutationGuard = "host-position-quarantine"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -109,5 +113,6 @@ func mutationGuards() []mutationGuard {
 		guardMintEpochIsStartEpoch, guardGrantEpochIsTermEpoch, guardIntentMintEpoch, guardHWAckedReset, guardOrphanHold,
 		guardOperationSession, guardActivationComplete, guardFencingStateScope, guardMarkerListFailClosed, guardInheritedIdentity,
 		guardAdoptionVerified, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
-		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound}
+		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound,
+		guardPositionQuarantine}
 }

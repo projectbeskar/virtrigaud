@@ -16,6 +16,8 @@ limitations under the License.
 
 package fencing
 
+import "github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
+
 // Hosts keep the highest authority log position they accepted and the exact
 // grant, signed by this manager's authority, that set it. A position beyond
 // the log's head proves that the log (with etcd) was taken back only when
@@ -60,4 +62,38 @@ func JudgeHostPosition(head, claimed LogPosition, grant []byte, verifyGrant func
 		return HostPositionQuarantineHost
 	}
 	return HostPositionHoldProvider
+}
+
+// ReportHostPosition judges a host's reported authority log position
+// claimed, with the grant that set it, against the log head head the
+// manager verified for providerUID (JudgeHostPosition). The grant must
+// authenticate (grantverify.AuthenticatePositionGrant) under
+// Config.GrantAnchors as one of this install for providerUID and hostID,
+// naming exactly claimed. A position so proved beyond the head is kept: every
+// evaluation of the Provider holds it (HeldLogBehindHostPosition) while its
+// log head is below it. Proof is kept in this process only; a host reports
+// its position again at its next activation.
+func (a *Authority) ReportHostPosition(providerUID, hostID string, head, claimed LogPosition, grant []byte) HostPositionVerdict {
+	verify := func(raw []byte) (LogPosition, error) {
+		g, seq, err := grantverify.AuthenticatePositionGrant(raw, a.cfg.GrantAnchors, a.cfg.InstallID, providerUID, hostID)
+		return LogPosition{Incarnation: g, Seq: seq}, err
+	}
+	v := JudgeHostPosition(head, claimed, grant, verify)
+	if v == HostPositionHoldProvider {
+		a.mu.Lock()
+		if cur := a.hostAhead[providerUID]; cur.Less(claimed) {
+			a.hostAhead[providerUID] = claimed
+		}
+		a.mu.Unlock()
+	}
+	return v
+}
+
+// provenHostPosition is the highest log position a host proved for
+// providerUID.
+func (a *Authority) provenHostPosition(providerUID string) (LogPosition, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p, ok := a.hostAhead[providerUID]
+	return p, ok
 }

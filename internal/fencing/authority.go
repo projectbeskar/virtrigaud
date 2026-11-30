@@ -19,6 +19,7 @@ package fencing
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -98,6 +99,10 @@ type Config struct {
 	// during an authority log outage (the manager records a Warning Event,
 	// which leaves a copy outside etcd). It must not block.
 	OnRevocationQueued func(providerUID string, r Revocation)
+	// GrantAnchors are the operation-grant anchors a host's kept log
+	// position grant must verify to (ReportHostPosition); without them no
+	// host position is ever taken as evidence against the log.
+	GrantAnchors []*x509.Certificate
 	// CheckpointEvery is how many records after the newest checkpoint make
 	// a checkpoint due (default DefaultCheckpointEvery).
 	CheckpointEvery int
@@ -159,6 +164,9 @@ type Authority struct {
 	// unlogged is the number of queued revocations each Provider's floor
 	// record held at its last read (under mu).
 	unlogged map[string]int
+	// hostAhead is, per Provider, the highest log position a host proved
+	// with a grant this manager's authority signed (under mu).
+	hostAhead map[string]LogPosition
 
 	// hook, when set (tests), is called at each hookPoint; an error stops
 	// acquisition there.
@@ -200,6 +208,7 @@ func NewAuthority(cfg Config) (*Authority, error) {
 		last:       map[string]lastRead{},
 		now:        bootNow,
 		unlogged:   map[string]int{},
+		hostAhead:  map[string]LogPosition{},
 	}, nil
 }
 
@@ -498,6 +507,12 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	}
 	if st, retry, done := a.compareHead(ctx, providerUID, v, head); done {
 		return st, retry
+	}
+	// A host proved, with a grant this authority signed, a log position
+	// beyond the head: the log (with etcd) was taken back.
+	if ahead, ok := a.provenHostPosition(providerUID); ok && head.Position.Less(ahead) && !mutationOff(guardHostPositionHold) {
+		return held(HeldLogBehindHostPosition, fmt.Sprintf("a host proved log position %d/%d, beyond the log head %d/%d",
+			ahead.Incarnation, ahead.Seq, head.Position.Incarnation, head.Position.Seq)), false
 	}
 	// The log is at the floor record's position: queued revocations are
 	// appended first, then a due checkpoint, before anything else.

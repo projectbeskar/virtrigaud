@@ -62,6 +62,10 @@ type fakeActivator struct {
 	orders []contracts.ActivateOrder
 	// adopted are op_ids the host adopted: no longer listed.
 	adopted map[string]bool
+	// pos and posGrant are the authority log position the host reports and
+	// the grant that set it (nil: none).
+	pos      *opstore.EALPosition
+	posGrant []byte
 }
 
 func (f *fakeActivator) Activate(_ context.Context, o contracts.ActivateOrder) (contracts.AuthorityRead, error) {
@@ -98,7 +102,7 @@ func (f *fakeActivator) Activate(_ context.Context, o contracts.ActivateOrder) (
 	}
 	digest := bytes.Repeat([]byte{7}, 32)
 	a, err := answer.AuthorityAnswer(answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_ACTIVATE, GrantDigest: digest,
-		Outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, Fencing: &opstore.FencingState{HW: f.hw, MinGeneration: 1},
+		Outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, Fencing: &opstore.FencingState{HW: f.hw, MinGeneration: 1, EALPosition: f.pos, EALGrant: f.posGrant},
 		Inherited: inherited, Truncated: truncated, AfterOpID: o.AfterOpID})
 	require.NoError(f.t, err)
 	blob, err := answer.SignAs(f.p.HostKey, f.cert, f.p.Record, a)

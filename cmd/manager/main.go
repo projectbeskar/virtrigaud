@@ -738,7 +738,8 @@ func main() {
 			os.Exit(1)
 		}
 		authority, err := newFencingAuthority(context.Background(), restConfig, fencingLock, mgr.GetAPIReader(),
-			devOperationSigner.InstallID(), devAuthorityHold, devAuthorityLogOutageGrace, logOrNil(authorityLog))
+			devOperationSigner.InstallID(), devAuthorityHold, devAuthorityLogOutageGrace, logOrNil(authorityLog),
+			grantAnchorsOf(devOperationSigner))
 		if err != nil {
 			setupLog.Error(err, "unable to build the fencing authority")
 			os.Exit(1)

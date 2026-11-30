@@ -203,6 +203,9 @@ const (
 	// unreadable log, no queued revocation is drained and no checkpoint is
 	// written (both are appends).
 	guardNoUpkeepInGrace mutationGuard = "fencing-no-upkeep-in-grace"
+	// guardHostPositionHold: a log position a host proved beyond the head
+	// holds the Provider.
+	guardHostPositionHold mutationGuard = "fencing-host-position-hold"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -218,5 +221,6 @@ func mutationGuards() []mutationGuard {
 		guardLogRetentionExtend, guardJamExitVersionAware, guardLogConfigRecheck, guardLogQualifiedOnly,
 		guardRevokeEffectBeforeApplied, guardRevokeQueueFirst, guardRevocationQueuedEvent, guardNoRepinRevoked,
 		guardCheckpointDue, guardSignedPositionOnly, guardLogRecordIssuerProfile, guardLogRecordProvider, guardRevokeFailSafe,
-		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace}
+		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace,
+		guardHostPositionHold}
 }

@@ -460,3 +460,25 @@ func TestAuthority_CheckpointDueFromNewestCheckpoint(t *testing.T) {
 	assert.GreaterOrEqual(t, checkpoints, 2)
 	assert.Less(t, checkpoints, len(recs)/2+1, "one checkpoint per due interval, not one per evaluation attempt")
 }
+
+// A log position a host proved beyond the head holds the Provider while the
+// head is below it, and only that Provider (guard
+// fencing-host-position-hold; the proof itself is tested with real grants in
+// the development build).
+func TestAuthority_ProvenHostPositionHolds(t *testing.T) {
+	cs, ns := testClient(t)
+	log := &DirLog{Dir: t.TempDir()}
+	_, a := logTerm(t, cs, ns, log, nil, nil)
+	uid, other := newUID(), newUID()
+	st := a.Evaluate(context.Background(), uid)
+	require.False(t, st.Held, st.Message)
+	a.mu.Lock()
+	a.hostAhead[uid] = LogPosition{Incarnation: st.LogHead.Incarnation, Seq: st.LogHead.Seq + 3}
+	a.mu.Unlock()
+	requireHeld(t, a, uid, HeldLogBehindHostPosition)
+	requireEpoch(t, a, other)
+	a.mu.Lock()
+	a.hostAhead[uid] = st.LogHead
+	a.mu.Unlock()
+	requireEpoch(t, a, uid)
+}
