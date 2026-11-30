@@ -51,7 +51,9 @@ import (
 //
 // It returns nil when the binding is gone (the goal), and an error wrapping
 // ErrInDoubt when it holds (unknown evidence, a VMM present, an fsync
-// fault). It is not performed only when nothing was recorded (the pool not
+// fault). A hold is durable: a re-run with the same ref answers from it and
+// never retries, even when the evidence failed only transiently (a deadline
+// during the kill or the evidence); a new operation is needed. It is not performed only when nothing was recorded (the pool not
 // ready, the owning operation no longer runnable).
 func (m *Manager) DeleteBinding(ctx context.Context, ref StepRef, vm string, b []byte) error {
 	done, err := m.begin()

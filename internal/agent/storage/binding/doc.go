@@ -64,6 +64,11 @@ limitations under the License.
 // sub-step to the executor's evidence: a hold or an unfinished sub-step is
 // always unknown (or an error), never absent.
 //
+// A hold is durable: a re-run of the step with the same StepRef answers from
+// it and never retries, even when the hold came from a transient failure (a
+// deadline during the kill or the no-VMM evidence, for one). Resolving it
+// takes a new operation (a fenced Delete) or an operator.
+//
 // # Secrets
 //
 // No record, log line, audit event or error holds the request's user data,

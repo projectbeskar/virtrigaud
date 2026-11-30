@@ -411,6 +411,12 @@ func (e *Executor) Spec(op executor.Operation) (*binding.BindingSpec, error) {
 }
 
 // vmUID is the VM's development unix uid.
+//
+// WARNING: a hash modulo the range CAN COLLIDE: two VMs may get the same
+// uid, and the ACL of one VM's disks would then let the other's VMM open
+// them. This is acceptable only for fake VMs that never run. It must NEVER
+// be carried over to a real executor, which takes the uid from the
+// cluster-unique allocator.
 func (e *Executor) vmUID(vm string) uint32 {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(vm))

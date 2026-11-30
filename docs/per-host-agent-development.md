@@ -1634,12 +1634,17 @@ file) in inode order, the evidence checked again; the binding directory
 renamed to `trash/<op_id>` with both directory fsyncs under the pins; the
 binding's staging entries removed (their helpers killed first); the trash
 entry and an empty `vms/<vm-uid>` removed; the terminal with the marker
-bump removes the binding record. A delete of a binding with no record
-commits the tombstone when no pool has its directory, and holds when one
-does. `DeleteBinding` always writes the tombstone; only `UndoCreate`, the
-storage half of a future compensation (sub-key with the compensation flag),
-does not, and it refuses a binding its own create did not make or that may
-have booted.
+bump removes the binding record. The removal of an empty `vms/<vm-uid>`
+and a publish's creation of it and rename into it both run under the pool
+mutex, so one binding's delete never removes the directory under another
+binding's publish. A delete of a binding with no record commits the
+tombstone when no pool has its directory, and holds when one does.
+`DeleteBinding` always writes the tombstone; only `UndoCreate`, the storage
+half of a future compensation (sub-key with the compensation flag), does
+not. Under the binding lock and before recording anything, an undo refuses
+(`NOT_CREATED_BY_OPERATION`, not performed) a binding its own create did not
+make, one that may have booted (or whose boot history cannot be read) and
+one whose VM may run; it never kills a VMM.
 
 **Verification** (read-only): `READY` (seal, pool, VM, binding, generation
 against the store's record), every file's inode, birth time and stamp
@@ -1649,8 +1654,12 @@ group bits) and, on labelling hosts, the label. At boot the seed's SHA-256
 is compared too. **Boot** verifies, checks that `READY` names the VM uid it
 is given and that no VMM runs (it never kills), and returns a handle that
 keeps the binding lock and the verified files open until the VMM holds its
-own lock on those inodes (`ConfirmLocked` probes with `F_OFD_GETLK`); then
-`Release`, or `Abort` after a failed boot.
+own lock on those inodes (`ConfirmLocked` probes with `F_OFD_GETLK`).
+`Release` drops the binding lock only after `ConfirmLocked` succeeded on the
+handle; before that it refuses with `ErrNotConfirmed` and keeps the lock, and
+the caller kills the VMM, confirms its absence and calls `Abort`. `READY`
+itself must be agent-only (`0600`, no extended ACL), and a store file record
+without a role is unverifiable.
 
 **Results** (normative for every storage step):
 
@@ -1662,6 +1671,19 @@ own lock on those inodes (`ConfirmLocked` probes with `F_OFD_GETLK`); then
 | unfinished (only while a run is in progress) | in doubt | unknown | error |
 | `hold{reason}` | in doubt (wraps `binding.ErrInDoubt`) | unknown | error |
 | store read error | in doubt | unknown, error | error |
+
+A hold is durable: a re-run of the step with the same reference answers
+from it and never retries, even when it came from a transient failure (a
+deadline during the kill or the no-VMM evidence); a new operation (a fenced
+Delete) or an operator resolves it. The hold reasons are a closed set:
+`publish_unverifiable`, `inconsistent_store`, `frozen_publish`,
+`frozen_delete`, `binding_missing`, `journal_behind`, `pool_behind`,
+`ready_gen_mismatch` (reserved for disk grow), `unverifiable`,
+`vmm_present`, `vmm_evidence_unknown`, `fsync_error`, `marker_changed`,
+`pool_not_ready` and `pool_reregistered`. Every size of a binding is capped
+at 2^62 bytes and the space computations are overflow-checked; a missing
+birth time on a new file before the publish ends the step not performed
+(`NO_BIRTH_TIME`).
 
 A hold therefore ends `OutcomeUnknown` on both of the operation store's
 paths (a live run that returned in doubt, and recovery), never
@@ -1696,7 +1718,12 @@ over every executor's plans.
    never removed; every live binding is verified.
 4. The pools become ready, the administration socket listens, then the
    operation store's recovery runs and reads the storage outcomes through
-   the executor.
+   the executor. A pool whose cache recovery fails, or whose binding
+   recovery fails or leaves an operation it could not resolve, stays not
+   ready (`RECOVERY_FAILED`, with `image_cache` or `bindings` as detail);
+   its recovery runs again after one minute, doubling up to 30 minutes, for
+   as long as the agent runs, and the pool becomes ready once it succeeds
+   (an operator's pool command re-checks it too).
 
 At stop, after the runs drain, the storage operations reach a durable
 sub-step and the cache's downloads stop, both bounded by the drain timeout.

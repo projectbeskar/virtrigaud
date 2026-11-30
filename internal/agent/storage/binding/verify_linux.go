@@ -343,6 +343,11 @@ func (m *Manager) Verify(ctx context.Context, vm string, b []byte) (Verification
 // BootHandle holds a binding's lock from Boot until Release or Abort, with
 // the verified files open, so that no storage operation runs on the binding
 // until the VMM holds its own lock on the very inodes that were verified.
+//
+// The contract: Boot, then start the VMM on Disks; ConfirmLocked must
+// succeed before Release drops the binding lock (Release refuses with
+// ErrNotConfirmed otherwise and keeps the lock); on any failure the caller
+// kills the VMM, confirms its absence and calls Abort.
 type BootHandle struct {
 	// Disks are the files to attach: the root disk first, then the data
 	// disks by name, then the seed.
