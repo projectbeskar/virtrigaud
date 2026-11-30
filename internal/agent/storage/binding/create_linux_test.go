@@ -146,7 +146,7 @@ func TestCreateRefusals(t *testing.T) {
 	err = x.m.PrepareBinding(context.Background(), ref, x.spec(4096))
 	assert.Equal(t, ReasonOpNotRunnable, ReasonOf(err))
 
-	x.pools.setState(false, false)
+	x.pools.SetState(false, false)
 	_, err = x.create(x.spec(4096))
 	assert.Equal(t, ReasonStorageNotReady, ReasonOf(err))
 	assert.Empty(t, x.names("staging"))
@@ -173,9 +173,7 @@ func TestCreateRefusesShrink(t *testing.T) {
 // created (guard storage-space-precheck).
 func TestCreateSpacePrecheck(t *testing.T) {
 	x := newBx(t)
-	x.pools.smu.Lock()
-	x.pools.free = 32 << 10
-	x.pools.smu.Unlock()
+	x.pools.SetFree(32 << 10)
 	x.resetEvents()
 	_, err := x.create(x.spec(64 << 10))
 	require.ErrorIs(t, err, executor.ErrNotPerformed)

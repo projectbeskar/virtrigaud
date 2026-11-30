@@ -106,7 +106,7 @@ func TestCreateFsyncFaultHolds(t *testing.T) {
 	require.ErrorIs(t, err, ErrInDoubt)
 	require.NotErrorIs(t, err, executor.ErrNotPerformed)
 	assert.Equal(t, string(HoldFsyncError), ReasonOf(err))
-	assert.Equal(t, 1, x.pools.faultCount())
+	assert.Equal(t, 1, x.pools.Faults())
 	op, _ := x.op(ref)
 	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, op.GetSubStep())
 	ev, err := x.m.ResolvePrepare(context.Background(), ref)

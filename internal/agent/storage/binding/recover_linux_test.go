@@ -31,6 +31,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding/bindingtest"
 )
 
 // crashCreate runs a create that stops at the crash point.
@@ -95,16 +96,12 @@ func TestCreateCrashRecovery(t *testing.T) {
 func TestCreateRepairForward(t *testing.T) {
 	x := newBx(t)
 	s := x.spec(4096)
-	x.pools.smu.Lock()
-	x.pools.bumpCrash = true
-	x.pools.smu.Unlock()
+	x.pools.SetBumpCrash(true)
 	ref, err := x.create(s)
-	require.ErrorIs(t, err, errCrashed)
-	x.pools.smu.Lock()
-	x.pools.bumpCrash = false
-	x.pools.smu.Unlock()
+	require.ErrorIs(t, err, bindingtest.ErrCrashed)
+	x.pools.SetBumpCrash(false)
 	x.restart()
-	assert.Equal(t, 1, x.pools.repairs)
+	assert.Equal(t, 1, x.pools.Repairs())
 	op, _ := x.op(ref)
 	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_DONE, op.GetSubStep())
 	_, live := x.binding(s.VMUID, s.BindingID)
@@ -114,9 +111,7 @@ func TestCreateRepairForward(t *testing.T) {
 // A failed bump holds the create (written by the pool layer): in doubt.
 func TestCreateBumpFaultHolds(t *testing.T) {
 	x := newBx(t)
-	x.pools.smu.Lock()
-	x.pools.bumpFault = os.ErrInvalid
-	x.pools.smu.Unlock()
+	x.pools.SetBumpFault(os.ErrInvalid)
 	ref, err := x.create(x.spec(4096))
 	require.ErrorIs(t, err, ErrInDoubt)
 	assert.Equal(t, "fsync_error", ReasonOf(err))
@@ -283,7 +278,7 @@ func TestReferencedAndTraces(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, tr.Found())
 
-	x.pools.setState(false, false)
+	x.pools.SetState(false, false)
 	_, err = x.m.Traces(context.Background(), executor.Operation{OpID: rid()})
 	assert.Error(t, err, "a pool that cannot be scanned gives no retirement")
 }

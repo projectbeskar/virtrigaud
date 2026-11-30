@@ -107,7 +107,7 @@ func TestNoSecretsOutsideTheSeed(t *testing.T) {
 	x.mu.Unlock()
 	assert.NotContains(t, dump.String(), "CANARY")
 
-	require.NoError(t, filepath.Walk(x.pools.dir, func(p string, fi os.FileInfo, err error) error {
+	require.NoError(t, filepath.Walk(x.pools.Dir(), func(p string, fi os.FileInfo, err error) error {
 		if err != nil || fi.IsDir() || fi.Name() == "seed.iso" {
 			return err
 		}
