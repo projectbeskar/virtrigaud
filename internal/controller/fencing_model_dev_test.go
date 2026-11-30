@@ -42,6 +42,11 @@ package controller
 //     epoch rule, adoption, and the step-start epoch rule), with an in-process
 //     executor whose effects are the ground truth.
 //
+// The external authority log and host revocations are part of the model too
+// (fencing_model_log_dev_test.go): outages, revocations through the
+// authority's write order and fail-safe queue, and, for a share of the
+// seeds, the real object log on the in-process object-lock store.
+//
 // What it does not drive: the attestation driver's glue (HostAnswers.activate,
 // the paged activation answers, classifyInherited, adoption and holds,
 // sendVersion and prepareFencingSend); the model calls the trust,
@@ -209,7 +214,8 @@ type fmWorld struct {
 	ctx    context.Context
 	r      *mrand.Rand
 	cs     *k8sfake.Clientset
-	log    *fmMemLog
+	log    *fmLog
+	rev    *fmRevocations
 	terms  []*fmTerm
 	hosts  []*fmHost
 	ops    []*fmOp
@@ -229,6 +235,9 @@ type fmWorld struct {
 type fmStats struct {
 	terms, enrolments, rekeys, staleFloors, attests, activations, delayedApplied, delayedRefused,
 	minted, accepted, restamps, restampRefused, ran, quarantines atomic.Uint64
+	// The log's part: object-log seeds, outages, revocations logged and
+	// queued.
+	objectSeeds, outages, revLogged, revQueued atomic.Uint64
 }
 
 // fmGrant is a delayed activation grant.
@@ -288,8 +297,12 @@ func (e *fmExec) Goal(_ context.Context, op executor.Operation, _ executor.Step)
 // newFMWorld builds a seed's world under base.
 func newFMWorld(t testing.TB, seed uint64, base string, stats *fmStats) *fmWorld {
 	w := &fmWorld{t: t, stats: stats, ctx: context.Background(), r: mrand.New(mrand.NewPCG(seed, seed^0x9e3779b97f4a7c15)),
-		log: &fmMemLog{recs: map[string][]fencing.LogRecord{}}, byOpID: map[string]*fmOp{}, epochHolder: map[string]string{},
-		base: base}
+		log: newFMLog(t, seed), byOpID: map[string]*fmOp{}, epochHolder: map[string]string{}, base: base,
+		rev: &fmRevocations{applied: map[string]int{}, queued: map[string]bool{}, returned: map[string]bool{}, past: map[string][]string{}}}
+	w.log.onAppend = w.checkAppend
+	if w.log.srv != nil {
+		stats.objectSeeds.Add(1)
+	}
 	w.cs = k8sfake.NewClientset()
 	tracker := w.cs.Tracker()
 	// The fake applies JSON Patches with their tests (a failed test is a
@@ -345,6 +358,9 @@ func (w *fmWorld) close() {
 	for _, h := range w.hosts {
 		_ = h.s.Close()
 	}
+	if w.log.srv != nil {
+		w.log.srv.Close()
+	}
 }
 
 // current is the newest term (nil before the first).
@@ -376,8 +392,10 @@ func (w *fmWorld) newTerm() {
 	if err != nil {
 		w.t.Fatalf("take the lease: %v", err)
 	}
-	a, err := fencing.NewAuthority(fencing.Config{Client: w.cs, Lock: l, Log: w.log, InstallID: fmInstall,
-		PolicyCheck: func(context.Context) error { return nil }})
+	cfg := fencing.Config{Client: w.cs, Lock: l, Log: w.log, InstallID: fmInstall,
+		PolicyCheck: func(context.Context) error { return nil }}
+	w.authorityConfig(&cfg)
+	a, err := fencing.NewAuthority(cfg)
 	if err != nil {
 		w.t.Fatalf("authority: %v", err)
 	}
@@ -389,6 +407,9 @@ func (w *fmWorld) newTerm() {
 // evaluate evaluates provider in term t and checks EPOCH-UNIQUE.
 func (w *fmWorld) evaluate(t *fmTerm, provider string) fencing.State {
 	st := t.auth.Evaluate(w.ctx, provider)
+	if st.Held && st.Reason == fencing.HeldLogJammed {
+		w.violate("NO-JAM: %s held for a jammed log: %s", provider[:4], st.Message)
+	}
 	if st.Held {
 		w.logf("term %d: %s held (%s: %s)", t.idx, provider[:4], st.Reason, st.Message)
 		return st
@@ -454,6 +475,7 @@ func (w *fmWorld) approve(h *fmHost) {
 	_, _ = cryptoRandRead(w.r, id)
 	e := opstore.Enrolment{HostID: h.name, ID: id, ProviderUID: h.provider, InstallID: fmInstall, StartEpoch: h.start + 1,
 		FenceFloor: h.pending}
+	w.replaced(h)
 	if h.enrolled {
 		err = h.s.Reenrol(w.ctx, e)
 		w.stats.rekeys.Add(1)
@@ -758,8 +780,10 @@ func (w *fmWorld) step() {
 		if len(w.ops) > 0 {
 			w.restamp(w.current(), w.ops[w.r.IntN(len(w.ops))])
 		}
-	default:
+	case k < 93:
 		w.execute(w.pickHost())
+	default:
+		w.logStep()
 	}
 }
 
@@ -767,6 +791,7 @@ func (w *fmWorld) step() {
 // fresh, running operation.
 func (w *fmWorld) quiesce() {
 	w.logf("quiesce")
+	w.log.setDown(false)
 	w.newTerm()
 	t := w.current()
 	for _, p := range fmProviders {
@@ -798,6 +823,7 @@ func (w *fmWorld) quiesce() {
 			return
 		}
 	}
+	w.checkRevocationsLogged()
 }
 
 // runFMSeed runs one seed and returns its failure (empty: none) and trace.
@@ -809,6 +835,7 @@ func runFMSeed(t testing.TB, seed uint64, base string, stats *fmStats) (string, 
 	w.newTerm()
 	for i := 0; i < fmSteps && w.failed == ""; i++ {
 		w.step()
+		w.checkLog()
 	}
 	if w.failed == "" {
 		w.quiesce()
@@ -887,4 +914,6 @@ func TestFencingProtocolModel(t *testing.T) {
 		stats.terms.Load(), stats.enrolments.Load(), stats.rekeys.Load(), stats.staleFloors.Load(), stats.attests.Load(),
 		stats.activations.Load(), stats.delayedApplied.Load(), stats.delayedRefused.Load(), stats.minted.Load(), stats.accepted.Load(),
 		stats.ran.Load(), stats.restamps.Load(), stats.restampRefused.Load())
+	t.Logf("log: object-log seeds %d, outages %d, revocations logged %d / queued %d", stats.objectSeeds.Load(),
+		stats.outages.Load(), stats.revLogged.Load(), stats.revQueued.Load())
 }

@@ -76,11 +76,20 @@ func (a *Authority) checkpointDue(recs []LogRecord) bool {
 	if len(recs) < 2 || mutationOff(guardCheckpointDue) {
 		return false
 	}
-	base := recs[0]
+	// The newest checkpoint (a log may return records from before it), or
+	// the genesis.
+	from := 0
+	for i := len(recs) - 1; i > 0; i-- {
+		if recs[i].Kind == LogRecordCheckpoint {
+			from = i
+			break
+		}
+	}
+	base := recs[from]
 	if base.Kind != LogRecordCheckpoint && base.Kind != LogRecordGenesis {
 		return false
 	}
-	after := len(recs) - 1
+	after := len(recs) - 1 - from
 	if after >= a.cfg.CheckpointEvery {
 		return true
 	}
