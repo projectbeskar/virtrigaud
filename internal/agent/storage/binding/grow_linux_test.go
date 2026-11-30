@@ -23,6 +23,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -672,6 +673,9 @@ func TestGrowGoalWithoutRecordAndInputs(t *testing.T) {
 	reached, err = x.goal(ref, s, 8192)
 	require.NoError(t, err)
 	assert.True(t, reached)
+	reached, err = x.goal(ref, s, 4096)
+	require.NoError(t, err)
+	assert.False(t, reached, "a target below the recorded size is a refused shrink, never reached (guard storage-grow-goal-shrink)")
 	reached, err = x.m.GrowGoal(context.Background(), ref, "vm-nobody", rid(), 1)
 	require.NoError(t, err)
 	assert.False(t, reached)
@@ -680,4 +684,216 @@ func TestGrowGoalWithoutRecordAndInputs(t *testing.T) {
 	assert.Equal(t, ReasonInvalidRequest, ReasonOf(x.m.GrowOffline(context.Background(), comp, s.VMUID, s.BindingID, growTarget)))
 	assert.Equal(t, ReasonInvalidRequest, ReasonOf(x.m.RecordOnlineGrow(context.Background(), ref, "Bad_VM", s.BindingID, growTarget)))
 	assert.Equal(t, ReasonInvalidRequest, ReasonOf(x.m.GrowOffline(context.Background(), ref, s.VMUID, []byte{1}, growTarget)))
+}
+
+// An fsync fault that reports ENOSPC or EDQUOT at any durability point of a
+// grow is a fault, not a lack of space: the grow holds, the pool is latched
+// and the fault recorded, and nothing is left pending (guard
+// storage-grow-fault-not-pending). The same in a pending rewrite's
+// completion.
+func TestGrowFsyncFaultWithNoSpaceErrnoHolds(t *testing.T) {
+	for _, errno := range []error{unix.ENOSPC, unix.EDQUOT} {
+		for _, g := range []guard.Name{guard.StorageSyncGrow, guard.StorageSyncReadyRewritePart, guard.StorageSyncReadyRewriteDir} {
+			t.Run(errno.Error()+"/"+string(g), func(t *testing.T) {
+				x := newBx(t)
+				s := x.spec(4096)
+				x.mustCreate(s)
+				x.h.failSync = map[guard.Name]error{g: errno}
+				x.open()
+				ref, err := x.grow(s, growTarget)
+				require.ErrorIs(t, err, ErrInDoubt)
+				assert.Equal(t, string(HoldFsyncError), ReasonOf(err))
+				assert.Equal(t, 1, x.pools.Faults())
+				assert.Nil(t, x.mustBinding(s).GetPendingReadyRewrite())
+				op, _ := x.op(ref)
+				assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, op.GetSubStep())
+			})
+		}
+	}
+	t.Run("completion", func(t *testing.T) {
+		x := newBx(t)
+		s := x.spec(4096)
+		x.mustCreate(s)
+		x.h.readyWriteErr = func() error { return unix.ENOSPC }
+		x.open()
+		_, err := x.grow(s, growTarget)
+		require.NoError(t, err)
+		x.h.readyWriteErr = nil
+		x.h.failSync = map[guard.Name]error{guard.StorageSyncReadyRewritePart: unix.ENOSPC}
+		x.open()
+		_, err = x.m.completePending(context.Background(), s.VMUID, s.BindingID, false)
+		require.Error(t, err)
+		assert.Equal(t, 1, x.pools.Faults(), "the fault is recorded")
+		assert.NotNil(t, x.mustBinding(s).GetPendingReadyRewrite())
+	})
+}
+
+// Completing a pending rewrite holds the binding only on definite evidence:
+// a disk below the recorded size (guard storage-grow-pending-size). A binding
+// that merely fails to verify stays pending and is retried (guard
+// storage-grow-pending-hold-definite).
+func TestGrowPendingCompletionEvidence(t *testing.T) {
+	pend := func(t *testing.T) (*bx, *BindingSpec) {
+		x := newBx(t)
+		s := x.spec(4096)
+		x.mustCreate(s)
+		x.h.readyWriteErr = func() error { return unix.ENOSPC }
+		x.open()
+		_, err := x.grow(s, growTarget)
+		require.NoError(t, err)
+		x.h.readyWriteErr = nil
+		x.open()
+		return x, s
+	}
+	t.Run("below the recorded size", func(t *testing.T) {
+		x, s := pend(t)
+		x.setDisk(s, 100000)
+		br, err := x.m.completePending(context.Background(), s.VMUID, s.BindingID, false)
+		require.NoError(t, err)
+		assert.Equal(t, pb.StorageBindingState_STORAGE_BINDING_STATE_HELD, br.GetState())
+		assert.Equal(t, uint64(1), x.readyOf(s).Gen, "READY was not rewritten over a short disk")
+	})
+	t.Run("does not verify", func(t *testing.T) {
+		x, s := pend(t)
+		require.NoError(t, os.Remove(x.bindingDir(s)+"/seed.iso"))
+		br, err := x.m.completePending(context.Background(), s.VMUID, s.BindingID, false)
+		require.Error(t, err)
+		assert.Equal(t, pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE, br.GetState())
+		assert.NotNil(t, br.GetPendingReadyRewrite(), "still pending, to be retried")
+		x.restart()
+		assert.True(t, x.hasAudit("binding_ready_pending", "retry") || x.hasAudit("binding_unverified", ""))
+		assert.NotNil(t, x.mustBinding(s).GetPendingReadyRewrite())
+	})
+}
+
+// A grow that failed after its extension without a hold leaves its record
+// open: another grow and a boot are refused until a fenced delete resolves it
+// (guards storage-grow-open-resize, storage-boot-grow-open). Recovery of a
+// grow refuses a tombstoned binding and holds one that is not live (guard
+// storage-grow-recover-binding-state).
+func TestGrowOpenRecordBlocksBindingAndRecoveryChecksState(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	x.crashGrow(s, "after-grow-sync", growTarget, false)
+	_, err := x.grow(s, 2*growTarget)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.Equal(t, ReasonGrowInDoubt, ReasonOf(err))
+	_, err = x.m.Boot(context.Background(), s.VMUID, s.BindingID, testUID)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.Equal(t, ReasonGrowInDoubt, ReasonOf(err))
+
+	t.Run("tombstoned", func(t *testing.T) {
+		x := newBx(t)
+		s := x.spec(4096)
+		x.mustCreate(s)
+		ref := x.crashGrow(s, "after-grow-truncate", growTarget, false)
+		x.tombstone(s.VMUID, s.BindingID)
+		x.restart()
+		op, _ := x.op(ref)
+		assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_NOT_PERFORMED, op.GetSubStep())
+		assert.Equal(t, ReasonBindingTombstoned, op.GetHoldReason())
+		assert.Equal(t, uint64(1), x.readyOf(s).Gen, "no READY rewrite for a deleting binding")
+	})
+	t.Run("not live", func(t *testing.T) {
+		x := newBx(t)
+		s := x.spec(4096)
+		x.mustCreate(s)
+		ref := x.crashGrow(s, "after-grow-truncate", growTarget, false)
+		br := proto2(x.mustBinding(s))
+		br.State = pb.StorageBindingState_STORAGE_BINDING_STATE_HELD
+		x.putBinding(s, br)
+		x.restart()
+		op, _ := x.op(ref)
+		assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, op.GetSubStep())
+		assert.Equal(t, string(HoldInconsistentStore), op.GetHoldReason())
+		assert.Equal(t, uint64(1), x.readyOf(s).Gen)
+	})
+}
+
+// Recovery reads the grow's mode strictly: offline, online, or a hold (guard
+// storage-grow-mode-strict).
+func TestGrowRecoveryModeIsStrict(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	ref := x.crashGrow(s, "after-grow-intent", growTarget, false)
+	op, _ := x.op(ref)
+	op = proto3(op)
+	op.Target.Format = "sideways"
+	_, err := x.j.Update(context.Background(), func(tx *journal.Tx) error { return storage.PutOp(tx, ref.opRef(), ref.Step, op) })
+	require.NoError(t, err)
+	x.restart()
+	got, _ := x.op(ref)
+	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, got.GetSubStep())
+	assert.Equal(t, string(HoldInconsistentStore), got.GetHoldReason())
+}
+
+func proto3(op *pb.StorageOp) *pb.StorageOp {
+	next, _ := proto.Clone(op).(*pb.StorageOp)
+	return next
+}
+
+// A VMM that appears after the first evidence call is caught by the second,
+// taken after the pin: nothing is extended.
+func TestGrowEvidenceRechecked(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	x.fence.flipAt = 2
+	_, err := x.grow(s, growTarget)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.Equal(t, ReasonVMMPresent, ReasonOf(err))
+	assert.Equal(t, int64(8192), x.diskSize(s))
+	assert.GreaterOrEqual(t, x.fence.calls, 2)
+}
+
+// The space need's sum is overflow-checked (guard storage-size-overflow).
+func TestGrowSpaceNeedOverflow(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	x.o.HeadroomBytes = ^uint64(0)
+	x.open()
+	_, err := x.grow(s, growTarget)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.Equal(t, ReasonInvalidRequest, ReasonOf(err))
+	assert.Equal(t, int64(8192), x.diskSize(s))
+}
+
+// A grow waits for the binding lock a boot or a delete holds (guard
+// storage-binding-lock) and does not run on a pool that is not ready (guard
+// storage-live-root-ready-only).
+func TestGrowLockAndPoolState(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	short := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), 300*time.Millisecond)
+	}
+	h, err := x.m.Boot(context.Background(), s.VMUID, s.BindingID, testUID)
+	require.NoError(t, err)
+	ref, _ := x.runnable()
+	ctx, cancel := short()
+	err = x.m.GrowOffline(ctx, ref, s.VMUID, s.BindingID, growTarget)
+	cancel()
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.Equal(t, ReasonDeadline, ReasonOf(err), "the boot holds the binding lock")
+	assert.Equal(t, int64(8192), x.diskSize(s))
+	h.Abort()
+
+	held, err := x.m.lockBinding(context.Background(), s.VMUID, s.BindingID)
+	require.NoError(t, err)
+	ref2, _ := x.runnable()
+	ctx, cancel = short()
+	err = x.m.GrowOffline(ctx, ref2, s.VMUID, s.BindingID, growTarget)
+	cancel()
+	assert.Equal(t, ReasonDeadline, ReasonOf(err), "a delete in progress holds the binding lock")
+	held.Release()
+
+	x.pools.SetState(false, true)
+	_, err = x.grow(s, growTarget)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.Equal(t, ReasonStorageNotReady, ReasonOf(err))
+	assert.Equal(t, int64(8192), x.diskSize(s))
 }

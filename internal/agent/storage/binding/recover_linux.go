@@ -255,8 +255,16 @@ func (m *Manager) recoverOp(ctx context.Context, root *fsx.Root, o storedOp) err
 		err = d.resume(ctx)
 	case pb.StorageOpKind_STORAGE_OP_KIND_RESIZE:
 		r := &resizeRun{m: m, ref: o.ref, vm: o.op.GetVmUid(), b: o.op.GetBindingId(), pool: o.op.GetPool(), root: root, rec: o.op,
-			target: o.op.GetTarget().GetSizeBytes(), online: o.op.GetTarget().GetFormat() == growOnline, frozen: frozen, recovery: true}
-		err = r.resume(ctx)
+			target: o.op.GetTarget().GetSizeBytes(), frozen: frozen, recovery: true}
+		switch mode := o.op.GetTarget().GetFormat(); {
+		case mode == growOnline:
+			r.online = true
+			err = r.resume(ctx)
+		case mode == growOffline || guard.Off(guard.StorageGrowModeStrict):
+			err = r.resume(ctx)
+		default:
+			err = r.hold(ctx, HoldInconsistentStore, errors.New("the grow record names no known mode"))
+		}
 	default:
 		return nil
 	}

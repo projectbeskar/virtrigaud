@@ -534,3 +534,25 @@ func TestGrowRequestErrors(t *testing.T) {
 	require.ErrorIs(t, err, executor.ErrNotPerformed)
 	assert.NotContains(t, err.Error(), "CANARY")
 }
+
+// A grow step whose request names no disk size has nothing to do: its goal
+// holds (and its inspection finds it present) with the request bytes, and
+// without them nothing is known (no record: false).
+func TestGrowGoalOfNoOpStep(t *testing.T) {
+	e, err := fakestorage.New(fakestorage.Options{Dir: t.TempDir(), Pool: "pool-a", UIDBase: 200000, UIDCount: 1000})
+	require.NoError(t, err)
+	x := newHx(t)
+	e.Attach(x.m, x.s.Journal())
+	step := executor.Step{Name: fakestorage.StepStorageGrow, Irreversible: true}
+	op := executor.Operation{OpID: rid(), VMUID: "vm-a", BindingID: rid(), Kind: kReconfigure, Payload: reconfigurePayload(t, 0)}
+	ok, err := e.Goal(context.Background(), op, step)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ev, err := e.Inspect(context.Background(), op, step)
+	require.NoError(t, err)
+	assert.Equal(t, executor.EvidencePresent, ev)
+	op.Payload = nil
+	ok, err = e.Goal(context.Background(), op, step)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}

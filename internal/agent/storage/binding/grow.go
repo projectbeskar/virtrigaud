@@ -88,7 +88,14 @@ func (m *Manager) GrowGoal(ctx context.Context, ref StepRef, vm string, b []byte
 		if err != nil {
 			return false, fmt.Errorf("read the binding: %w", err)
 		}
-		return has && target > 0 && storeRootSizeMin(br) >= target, nil
+		if !has || target == 0 {
+			return false, nil
+		}
+		min := storeRootSizeMin(br)
+		if guard.Off(guard.StorageGrowGoalShrink) {
+			return min >= target, nil
+		}
+		return min == target, nil
 	}
 	if op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_RESIZE && !guard.Off(guard.StorageStepKindMatch) {
 		return false, inDoubt(string(HoldInconsistentStore), fmt.Errorf("the step's storage record is a %v", op.GetKind()))
@@ -192,6 +199,11 @@ func (m *Manager) grow(ctx context.Context, ref StepRef, vm string, b []byte, ta
 		}
 		return notPerformed(ReasonBindingNotLive, errors.New("binding "+br.GetState().String()))
 	}
+	if open, err := m.resizeInDoubt(ctx, br.GetPool(), vm, b, ref); err != nil {
+		return inDoubt("store", err)
+	} else if open && !guard.Off(guard.StorageGrowOpenResize) {
+		return notPerformed(ReasonGrowInDoubt, errors.New("another grow of the binding is unfinished or held"))
+	}
 	if br.GetPendingReadyRewrite() != nil && !guard.Off(guard.StorageGrowPendingFirst) {
 		if br, err = m.completePending(ctx, vm, b, false); err != nil {
 			return notPerformed(ReasonPendingReady, err)
@@ -202,7 +214,7 @@ func (m *Manager) grow(ctx context.Context, ref StepRef, vm string, b []byte, ta
 	}
 	r := &resizeRun{m: m, ref: ref, vm: vm, b: b, pool: br.GetPool(), target: target, online: online}
 	st, ok := m.o.Pools.PoolStatus(r.pool)
-	if !ok || !st.Ready {
+	if !ok {
 		return notPerformed(ReasonStorageNotReady, nil)
 	}
 	if r.root, err = m.root(r.pool, false); err != nil {
@@ -428,6 +440,23 @@ func (r *resizeRun) steps(ctx context.Context) error {
 	if !ok {
 		return r.noBinding(ctx)
 	}
+	if !guard.Off(guard.StorageGrowRecoverBindingState) {
+		var tomb bool
+		if err := m.o.Journal.View(ctx, func(tx *journal.Tx) error {
+			var err error
+			tomb, err = storage.Tombstoned(tx, r.vm, r.b)
+			return err
+		}); err != nil {
+			return err
+		}
+		switch {
+		case tomb:
+			// The binding is being deleted: its disk goes with it.
+			return notPerformed(ReasonBindingTombstoned, nil)
+		case br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE:
+			return inDoubt(string(HoldInconsistentStore), errors.New("binding "+br.GetState().String()))
+		}
+	}
 	st, ok := m.o.Pools.PoolStatus(r.pool)
 	if !ok {
 		return inDoubt(string(HoldPoolNotReady), nil)
@@ -508,8 +537,8 @@ func (r *resizeRun) steps(ctx context.Context) error {
 	if truncate {
 		_ = disk.f.Unpin() // released after the fsync of the grown disk; closing it would also release it
 	}
-	if err := m.rewriteReady(in.dir, rd, r.ref.OpID, r.target); err != nil {
-		if !isNoSpace(err) {
+	if err := m.rewriteReady(in.dir, in.rd, r.ref.OpID, r.target); err != nil {
+		if !noSpaceForReady(err) {
 			return err
 		}
 		r.pending = true
@@ -630,6 +659,39 @@ func (r *resizeRun) finish(ctx context.Context) error {
 	return nil
 }
 
+// noSpaceForReady reports whether a READY rewrite failed for lack of space:
+// ENOSPC or EDQUOT that is not an fsync or I/O fault. A fault (the pool is
+// latched) is never a reason to leave the rewrite pending.
+func noSpaceForReady(err error) bool {
+	if guard.Off(guard.StorageGrowFaultNotPending) {
+		return isNoSpace(err)
+	}
+	return isNoSpace(err) && !isFault(err)
+}
+
+// resizeInDoubt reports whether the binding has a resize record, other than
+// ref's own, that is unfinished or held: such a grow left the disk and READY
+// undecided, so nothing else runs on the binding until a fenced Delete
+// resolves it.
+func (m *Manager) resizeInDoubt(ctx context.Context, poolName, vm string, b []byte, ref StepRef) (bool, error) {
+	ops, err := m.poolOps(ctx, poolName)
+	if err != nil {
+		return false, err
+	}
+	for _, o := range ops {
+		if o.op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_RESIZE || o.op.GetVmUid() != vm || !bytes.Equal(o.op.GetBindingId(), b) {
+			continue
+		}
+		if bytes.Equal(o.ref.OpID, ref.OpID) && bytes.Equal(o.ref.EnrolmentID, ref.EnrolmentID) && o.ref.Step == ref.Step {
+			continue
+		}
+		if !storage.Terminal(o.op.GetSubStep()) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // removeStaleReady removes a READY.part a crashed rewrite left in the
 // binding directory (garbage: READY itself is only ever replaced by rename).
 func removeStaleReady(dir *fsx.File) error {
@@ -658,7 +720,7 @@ func (m *Manager) rewriteReady(dir *fsx.File, rd *ready.Ready, op []byte, target
 	next.Files = slices.Clone(rd.Files)
 	for i := range next.Files {
 		if next.Files[i].Role == ready.RoleRoot {
-			next.Files[i].SizeMin = target
+			next.Files[i].SizeMin = max(next.Files[i].SizeMin, target)
 		}
 	}
 	raw, err := ready.Encode(&next)
@@ -748,13 +810,26 @@ func (m *Manager) completePending(ctx context.Context, vm string, b []byte, reco
 	}
 	in, v := m.inspect(root, rel, st.PoolUUID, vm, b, check, false, unix.O_RDONLY)
 	defer in.close()
+	// Only definite evidence holds the binding for good: a disk below the
+	// size the grow recorded, on a file whose identity verified. Any other
+	// failure to verify (a transient read, say) leaves the rewrite pending
+	// to be retried.
+	if !v.Verified && !guard.Off(guard.StorageGrowPendingHoldDefinite) {
+		return br, fmt.Errorf("the binding does not verify: %s: %s", v.Hold, v.Detail)
+	}
 	disk := rootOf(in)
-	if !v.Verified || disk == nil || disk.size < p.GetSizeMin() {
+	if disk == nil {
+		return br, errors.New("the binding has no root disk")
+	}
+	if disk.size < p.GetSizeMin() && !guard.Off(guard.StorageGrowPendingSize) {
 		return m.holdBinding(ctx, vm, b, br, HoldUnverifiable)
 	}
 	if !rewritten {
-		if err := m.rewriteReady(in.dir, rd, p.GetOp().GetOpId(), p.GetSizeMin()); err != nil {
+		if err := m.rewriteReady(in.dir, in.rd, p.GetOp().GetOpId(), p.GetSizeMin()); err != nil {
 			_ = in.dir.Unlink(ready.PartName, false)
+			if !noSpaceForReady(err) && isFault(err) {
+				m.recordFault(ctx, br.GetPool(), StepRef{EnrolmentID: p.GetOp().GetEnrolmentId(), OpID: p.GetOp().GetOpId()}, err)
+			}
 			return br, err
 		}
 	}

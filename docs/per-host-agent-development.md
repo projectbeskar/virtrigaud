@@ -1677,7 +1677,7 @@ the binding does not verify, or the target is zero or above the 2^62 cap.
   a grow whose `READY` rewrite is pending) is true; not performed is false,
   a positive observation; a hold or an unfinished record is an error. With
   no record it is true only when the binding's recorded `size_min` is
-  already at the target.
+  exactly the target (a target below it is a refused shrink, never reached).
 
 **The READY rewrite** (inside a grow). Under the binding lock: a stale
 `READY.part` is removed; `READY.part` is created exclusively with the record
@@ -1699,8 +1699,8 @@ leftover is removed first by recovery and by the next rewrite.
 | an online grow, the disk below the target | held (`grow_size_below_target`) |
 | a generation that is neither the record's nor the next one | held (`ready_gen_mismatch`) |
 
-**A `READY` rewrite that does not fit on the pool.** When creating or writing
-`READY.part` fails for lack of space after the disk grew, the grow is done:
+**A `READY` rewrite that does not fit on the pool.** Only when creating or writing
+`READY.part` fails for lack of space (ENOSPC or EDQUOT) after the disk grew, the grow is done:
 the terminal commits with the binding's `size_min` at the target and a
 *pending rewrite* (`{op, file, size_min, generation}`) in the binding record;
 `READY` and the record's generation stay as they were, and the binding still
@@ -1710,9 +1710,27 @@ recovery that verifies every live binding completes a pending rewrite
 completion; one commit then stores the generation and clears the mark, with
 no marker bump since the grow's own terminal bumped); a rewrite that still
 does not fit stays pending, and the next grow of the binding completes it
-first. A binding whose `READY` has a generation that fits neither case, or
-whose disk is below the recorded size, is marked held (`ready_gen_mismatch`
-or `unverifiable`) and refuses a grow (`BINDING_NOT_LIVE`).
+first. An fsync or I/O fault, even one that reports ENOSPC or EDQUOT, is never
+"no space": it holds the grow (`fsync_error`), latches the pool and records
+the fault, in a grow and in a completion alike. A binding is marked held only
+on definite evidence: a `READY` generation that fits neither case
+(`ready_gen_mismatch`), or a disk below the size the grow recorded on a file
+whose identity verified (`unverifiable`); a held binding refuses a grow
+(`BINDING_NOT_LIVE`). Any other failure to verify leaves the rewrite pending,
+reported like the start-up verification pass reports it, and retried.
+
+**An open resize record.** A grow that failed after its extension without a
+hold (or held) leaves its `resize` record open. Until a fenced Delete
+resolves it, another grow of the binding is refused (`GROW_IN_DOUBT`) and so
+is a boot. Recovery of a grow refuses a tombstoned binding (`BINDING_TOMBSTONED`,
+not performed, since the disk is going away) and holds one that is not live
+(`inconsistent_store`), and reads the mode recorded in the intent strictly
+(offline or online; anything else holds as `inconsistent_store`).
+
+**Downgrade.** An older agent keeps the unknown `pending_ready_rewrite`
+field when it rewrites a binding record and verifies against `READY`'s
+smaller `size_min`, so a binding with a pending rewrite still verifies; the
+plan version check refuses a downgrade while operations are open.
 
 **Verification** (read-only): `READY` (seal, pool, VM, binding, generation
 against the store's record), every file's inode, birth time and stamp

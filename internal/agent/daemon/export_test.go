@@ -55,3 +55,7 @@ func SetActivationTimeout(t testing.TB, d time.Duration) {
 	activationTimeout = d
 	t.Cleanup(func() { activationTimeout = old })
 }
+
+// ExecutorPlanVersion is the plan version the daemon records for its
+// executors, for the external tests.
+const ExecutorPlanVersion = executorPlanVersion

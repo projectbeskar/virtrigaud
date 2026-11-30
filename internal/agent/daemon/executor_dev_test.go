@@ -72,10 +72,8 @@ func refusedStart(t *testing.T, h *host, reason string) {
 	}
 }
 
-// daemonPlanVersion is the plan version the daemon records for its executors
-// (executorPlanVersion; 2 since the fakestorage Reconfigure plan gained a
-// storage step).
-const daemonPlanVersion = 2
+// daemonPlanVersion is the plan version the daemon records for its executors.
+const daemonPlanVersion = daemon.ExecutorPlanVersion
 
 // A check that cannot read the store refuses the start and records nothing:
 // the executor the store remembers stays, so that the next start is judged

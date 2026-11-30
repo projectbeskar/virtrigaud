@@ -213,6 +213,8 @@ const (
 	// ReasonGrowReverted: recovery found the disk below the grow's target:
 	// the grow never reached the disk, or power loss took it back.
 	ReasonGrowReverted = "GROW_REVERTED"
+	// ReasonGrowInDoubt: another grow of the binding is unfinished or held.
+	ReasonGrowInDoubt = "GROW_IN_DOUBT"
 	// ReasonPendingReady: a pending READY rewrite of an earlier grow could
 	// not be completed, so no new grow was started.
 	ReasonPendingReady = "PENDING_READY"

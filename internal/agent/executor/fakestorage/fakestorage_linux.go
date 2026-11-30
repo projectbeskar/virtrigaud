@@ -336,6 +336,9 @@ func (e *Executor) Goal(ctx context.Context, op executor.Operation, step executo
 		if err != nil {
 			return false, err
 		}
+		if op.Payload != nil && target == 0 {
+			return true, nil // the request names no disk size: the step has nothing to do
+		}
 		s, j, err := e.attached()
 		if err != nil {
 			return false, err
