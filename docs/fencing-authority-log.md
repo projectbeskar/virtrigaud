@@ -256,9 +256,14 @@ have been taken back.
 | An append fails mid-acquisition | the Provider holds; the floor record and the Lease are not touched |
 | A revocation during an outage | applied at once and queued (see [Revocations](#revocations)) |
 
-The default is strict: an unreadable log holds the Provider. A bounded grace that uses
-the head the current term last verified (at most 15 minutes, default 0) is part of the
-fencing activation work (`--dev-authority-log-outage-grace`), not of this backend.
+The default is strict: an unreadable log holds the Provider. With
+`--dev-authority-log-outage-grace` (at most 15 minutes, default 0; see
+[fencing-activation.md](fencing-activation.md)), an evaluation may use the head the
+current term last verified while the floor record's applied position still equals it.
+While the grace stands in for the log, no epoch is acquired, no queued revocation is
+appended and no checkpoint is written (each of those is an append, which would fail and
+hold the Provider the grace keeps); they run at the first evaluation after the log is
+back, queued revocations first.
 
 ## Revocations
 
@@ -266,18 +271,26 @@ Revoking a host enrolment removes trust, so it is never refused, and the durable
 is the log's `revoke_host` record, keyed by the enrolment id. The Host's
 `spec.revoked` is only the request: reverting it does not un-revoke.
 
+**Who calls it.** In a manager started with the fencing authority, the Host controller
+records the revocation of a fencing Provider's host (`spec.revoked` set on a Host with a
+current enrolment) through the authority, and supplies the effect: the Host's enrolment
+is retired by id and its pins removed (the same as a local revocation), saved by the
+effect itself. The authority applies that effect again when it absorbs a revocation
+record. Revocations of other Provider types stay local.
+
 **Write order:** the log record, then the effect (retire the enrolment by id, drop its
 pins, close its connections; idempotent), then the floor record's applied position. A
 crash after the record or after the effect leaves the log one record ahead, and the
 next evaluation absorbs it by applying the effect again before it raises the floor
-record. A manager configured without a revocation effect does not absorb a revocation
-record; it holds the Provider (`eal_ahead`).
+record. A manager configured without a revocation effect (no Host controller, for
+example without per-host agent enrolment) does not absorb a revocation record; it holds
+the Provider (`eal_ahead`).
 
 **During an outage** (the log cannot be read or written, or is not at the floor
 record's position): the effect is applied at once, and the revocation is queued in
 the floor record (`pendingRevocations`, written with a server-side test). Each queued
-revocation is handed to a manager hook meant to record a Warning Event (a copy outside
-etcd; the controller wiring is [not implemented yet](#not-implemented-yet)), and the
+revocation is recorded as a Warning Event on the Host (`RevocationQueued`, naming the
+enrolment; a copy outside etcd), the Host controller tries again every 30 seconds, and the
 Provider reports `RevocationNotLogged=True` and
 `status.fencing.revocationsUnlogged` (an alarm, not a hold). When the log is back, the
 queue is appended before any other record of the Provider: each queued revocation is
@@ -292,7 +305,12 @@ them again.
 
 The authority also answers "is this enrolment revoked?" from the log's records, the
 newest checkpoint's revoked set and the queue. It fails closed: an unreadable log is an
-error, and the caller must refuse to pin.
+error. The certificate request controller asks it before it pins a fencing-mode record
+(an unreadable log defers the pin; a revoked enrolment is refused). And every
+evaluation remembers which enrolments the log revokes: the Host controller removes the
+pins of a current enrolment the log revokes, whatever the Host's spec says (for example
+after an etcd restore brought them back), with the Warning Event
+`AgentRevokedInAuthorityLog`.
 
 ## Host-reported log positions
 
@@ -303,6 +321,17 @@ verifies as one this manager's authority signed and names that position, the log
 (`eal_behind_host_position`); a bare claim, or a grant that does not verify or names
 another position, quarantines only that host. One compromised host cannot hold a whole
 Provider.
+
+The activation driver judges the position each activation answer (and each version 3
+attestation answer) reports, against the log head the term last verified. The grant is
+authenticated under the manager's operation-grant anchor at its own `issued_at` (the
+evidence may be read long after the grant key expired; the signature binds the time),
+and must be a version 3 ACTIVATE, ATTEST or ADMIN grant of this install for that
+Provider and host naming exactly the reported position. A proved position is kept in
+the manager process: every evaluation of the Provider holds it while its head is below
+that position. A quarantined host gets nothing at grant version 3 under its current
+enrolment (until it is enrolled again). Neither is persisted: after a manager restart
+the host reports its position again at its next activation.
 
 ## Provider status
 
@@ -385,10 +414,11 @@ run yet**: no real object-lock store has been qualified.
 
 - The restore ceremony, the jam exit and new incarnations: a held Provider (`eal_ahead`,
   `eal_behind`, `eal_jammed`, `eal_ahead_uninitialised`) stays held.
-- Calling the revocation path from the Host controller (the effect, the Warning Event
-  and the refusal to re-pin a revoked enrolment are provided to it, not yet wired).
-- Judging host-reported positions in the activation driver (the rule is provided, not
-  yet called).
+- Judging the positions in hosts' heartbeat answers (`HostAnswer.fencing`): only
+  activation and version 3 attestation answers are judged.
+- A revocation whose effect was applied while the manager held no term, or for a
+  Provider that was never initialised, is not recorded in the log afterwards (its pins
+  are already gone, so nothing asks again).
 - Generation advances, ceremony, enrolment and pin-change records.
 - Google Cloud Storage and Azure Blob backends; a transparency-log notary.
 - A decision on static credentials for release builds.

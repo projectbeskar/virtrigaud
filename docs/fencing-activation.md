@@ -173,6 +173,13 @@ and dropped when the Host is deleted. Until a resolution workflow exists, an orp
 is lifted by resolving the operation at the host and restarting the manager (every new
 term activates every host again and rebuilds the set).
 
+**The host's log position.** An activation (or version 3 attestation) answer carries the
+highest external authority log position the host accepted and the manager-signed grant
+that set it. A position beyond the head the term verified holds the Provider when that
+grant authenticates as this manager's (the log was taken back), and only quarantines
+the host otherwise (no grant at version 3 under its enrolment); see
+[fencing-authority-log.md](fencing-authority-log.md#host-reported-log-positions).
+
 ## Operation grants
 
 An operation grant to a host in fencing mode is signed at grant version 3 only when:
