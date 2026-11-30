@@ -437,3 +437,26 @@ func TestAuthority_NoUpkeepInGrace(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, revoked)
 }
+
+// A log that returns every record, not only those from the newest
+// checkpoint on (the stand-in logs), does not make a checkpoint due again
+// right after one is written.
+func TestAuthority_CheckpointDueFromNewestCheckpoint(t *testing.T) {
+	cs, ns := testClient(t)
+	log := &DirLog{Dir: t.TempDir()}
+	uid := newUID()
+	for i := 0; i < 5; i++ {
+		_, a := logTerm(t, cs, ns, log, nil, func(c *Config) { c.CheckpointEvery = 2 })
+		requireEpoch(t, a, uid)
+	}
+	recs, err := log.Records(context.Background(), uid)
+	require.NoError(t, err)
+	var checkpoints int
+	for _, r := range recs {
+		if r.Kind == LogRecordCheckpoint {
+			checkpoints++
+		}
+	}
+	assert.GreaterOrEqual(t, checkpoints, 2)
+	assert.Less(t, checkpoints, len(recs)/2+1, "one checkpoint per due interval, not one per evaluation attempt")
+}
