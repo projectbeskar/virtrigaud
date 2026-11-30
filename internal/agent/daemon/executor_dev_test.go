@@ -72,6 +72,11 @@ func refusedStart(t *testing.T, h *host, reason string) {
 	}
 }
 
+// daemonPlanVersion is the plan version the daemon records for its executors
+// (executorPlanVersion; 2 since the fakestorage Reconfigure plan gained a
+// storage step).
+const daemonPlanVersion = 2
+
 // A check that cannot read the store refuses the start and records nothing:
 // the executor the store remembers stays, so that the next start is judged
 // against it.
@@ -111,10 +116,10 @@ func TestExecutorCheckThatCannotReadRefusesAndRecordsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	if err := st.CheckExecutor(ctx, opstore.ExecutorIdentity{Name: config.ExecutorFake, PlanVersion: 1}, nil); err != nil {
+	if err := st.CheckExecutor(ctx, opstore.ExecutorIdentity{Name: config.ExecutorFake, PlanVersion: daemonPlanVersion}, nil); err != nil {
 		t.Fatalf("the recorded executor: %v", err)
 	}
-	if err := st.CheckExecutor(ctx, opstore.ExecutorIdentity{Name: config.ExecutorNone, PlanVersion: 1}, nil); err == nil {
+	if err := st.CheckExecutor(ctx, opstore.ExecutorIdentity{Name: config.ExecutorNone, PlanVersion: daemonPlanVersion}, nil); err == nil {
 		t.Fatal("the none executor was recorded by a start that could not verify it")
 	}
 }
