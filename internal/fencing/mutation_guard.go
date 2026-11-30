@@ -218,6 +218,10 @@ const (
 	// guardLogCheckpointHead: a checkpoint names the position and digest of
 	// the record before it.
 	guardLogCheckpointHead mutationGuard = "fencing-log-checkpoint-head"
+	// guardRevokedHeadCaughtUp: the revocation check says "not revoked"
+	// only from a log whose head is at or after the floor record's applied
+	// position.
+	guardRevokedHeadCaughtUp mutationGuard = "fencing-revoked-head-caught-up"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -235,5 +239,5 @@ func mutationGuards() []mutationGuard {
 		guardCheckpointDue, guardSignedPositionOnly, guardLogRecordIssuerProfile, guardLogRecordProvider, guardRevokeFailSafe,
 		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace,
 		guardHostPositionHold, guardLogGenerationIsIncarnation, guardLogGenerationMonotone, guardLogCheckpointContent,
-		guardLogCheckpointHead}
+		guardLogCheckpointHead, guardRevokedHeadCaughtUp}
 }

@@ -287,7 +287,20 @@ func (a *Authority) Revoked(ctx context.Context, providerUID, enrolmentID string
 	if err != nil && !mutationOff(guardRevokedFailClosed) {
 		return false, fmt.Errorf("revocation check: %w", err)
 	}
-	return revokedIn(recs, enrolmentID) && !mutationOff(guardNoRepinRevoked), nil
+	if revokedIn(recs, enrolmentID) && !mutationOff(guardNoRepinRevoked) {
+		return true, nil
+	}
+	// "Not revoked" only from a log that has caught up with the floor
+	// record (a listing that lags a write would miss a revocation).
+	var head LogPosition
+	if len(recs) > 0 {
+		head = recs[len(recs)-1].Position
+	}
+	if head.Less(floor.applied) && !mutationOff(guardRevokedHeadCaughtUp) {
+		return false, fmt.Errorf("revocation check: the authority log head %d/%d is behind the floor record's %d/%d: %w",
+			head.Incarnation, head.Seq, floor.applied.Incarnation, floor.applied.Seq, ErrLogUnavailable)
+	}
+	return false, nil
 }
 
 // revokedIn reports whether recs revoke enrolmentID: a revocation record, or

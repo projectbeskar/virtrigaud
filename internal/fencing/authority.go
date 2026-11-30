@@ -407,9 +407,6 @@ func (a *Authority) read(ctx context.Context, providerUID string) (view, *State)
 		st := held(HeldLogJammed, err.Error())
 		return v, &st
 	}
-	if !v.grace {
-		a.noteRevoked(providerUID, v.recs)
-	}
 	return v, nil
 }
 
@@ -514,6 +511,11 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	}
 	if st, retry, done := a.compareHead(ctx, providerUID, v, head); done {
 		return st, retry
+	}
+	// The log is at the floor record's position (not behind it, not ahead
+	// of it): what it revokes is known now.
+	if !v.grace {
+		a.noteRevoked(providerUID, v.recs)
 	}
 	// A host proved, with a grant this authority signed, a log position
 	// beyond the head: the log (with etcd) was taken back.

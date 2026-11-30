@@ -505,3 +505,37 @@ func TestAuthority_RevocationHooksAndRevokedKnown(t *testing.T) {
 	assert.True(t, a.RevokedKnown(uid, e))
 	assert.False(t, a.RevokedKnown(uid, testEnrolment(7)))
 }
+
+// The revocation check says "not revoked" only from a log that has caught
+// up with the floor record (guard fencing-revoked-head-caught-up), and an
+// evaluation that holds because the log is behind does not update what is
+// known revoked.
+func TestAuthority_RevokedFailsClosedBehindFloor(t *testing.T) {
+	cs, ns := testClient(t)
+	lf := newLogFixture(t)
+	log := lf.log
+	sink := newRevocationSink()
+	_, a := logTerm(t, cs, ns, log, sink, nil)
+	uid := newUID()
+	requireEpoch(t, a, uid)
+	e := testEnrolment(5)
+	_, err := a.Revoke(context.Background(), uid, Revocation{HostID: "ns/h", EnrolmentID: e})
+	require.NoError(t, err)
+	revoked, err := a.Revoked(context.Background(), uid, testEnrolment(6))
+	require.NoError(t, err)
+	assert.False(t, revoked)
+
+	// The floor record is ahead of what the log lists (a listing that lags
+	// a write, or a log taken back).
+	fl := floorOf(t, cs, ns, uid)
+	setFloor(t, cs, ns, uid, fl.issued, fl.applied.Next(), fl.writeCounter)
+	_, err = a.Revoked(context.Background(), uid, testEnrolment(6))
+	require.Error(t, err, "fails closed")
+	revoked, err = a.Revoked(context.Background(), uid, e)
+	require.NoError(t, err)
+	assert.True(t, revoked, "what the log does list still counts")
+
+	_, b := logTerm(t, cs, ns, log, sink, nil)
+	requireHeld(t, b, uid, HeldLogBehind)
+	assert.False(t, b.RevokedKnown(uid, e), "a held read is not taken as what the log revokes")
+}
