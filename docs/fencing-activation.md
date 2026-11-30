@@ -134,7 +134,8 @@ complete only once a page says nothing more follows:
 - until the run is complete, nothing is sent to the host at grant version 3, and the
   driver keeps activating. A drive that leaves the run incomplete paces the host's next
   drive (2 seconds, doubling up to 5 minutes), is logged at most every 5 minutes with how
-  long the run has been incomplete, and counts in
+  long the run has been incomplete (from the first failed drive at the epoch; a run
+  completed at an earlier epoch does not count after a term change), and counts in
   `virtrigaud_fencing_activation_incomplete_hosts` and
   `virtrigaud_fencing_activation_incomplete_oldest_seconds`. A run that stays incomplete
   (the host's inherited list keeps reporting more to come without listing it, for
@@ -153,8 +154,11 @@ classified and the run is retried. The manager decides on each operation:
   re-send at grant version 3 that was answered is not sent again; the next drive checks
   it with a signed listing of the inherited operations (an activation at the same epoch,
   paged to its end): an operation no longer listed was adopted and its request is cleared,
-  one still listed is sent again, and an incomplete listing changes nothing. A failed
-  re-send stays a request.
+  one still listed is sent again, and an incomplete listing changes nothing. The check
+  reuses the term's epoch without evaluating it and runs only when it is the epoch the
+  host activated; it never changes the host's activated epoch. A re-send the host or the
+  Provider refuses waits before the next (2 seconds, doubling up to 5 minutes); after 5
+  refusals (`adoptionMaxRefusals`) the request becomes an orphan hold of its VM.
 - **Hold**: no matching open attempt marker names it (a deleted marker, an etcd
   regression, a deposed term's send the new term never recorded, or a marker of another
   attempt). Nothing new is sent for that VM: its operations are held with the
@@ -258,7 +262,8 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   `activation-run-complete`, `fencing-state-enrolment-scope`,
   `inherited-marker-list-fail-closed`, `inherited-marker-identity`,
   `adoption-until-verified`, `ack-never-lowered`, `ack-current-enrolment`,
-  `rekey-no-mode-downgrade`, `fencing-no-epoch-hold`, `fencing-authority-grants-v3`;
+  `rekey-no-mode-downgrade`, `fencing-no-epoch-hold`, `fencing-authority-grants-v3`,
+  `activation-pacing-at-term`, `adoption-check-at-activated`, `adoption-refusal-bound`;
 - fencing authority: `fencing-log-grace-bound`, `fencing-log-grace-applied`,
   `fencing-floor-draw-committed`, `fencing-no-acquire-in-grace`;
 - host answer verifier: `answer-fencing-mode`, `answer-fencing-echo`,
