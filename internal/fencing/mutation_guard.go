@@ -87,12 +87,49 @@ const (
 	// guardNoAcquireInGrace: while the outage grace stands in for an
 	// unreadable log, no epoch is acquired (holds before any write).
 	guardNoAcquireInGrace mutationGuard = "fencing-no-acquire-in-grace"
+
+	// The external authority log's store and its qualification.
+
+	// guardLogExtendOnly: the store client refuses to ask for a retention
+	// shorter than the version's current one.
+	guardLogExtendOnly mutationGuard = "fencing-log-extend-only"
+	// guardQualifyObjectLock: a bucket without object lock does not
+	// qualify.
+	guardQualifyObjectLock mutationGuard = "fencing-qualify-object-lock"
+	// guardQualifyNoGovernance: a bucket whose default retention is
+	// GOVERNANCE does not qualify.
+	guardQualifyNoGovernance mutationGuard = "fencing-qualify-no-governance"
+	// guardQualifyVersioning: a bucket without versioning does not qualify.
+	guardQualifyVersioning mutationGuard = "fencing-qualify-versioning"
+	// guardQualifyLifecycle: a bucket with a lifecycle rule that could
+	// expire or remove the log's objects does not qualify.
+	guardQualifyLifecycle mutationGuard = "fencing-qualify-lifecycle"
+	// guardQualifyCreateIfAbsent: a store that does not refuse a second
+	// conditional create of a key does not qualify.
+	guardQualifyCreateIfAbsent mutationGuard = "fencing-qualify-create-if-absent"
+	// guardQualifyReadAfterWrite: a store that does not read a new key
+	// back at once does not qualify.
+	guardQualifyReadAfterWrite mutationGuard = "fencing-qualify-read-after-write"
+	// guardQualifyCompliance: a store that does not apply the write's
+	// COMPLIANCE retention does not qualify.
+	guardQualifyCompliance mutationGuard = "fencing-qualify-compliance"
+	// guardQualifyVersionListing: a store whose version listing does not
+	// name the written version exactly once does not qualify.
+	guardQualifyVersionListing mutationGuard = "fencing-qualify-version-listing"
+	// guardQualifyExtendOnly: a store that shortens a COMPLIANCE retention
+	// does not qualify.
+	guardQualifyExtendOnly mutationGuard = "fencing-qualify-extend-only"
+	// guardQualifyExtension: a store whose retention extension does not
+	// read back does not qualify.
+	guardQualifyExtension mutationGuard = "fencing-qualify-extension"
 )
 
 // mutationGuards lists every fencing mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardLeaseRenewTests, guardFloorFirst, guardInitMarkerExclusive, guardUninitialisedHold,
 		guardLogHeadCompare, guardAbsorbOnlyOne, guardRegionGuard, guardTermLocal, guardEpochTests, guardFloorTests, guardEpochPlaceholder, guardLeaseLostHold, guardFloorCoversLog,
-		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV, guardLogGraceBound, guardLogGraceApplied, guardFloorDrawCommitted,
-		guardNoAcquireInGrace}
+		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV, guardLogGraceBound, guardLogGraceApplied,
+		guardFloorDrawCommitted, guardNoAcquireInGrace, guardLogExtendOnly, guardQualifyObjectLock, guardQualifyNoGovernance,
+		guardQualifyVersioning, guardQualifyLifecycle, guardQualifyCreateIfAbsent, guardQualifyReadAfterWrite,
+		guardQualifyCompliance, guardQualifyVersionListing, guardQualifyExtendOnly, guardQualifyExtension}
 }
