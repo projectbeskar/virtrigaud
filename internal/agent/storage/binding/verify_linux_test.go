@@ -199,12 +199,19 @@ func TestBootRefusals(t *testing.T) {
 	s := x.spec(4096)
 	x.mustCreate(s)
 
-	_, err := x.m.Boot(context.Background(), s.VMUID, s.BindingID, testUID+1)
+	boot := func(uid uint32) error {
+		h, err := x.m.Boot(context.Background(), s.VMUID, s.BindingID, uid)
+		if h != nil {
+			h.Abort() // a mutant that boots must not keep the lock
+		}
+		return err
+	}
+	err := boot(testUID + 1)
 	require.ErrorIs(t, err, executor.ErrNotPerformed)
 	assert.Equal(t, string(HoldUnverifiable), ReasonOf(err))
 
 	x.fence.set(false, nil)
-	_, err = x.m.Boot(context.Background(), s.VMUID, s.BindingID, testUID)
+	err = boot(testUID)
 	assert.Equal(t, string(HoldVMMPresent), ReasonOf(err))
 	x.fence.set(true, nil)
 
@@ -214,7 +221,7 @@ func TestBootRefusals(t *testing.T) {
 	_, err = f.WriteAt([]byte{0xff}, 40000)
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
-	_, err = x.m.Boot(context.Background(), s.VMUID, s.BindingID, testUID)
+	err = boot(testUID)
 	require.ErrorIs(t, err, executor.ErrNotPerformed)
 	assert.Equal(t, string(HoldUnverifiable), ReasonOf(err))
 	v, err := x.m.Verify(context.Background(), s.VMUID, s.BindingID)

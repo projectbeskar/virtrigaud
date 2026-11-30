@@ -325,12 +325,11 @@ type BootHandle struct {
 	// disks by name, then the seed.
 	Disks []Attachment
 
-	poll     time.Duration
-	once     sync.Once
-	held     *fsx.Held
-	in       *inspected
-	files    []*openFile
-	verified bool
+	poll  time.Duration
+	once  sync.Once
+	held  *fsx.Held
+	in    *inspected
+	files []*openFile
 }
 
 // Boot verifies a binding for a boot (including the seed's SHA-256 and that
@@ -419,7 +418,7 @@ func (h *BootHandle) ConfirmLocked(ctx context.Context) error {
 			}
 		}
 		if all {
-			h.verified = true
+
 			return nil
 		}
 		select {

@@ -197,6 +197,7 @@ func TestCreateExistenceGuard(t *testing.T) {
 	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, op.GetSubStep())
 	_, err = os.Stat(dir + "/keep")
 	assert.NoError(t, err)
+	assert.Empty(t, x.names("staging"), "nothing is prepared over an existing binding directory")
 	ev, err := x.m.ResolvePrepare(context.Background(), ref)
 	require.NoError(t, err)
 	assert.Equal(t, executor.EvidenceUnknown, ev, "a held step is unknown, never absent (guard storage-hold-unknown)")
