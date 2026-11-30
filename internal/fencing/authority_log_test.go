@@ -597,3 +597,19 @@ func ns2Lock(t *testing.T, cs kubernetes.Interface, ns string) *LeaseLock {
 	t.Helper()
 	return newTestLock(t, cs, ns, "idle-"+newUID()[:8])
 }
+
+// An unreadable log is an error even for a Provider whose floor record does
+// not exist yet (so no "log behind the floor record" check could catch it):
+// guard fencing-revoked-fail-closed.
+func TestAuthority_RevokedFailsClosedWithoutFloor(t *testing.T) {
+	cs, ns := testClient(t)
+	f := newLogFixture(t)
+	_, a := logTerm(t, cs, ns, f.log, nil, nil)
+	uid := newUID()
+	revoked, err := a.Revoked(context.Background(), uid, testEnrolment(1))
+	require.NoError(t, err, "a readable, empty log: not revoked")
+	assert.False(t, revoked)
+	f.srv.FailWith("", http.StatusServiceUnavailable)
+	_, err = a.Revoked(context.Background(), uid, testEnrolment(1))
+	require.ErrorIs(t, err, ErrLogUnavailable)
+}
