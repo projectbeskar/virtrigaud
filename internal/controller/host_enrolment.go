@@ -1137,10 +1137,12 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, err
 		}
 		r.freezeWaits.Delete(req.String())
+		r.unloggedPacing.Delete(req.String())
 		return ctrl.Result{}, r.forgetGoneHost(ctx, req.NamespacedName)
 	}
 	if !host.DeletionTimestamp.IsZero() {
 		r.freezeWaits.Delete(req.String())
+		r.unloggedPacing.Delete(req.String())
 		// A deleting Host is never enrolled again; its pins go first.
 		err := deleteHostEnrolment(ctx, r.Client, r.liveReader(), r.Config, host.Namespace, host.Name, host.UID)
 		if errors.Is(err, errManagerTooOld) {

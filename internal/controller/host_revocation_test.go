@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -197,4 +198,49 @@ func (s *scriptedRevocations) Revoke(ctx context.Context, providerUID string, rv
 		return "", err
 	}
 	return fencing.RevocationLogged, nil
+}
+
+// TestFencingManager_UnloggedRevocationWarns: an enrolment that stays
+// unrecorded for a day gets a Warning Event, repeated at most daily.
+func TestFencingManager_UnloggedRevocationWarns(t *testing.T) {
+	ctx := context.Background()
+	r, host, provider := revocationFixture(t)
+	id := "0123456789abcdef0123456789abcdef"
+	errs := make([]error, 50)
+	for i := range errs {
+		errs[i] = errors.New("the log's store is unreachable")
+	}
+	r.Revocations = &scriptedRevocations{effect: r.RevocationEffect, errs: errs}
+	rec := record.NewFakeRecorder(20)
+	r.Recorder = rec
+	now := time.Now()
+	r.Now = func() time.Time { return now }
+	_, recorded := r.revokeInLog(ctx, host, provider, id)
+	require.False(t, recorded)
+	drain := func() []string {
+		var out []string
+		for {
+			select {
+			case e := <-rec.Events:
+				out = append(out, e)
+			default:
+				return out
+			}
+		}
+	}
+	drain()
+	r.recordUnloggedRevocations(ctx, host, provider)
+	assert.Empty(t, drain(), "not yet a day")
+	now = now.Add(25 * time.Hour)
+	r.recordUnloggedRevocations(ctx, host, provider)
+	ev := drain()
+	require.Len(t, ev, 1)
+	assert.Contains(t, ev[0], eventReasonRevocationNotRecorded)
+	assert.Contains(t, ev[0], id)
+	now = now.Add(time.Hour)
+	r.recordUnloggedRevocations(ctx, host, provider)
+	assert.Empty(t, drain(), "at most daily")
+	now = now.Add(24 * time.Hour)
+	r.recordUnloggedRevocations(ctx, host, provider)
+	assert.Len(t, drain(), 1)
 }

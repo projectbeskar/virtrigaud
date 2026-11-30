@@ -195,12 +195,23 @@ func revocationRecorded(out fencing.RevocationOutcome, err error) bool {
 const (
 	// unloggedRetryMax bounds the doubling wait between attempts.
 	unloggedRetryMax = 10 * time.Minute
+	// unloggedWarnAfter is how long an enrolment may stay unrecorded before
+	// a Warning Event says so, and how often that Event is repeated.
+	unloggedWarnAfter = 24 * time.Hour
+	// eventReasonRevocationNotRecorded: a retired enrolment has not been
+	// recorded in the external authority log for unloggedWarnAfter.
+	eventReasonRevocationNotRecorded = "RevocationNotRecorded"
 )
 
-// unloggedBackoff is the pacing state of one Host's unlogged revocations.
+// unloggedBackoff is the pacing state of one Host's unlogged revocations
+// (in this process: it restarts with the manager).
 type unloggedBackoff struct {
 	next  time.Time
 	delay time.Duration
+	// since and warned are, per enrolment id, when its first unrecorded
+	// attempt was and when it was last warned about.
+	since  map[string]time.Time
+	warned map[string]time.Time
 }
 
 // recordUnloggedRevocations asks the authority to record every enrolment of
@@ -222,15 +233,29 @@ func (r *HostEnrolmentReconciler) recordUnloggedRevocations(ctx context.Context,
 	if err != nil {
 		return revocationRetry
 	}
+	if b.since == nil {
+		b.since, b.warned = map[string]time.Time{}, map[string]time.Time{}
+	}
 	var done []string
 	for _, id := range l.state.UnloggedRevocations {
 		out, err := r.Revocations.Revoke(ctx, string(provider.UID), fencing.Revocation{HostID: key, EnrolmentID: id})
 		if revocationRecorded(out, err) {
 			done = append(done, id)
+			delete(b.since, id)
+			delete(b.warned, id)
 			continue
 		}
 		log.FromContext(ctx).Info("A retired host enrolment is not recorded in the external authority log yet; retrying",
 			"host", key, "enrolment", id, "error", errString(err))
+		if _, ok := b.since[id]; !ok {
+			b.since[id] = now
+		}
+		if now.Sub(b.since[id]) >= unloggedWarnAfter && now.Sub(b.warned[id]) >= unloggedWarnAfter {
+			b.warned[id] = now
+			r.event(host, corev1.EventTypeWarning, eventReasonRevocationNotRecorded, "the revocation of agent enrolment "+id+
+				" is applied but has not been recorded in the external authority log for "+now.Sub(b.since[id]).Round(time.Hour).String()+
+				"; check the log's store and the fencing authority")
+		}
 	}
 	if len(done) > 0 {
 		// The effects of those calls saved nothing new (the enrolments are
