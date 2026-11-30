@@ -65,6 +65,12 @@ type BumpRequest struct {
 	// the transaction that records the fault (and, once the marker rename was
 	// issued, the new epoch). Nil writes nothing.
 	Hold func(tx *journal.Tx, reason string) error
+	// Recovery admits the bump on a pool whose start-up recovery is running
+	// (RECOVERING), for the terminal of an operation that recovery rolls
+	// forward. It is refused while a forward repair is pending on the pool:
+	// that operation's first commit (CommitRepair) must absorb the marker
+	// already on the pool before any other bump.
+	Recovery bool
 }
 
 // writeMarker writes mk into the pre-allocated next marker, fsyncs it,
@@ -162,7 +168,8 @@ func (m *Manager) Bump(ctx context.Context, name string, req BumpRequest) (uint6
 	m.mu.Lock()
 	st := p.st
 	m.mu.Unlock()
-	if (!st.Ready || p.root == nil) && !guard.Off(guard.PoolBumpReady) {
+	usable := st.Ready || (req.Recovery && st.Reason == ReasonRecovering && p.repair == nil)
+	if (!usable || p.root == nil) && !guard.Off(guard.PoolBumpReady) {
 		return 0, refused(name, st.Reason, st.Detail)
 	}
 	if p.root == nil {

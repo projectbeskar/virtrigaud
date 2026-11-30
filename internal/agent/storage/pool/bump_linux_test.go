@@ -90,6 +90,40 @@ func TestBumpRefusedWhenNotReady(t *testing.T) {
 	assert.Equal(t, uint64(1), h.rec().GetEpochHw())
 }
 
+// A recovery bump (BumpRequest.Recovery) is admitted while the pool's
+// start-up recovery runs, so that recovery can complete an operation it
+// rolls forward; it is refused while a forward repair is pending (that
+// operation must absorb the marker first) and on a pool that is not
+// recovering (guard pool-bump-ready).
+func TestRecoveryBump(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.h.crash = func(p string) bool { return p == "before-terminal-commit" }
+	h.open()
+	h.m.RecoveryDone()
+	ref, _, err := h.bump()
+	require.ErrorIs(t, err, errCrashed)
+	h.h.crash = nil
+	h.open() // recovering, with a forward repair pending
+
+	recoveryBump := func() error {
+		r, sub := h.putOp(testPool, pb.StorageSubStep_STORAGE_SUB_STEP_PUBLISHED)
+		done := h.setOpStep(r, sub, pb.StorageSubStep_STORAGE_SUB_STEP_DONE, nil)
+		_, err := h.m.Bump(context.Background(), testPool, BumpRequest{Ref: r, Step: sub, Recovery: true,
+			Terminal: func(tx *journal.Tx) error { return done(tx, "") }})
+		return err
+	}
+	assert.Equal(t, ReasonRecovering, ReasonOf(recoveryBump()), "refused while a repair is pending")
+	hold := h.setOpStep(ref, 1, pb.StorageSubStep_STORAGE_SUB_STEP_DONE, nil)
+	require.NoError(t, h.m.CommitRepair(context.Background(), testPool, ref, 1, func(tx *journal.Tx) error { return hold(tx, "") }))
+
+	h.open() // recovering, no repair
+	_, _, err = h.bump()
+	assert.Equal(t, ReasonRecovering, ReasonOf(err), "an ordinary bump waits for the end of recovery")
+	require.NoError(t, recoveryBump())
+	assert.Equal(t, uint64(3), h.rec().GetEpochHw())
+}
+
 // A marker changed under the running agent latches MARKER_CHANGED: nothing
 // is written to the pool, the operation holds, the fault is committed and
 // stays recorded across a restart; ack-fault refuses it and reregister
