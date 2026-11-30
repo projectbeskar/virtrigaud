@@ -230,19 +230,23 @@ func (m *Manager) candidate(root *fsx.Root, rel, poolUUID string, o storedOp) (*
 	}
 	rd, err := m.readReady(dir)
 	_ = dir.Close()
-	if err != nil || rd.OpID != hexID(o.ref.OpID) || rd.CreateOp != hexID(o.ref.OpID) || rd.Gen != 1 {
+	if err != nil {
+		return nil, false
+	}
+	if (rd.OpID != hexID(o.ref.OpID) || rd.CreateOp != hexID(o.ref.OpID) || rd.Gen != 1) && !guard.Off(guard.StorageRecoverReadyOp) {
 		return nil, false
 	}
 	staged := map[string]*pb.StorageFileIdentity{}
 	for _, id := range o.op.GetStagedIdentity() {
 		staged[id.GetName()] = id
 	}
-	if len(staged) != len(rd.Files) {
+	if len(staged) != len(rd.Files) && !guard.Off(guard.StorageRecoverStagedCount) {
 		return nil, false
 	}
 	for _, f := range rd.Files {
 		id, ok := staged[f.Name]
-		if !ok || id.GetIno() != f.Ino || int64(id.GetBtimeNs()) != f.BtimeNS || id.GetStamp() != f.Stamp { // #nosec G115 -- a birth time fits
+		if (!ok || id.GetIno() != f.Ino || int64(id.GetBtimeNs()) != f.BtimeNS || id.GetStamp() != f.Stamp) && // #nosec G115 -- a birth time fits
+			!guard.Off(guard.StorageRecoverStagedIdentity) {
 			return nil, false
 		}
 	}
@@ -378,7 +382,7 @@ func (m *Manager) collectStaging(ctx context.Context, root *fsx.Root, poolName s
 			m.audit(AuditEvent{Event: "unexplained_entry", Pool: poolName, Detail: "staging entry with a malformed name"})
 			continue
 		}
-		if !explained(byOp[op], pb.StorageOpKind_STORAGE_OP_KIND_CREATE) {
+		if !explained(byOp[op], pb.StorageOpKind_STORAGE_OP_KIND_CREATE) || guard.Off(guard.StorageGCHeldStagingKept) {
 			garbage = append(garbage, n)
 		}
 	}

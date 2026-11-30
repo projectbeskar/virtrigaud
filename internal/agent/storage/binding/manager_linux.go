@@ -95,6 +95,11 @@ type hooks struct {
 	afterIntent func()
 	// beforePublishing is called before a create records its publish.
 	beforePublishing func()
+	// fileOwner, when set, replaces the owner checkFile reads.
+	fileOwner func(f *fsx.File, st fsx.Stat) uint32
+	// beforePublishRename is called, under the pool mutex, before a publish
+	// renames its staging into vms/<vm-uid>.
+	beforePublishRename func()
 }
 
 // Manager is the disk bindings of the agent's pools.

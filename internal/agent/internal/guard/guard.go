@@ -689,6 +689,42 @@ const (
 	PoolRecoveryFailedKept Name = "pool-recovery-failed-kept"
 	// StorageRecoveryFailureHoldsPool: a pool whose cache or binding recovery fails is marked RECOVERY_FAILED (not ready).
 	StorageRecoveryFailureHoldsPool Name = "storage-recovery-failure-holds-pool"
+	// StoragePublishVMDirOwner: a publish requires vms/<vm-uid> to be an agent-owned directory.
+	StoragePublishVMDirOwner Name = "storage-publish-vm-dir-owner"
+	// StorageDeleteBothPlaces: a delete holds when the binding is both published and in the trash.
+	StorageDeleteBothPlaces Name = "storage-delete-both-places"
+	// StorageUndoNeverBooted: an undo refuses a binding that may have booted (or whose boot history cannot be read).
+	StorageUndoNeverBooted Name = "storage-undo-never-booted"
+	// StorageUndoNoVMM: an undo refuses, without killing, when a VMM of the VM may run.
+	StorageUndoNoVMM Name = "storage-undo-no-vmm"
+	// StorageStepKindMatch: a step whose storage record is of another kind is in doubt.
+	StorageStepKindMatch Name = "storage-step-kind-match"
+	// StorageDoneShortcutVerified: a create re-run over its own binding is done only when the binding verifies.
+	StorageDoneShortcutVerified Name = "storage-done-shortcut-verified"
+	// StorageSizeOverflow: a create refuses sizes whose sums overflow.
+	StorageSizeOverflow Name = "storage-size-overflow"
+	// StorageSizeCap: a binding spec refuses a size above the cap.
+	StorageSizeCap Name = "storage-size-cap"
+	// StorageVerifyReadyPrivate: verification requires READY to be agent-only, without an extended ACL.
+	StorageVerifyReadyPrivate Name = "storage-verify-ready-private"
+	// StorageVerifyDirOwner: verification requires the binding directory to be owned by the agent.
+	StorageVerifyDirOwner Name = "storage-verify-dir-owner"
+	// StorageVerifyRole: verification refuses a binding file with no role in the store.
+	StorageVerifyRole Name = "storage-verify-role"
+	// StorageBootInputCheck: a boot refuses a malformed VM uid or binding id.
+	StorageBootInputCheck Name = "storage-boot-input-check"
+	// StorageBootLiveOnly: a boot refuses a binding that is not live.
+	StorageBootLiveOnly Name = "storage-boot-live-only"
+	// StorageBootReleaseConfirmed: a boot handle releases the binding lock only after ConfirmLocked succeeded.
+	StorageBootReleaseConfirmed Name = "storage-boot-release-confirmed"
+	// StorageRecoverReadyOp: recovery rolls forward only a READY naming the operation as its writer and creator, generation 1.
+	StorageRecoverReadyOp Name = "storage-recover-ready-op"
+	// StorageRecoverStagedCount: recovery rolls forward only a READY listing as many files as were staged.
+	StorageRecoverStagedCount Name = "storage-recover-staged-count"
+	// StorageRecoverStagedIdentity: recovery rolls forward only a READY whose files have the staged identities.
+	StorageRecoverStagedIdentity Name = "storage-recover-staged-identity"
+	// StorageGCHeldStagingKept: staging collection keeps the staging of an open or held create.
+	StorageGCHeldStagingKept Name = "storage-gc-held-staging-kept"
 	// PoolAdminSocketCleanup: the admin socket removes only leftover private bind directories of the agent's user, never following symbolic links.
 	PoolAdminSocketCleanup Name = "pool-admin-socket-cleanup"
 	// CacheURLNoUserinfo: an image URL with userinfo is refused before matching.
@@ -1061,6 +1097,7 @@ func All() []Name {
 		PoolAdminSocketCleanup,
 		PoolRecoveryFailedKept,
 		StorageRecoveryFailureHoldsPool,
+		StoragePublishVMDirOwner, StorageDeleteBothPlaces, StorageUndoNeverBooted, StorageUndoNoVMM, StorageStepKindMatch, StorageDoneShortcutVerified, StorageSizeOverflow, StorageSizeCap, StorageVerifyReadyPrivate, StorageVerifyDirOwner, StorageVerifyRole, StorageBootInputCheck, StorageBootLiveOnly, StorageBootReleaseConfirmed, StorageRecoverReadyOp, StorageRecoverStagedCount, StorageRecoverStagedIdentity, StorageGCHeldStagingKept,
 		CacheURLNoUserinfo,
 		CacheURLNoFragment,
 		CacheURLNoEncodedSlash,

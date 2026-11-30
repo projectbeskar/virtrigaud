@@ -81,16 +81,16 @@ func (m *Manager) UndoCreate(ctx context.Context, ref StepRef, vm string, b []by
 	if !ref.valid() || !storage.IsCompensationSubKey(ref.Step) || !vmUIDRE.MatchString(vm) || len(b) != 16 {
 		return notPerformed(ReasonInvalidRequest, errors.New("malformed compensation reference, vm uid or binding id"))
 	}
-	if op, ok, err := getOp(ctx, m.o.Journal, ref); err != nil {
-		return inDoubt("store", err)
-	} else if ok {
-		return rerun(op)
-	}
-	br, ok, err := m.readBinding(ctx, vm, b)
+	return m.deleteBinding(ctx, ref, vm, b, false)
+}
+
+// undoAllowed is checked under the binding lock, before an undo records
+// anything: the binding's record names ref's operation as its creator, the
+// binding never booted, and no VMM of the VM runs (an undo never kills).
+// Any doubt refuses the undo, definitely: nothing was changed.
+func (m *Manager) undoAllowed(ctx context.Context, ref StepRef, vm string, b []byte, br *pb.StorageBinding, hasRec bool) error {
 	switch {
-	case err != nil:
-		return inDoubt("store", err)
-	case !ok:
+	case !hasRec:
 		return notPerformed(ReasonNotCreatedHere, errors.New("no binding"))
 	case !bytes.Equal(br.GetCreateOp().GetOpId(), ref.OpID) || !bytes.Equal(br.GetCreateOp().GetEnrolmentId(), ref.EnrolmentID):
 		if !guard.Off(guard.StorageUndoOwnBinding) {
@@ -101,10 +101,14 @@ func (m *Manager) UndoCreate(ctx context.Context, ref StepRef, vm string, b []by
 		return notPerformed(ReasonNotCreatedHere, errors.New("the binding's boot history is unknown"))
 	}
 	never, err := m.o.NeverBooted(ctx, vm, b)
-	if err != nil || !never {
+	if (err != nil || !never) && !guard.Off(guard.StorageUndoNeverBooted) {
 		return notPerformed(ReasonNotCreatedHere, errors.Join(errors.New("the binding may have booted"), err))
 	}
-	return m.deleteBinding(ctx, ref, vm, b, false)
+	absent, err := m.o.Fence.Absent(ctx, vm)
+	if (err != nil || !absent) && !guard.Off(guard.StorageUndoNoVMM) {
+		return notPerformed(ReasonNotCreatedHere, errors.Join(errors.New("a VMM of the VM may run"), err))
+	}
+	return nil
 }
 
 // deleteRun is one run (or recovery) of a fenced delete or undo.
@@ -124,7 +128,7 @@ func (m *Manager) deleteBinding(ctx context.Context, ref StepRef, vm string, b [
 	if op, ok, err := getOp(ctx, m.o.Journal, ref); err != nil {
 		return inDoubt("store", err)
 	} else if ok {
-		if op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_DELETE {
+		if op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_DELETE && !guard.Off(guard.StorageStepKindMatch) {
 			return inDoubt(string(HoldInconsistentStore), fmt.Errorf("the step's storage record is a %v", op.GetKind()))
 		}
 		return rerun(op)
@@ -155,6 +159,10 @@ func (m *Manager) deleteBinding(ctx context.Context, ref StepRef, vm string, b [
 		return inDoubt("store", err)
 	case !runnable:
 		return notPerformed(ReasonOpNotRunnable, nil)
+	case !tombstone:
+		if err := m.undoAllowed(ctx, ref, vm, b, br, hasRec); err != nil {
+			return err
+		}
 	case !hasRec:
 		return m.deleteWithoutRecord(ctx, ref, vm, b, tomb, tombstone)
 	}
@@ -162,7 +170,7 @@ func (m *Manager) deleteBinding(ctx context.Context, ref StepRef, vm string, b [
 	if d.root, err = m.root(d.pool); err != nil {
 		return notPerformed(ReasonStorageNotReady, err)
 	}
-	// X1: the intent, the storage tombstone and the binding's deleting state,
+	// The intent, the storage tombstone and the binding's deleting state,
 	// in one transaction that first reads the owning operation again.
 	op := &pb.StorageOp{Kind: pb.StorageOpKind_STORAGE_OP_KIND_DELETE, Pool: d.pool, VmUid: vm, BindingId: b,
 		SubStep: pb.StorageSubStep_STORAGE_SUB_STEP_INTENT}
@@ -310,7 +318,7 @@ func (d *deleteRun) steps(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if inVMs && inTrash {
+	if inVMs && inTrash && !guard.Off(guard.StorageDeleteBothPlaces) {
 		return inDoubt(string(HoldInconsistentStore), errors.New("the binding is both published and in the trash"))
 	}
 	if inVMs {
@@ -336,15 +344,7 @@ func (d *deleteRun) steps(ctx context.Context) error {
 	if err := m.syncPoint(trashD, guard.StorageSyncDeleteRmtree); err != nil {
 		return err
 	}
-	vms, err := d.root.OpenDir(dirVMs)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = vms.Close() }()
-	if err := vms.Unlink(d.vm, true); err != nil && !notExist(err) && !errors.Is(err, unix.ENOTEMPTY) && !errors.Is(err, unix.EEXIST) {
-		return err
-	}
-	if err := m.syncPoint(vms, guard.StorageSyncDeleteVMs); err != nil {
+	if err := m.o.Pools.Locked(d.pool, d.removeVMDir); err != nil {
 		return err
 	}
 	if m.crashAt("before-delete-terminal") {
@@ -364,14 +364,31 @@ func (d *deleteRun) steps(ctx context.Context) error {
 	return nil
 }
 
-// trash is X2 to X5: the kill and the evidence, the pins on every file, the
-// re-check, the rename to the trash with both directory fsyncs under the
-// pins, and the trashed record.
+// removeVMDir removes vms/<vm-uid> when it is empty and fsyncs vms/. It runs
+// under the pool mutex, which a publish into vms/<vm-uid> also takes.
+func (d *deleteRun) removeVMDir() error {
+	vms, err := d.root.OpenDir(dirVMs)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = vms.Close() }()
+	if err := vms.Unlink(d.vm, true); err != nil && !notExist(err) && !errors.Is(err, unix.ENOTEMPTY) && !errors.Is(err, unix.EEXIST) {
+		return err
+	}
+	return d.m.syncPoint(vms, guard.StorageSyncDeleteVMs)
+}
+
+// trash moves the published binding to the trash: the kill (not for an
+// undo) and the evidence, the pins on every file, the evidence again, the
+// rename to the trash with both directory fsyncs under the pins, and the
+// trashed record.
 func (d *deleteRun) trash(ctx context.Context, rel string) error {
 	m := d.m
 	if !guard.Off(guard.StorageVMMEvidence) {
-		if err := m.o.Fence.KillAndWait(ctx, d.vm); err != nil {
-			return inDoubt(string(HoldVMMEvidenceUnknown), err)
+		if d.tombstone {
+			if err := m.o.Fence.KillAndWait(ctx, d.vm); err != nil {
+				return inDoubt(string(HoldVMMEvidenceUnknown), err)
+			}
 		}
 		if err := d.evidence(ctx); err != nil {
 			return err
@@ -427,7 +444,7 @@ func (d *deleteRun) trash(ctx context.Context, rel string) error {
 		return err
 	}
 	d.rec = op
-	// X5: the pins are released (the files closed) by the deferred close.
+	// The pins are released (the files closed) by the deferred close.
 	return nil
 }
 
@@ -493,7 +510,7 @@ func (d *deleteRun) pinAll(dir *fsx.File) ([]*fsx.File, error) {
 	return out, nil
 }
 
-// removeStagings is X6: every staging entry of the binding (any operation;
+// removeStagings removes every staging entry of the binding (any operation;
 // all are refused by the tombstone now) is removed after its operation's
 // helpers are killed, and staging/ is fsynced.
 func (d *deleteRun) removeStagings(ctx context.Context) error {

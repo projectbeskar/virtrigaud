@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/seed"
 )
@@ -58,13 +59,15 @@ func (s *BindingSpec) validate() error {
 		return fmt.Errorf("%w: no seed", errSpec)
 	case len(s.DataDisks) > MaxDataDisks:
 		return fmt.Errorf("%w: more than %d data disks", errSpec, MaxDataDisks)
+	case s.RootSize > MaxSize && !guard.Off(guard.StorageSizeCap):
+		return fmt.Errorf("%w: root size above %d", errSpec, MaxSize)
 	}
 	seen := map[string]bool{}
 	for i, d := range s.DataDisks {
 		if !specDataNameR.MatchString(d.Name) || seen[d.Name] {
 			return fmt.Errorf("%w: data disk %d name", errSpec, i)
 		}
-		if d.Size == 0 {
+		if d.Size == 0 || (d.Size > MaxSize && !guard.Off(guard.StorageSizeCap)) {
 			return fmt.Errorf("%w: data disk %d size", errSpec, i)
 		}
 		seen[d.Name] = true
@@ -80,4 +83,20 @@ func (s *BindingSpec) seedInput() seed.Input {
 		return seed.Input{}
 	}
 	return seed.Input{UserData: s.Seed.UserData, MetaData: s.Seed.MetaData, NetworkConfig: s.Seed.NetworkConfig}
+}
+
+// MaxSize bounds every size of a binding (root disk, data disk): sums of a
+// binding's sizes then cannot overflow 64 bits.
+const MaxSize uint64 = 1 << 62
+
+// sumSizes adds sizes, reporting false on an overflow.
+func sumSizes(sizes ...uint64) (uint64, bool) {
+	var t uint64
+	for _, s := range sizes {
+		if t+s < t {
+			return 0, false
+		}
+		t += s
+	}
+	return t, true
 }

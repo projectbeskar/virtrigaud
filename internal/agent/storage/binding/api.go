@@ -150,6 +150,13 @@ const (
 	HoldMarkerChanged HoldReason = "marker_changed"
 	// HoldPoolNotReady: the binding's pool is not ready.
 	HoldPoolNotReady HoldReason = "pool_not_ready"
+	// HoldReadyGenMismatch: a READY rewrite found a generation that is
+	// neither the store's nor the next one (reserved for disk grow).
+	HoldReadyGenMismatch HoldReason = "ready_gen_mismatch"
+	// HoldPoolReregistered: the binding's pool was registered again after
+	// its identity changed (the pool layer holds the pool's operations
+	// with this reason).
+	HoldPoolReregistered HoldReason = "pool_reregistered"
 )
 
 // Not-performed reasons: the closed set a step's definite failure carries.
@@ -179,8 +186,11 @@ const (
 	// ReasonNotImplemented: the step is part of the frozen API but not
 	// implemented yet; nothing was done.
 	ReasonNotImplemented = "NOT_IMPLEMENTED"
+	// ReasonNoBirthTime: the pool's filesystem reported no birth time for a
+	// new file before the publish; the staging was removed.
+	ReasonNoBirthTime = "NO_BIRTH_TIME"
 	// ReasonNotCreatedHere: an undo was asked for a binding this operation
-	// did not create, or one that may have booted.
+	// did not create, one that may have booted, or one whose VM may run.
 	ReasonNotCreatedHere = "NOT_CREATED_BY_OPERATION"
 )
 
@@ -194,6 +204,11 @@ const (
 // storage operation holds (or stopped at a durable sub-step that recovery
 // finishes). It never wraps executor.ErrNotPerformed.
 var ErrInDoubt = errors.New("storage step in doubt")
+
+// ErrNotConfirmed is returned by BootHandle.Release before ConfirmLocked
+// succeeded on the handle: the binding lock is kept, and the caller must
+// kill the VMM, confirm its absence and call Abort.
+var ErrNotConfirmed = errors.New("storage: release refused before the VMM's locks were confirmed")
 
 // ErrNotLocked is returned by BootHandle.ConfirmLocked when the VMM did not
 // lock every verified inode before the context ended.

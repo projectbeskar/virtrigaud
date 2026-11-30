@@ -27,6 +27,7 @@ import (
 	"io"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -110,15 +111,25 @@ func (m *Manager) checkFile(f *fsx.File, role string, vm string, uid uint32) (fs
 		return st, errors.New("not a regular file")
 	case st.Nlink != 1 && !guard.Off(guard.StorageVerifyNlink):
 		return st, errors.New("link count is not 1")
-	case int(st.UID) != m.o.AgentUID && !guard.Off(guard.StorageVerifyOwner):
+	case int(m.ownerOf(f, st)) != m.o.AgentUID && !guard.Off(guard.StorageVerifyOwner):
 		return st, errors.New("not owned by the agent")
 	}
-	if role != "" && !guard.Off(guard.StorageVerifyACL) {
+	if role == "" {
+		// The READY record: agent-only, no extended ACL.
+		if st.Perm()&0o077 != 0 && !guard.Off(guard.StorageVerifyReadyPrivate) {
+			return st, errors.New("READY is readable by others")
+		}
+		if _, err := f.ReadACL(); !errors.Is(err, fsx.ErrNoAttr) && !errors.Is(err, fsx.ErrUnsupported) && !guard.Off(guard.StorageVerifyReadyPrivate) {
+			return st, errors.New("READY carries an extended ACL")
+		}
+		return st, nil
+	}
+	if !guard.Off(guard.StorageVerifyACL) {
 		if err := f.VerifyACL(fileACL(role, uid)); err != nil {
 			return st, err
 		}
 	}
-	if m.o.LabelFor != nil && role != "" {
+	if m.o.LabelFor != nil {
 		if l := m.o.LabelFor(vm, uid); l != "" {
 			if err := m.o.Labeler.Verify(f, l); err != nil {
 				return st, err
@@ -126,6 +137,15 @@ func (m *Manager) checkFile(f *fsx.File, role string, vm string, uid uint32) (fs
 		}
 	}
 	return st, nil
+}
+
+// ownerOf is a file's owner (a test hook can stand for a file chowned to
+// another user, which only root could make).
+func (m *Manager) ownerOf(f *fsx.File, st fsx.Stat) uint32 {
+	if m.h.fileOwner != nil {
+		return m.h.fileOwner(f, st)
+	}
+	return st.UID
 }
 
 // readAll reads a regular file of at most limit bytes through its fd.
@@ -184,7 +204,7 @@ func (m *Manager) inspect(root *fsx.Root, rel, poolUUID, vm string, b []byte, br
 	}
 	in := &inspected{dir: dir}
 	st, err := dir.Stat()
-	if err != nil || !st.IsDir() || (int(st.UID) != m.o.AgentUID && !guard.Off(guard.StorageVerifyOwner)) {
+	if err != nil || !st.IsDir() || (int(st.UID) != m.o.AgentUID && !guard.Off(guard.StorageVerifyDirOwner)) {
 		return in, unverified(HoldUnverifiable, "binding directory is not an agent-owned directory")
 	}
 	rd, err := m.readReady(dir)
@@ -206,6 +226,9 @@ func (m *Manager) inspect(root *fsx.Root, rel, poolUUID, vm string, b []byte, br
 	for _, bf := range br.GetFiles() {
 		known[bf.GetName()] = true
 		role := roleName(bf.GetRole())
+		if role == "" && !guard.Off(guard.StorageVerifyRole) {
+			return in, unverified(HoldUnverifiable, "%s: no role in the store", bf.GetName())
+		}
 		f, err := dir.OpenFile(bf.GetName(), flags|unix.O_NONBLOCK)
 		if notExist(err) {
 			continue // the READY check reports the missing file
@@ -325,11 +348,12 @@ type BootHandle struct {
 	// disks by name, then the seed.
 	Disks []Attachment
 
-	poll  time.Duration
-	once  sync.Once
-	held  *fsx.Held
-	in    *inspected
-	files []*openFile
+	poll      time.Duration
+	once      sync.Once
+	held      *fsx.Held
+	in        *inspected
+	files     []*openFile
+	confirmed atomic.Bool
 }
 
 // Boot verifies a binding for a boot (including the seed's SHA-256 and that
@@ -338,7 +362,7 @@ type BootHandle struct {
 // files open. Every failure is definite (wraps executor.ErrNotPerformed):
 // nothing was changed.
 func (m *Manager) Boot(ctx context.Context, vm string, b []byte, vmUnixUID uint32) (*BootHandle, error) {
-	if !vmUIDRE.MatchString(vm) || len(b) != 16 {
+	if (!vmUIDRE.MatchString(vm) || len(b) != 16) && !guard.Off(guard.StorageBootInputCheck) {
 		return nil, notPerformed(ReasonInvalidRequest, nil)
 	}
 	held, err := m.lockBinding(ctx, vm, b)
@@ -355,7 +379,7 @@ func (m *Manager) Boot(ctx context.Context, vm string, b []byte, vmUnixUID uint3
 		return fail(ReasonStorageNotReady, err)
 	case !ok:
 		return fail(string(HoldBindingMissing), nil)
-	case br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE:
+	case br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE && !guard.Off(guard.StorageBootLiveOnly):
 		return fail(string(HoldInconsistentStore), errors.New("binding "+br.GetState().String()))
 	}
 	st, ok := m.o.Pools.PoolStatus(br.GetPool())
@@ -418,7 +442,7 @@ func (h *BootHandle) ConfirmLocked(ctx context.Context) error {
 			}
 		}
 		if all {
-
+			h.confirmed.Store(true)
 			return nil
 		}
 		select {
@@ -429,9 +453,17 @@ func (h *BootHandle) ConfirmLocked(ctx context.Context) error {
 	}
 }
 
-// Release drops the binding lock once the VMM holds its locks; called
-// before a successful ConfirmLocked it behaves as Abort. It is idempotent.
-func (h *BootHandle) Release() { h.release() }
+// Release drops the binding lock once the VMM holds its locks. It refuses
+// (ErrNotConfirmed, the lock kept) unless ConfirmLocked succeeded on this
+// handle: the caller must then kill the VMM, confirm its absence and call
+// Abort. After a release it returns nil.
+func (h *BootHandle) Release() error {
+	if !h.confirmed.Load() && !guard.Off(guard.StorageBootReleaseConfirmed) {
+		return ErrNotConfirmed
+	}
+	h.release()
+	return nil
+}
 
 // Abort drops the binding lock after a failed boot. The caller must first
 // kill the VMM and confirm its absence. It is idempotent.

@@ -77,7 +77,7 @@ func (m *Manager) PrepareBinding(ctx context.Context, ref StepRef, spec *Binding
 		return inDoubt("store", err)
 	}
 	if ok {
-		if op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_CREATE {
+		if op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_CREATE && !guard.Off(guard.StorageStepKindMatch) {
 			return inDoubt(string(HoldInconsistentStore), fmt.Errorf("the step's storage record is a %v", op.GetKind()))
 		}
 		return rerun(op)
@@ -263,7 +263,7 @@ func (c *createRun) preconditions(ctx context.Context) error {
 		if br.GetCreateOp() != nil && bytes.Equal(br.GetCreateOp().GetOpId(), c.ref.OpID) &&
 			bytes.Equal(br.GetCreateOp().GetEnrolmentId(), c.ref.EnrolmentID) {
 			v := c.m.verifyLocked(ctx, s.VMUID, s.BindingID, br, false)
-			if v.Verified {
+			if v.Verified || guard.Off(guard.StorageDoneShortcutVerified) {
 				return errAlreadyDone
 			}
 		}
@@ -427,21 +427,29 @@ func (c *createRun) checkSpace(context.Context) error {
 	if c.rootSize < c.img.Size && !guard.Off(guard.StorageSizeBelowImage) {
 		return notPerformed(ReasonSizeBelowImage, nil)
 	}
-	virtual := c.rootSize
-	for _, d := range s.DataDisks {
-		virtual += d.Size
-	}
 	seedSize, err := seed.Size(s.seedInput())
 	if err != nil {
 		return notPerformed(ReasonInvalidRequest, err)
 	}
-	need := c.m.o.HeadroomBytes + virtual/100*uint64(c.m.o.HeadroomPercent) + uint64(seedSize) // #nosec G115 -- sizes are bounded and positive
+	terms := []uint64{c.rootSize}
+	for _, d := range s.DataDisks {
+		terms = append(terms, d.Size)
+	}
+	virtual, ok := sumSizes(terms...)
+	if !ok && !guard.Off(guard.StorageSizeOverflow) {
+		return notPerformed(ReasonInvalidRequest, errors.New("the binding's sizes overflow"))
+	}
+	var alloc uint64
 	if !c.reflink {
 		st, err := c.img.File.Stat()
 		if err != nil {
 			return notPerformed(ReasonStagingFailed, err)
 		}
-		need += uint64(st.Blocks) * 512 // #nosec G115 -- st_blocks is never negative
+		alloc = uint64(st.Blocks) * 512 // #nosec G115 -- st_blocks is never negative
+	}
+	need, ok := sumSizes(c.m.o.HeadroomBytes, virtual/100*uint64(c.m.o.HeadroomPercent), uint64(seedSize), alloc) // #nosec G115 -- bounded, positive
+	if !ok && !guard.Off(guard.StorageSizeOverflow) {
+		return notPerformed(ReasonInvalidRequest, errors.New("the binding's space need overflows"))
 	}
 	avail, err := c.m.o.Images.Available(s.Pool)
 	if err != nil {
@@ -604,7 +612,8 @@ func (c *createRun) identify(context.Context) error {
 	for _, sf := range c.files {
 		st, err := sf.f.Statx()
 		if errors.Is(err, fsx.ErrNoBtime) {
-			return inDoubt(string(HoldUnverifiable), errors.New("no birth time"))
+			// Before the publish nothing is visible: the staging is removed.
+			return notPerformed(ReasonNoBirthTime, nil)
 		}
 		if err != nil {
 			return err
@@ -869,10 +878,13 @@ func bindingFiles(r *ready.Ready) []*pb.StorageBindingFile {
 	return out
 }
 
-// publish is K13 to K16: the binding directory moves from staging to
-// vms/<vm-uid>/<binding> (never replacing anything), both directories are
+// publish is the end of a create: the binding directory moves from staging
+// to vms/<vm-uid>/<binding> (never replacing anything), both directories are
 // fsynced, and the terminal commits with the pool marker bump. The live run
-// and recovery's roll-forward share it.
+// and recovery's roll-forward share it. The creation of vms/<vm-uid> and the
+// rename run under the pool mutex, which a delete's removal of an empty
+// vms/<vm-uid> also takes, so that one binding's delete never removes the
+// directory under another binding's publish.
 type publish struct {
 	m    *Manager
 	pool string
@@ -887,6 +899,19 @@ type publish struct {
 }
 
 func (p *publish) run(ctx context.Context, stagingD *fsx.File) error {
+	if err := p.m.o.Pools.Locked(p.pool, func() error { return p.place(stagingD) }); err != nil {
+		return err
+	}
+	if p.m.crashAt("after-publish-sync") {
+		return errCrashed
+	}
+	return p.terminal(ctx)
+}
+
+// place creates vms/<vm-uid> when needed and renames the staging into it,
+// with the directory fsyncs. It runs under the pool mutex and calls nothing
+// of the pool layer.
+func (p *publish) place(stagingD *fsx.File) error {
 	m := p.m
 	vms, err := p.root.OpenDir(dirVMs)
 	if err != nil {
@@ -913,8 +938,11 @@ func (p *publish) run(ctx context.Context, stagingD *fsx.File) error {
 	if err != nil {
 		return err
 	}
-	if !st.IsDir() || int(st.UID) != m.o.AgentUID {
+	if !st.IsDir() || (int(st.UID) != m.o.AgentUID && !guard.Off(guard.StoragePublishVMDirOwner)) {
 		return inDoubt(string(HoldInconsistentStore), errors.New("vms/<vm-uid> is not an agent-owned directory"))
+	}
+	if m.h.beforePublishRename != nil {
+		m.h.beforePublishRename()
 	}
 	if err := fsx.Rename(stagingD, p.name, vmd, hexID(p.b), fsx.RenameNoReplace); err != nil {
 		if errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY) {
@@ -928,13 +956,7 @@ func (p *publish) run(ctx context.Context, stagingD *fsx.File) error {
 	if err := m.syncPoint(vmd, guard.StorageSyncVMPublish); err != nil {
 		return err
 	}
-	if err := m.syncPoint(stagingD, guard.StorageSyncStagingPublish); err != nil {
-		return err
-	}
-	if m.crashAt("after-publish-sync") {
-		return errCrashed
-	}
-	return p.terminal(ctx)
+	return m.syncPoint(stagingD, guard.StorageSyncStagingPublish)
 }
 
 // terminal commits the create's done record and the live binding record

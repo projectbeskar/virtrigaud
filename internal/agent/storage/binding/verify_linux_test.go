@@ -77,10 +77,10 @@ func TestVerifyLinkCount(t *testing.T) {
 	assert.Contains(t, v.Detail, "link count")
 }
 
-// A binding owned by another user is refused (the test's agent uid is
-// changed instead of chowning, which needs root) (guard
-// storage-verify-owner).
-func TestVerifyOwner(t *testing.T) {
+// A binding directory owned by another user is refused by the directory's
+// own check (the test's agent uid is changed instead of chowning, which
+// needs root) (guard storage-verify-dir-owner).
+func TestVerifyDirOwner(t *testing.T) {
 	x := newBx(t)
 	s := x.spec(4096)
 	x.mustCreate(s)
@@ -89,7 +89,21 @@ func TestVerifyOwner(t *testing.T) {
 	v, err := x.m.Verify(context.Background(), s.VMUID, s.BindingID)
 	require.NoError(t, err)
 	assert.False(t, v.Verified)
-	assert.Contains(t, v.Detail, "agent")
+	assert.Equal(t, "binding directory is not an agent-owned directory", v.Detail)
+}
+
+// A binding file owned by another user (a test hook stands for the chown)
+// is refused (guard storage-verify-owner).
+func TestVerifyFileOwner(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	x.h.fileOwner = func(_ *fsx.File, st fsx.Stat) uint32 { return st.UID + 1 }
+	x.open()
+	v, err := x.m.Verify(context.Background(), s.VMUID, s.BindingID)
+	require.NoError(t, err)
+	assert.False(t, v.Verified)
+	assert.Contains(t, v.Detail, "not owned by the agent")
 }
 
 // A binding file replaced by something that is not a regular file is
@@ -181,8 +195,8 @@ func TestBootHandOff(t *testing.T) {
 		require.NoError(t, unix.FcntlFlock(f.Fd(), unix.F_OFD_SETLK, &unix.Flock_t{Type: typ}))
 	}
 	require.NoError(t, h.ConfirmLocked(context.Background()))
-	h.Release()
-	h.Release()
+	require.NoError(t, h.Release())
+	require.NoError(t, h.Release(), "a second release is a no-op")
 	err = <-deleted
 	require.ErrorIs(t, err, ErrInDoubt, "the delete now meets the VMM's locks")
 	assert.Equal(t, string(HoldVMMPresent), ReasonOf(err))
