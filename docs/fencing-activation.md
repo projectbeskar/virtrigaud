@@ -132,17 +132,29 @@ complete only once a page says nothing more follows:
 - a failed page, or the bound of 64 pages per drive, leaves the run incomplete with its
   cursor; the next drive resumes from it;
 - until the run is complete, nothing is sent to the host at grant version 3, and the
-  driver keeps activating.
+  driver keeps activating. A drive that leaves the run incomplete paces the host's next
+  drive (2 seconds, doubling up to 5 minutes), is logged at most every 5 minutes with how
+  long the run has been incomplete, and counts in
+  `virtrigaud_fencing_activation_incomplete_hosts` and
+  `virtrigaud_fencing_activation_incomplete_oldest_seconds`. A run that stays incomplete
+  (the host's inherited list keeps reporting more to come without listing it, for
+  example a scan bound reached before any candidate, or an unreadable list) fails closed
+  and shows there.
+- Activation pages and adoption checks draw from a token bucket of their own (20 per
+  second, burst 40), apart from attestations.
 
-The markers are read uncached; when they cannot be read, the page is not classified and
-the run is retried. The manager decides on each operation:
+The markers are read uncached, once per drive; when they cannot be read, the page is not
+classified and the run is retried. The manager decides on each operation:
 
 - **Adopt**: an attempt marker on the operation's VM that is not closed names its op_id
   with the same kind, attempt and binding. The VM controller re-sends the attempt, same
   op_id and mint epoch, under the term's epoch; the agent adopts it and it resumes at
-  its next step boundary (a step already started resumes forward; nothing re-runs). The
-  adoption request stays until a verified receipt of a delivery at grant version 3 shows
-  the host took the operation; a failed re-send is retried.
+  its next step boundary (a step already started resumes forward; nothing re-runs). A
+  re-send at grant version 3 that was answered is not sent again; the next drive checks
+  it with a signed listing of the inherited operations (an activation at the same epoch,
+  paged to its end): an operation no longer listed was adopted and its request is cleared,
+  one still listed is sent again, and an incomplete listing changes nothing. A failed
+  re-send stays a request.
 - **Hold**: no matching open attempt marker names it (a deleted marker, an etcd
   regression, a deposed term's send the new term never recorded, or a marker of another
   attempt). Nothing new is sent for that VM: its operations are held with the
@@ -245,7 +257,7 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   `fence-floor-recheck-at-approval`, `inherited-orphan-hold`, `operation-grant-session`,
   `activation-run-complete`, `fencing-state-enrolment-scope`,
   `inherited-marker-list-fail-closed`, `inherited-marker-identity`,
-  `adoption-until-receipt`, `ack-never-lowered`, `ack-current-enrolment`,
+  `adoption-until-verified`, `ack-never-lowered`, `ack-current-enrolment`,
   `rekey-no-mode-downgrade`, `fencing-no-epoch-hold`, `fencing-authority-grants-v3`;
 - fencing authority: `fencing-log-grace-bound`, `fencing-log-grace-applied`,
   `fencing-floor-draw-committed`, `fencing-no-acquire-in-grace`;
@@ -280,8 +292,9 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   and the agent store directly. That glue is covered by focused driver tests with answers
   signed by the agent's answer code: two pages, an empty page that says more follows, a
   failed second page, the page bound, the run-completeness gate on every version 3 send,
-  adoption until a verified receipt, the uncached marker read and its failure, marker
-  identity, and the reset on a new enrolment.
+  adoption confirmed by the host's signed listing (still listed, then adopted), one marker
+  read per drive and its failure, marker identity, the pacing of an incomplete run, and
+  the reset on a new enrolment.
 
 ## Not implemented yet
 
@@ -292,6 +305,12 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   Provider held for an authority-history reason stays held; an activation beyond the
   agent's jump bound needs a re-enrolment.
 - Cancelling an inherited operation (held instead).
+- Operation receipts from a host in fencing mode: the manager verifies and records
+  receipts of sends at grant version 2 only, so for a host in fencing mode no receipt is
+  recorded on the attempt marker, the host ledger is not raised from receipts (it is still
+  raised from the host's signed answers at each heartbeat), `expect_known` is never set
+  (grant version 3 has no such field), and the retire-if-unknown rules that depend on a
+  recorded receipt treat the attempt as having none.
 - Asking `GetHostInfo` for the host's fencing state (only the challenge asks for it).
 - Administrative and time synchronisation grants, the clock-floor reset.
 - A per-Provider lease grant in the kustomize configuration.
