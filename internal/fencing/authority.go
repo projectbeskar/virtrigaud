@@ -669,8 +669,8 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 	sameGeneration := head.Generation == a.generation || mutationOff(guardAbsorbForeign)
 	absorbable := head.Position == applied.Next() && sameInstall &&
 		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider ||
-			head.Kind == LogRecordCheckpoint ||
-			head.Kind == LogRecordRevokeHost && (a.cfg.RevocationEffect != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))
+			head.Kind == LogRecordCheckpoint && sameGeneration ||
+			head.Kind == LogRecordRevokeHost && sameGeneration && (a.cfg.RevocationEffect != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))
 	if !absorbable && mutationOff(guardAbsorbOnlyOne) && applied.Less(head.Position) {
 		absorbable = true
 	}

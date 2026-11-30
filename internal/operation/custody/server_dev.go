@@ -333,6 +333,14 @@ func (s *Server) signRecord(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "the request is not a record signing request")
 		return
 	}
+	gens := s.cfg.Backend.Generations()
+	if (len(gens) == 0 || req.Generation != gens[len(gens)-1]) && !mutationOff(guardRecordCurrentGeneration) {
+		// A retired generation's issuer key signs no record: the log reads
+		// a record's generation as its incarnation's, and an older
+		// generation's record could otherwise rewrite history.
+		refuse(w, http.StatusForbidden, "records are signed only by the current generation's issuer")
+		return
+	}
 	issuerCert, issuerKey, ok := s.cfg.Backend.Issuer(req.Generation)
 	if !ok {
 		refuse(w, http.StatusNotFound, "no certified issuer for that generation")

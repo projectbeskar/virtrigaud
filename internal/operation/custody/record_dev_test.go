@@ -82,18 +82,23 @@ func TestServer_RecordRoleRefusesOtherInputs(t *testing.T) {
 	other := bytes.Repeat([]byte{9}, 16)
 	for name, in := range map[string][]byte{
 		"raw bytes":          []byte("arbitrary bytes the issuer must not sign"),
-		"another install":    recordInput(t, other, 1),
-		"another generation": recordInput(t, f.installID, 2),
+		"another install":    recordInput(t, other, 2),
+		"another generation": recordInput(t, f.installID, 1),
 		"a certificate":      iss1Raw(t, f),
 	} {
-		_, err := c.SignAuthorityRecord(ctx, 1, in)
+		_, err := c.SignAuthorityRecord(ctx, 2, in)
 		require.Error(t, err, name)
 		assert.Contains(t, err.Error(), "(400)", name)
 	}
-	_, err := c.SignAuthorityRecord(ctx, 1, recordInput(t, f.installID, 1))
+	_, err := c.SignAuthorityRecord(ctx, 2, recordInput(t, f.installID, 2))
 	require.NoError(t, err)
 	_, err = c.SignAuthorityRecord(ctx, 3, recordInput(t, f.installID, 3))
 	require.Error(t, err, "no issuer for generation 3")
+	// A retired generation's issuer key signs nothing, even a well-formed
+	// record of its own generation (guard custody-record-current-generation).
+	_, err = c.SignAuthorityRecord(ctx, 1, recordInput(t, f.installID, 1))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "(403)")
 }
 
 // iss1Raw is generation 1's issuer certificate, DER.

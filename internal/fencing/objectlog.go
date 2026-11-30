@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -103,6 +104,9 @@ type ObjectLog struct {
 	configAt    time.Time
 	mode        string
 	cache       map[string]*providerCache
+	// checkedCheckpoints are the digests (hex) of checkpoints whose content
+	// was verified against the records before them.
+	checkedCheckpoints map[string]bool
 }
 
 var _ AuthorityLog = (*ObjectLog)(nil)
@@ -134,7 +138,8 @@ func NewObjectLog(cfg ObjectLogConfig) (*ObjectLog, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &ObjectLog{cfg: cfg, installHex: hex.EncodeToString(cfg.InstallID), now: now, cache: map[string]*providerCache{}}, nil
+	return &ObjectLog{cfg: cfg, installHex: hex.EncodeToString(cfg.InstallID), now: now, cache: map[string]*providerCache{},
+		checkedCheckpoints: map[string]bool{}}, nil
 }
 
 // probePrefix is where qualification probes are written.
@@ -366,7 +371,91 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 	if err := checkChain(out); err != nil {
 		return nil, err
 	}
+	if err := l.checkCheckpoint(ctx, providerUID, pp, out[0]); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// checkCheckpoint verifies the content of cp, the newest checkpoint, against
+// the records before it: the segment from the checkpoint (or genesis) before
+// it up to the record before cp must summarise to cp's highest counter,
+// highest generation, revoked enrolments and retirement (checkpointOf), and
+// chain. A record in that segment with a delete marker or a second version
+// is a jam too. When the segment is no longer complete (its oldest records
+// expired), the content cannot be verified and is taken as written. A
+// verified checkpoint is remembered by its digest.
+func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string, cp openedAt) error {
+	if cp.rec.Kind != LogRecordCheckpoint || cp.rec.Checkpoint == nil || mutationOff(guardLogCheckpointContent) {
+		return nil
+	}
+	l.mu.Lock()
+	done := l.checkedCheckpoints[cp.rec.Digest]
+	l.mu.Unlock()
+	if done {
+		return nil
+	}
+	listing, err := l.cfg.Store.ListVersions(ctx, pp, "")
+	if err != nil {
+		return err
+	}
+	keys, err := groupVersions(pp, listing)
+	if err != nil {
+		return err
+	}
+	idx := -1
+	for i, kv := range keys {
+		if kv.pos == cp.rec.Position {
+			idx = i
+		}
+	}
+	var back []openedAt
+	complete := false
+	want := cp.rec.Position
+	for i := idx - 1; i >= 0; i-- {
+		kv := keys[i]
+		if kv.pos.Next() != want {
+			break // an expired record: the segment is incomplete
+		}
+		if err := l.checkVersions(ctx, kv, keys[i:]); err != nil {
+			return err
+		}
+		o, err := l.openVersion(ctx, providerUID, kv)
+		if err != nil {
+			return err
+		}
+		back = append(back, o)
+		want = kv.pos
+		if o.rec.Kind == LogRecordCheckpoint || o.rec.Kind == LogRecordGenesis {
+			complete = true
+			break
+		}
+	}
+	if complete {
+		seg := make([]openedAt, 0, len(back)+1)
+		recs := make([]LogRecord, 0, len(back))
+		for i := len(back) - 1; i >= 0; i-- {
+			seg = append(seg, back[i])
+			recs = append(recs, back[i].rec)
+		}
+		if err := checkChain(append(seg, cp)); err != nil {
+			return err
+		}
+		if !sameSummary(checkpointOf(recs), *cp.rec.Checkpoint) {
+			return &LogJamError{Position: cp.rec.Position, Reason: "a checkpoint that does not summarise the records before it"}
+		}
+	}
+	l.mu.Lock()
+	l.checkedCheckpoints[cp.rec.Digest] = true
+	l.mu.Unlock()
+	return nil
+}
+
+// sameSummary reports whether checkpoint b carries summary a: the highest
+// counter and generation, the retirement and the revoked enrolments.
+func sameSummary(a, b LogCheckpoint) bool {
+	return a.HighestCounter == b.HighestCounter && a.HighestGeneration == b.HighestGeneration &&
+		a.ProviderRetired == b.ProviderRetired && slices.Equal(a.RevokedEnrolments, b.RevokedEnrolments)
 }
 
 // checkVersions refuses a key with a delete marker or more than one
@@ -444,7 +533,27 @@ func (l *ObjectLog) openVersion(ctx context.Context, providerUID string, kv keyV
 
 // checkChain refuses records that are not consecutive within an
 // incarnation, or whose previous digest is not the record before.
+//
+// Generations only rise along the log, and no record after a checkpoint is
+// older than the highest generation it summarises. While the installation's
+// generation never advances (no ceremony is implemented), a record's
+// generation is also its incarnation; that rule changes when generation
+// advances land (a generation_advance record moves the generation inside an
+// incarnation).
 func checkChain(recs []openedAt) error {
+	var floor uint64
+	for i, r := range recs {
+		if r.rec.Generation != r.rec.Position.Incarnation && !mutationOff(guardLogGenerationIsIncarnation) {
+			return &LogJamError{Position: r.rec.Position, Reason: "a record whose generation is not its incarnation's"}
+		}
+		if r.rec.Generation < floor && !mutationOff(guardLogGenerationMonotone) {
+			return &LogJamError{Position: r.rec.Position, Reason: "a record of an older generation than the records before it"}
+		}
+		floor = max(floor, r.rec.Generation)
+		if r.rec.Kind == LogRecordCheckpoint && r.rec.Checkpoint != nil && i < len(recs)-1 {
+			floor = max(floor, r.rec.Checkpoint.HighestGeneration)
+		}
+	}
 	for i := 1; i < len(recs); i++ {
 		prev, cur := recs[i-1], recs[i]
 		consecutive := cur.rec.Position == prev.rec.Position.Next() ||

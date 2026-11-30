@@ -318,7 +318,7 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 			last = id
 			c.RevokedEnrolments = append(c.RevokedEnrolments, hex.EncodeToString(id))
 		}
-		if !bytes.Equal(cp.GetHeadDigest(), m.GetPrevDigest()) || c.Head.Next() != rec.Position {
+		if (!bytes.Equal(cp.GetHeadDigest(), m.GetPrevDigest()) || c.Head.Next() != rec.Position) && !mutationOff(guardLogCheckpointHead) {
 			return rec, fmt.Errorf("%w: the checkpoint does not summarise the record before it", errRecordInvalid)
 		}
 		rec.Checkpoint = c

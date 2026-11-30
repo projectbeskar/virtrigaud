@@ -64,11 +64,15 @@ const (
 	// guardRecordSignatureCheck: the manager refuses a record signature
 	// that does not verify under its own generation's issuer.
 	guardRecordSignatureCheck mutationGuard = "custody-record-signature-check"
+	// guardRecordCurrentGeneration: the sidecar signs records only with the
+	// current (highest certified) generation's issuer key.
+	guardRecordCurrentGeneration mutationGuard = "custody-record-current-generation"
 )
 
 // mutationGuards lists every custody mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardUnknownRequestField, guardKeyCurve, guardPeerUID, guardIssuerUnderAnchor,
 		guardLeafKeyMatch, guardLeafChainCheck, guardRenewAtHalfLife, guardPreflightRefusal, guardRoundTimeout,
-		guardPeerUIDRequired, guardRecordInputShape, guardRecordSignatureCheck}
+		guardPeerUIDRequired, guardRecordInputShape, guardRecordSignatureCheck,
+		guardRecordCurrentGeneration}
 }

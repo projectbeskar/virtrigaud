@@ -206,6 +206,18 @@ const (
 	// guardHostPositionHold: a log position a host proved beyond the head
 	// holds the Provider.
 	guardHostPositionHold mutationGuard = "fencing-host-position-hold"
+	// guardLogGenerationIsIncarnation: while generations never advance, a
+	// record's generation is its incarnation.
+	guardLogGenerationIsIncarnation mutationGuard = "fencing-log-generation-is-incarnation"
+	// guardLogGenerationMonotone: no record is of an older generation than
+	// the records (and the checkpoint summary) before it.
+	guardLogGenerationMonotone mutationGuard = "fencing-log-generation-monotone"
+	// guardLogCheckpointContent: a checkpoint summarises the records before
+	// it (counter, generation, revocations, retirement).
+	guardLogCheckpointContent mutationGuard = "fencing-log-checkpoint-content"
+	// guardLogCheckpointHead: a checkpoint names the position and digest of
+	// the record before it.
+	guardLogCheckpointHead mutationGuard = "fencing-log-checkpoint-head"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -222,5 +234,6 @@ func mutationGuards() []mutationGuard {
 		guardRevokeEffectBeforeApplied, guardRevokeQueueFirst, guardRevocationQueuedEvent, guardNoRepinRevoked,
 		guardCheckpointDue, guardSignedPositionOnly, guardLogRecordIssuerProfile, guardLogRecordProvider, guardRevokeFailSafe,
 		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace,
-		guardHostPositionHold}
+		guardHostPositionHold, guardLogGenerationIsIncarnation, guardLogGenerationMonotone, guardLogCheckpointContent,
+		guardLogCheckpointHead}
 }
