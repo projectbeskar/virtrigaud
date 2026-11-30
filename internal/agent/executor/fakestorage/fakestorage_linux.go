@@ -28,10 +28,13 @@ limitations under the License.
 //     (executor.CheckPlanOrder), so no clean failure can follow a published
 //     binding.
 //   - Delete: destroy (Irreversible), storage-delete (Irreversible).
-//   - Power and Reconfigure: the fake executor's plans.
+//   - Reconfigure: storage-grow (Irreversible), reconfigure. The grow target
+//     is the request's class default disk size; without one the step does
+//     nothing. A Reconfigure needs its request bytes, like a Create.
+//   - Power: the fake executor's plans.
 //
-// A Create needs its request bytes (the image, the seed): an accepted Create
-// that lost them waits for a redelivery. The executor's name is
+// A Create needs its request bytes (the image, the seed) and a Reconfigure
+// its disk size: an accepted one that lost them waits for a redelivery. The executor's name is
 // "fakestorage", distinct from "fake", so the store's executor check refuses
 // a switch between them.
 //
@@ -71,9 +74,13 @@ const (
 	StepPrepareStorage = executor.StepPrepareStorage
 	// StepStorageDelete removes the binding (fenced).
 	StepStorageDelete = "storage-delete"
-	stepDefine        = "define"
-	stepStart         = "start"
-	stepDestroy       = "destroy"
+	// StepStorageGrow grows the binding's root disk (offline grow) to the
+	// request's disk size; a request that names none leaves it a no-op.
+	StepStorageGrow = "storage-grow"
+	stepDefine      = "define"
+	stepStart       = "start"
+	stepDestroy     = "destroy"
+	stepReconfigure = "reconfigure"
 )
 
 const gib = 1 << 30
@@ -100,6 +107,8 @@ type Storage interface {
 	ResolvePrepare(ctx context.Context, ref binding.StepRef) (executor.Evidence, error)
 	DeleteBinding(ctx context.Context, ref binding.StepRef, vm string, b []byte) error
 	DeleteGoal(ctx context.Context, ref binding.StepRef, vm string, b []byte) (bool, error)
+	GrowOffline(ctx context.Context, ref binding.StepRef, vm string, b []byte, target uint64) error
+	GrowGoal(ctx context.Context, ref binding.StepRef, vm string, b []byte, target uint64) (bool, error)
 	Traces(ctx context.Context, op executor.Operation) (executor.Trace, error)
 }
 
@@ -160,14 +169,17 @@ func (e *Executor) Plan(kind providerv1.OperationKind) ([]executor.Step, error) 
 		return []executor.Step{{Name: StepPrepareStorage}, {Name: stepDefine, Once: true}, {Name: stepStart}}, nil
 	case providerv1.OperationKind_OPERATION_KIND_DELETE:
 		return []executor.Step{{Name: stepDestroy, Irreversible: true}, {Name: StepStorageDelete, Irreversible: true}}, nil
+	case providerv1.OperationKind_OPERATION_KIND_RECONFIGURE:
+		return []executor.Step{{Name: StepStorageGrow, Irreversible: true}, {Name: stepReconfigure}}, nil
 	}
 	return e.fake.Plan(kind)
 }
 
 // RunsWithoutRequest implements executor.RequestOptional: a Create needs its
-// image and seed; every other kind runs from the operation alone.
+// image and seed and a Reconfigure its disk size; every other kind runs from
+// the operation alone.
 func (e *Executor) RunsWithoutRequest(kind providerv1.OperationKind) bool {
-	return kind != providerv1.OperationKind_OPERATION_KIND_CREATE
+	return kind != providerv1.OperationKind_OPERATION_KIND_CREATE && kind != providerv1.OperationKind_OPERATION_KIND_RECONFIGURE
 }
 
 // stepRef returns the storage reference of op's step: the step's index in
@@ -246,6 +258,26 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 			return err
 		}
 		return s.DeleteBinding(ctx, ref, op.VMUID, op.BindingID)
+	case StepStorageGrow:
+		if op.Payload == nil {
+			return fmt.Errorf("%w: the reconfigure request bytes are not present", executor.ErrNotPerformed)
+		}
+		target, err := growTarget(op)
+		if err != nil {
+			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+		}
+		if target == 0 {
+			return nil // the request names no disk size: nothing to grow
+		}
+		s, j, err := e.attached()
+		if err != nil {
+			return err
+		}
+		ref, err := e.stepRef(ctx, j, op, step)
+		if err != nil {
+			return err
+		}
+		return s.GrowOffline(ctx, ref, op.VMUID, op.BindingID, target)
 	}
 	return e.fake.Run(ctx, op, step)
 }
@@ -273,6 +305,15 @@ func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step exec
 			return executor.EvidencePresent, nil
 		}
 		return executor.EvidenceUnknown, nil
+	case StepStorageGrow:
+		ok, err := e.Goal(ctx, op, step)
+		switch {
+		case err != nil:
+			return executor.EvidenceUnknown, err
+		case ok:
+			return executor.EvidencePresent, nil
+		}
+		return executor.EvidenceAbsent, nil
 	}
 	return e.fake.Inspect(ctx, op, step)
 }
@@ -290,6 +331,20 @@ func (e *Executor) Goal(ctx context.Context, op executor.Operation, step executo
 			return false, err
 		}
 		return s.DeleteGoal(ctx, ref, op.VMUID, op.BindingID)
+	case StepStorageGrow:
+		target, err := growTarget(op)
+		if err != nil {
+			return false, err
+		}
+		s, j, err := e.attached()
+		if err != nil {
+			return false, err
+		}
+		ref, err := e.stepRef(ctx, j, op, step)
+		if err != nil {
+			return false, err
+		}
+		return s.GrowGoal(ctx, ref, op.VMUID, op.BindingID, target)
 	case StepPrepareStorage:
 		ev, err := e.Inspect(ctx, op, step)
 		if err != nil || ev == executor.EvidenceUnknown {
@@ -408,6 +463,32 @@ func (e *Executor) Spec(op executor.Operation) (*binding.BindingSpec, error) {
 	}
 	spec.Seed = &binding.SeedContent{UserData: req.GetUserData(), MetaData: meta}
 	return spec, nil
+}
+
+// growTarget is the disk size, in bytes, a Reconfigure request asks for (the
+// class's default disk size), or 0 when it names none or the request bytes
+// are not present. A request that does not decode is an error whose text
+// never quotes request content.
+func growTarget(op executor.Operation) (uint64, error) {
+	if op.Payload == nil {
+		return 0, nil
+	}
+	var req providerv1.ReconfigureRequest
+	if err := proto.Unmarshal(op.Payload, &req); err != nil {
+		return 0, fmt.Errorf("%w: reconfigure request does not decode", errRequest)
+	}
+	var desired struct {
+		Class classJSON
+	}
+	if d := req.GetDesiredJson(); d != "" {
+		if err := json.Unmarshal([]byte(d), &desired); err != nil {
+			return 0, fmt.Errorf("%w: desired configuration does not decode", errRequest)
+		}
+	}
+	if dd := desired.Class.DiskDefaults; dd != nil && dd.SizeGiB > 0 {
+		return uint64(dd.SizeGiB) * gib, nil
+	}
+	return 0, nil
 }
 
 // vmUID is the VM's development unix uid.

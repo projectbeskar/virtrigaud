@@ -88,7 +88,7 @@ func (m *Manager) GrowGoal(ctx context.Context, ref StepRef, vm string, b []byte
 		if err != nil {
 			return false, fmt.Errorf("read the binding: %w", err)
 		}
-		return has && storeRootSizeMin(br) >= target, nil
+		return has && target > 0 && storeRootSizeMin(br) >= target, nil
 	}
 	if op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_RESIZE && !guard.Off(guard.StorageStepKindMatch) {
 		return false, inDoubt(string(HoldInconsistentStore), fmt.Errorf("the step's storage record is a %v", op.GetKind()))
@@ -151,12 +151,11 @@ func (m *Manager) grow(ctx context.Context, ref StepRef, vm string, b []byte, ta
 		return inDoubt("closed", err)
 	}
 	defer done()
-	switch {
-	case !ref.valid() || storage.IsCompensationSubKey(ref.Step) || !vmUIDRE.MatchString(vm) || len(b) != 16:
+	if !ref.valid() || storage.IsCompensationSubKey(ref.Step) || !vmUIDRE.MatchString(vm) || len(b) != 16 {
 		return notPerformed(ReasonInvalidRequest, errors.New("malformed step reference, vm uid or binding id"))
-	case target == 0 || (target > MaxSize && !guard.Off(guard.StorageSizeCap)):
-		return notPerformed(ReasonInvalidRequest, fmt.Errorf("the grow target is zero or above %d", MaxSize))
 	}
+	// A re-run (after a restart the target may be unknown) answers from the
+	// step's record first.
 	if op, ok, err := getOp(ctx, m.o.Journal, ref); err != nil {
 		return inDoubt("store", err)
 	} else if ok {
@@ -164,6 +163,9 @@ func (m *Manager) grow(ctx context.Context, ref StepRef, vm string, b []byte, ta
 			return inDoubt(string(HoldInconsistentStore), fmt.Errorf("the step's storage record is a %v", op.GetKind()))
 		}
 		return rerun(op)
+	}
+	if target == 0 || (target > MaxSize && !guard.Off(guard.StorageSizeCap)) {
+		return notPerformed(ReasonInvalidRequest, fmt.Errorf("the grow target is zero or above %d", MaxSize))
 	}
 	held, err := m.lockBinding(ctx, vm, b)
 	if err != nil {
@@ -395,7 +397,7 @@ func (r *resizeRun) fail(ctx context.Context, err error) error {
 		return done.err
 	case errors.As(err, &se) && se.Definite:
 		return r.refuse(ctx, se.Reason, se.Err)
-	case isFault(err):
+	case isFault(err) && !guard.Off(guard.StorageFsyncLatch):
 		r.m.recordFault(ctx, r.pool, r.ref, err)
 		return r.hold(ctx, HoldFsyncError, err)
 	case errors.As(err, &se):
@@ -525,6 +527,8 @@ func (r *resizeRun) extend(ctx context.Context, disk *openFile) error {
 	evidence := func() error {
 		absent, err := m.o.Fence.Absent(ctx, r.vm)
 		switch {
+		case err != nil && ctx.Err() != nil:
+			return notPerformed(ReasonDeadline, err)
 		case err != nil:
 			return notPerformed(ReasonVMMEvidenceUnknown, err)
 		case !absent:

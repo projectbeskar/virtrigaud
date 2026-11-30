@@ -1646,6 +1646,74 @@ not. Under the binding lock and before recording anything, an undo refuses
 make, one that may have booted (or whose boot history cannot be read) and
 one whose VM may run; it never kills a VMM (not even when it holds later).
 
+**Disk grow** (the Reconfigure plan's `storage-grow` step, and the record of
+a grow the VMM made itself). Only the root disk grows; a data disk is
+created with the binding and keeps its size. Both entry points run under the
+binding lock, and both refuse before recording anything when the owning
+operation no longer runs, the binding has no record, is deleting, held or
+tombstoned, a pending `READY` rewrite of an earlier grow cannot be completed,
+the binding does not verify, or the target is zero or above the 2^62 cap.
+
+- `GrowOffline(ref, vm, binding, target)` (VM stopped). A target below the
+  disk's recorded smallest size (`size_min`) is refused definitely
+  (`SHRINK_REFUSED`); a target equal to it, with the disk at least that
+  large, is done with nothing changed and no marker bump. Otherwise the pool
+  needs the growth plus the headroom (`INSUFFICIENT_SPACE`, overflow-checked
+  like a create). Then: the write-ahead intent (re-reading the owning
+  operation in the same transaction); positive no-VMM evidence (it never
+  kills: `VMM_PRESENT` or `VMM_EVIDENCE_UNKNOWN`, both definite, recorded as
+  not performed because nothing has changed yet); the OFD write pin on the
+  verified descriptor of the disk (a lock holder is `VMM_PRESENT`); the
+  evidence again; `ftruncate` to the target, only when the disk is below it
+  (a disk already larger is never truncated down); `fsync` of the disk; the
+  `READY` rewrite; the terminal with the marker bump (done, the binding's
+  `size_min` and generation). The pin is released after the fsync.
+- `RecordOnlineGrow(ref, vm, binding, target)` (VM running; the VMM's own
+  resize step came first and holds its lock by design). No evidence, no pin
+  and no extension: the disk is verified, and a disk below the target holds
+  (`grow_size_below_target`: the VMM reported success). Otherwise the intent,
+  `fsync` of the disk, the `READY` rewrite and the terminal are the same.
+- `GrowGoal(ref, vm, binding, target)` follows the result table: done (also
+  a grow whose `READY` rewrite is pending) is true; not performed is false,
+  a positive observation; a hold or an unfinished record is an error. With
+  no record it is true only when the binding's recorded `size_min` is
+  already at the target.
+
+**The READY rewrite** (inside a grow). Under the binding lock: a stale
+`READY.part` is removed; `READY.part` is created exclusively with the record
+of the binding (generation plus one, the grow's `op_id` as writer, the root
+disk's `size_min` at the target, everything else unchanged), written and
+fsynced; renamed over `READY`; the binding directory fsynced; and the new
+generation is committed in the grow's terminal transaction. A `READY.part`
+left in the directory makes the binding unverifiable, so a crashed rewrite's
+leftover is removed first by recovery and by the next rewrite.
+
+*Recovery of a grow* (an open `resize` record, under the binding lock):
+
+| Pool at recovery | Result |
+|---|---|
+| `READY` already rewritten for this operation (generation plus one) | the terminal is committed (also for a frozen enrolment: nothing new reaches the pool) |
+| `READY` at the record's generation, the disk at or above the target | the disk is fsynced, `READY` rewritten, terminal committed |
+| same, but the enrolment is frozen or retired | held (`frozen_resize`); nothing is rewritten |
+| `READY` at the record's generation, the disk below the target | not performed (`GROW_REVERTED`); recovery never extends a disk: the extension never reached the disk, or power loss took it back |
+| an online grow, the disk below the target | held (`grow_size_below_target`) |
+| a generation that is neither the record's nor the next one | held (`ready_gen_mismatch`) |
+
+**A `READY` rewrite that does not fit on the pool.** When creating or writing
+`READY.part` fails for lack of space after the disk grew, the grow is done:
+the terminal commits with the binding's `size_min` at the target and a
+*pending rewrite* (`{op, file, size_min, generation}`) in the binding record;
+`READY` and the record's generation stay as they were, and the binding still
+verifies because a file's size is only a lower bound. The pass of start-up
+recovery that verifies every live binding completes a pending rewrite
+(rewrite through `READY.part`, or find it already renamed by an interrupted
+completion; one commit then stores the generation and clears the mark, with
+no marker bump since the grow's own terminal bumped); a rewrite that still
+does not fit stays pending, and the next grow of the binding completes it
+first. A binding whose `READY` has a generation that fits neither case, or
+whose disk is below the recorded size, is marked held (`ready_gen_mismatch`
+or `unverifiable`) and refuses a grow (`BINDING_NOT_LIVE`).
+
 **Verification** (read-only): `READY` (seal, pool, VM, binding, generation
 against the store's record), every file's inode, birth time and stamp
 against `READY` and the store, its size, that it is a regular file with one
@@ -1681,9 +1749,9 @@ deadline during the kill or the no-VMM evidence); a new operation (a fenced
 Delete) or an operator resolves it. The hold reasons are a closed set:
 `publish_unverifiable`, `inconsistent_store`, `frozen_publish`,
 `frozen_delete`, `binding_missing`, `journal_behind`, `pool_behind`,
-`ready_gen_mismatch` (reserved for disk grow), `unverifiable`,
-`vmm_present`, `vmm_evidence_unknown`, `fsync_error`, `marker_changed`,
-`pool_not_ready` and `pool_reregistered`. Every size of a binding is capped
+`ready_gen_mismatch`, `frozen_resize`, `grow_size_below_target`,
+`unverifiable`, `vmm_present`, `vmm_evidence_unknown`, `fsync_error`,
+`marker_changed`, `pool_not_ready` and `pool_reregistered`. Every size of a binding is capped
 at 2^62 bytes and the space computations are overflow-checked; a missing
 birth time on a new file before the publish ends the step not performed
 (`NO_BIRTH_TIME`).
@@ -1704,6 +1772,20 @@ operation irreversible before it runs: no clean failure can follow a
 published binding. `executor.CheckPlanOrder` checks a plan; a test runs it
 over every executor's plans.
 
+The `fakestorage` plans are Create `prepare-storage, define (Once), start`,
+Delete `destroy (Irreversible), storage-delete (Irreversible)` and
+Reconfigure `storage-grow (Irreversible), reconfigure`. The grow target is
+the Reconfigure request's class default disk size (`DiskDefaults.SizeGiB`
+in the desired configuration); a request that names none leaves the step a
+no-op, and a Reconfigure, like a Create, needs its request bytes (an
+accepted one that lost them waits for a redelivery). A grow step is
+irreversible, so an operation that fails after it ends dirty, and a grow
+interrupted before it left a storage record is `OutcomeUnknown` in recovery
+(the goal is not observed, since recovery has no request bytes). The plans'
+version is 2 (`executorPlanVersion`): an agent whose store holds an
+operation that is not terminal from a version 1 plan refuses to start with
+it.
+
 **Recovery and start-up order** (with `--executor=fakestorage`):
 
 1. Before attestation (no commit): every storage helper leaf is killed.
@@ -1711,14 +1793,15 @@ over every executor's plans.
    checks (identity, epoch rule); the image cache and the bindings open, and
    the executor is attached.
 3. For each pool whose checks passed: the cache's recovery, then the
-   bindings' recovery: every unfinished create or delete is finished or
+   bindings' recovery: every unfinished create, grow or delete is finished or
    discarded from its records and the pool's state, under its binding lock,
    the operation the pool marker names first (its first commit absorbs the
    marker); an operation of a frozen or retired enrolment never has an
    effect rolled forward (`frozen_publish`, `frozen_delete`); staging no open
    create explains is removed, trash of finished deletes is collected, a
    binding directory without a record is reported (`unexplained_entry`),
-   never removed; every live binding is verified.
+   never removed; every live binding is verified, after completing a pending
+   `READY` rewrite of a grow.
 4. The pools become ready, the administration socket listens, then the
    operation store's recovery runs and reads the storage outcomes through
    the executor. A pool whose cache recovery fails, or whose binding
@@ -1815,15 +1898,19 @@ fsync fault latch, tombstone re-check, delete tombstone, no-VMM evidence,
 pins, helper kill first, binding lock, owner re-check at the publish and
 after the cache wait, hold mapping, space and size checks, existence guard,
 frozen enrolments, undo ownership, trash collection, every verification and
-boot check, and one per durability point), each with a test that fails when
+boot check, the grow's checks (no shrink, no truncation of a larger disk, live
+binding, owner re-check, size below target, marker generation, stale
+`READY.part`, recovery's generation and size checks, the pending rewrite's
+record, completion and precedence, frozen enrolments) and one per durability
+point, including the grown disk's fsync and the two of the `READY` rewrite),
+each with a test that fails when
 it is switched off; a static test checks that every fsync of the package
 goes through a named durability point and that no `flock` is used.
 
 **Not implemented yet.**
 
-- Disk grow: `GrowOffline`, `RecordOnlineGrow` and `GrowGoal` are part of the
-  frozen API but refuse (not performed, `NOT_IMPLEMENTED`; the goal is
-  unknown); the Reconfigure plan has no storage step yet.
+- Growing a data disk, and the Cloud Hypervisor call that makes an online
+  grow (`RecordOnlineGrow` is its storage half).
 - The real no-VMM fence (VM scope, per-VM leaf, privileged kill, helper
   leaves), the VM uid allocator, per-binding project quotas and SELinux
   labels (the label hook exists; nothing sets labels).
