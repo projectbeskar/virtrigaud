@@ -47,8 +47,11 @@ const (
 	// lock, versioning, lifecycle) is read again.
 	logConfigRecheck = 10 * time.Minute
 	// logRequalifyAfter is how long a failed qualification is kept before
-	// the next call tries again.
+	// the next call tries again; it doubles with every failure, up to
+	// logRequalifyMax (each attempt writes a locked probe object).
 	logRequalifyAfter = time.Minute
+	// logRequalifyMax bounds the back-off between qualifications.
+	logRequalifyMax = time.Hour
 )
 
 // ObjectLogConfig configures an ObjectLog.
@@ -70,6 +73,9 @@ type ObjectLogConfig struct {
 	Retention time.Duration
 	// Now is the manager's clock (nil: time.Now).
 	Now func() time.Time
+	// StaticCredentials reports that the store is reached with static
+	// credentials (development builds only), shown in Provider status.
+	StaticCredentials bool
 }
 
 // providerCache is what the last read of one Provider's log verified.
@@ -107,6 +113,8 @@ type ObjectLog struct {
 	// checkedCheckpoints are the digests (hex) of checkpoints whose content
 	// was verified against the records before them.
 	checkedCheckpoints map[string]bool
+	// requalify is the current back-off after a failed qualification.
+	requalify time.Duration
 }
 
 var _ AuthorityLog = (*ObjectLog)(nil)
@@ -157,11 +165,17 @@ func (l *ObjectLog) Qualify(ctx context.Context) (LogQualification, error) {
 	l.lastAttempt = now
 	if err != nil {
 		l.qualified, l.qualifyErr, l.mode = false, err, ""
+		l.requalify = min(max(2*l.requalify, logRequalifyAfter), logRequalifyMax)
 		return q, err
 	}
 	l.qualified, l.qualifyErr, l.qualifiedAt, l.configAt, l.mode = true, nil, now, now, q.ObjectLockMode
+	l.requalify = 0
 	return q, nil
 }
+
+// StaticCredentials reports that the store is reached with static
+// credentials.
+func (l *ObjectLog) StaticCredentials() bool { return l.cfg.StaticCredentials }
 
 // ObjectLockMode is the retention mode the store applied at the last
 // passing qualification ("" while the store has not qualified).
@@ -179,11 +193,14 @@ func (l *ObjectLog) ObjectLockMode() string {
 // logRequalifyAfter) while it has not.
 func (l *ObjectLog) ready(ctx context.Context) error {
 	l.mu.Lock()
-	qualified, err, last, configAt := l.qualified, l.qualifyErr, l.lastAttempt, l.configAt
+	qualified, err, last, configAt, wait := l.qualified, l.qualifyErr, l.lastAttempt, l.configAt, l.requalify
 	l.mu.Unlock()
 	now := l.now()
+	if mutationOff(guardQualifyBackoff) {
+		wait = logRequalifyAfter
+	}
 	if !qualified && !mutationOff(guardLogQualifiedOnly) {
-		if err != nil && now.Sub(last) < logRequalifyAfter {
+		if err != nil && now.Sub(last) < max(wait, logRequalifyAfter) {
 			return err
 		}
 		if _, err := l.Qualify(ctx); err != nil {

@@ -410,3 +410,36 @@ func TestObjectLog_Outage(t *testing.T) {
 		Position: pos(2), Generation: 1, Counter: 2, TermNonce: testNonce})
 	require.ErrorIs(t, err, ErrLogUnavailable)
 }
+
+// A store that keeps failing qualification is probed again only after a
+// back-off that doubles from a minute up to an hour, so it does not collect
+// a locked probe object per evaluation (guard fencing-qualify-backoff).
+func TestObjectLog_QualifyBackoff(t *testing.T) {
+	srv, st := newFakeLogStore(t)
+	a := newTestAnchor(t)
+	l, err := NewObjectLog(ObjectLogConfig{Store: st, Prefix: testLogPrefix, InstallID: testInstallID,
+		Signer: newTestRecordSigner(t, a, testInstallID, 1), Anchors: anchorsOf(a), Retention: MinLogRetention, Now: srv.Now})
+	require.NoError(t, err)
+	srv.UnversionedListing(true) // fails after writing its probe
+	probes := func() int { return len(srv.Keys()) }
+	ctx := context.Background()
+	_, err = l.Records(ctx, newUID())
+	require.ErrorIs(t, err, ErrLogUnconfigured)
+	require.Equal(t, 1, probes())
+	for _, step := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
+		srv.Advance(step - time.Second)
+		_, _ = l.Records(ctx, newUID())
+		n := probes()
+		srv.Advance(time.Second)
+		_, _ = l.Records(ctx, newUID())
+		assert.Equal(t, n+1, probes(), "one more probe once the back-off of %s has passed", step)
+	}
+	for i := 0; i < 20; i++ {
+		srv.Advance(time.Hour)
+		_, _ = l.Records(ctx, newUID())
+	}
+	n := probes()
+	srv.Advance(time.Hour - time.Second)
+	_, _ = l.Records(ctx, newUID())
+	assert.Equal(t, n, probes(), "the back-off is capped at an hour, and waited")
+}

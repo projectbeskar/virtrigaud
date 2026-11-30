@@ -274,6 +274,7 @@ func TestChart_AuthorityLog(t *testing.T) {
 	}
 	assert.Contains(t, mounts, "/etc/virtrigaud/authority-log-credentials")
 	assert.Contains(t, volumes, "secretName: authority-log-creds")
+	assert.Contains(t, volumes, "defaultMode: 256", "0400")
 	assert.Equal(t, 1, strings.Count(raw, "secretName: authority-log-creds"), "mounted into the manager only")
 
 	// Workload identity: no credentials mount.
@@ -296,6 +297,9 @@ func TestChart_AuthorityLog(t *testing.T) {
 		"experimental.fencing.authorityLog.prefix=/x":                           "leading or trailing slash",
 		"experimental.fencing.authorityLog.endpoint=https://h/path":             "no path",
 		"experimental.fencing.authorityLog.credentialsSecret=authority-custody": "its own Secret",
+		"experimental.fencing.authorityLog.region=Bad Region":                   "not a region name",
+		"experimental.fencing.authorityLog.retention=2y":                        "whole number of hours",
+		"experimental.fencing.authorityLog.retention=100h":                      "below the minimum",
 		"experimental.authorityCustody.enabled=false":                           "authorityCustody.enabled=true",
 		"experimental.fencing.enabled=false":                                    "fencing.enabled=true",
 	} {

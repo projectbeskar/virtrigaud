@@ -68,6 +68,9 @@ const (
 	// revocationRetry is how soon a revocation that is not recorded yet is
 	// tried again.
 	revocationRetry = 30 * time.Second
+	// revocationEventReadTimeout bounds the Host read of the queued
+	// revocation Event.
+	revocationEventReadTimeout = 5 * time.Second
 )
 
 // hostRevocationID is the Host id a revocation record names: its namespace
@@ -143,7 +146,10 @@ func (r *HostEnrolmentReconciler) RevocationQueued(providerUID string, rv fencin
 	}
 	host := &infravirtrigaudiov1beta1.Host{}
 	host.Namespace, host.Name = ns, name
-	if err := r.liveReader().Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, host); err != nil {
+	// Called from inside Revoke: a bounded read.
+	ctx, cancel := context.WithTimeout(context.Background(), revocationEventReadTimeout)
+	defer cancel()
+	if err := r.liveReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, host); err != nil {
 		return
 	}
 	r.event(host, corev1.EventTypeWarning, eventReasonRevocationQueued, "the revocation of agent enrolment "+rv.EnrolmentID+

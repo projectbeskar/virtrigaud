@@ -226,6 +226,12 @@ const (
 	// incarnation than the head's, or more than MaxProvenPositionAhead
 	// beyond it, quarantines the host instead of holding the Provider.
 	guardPositionAheadBound mutationGuard = "fencing-position-ahead-bound"
+	// guardLogNoInstanceRole: the store client's workload identity needs a
+	// web identity token; the node's instance role is never used.
+	guardLogNoInstanceRole mutationGuard = "fencing-log-no-instance-role"
+	// guardQualifyBackoff: a store that fails qualification is probed again
+	// only after a doubling back-off.
+	guardQualifyBackoff mutationGuard = "fencing-qualify-backoff"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -243,5 +249,6 @@ func mutationGuards() []mutationGuard {
 		guardCheckpointDue, guardSignedPositionOnly, guardLogRecordIssuerProfile, guardLogRecordProvider, guardRevokeFailSafe,
 		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace,
 		guardHostPositionHold, guardLogGenerationIsIncarnation, guardLogGenerationMonotone, guardLogCheckpointContent,
-		guardLogCheckpointHead, guardRevokedHeadCaughtUp, guardPositionAheadBound}
+		guardLogCheckpointHead, guardRevokedHeadCaughtUp, guardPositionAheadBound,
+		guardLogNoInstanceRole, guardQualifyBackoff}
 }

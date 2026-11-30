@@ -595,6 +595,17 @@ Secret, when named, is mounted into the manager container only.
 {{- if and $endpoint (not (regexMatch "^https?://[^/?#@ ]+/?$" $endpoint)) -}}
 {{- fail "experimental.fencing.authorityLog.endpoint must be a plain http:// or https:// URL with no path" -}}
 {{- end -}}
+{{- $region := toString ($al.region | default "") -}}
+{{- if and $region (not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" $region)) -}}
+{{- fail (printf "experimental.fencing.authorityLog.region: %q is not a region name" $region) -}}
+{{- end -}}
+{{- $retention := toString ($al.retention | default "") -}}
+{{- if and $retention (not (regexMatch "^[0-9]+h$" $retention)) -}}
+{{- fail (printf "experimental.fencing.authorityLog.retention: %q must be a whole number of hours, such as 17568h (at least 8784h)" $retention) -}}
+{{- end -}}
+{{- if and $retention (lt (atoi (trimSuffix "h" $retention)) 8784) -}}
+{{- fail (printf "experimental.fencing.authorityLog.retention: %q is below the minimum 8784h" $retention) -}}
+{{- end -}}
 {{- $cs := toString ($al.credentialsSecret | default "") -}}
 {{- if $cs -}}
 {{- if or (gt (len $cs) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $cs)) -}}

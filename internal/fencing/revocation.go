@@ -94,11 +94,11 @@ func (a *Authority) Revoke(ctx context.Context, providerUID string, r Revocation
 	if err := validRevocation(r); err != nil {
 		return "", fmt.Errorf("revoke: %w", err)
 	}
-	if a.cfg.RevocationEffect == nil {
+	if a.revocationEffect() == nil {
 		return "", errors.New("revoke: no revocation effect is configured")
 	}
 	effect := func() error {
-		if err := a.cfg.RevocationEffect(ctx, providerUID, r); err != nil {
+		if err := a.revocationEffect()(ctx, providerUID, r); err != nil {
 			return fmt.Errorf("revoke: apply the effect: %w", err)
 		}
 		return nil
@@ -219,8 +219,8 @@ func (a *Authority) queueRevocation(ctx context.Context, providerUID string, flo
 		return "", false, fmt.Errorf("revoke: %w: queue the record: %s", ErrRevocationNotRecorded, st.Message)
 	}
 	a.noteUnlogged(providerUID, len(pending))
-	if a.cfg.OnRevocationQueued != nil && !mutationOff(guardRevocationQueuedEvent) {
-		a.cfg.OnRevocationQueued(providerUID, r)
+	if a.revocationQueued() != nil && !mutationOff(guardRevocationQueuedEvent) {
+		a.revocationQueued()(providerUID, r)
 	}
 	return RevocationQueued, false, nil
 }
@@ -235,7 +235,7 @@ func (a *Authority) drainOne(ctx context.Context, providerUID, nonce string, v v
 	if _, ok := a.cfg.Lock.Term(); !ok {
 		return held(HeldNotLeader, "the term may have ended"), false, true
 	}
-	if a.cfg.RevocationEffect == nil {
+	if a.revocationEffect() == nil {
 		return held(HeldLogAhead, "revocations are queued but no revocation effect is configured"), false, true
 	}
 	if revokedIn(v.recs, p.EnrolmentID) {
@@ -256,7 +256,7 @@ func (a *Authority) drainOne(ctx context.Context, providerUID, nonce string, v v
 	if err != nil {
 		return logHold(err), false, true
 	}
-	if err := a.cfg.RevocationEffect(ctx, providerUID, r); err != nil {
+	if err := a.revocationEffect()(ctx, providerUID, r); err != nil {
 		return held(HeldAuthorityUnreadable, fmt.Sprintf("re-apply the queued revocation of %s: %v", r.HostID, err)), false, true
 	}
 	rest := v.floor.pending[1:]
@@ -365,6 +365,9 @@ func (a *Authority) annotateLog(st *State, providerUID string) {
 	if m, ok := a.cfg.Log.(logModeReporter); ok {
 		st.LogObjectLock = m.ObjectLockMode()
 	}
+	if s, ok := a.cfg.Log.(interface{ StaticCredentials() bool }); ok {
+		st.LogStaticCredentials = s.StaticCredentials()
+	}
 	a.mu.Lock()
 	st.RevocationsUnlogged = a.unlogged[providerUID]
 	a.mu.Unlock()
@@ -400,11 +403,27 @@ func (a *Authority) RevokedKnown(providerUID, enrolmentID string) bool {
 
 // SetRevocationHooks sets Config.RevocationEffect and
 // Config.OnRevocationQueued after construction (the manager builds the
-// authority before the Host controller that supplies them). It must be
-// called before the authority is used.
+// authority before the Host controller that supplies them). It is safe to
+// call at any time (the hooks are read under the authority's lock); the
+// manager calls it before it starts.
 func (a *Authority) SetRevocationHooks(effect func(ctx context.Context, providerUID string, r Revocation) error,
 	onQueued func(providerUID string, r Revocation)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.cfg.RevocationEffect, a.cfg.OnRevocationQueued = effect, onQueued
+}
+
+// revocationEffect is Config.RevocationEffect, read under the lock
+// (SetRevocationHooks may set it after construction).
+func (a *Authority) revocationEffect() func(ctx context.Context, providerUID string, r Revocation) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.RevocationEffect
+}
+
+// revocationQueued is Config.OnRevocationQueued, read under the lock.
+func (a *Authority) revocationQueued() func(providerUID string, r Revocation) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.OnRevocationQueued
 }

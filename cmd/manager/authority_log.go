@@ -73,7 +73,7 @@ func newAuthorityLog(ctx context.Context, flags fencing.LogFlags, signer operati
 	}
 	log, err := fencing.NewObjectLog(fencing.ObjectLogConfig{
 		Store: store, Prefix: flags.Prefix, InstallID: recSigner.InstallID(), Signer: recSigner,
-		Anchors: []*x509.Certificate{anchors.Anchor()}, Retention: flags.Retention,
+		Anchors: []*x509.Certificate{anchors.Anchor()}, Retention: flags.Retention, StaticCredentials: static,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("build the external authority log: %w", err)

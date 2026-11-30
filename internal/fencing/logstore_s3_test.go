@@ -230,3 +230,20 @@ func TestQualifyLogStore_Unavailable(t *testing.T) {
 	require.ErrorIs(t, err, ErrLogUnavailable)
 	assert.NotErrorIs(t, err, ErrLogUnconfigured)
 }
+
+// Without static credentials the store needs a web identity token; the
+// node's instance role (IMDS) is never fallen back to (guard
+// fencing-log-no-instance-role).
+func TestS3LogStore_WorkloadIdentityOnly(t *testing.T) {
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
+	t.Setenv("AWS_ROLE_ARN", "")
+	_, err := NewS3LogStore(S3LogStoreConfig{Endpoint: "https://store.invalid", Bucket: testLogBucket})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "instance role is never used")
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", t.TempDir()+"/token")
+	_, err = NewS3LogStore(S3LogStoreConfig{Endpoint: "https://store.invalid", Bucket: testLogBucket})
+	require.Error(t, err, "a token without a role")
+	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::000000000000:role/authority-log")
+	_, err = NewS3LogStore(S3LogStoreConfig{Endpoint: "https://store.invalid", Bucket: testLogBucket})
+	require.NoError(t, err)
+}

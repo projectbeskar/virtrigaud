@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -37,6 +38,13 @@ import (
 // maxLogObjectBytes bounds an authority log object read (a checkpoint with
 // 10,000 revoked enrolments is about 200 KB).
 const maxLogObjectBytes = 4 << 20
+
+// The workload identity's environment: a projected web identity token and
+// the role to assume with it.
+const (
+	envWebIdentityTokenFile = "AWS_WEB_IDENTITY_TOKEN_FILE"
+	envRoleARN              = "AWS_ROLE_ARN"
+)
 
 // logStoreMaxRetries bounds minio-go's retries of one request: an
 // evaluation must not wait out a long backoff on an unavailable store (it
@@ -71,8 +79,9 @@ type S3LogStoreConfig struct {
 	// UsePathStyle selects path-style addressing (most non-AWS stores).
 	UsePathStyle bool
 	// AccessKeyID and SecretAccessKey are static credentials (development
-	// builds only). Both empty: the workload's identity is used (web
-	// identity token file, or the instance's role).
+	// builds only). Both empty: the workload's identity, through a web
+	// identity token (AWS_WEB_IDENTITY_TOKEN_FILE and AWS_ROLE_ARN); the
+	// node's instance role is never used.
 	AccessKeyID     string
 	SecretAccessKey string
 	// Transport is the HTTP transport (nil: the default).
@@ -107,9 +116,18 @@ func NewS3LogStore(cfg S3LogStoreConfig, redact ...string) (*S3LogStore, error) 
 	if region == "" {
 		region = s3DefaultRegion
 	}
-	creds := credentials.NewIAM("")
-	if cfg.AccessKeyID != "" {
+	var creds *credentials.Credentials
+	switch {
+	case cfg.AccessKeyID != "":
 		creds = credentials.NewStaticV4(cfg.AccessKeyID, cfg.SecretAccessKey, "")
+	case (os.Getenv(envWebIdentityTokenFile) == "" || os.Getenv(envRoleARN) == "") && !mutationOff(guardLogNoInstanceRole):
+		// Without a web identity token the IAM chain would fall back to
+		// the node's instance role (IMDS), which every pod on the node
+		// shares: refused.
+		return nil, fmt.Errorf("authority log store: the workload identity needs a web identity token (%s and %s); "+
+			"the node's instance role is never used", envWebIdentityTokenFile, envRoleARN)
+	default:
+		creds = credentials.NewIAM("")
 	}
 	lookup := minio.BucketLookupDNS
 	if cfg.UsePathStyle {

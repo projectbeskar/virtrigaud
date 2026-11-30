@@ -102,6 +102,9 @@ type State struct {
 	// applied when it last qualified ("" when not qualified, or when the
 	// log does not report one).
 	LogObjectLock string
+	// LogStaticCredentials reports that the authority log's store is
+	// reached with static credentials (a development convenience).
+	LogStaticCredentials bool
 	// RevocationsUnlogged counts the host revocations whose effect was
 	// applied during an authority log outage and whose record is still
 	// queued in the floor record (as the evaluation read it).

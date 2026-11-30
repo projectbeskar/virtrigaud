@@ -88,6 +88,13 @@ const (
 	// reasons.
 	providerRevocationsQueued = "RevocationsQueued"
 	providerRevocationsLogged = "RevocationsLogged"
+	// ProviderConditionAuthorityLogStaticCredentials is True while the
+	// external authority log's store is reached with static credentials.
+	ProviderConditionAuthorityLogStaticCredentials = "AuthorityLogStaticCredentials"
+	// providerLogStaticCredentials and providerLogWorkloadIdentity are its
+	// reasons.
+	providerLogStaticCredentials = "StaticCredentials"
+	providerLogWorkloadIdentity  = "WorkloadIdentity"
 	// fencingHeldRecheck is how soon a held Provider is evaluated again.
 	fencingHeldRecheck = time.Minute
 	// fencingRecheck is how often a Provider that is not held is
@@ -172,5 +179,16 @@ func (r *ProviderReconciler) reconcileFencingStatus(ctx context.Context, provide
 			"the log is back; after an etcd restore taken in the meantime, re-check them from the API audit log"
 	}
 	meta.SetStatusCondition(&provider.Status.Conditions, rev)
+	if st.LogConfigured {
+		sc := metav1.Condition{Type: ProviderConditionAuthorityLogStaticCredentials, ObservedGeneration: provider.Generation,
+			Status: metav1.ConditionFalse, Reason: providerLogWorkloadIdentity,
+			Message: "the external authority log's store is reached with the workload's identity"}
+		if st.LogStaticCredentials {
+			sc.Status, sc.Reason = metav1.ConditionTrue, providerLogStaticCredentials
+			sc.Message = "the external authority log's store is reached with static credentials from a Secret " +
+				"(a development convenience; use a workload identity)"
+		}
+		meta.SetStatusCondition(&provider.Status.Conditions, sc)
+	}
 	return next
 }

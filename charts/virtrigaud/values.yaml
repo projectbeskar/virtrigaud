@@ -421,7 +421,7 @@ experimental:
       pathStyle: false
       # Key prefix of this install's logs.
       prefix: virtrigaud-authority-log
-      # COMPLIANCE retention of each record (a Go duration, at least 8784h;
+      # COMPLIANCE retention of each record, in whole hours (at least 8784h;
       # empty: 17568h, two years).
       retention: ""
       # Name of a Secret in the release namespace holding static credentials
