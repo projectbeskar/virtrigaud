@@ -162,7 +162,7 @@ func TestObjectLog_DeleteMarkers(t *testing.T) {
 	f.srv.PutDeleteMarker(f.key(uid3, pos(2)))
 	f.appendRec(t, uid3, LogRecordReserve, pos(2), 2)
 	_, err = f.log.Records(ctx, uid3)
-	requireJam(t, err, "delete marker")
+	_ = requireJam(t, err, "delete marker")
 }
 
 // A second version of a record key is a jam (guard
@@ -238,7 +238,7 @@ func TestObjectLog_ChainAndPositionAnomalies(t *testing.T) {
 			r := f.appendRec(t, uid, LogRecordReserve, pos(2), 2)
 			c.build(t, f, uid, g, r)
 			_, err := f.newLog(t, f.signer).Records(context.Background(), uid)
-			requireJam(t, err, c.want)
+			_ = requireJam(t, err, c.want)
 		})
 	}
 }
@@ -292,7 +292,7 @@ func TestObjectLog_CheckpointBoundsReads(t *testing.T) {
 	f.forge(t, f.signer, f.key(uid, pos(6)), LogRecord{Kind: LogRecordReserve, InstallID: testInstallHex, ProviderUID: uid,
 		Position: pos(6), Generation: 1, Counter: 5, TermNonce: testNonce}, digestOf(t, cp), 0)
 	_, err = f.newLog(t, f.signer).Records(ctx, uid)
-	requireJam(t, err, "gap")
+	_ = requireJam(t, err, "gap")
 }
 
 // The retention of the newest checkpoint and every record after it is

@@ -66,7 +66,7 @@ const (
 	RevocationEffectOnly RevocationOutcome = "effect_only"
 )
 
-// ErrRevocationNotRecorded: the revocation's effect is applied, but neither
+// ErrRevocationNotRecorded reports that the revocation's effect is applied, but neither
 // its log record nor a queued entry could be written (the floor record is
 // missing or unreadable, or this manager holds no term). The caller retries.
 var ErrRevocationNotRecorded = errors.New("revocation applied but not recorded")
@@ -205,7 +205,7 @@ func (a *Authority) queueRevocation(ctx context.Context, providerUID string, flo
 	if err := effect(); err != nil {
 		return "", false, err
 	}
-	pending := append(slices.Clone(floor.pending), pendingRevocation{HostID: r.HostID, EnrolmentID: r.EnrolmentID})
+	pending := append(slices.Clone(floor.pending), pendingRevocation(r))
 	st, retry, failed := a.patchFloorWith(ctx, providerUID, floor, floor.issued, floor.applied, &pending)
 	if failed {
 		if retry {

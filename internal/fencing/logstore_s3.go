@@ -215,8 +215,8 @@ func (s *S3LogStore) Get(ctx context.Context, key, versionID string) ([]byte, Lo
 	if err != nil {
 		// A delete marker answers 405 (named version) or 404, often
 		// without a body (and so without an S3 code).
-		switch st := minio.ToErrorResponse(err).StatusCode; {
-		case st == http.StatusNotFound, st == http.StatusMethodNotAllowed:
+		switch minio.ToErrorResponse(err).StatusCode {
+		case http.StatusNotFound, http.StatusMethodNotAllowed:
 			return nil, LogObject{}, ErrLogObjectAbsent
 		}
 		return nil, LogObject{}, s.fail("get", err)

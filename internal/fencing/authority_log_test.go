@@ -184,10 +184,9 @@ func TestAuthority_Checkpoints(t *testing.T) {
 	// A checkpoint the writer stopped after (log ahead by one) is absorbed.
 	_, a := logTerm(t, cs, ns, f.log, nil, tune)
 	requireEpoch(t, a, uid)
-	head := recs[len(recs)-1]
 	recs, err = f.newLog(t, f.signer).Records(context.Background(), uid)
 	require.NoError(t, err)
-	head = recs[len(recs)-1]
+	head := recs[len(recs)-1]
 	cp := checkpointOf(recs)
 	_, err = f.log.Append(context.Background(), LogRecord{Kind: LogRecordCheckpoint, InstallID: testInstallHex, ProviderUID: uid,
 		Position: head.Position.Next(), Generation: 1, TermNonce: testNonce, Checkpoint: &cp})
