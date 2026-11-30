@@ -18,6 +18,7 @@ package fencing
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -37,8 +38,20 @@ type floorRecord struct {
 	generation   uint64
 	applied      LogPosition
 	writeCounter uint64
+	// pending are the revocations applied during an authority log outage
+	// and not yet appended to the log, oldest first.
+	pending []pendingRevocation
 	// data is the ConfigMap data as read: the values the next patch tests.
 	data map[string]string
+}
+
+// pendingRevocation is a revocation queued in the floor record: its effect
+// is applied, its authority log record not yet written.
+type pendingRevocation struct {
+	// HostID is the Host's id.
+	HostID string `json:"hostID"`
+	// EnrolmentID is the revoked enrolment id (hex).
+	EnrolmentID string `json:"enrolmentID"`
 }
 
 // marker is a Provider's initialised marker.
@@ -149,6 +162,16 @@ func (o *objects) readFloor(ctx context.Context, providerUID string) (floorRecor
 	} {
 		if *field.dst, err = parseUint("floor record "+field.key, cm.Data[field.key]); err != nil {
 			return f, err
+		}
+	}
+	if raw, ok := cm.Data[floorKeyPending]; ok && raw != "" {
+		if err := json.Unmarshal([]byte(raw), &f.pending); err != nil {
+			return f, fmt.Errorf("floor record %s: the pending revocations are not a JSON list", cm.Name)
+		}
+		for _, p := range f.pending {
+			if p.HostID == "" || len(p.EnrolmentID) != 2*recordIDLen {
+				return f, fmt.Errorf("floor record %s: a malformed pending revocation", cm.Name)
+			}
 		}
 	}
 	return f, nil

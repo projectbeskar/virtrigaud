@@ -163,6 +163,27 @@ const (
 	// guardLogQualifiedOnly: nothing is read from or appended to a store
 	// that has not passed qualification.
 	guardLogQualifiedOnly mutationGuard = "fencing-log-qualified-only"
+
+	// Revocations, checkpoints and host positions.
+
+	// guardRevokeEffectBeforeApplied: a revocation's effect is applied
+	// before the floor record's applied position passes its record (on
+	// Revoke and on absorbing it).
+	guardRevokeEffectBeforeApplied mutationGuard = "fencing-revoke-effect-before-applied"
+	// guardRevokeQueueFirst: queued revocations are appended before any
+	// other record of the Provider.
+	guardRevokeQueueFirst mutationGuard = "fencing-revoke-queue-first"
+	// guardRevocationQueuedEvent: a queued revocation is reported to the
+	// manager (a Warning Event, a copy outside etcd).
+	guardRevocationQueuedEvent mutationGuard = "fencing-revocation-queued-event"
+	// guardNoRepinRevoked: an enrolment revoked in the log or the queue is
+	// reported revoked, whatever the Host's spec says.
+	guardNoRepinRevoked mutationGuard = "fencing-no-repin-revoked"
+	// guardCheckpointDue: a checkpoint is written once due.
+	guardCheckpointDue mutationGuard = "fencing-checkpoint-due"
+	// guardSignedPositionOnly: only a host position set by a verified
+	// grant holds the Provider; a bare claim quarantines the host.
+	guardSignedPositionOnly mutationGuard = "fencing-signed-position-only"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -175,5 +196,7 @@ func mutationGuards() []mutationGuard {
 		guardQualifyCompliance, guardQualifyVersionListing, guardQualifyExtendOnly, guardQualifyExtension,
 		guardLogRecordAnchor, guardLogRecordSignature, guardLogRecordGeneration, guardLogRecordPosition,
 		guardLogDeleteMarker, guardLogSecondVersion, guardLogRetentionAtWrite, guardLogGap, guardLogChain,
-		guardLogRetentionExtend, guardJamExitVersionAware, guardLogConfigRecheck, guardLogQualifiedOnly}
+		guardLogRetentionExtend, guardJamExitVersionAware, guardLogConfigRecheck, guardLogQualifiedOnly,
+		guardRevokeEffectBeforeApplied, guardRevokeQueueFirst, guardRevocationQueuedEvent, guardNoRepinRevoked,
+		guardCheckpointDue, guardSignedPositionOnly}
 }

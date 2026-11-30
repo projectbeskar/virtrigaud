@@ -239,3 +239,6 @@ func requireJam(t *testing.T, err error, want string) *LogJamError {
 	require.Contains(t, j.Reason, want)
 	return j
 }
+
+// anchorsOf is a's certificate as an anchor list.
+func anchorsOf(a *testAnchor) []*x509.Certificate { return []*x509.Certificate{a.cert} }

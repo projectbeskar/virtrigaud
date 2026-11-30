@@ -1,0 +1,124 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fencing
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+)
+
+// Checkpoints bound what every read of a Provider's log covers: a signed
+// summary (head, highest counter and generation, every revoked enrolment,
+// retirement) written every DefaultCheckpointEvery records or
+// DefaultCheckpointAge, whichever comes first, after which older records may
+// expire. A checkpoint is written like any record: the log first, then the
+// floor record's applied position, so a crash between them is absorbed.
+const (
+	// DefaultCheckpointEvery is how many records after the newest
+	// checkpoint make a checkpoint due.
+	DefaultCheckpointEvery = 1024
+	// DefaultCheckpointAge is how old the newest checkpoint may get while
+	// records follow it.
+	DefaultCheckpointAge = 24 * time.Hour
+)
+
+// logUpkeep runs, while the log is at the floor record's position (head),
+// the writes that must come before any other: queued revocations first,
+// then a due checkpoint. done ends the attempt (with a hold, or a retry).
+func (a *Authority) logUpkeep(ctx context.Context, providerUID, nonce string, v view, head LogRecord) (State, bool, bool) {
+	if len(v.floor.pending) > 0 && !mutationOff(guardRevokeQueueFirst) {
+		return a.drainOne(ctx, providerUID, nonce, v, head)
+	}
+	if !a.checkpointDue(v.recs) {
+		return State{}, false, false
+	}
+	if _, ok := a.cfg.Lock.Term(); !ok {
+		return held(HeldNotLeader, "the term may have ended"), false, true
+	}
+	cp := checkpointOf(v.recs)
+	rec, err := a.cfg.Log.Append(ctx, LogRecord{
+		Kind: LogRecordCheckpoint, InstallID: a.installHex, ProviderUID: providerUID, Position: head.Position.Next(),
+		Generation: a.generation, TermNonce: nonce, Checkpoint: &cp,
+	})
+	if errors.Is(err, ErrLogPositionTaken) {
+		return State{}, true, true
+	}
+	if err != nil {
+		return logHold(err), false, true
+	}
+	if st, retry, failed := a.patchFloor(ctx, providerUID, v.floor, v.floor.issued, rec.Position); failed && !retry {
+		return st, false, true
+	}
+	return State{}, true, true
+}
+
+// checkpointDue reports whether recs (from the newest checkpoint on) need a
+// new checkpoint: records follow the newest checkpoint (or the genesis), and
+// either there are CheckpointEvery of them or the newest was stored at least
+// CheckpointAge after the checkpoint.
+func (a *Authority) checkpointDue(recs []LogRecord) bool {
+	if len(recs) < 2 || mutationOff(guardCheckpointDue) {
+		return false
+	}
+	base := recs[0]
+	if base.Kind != LogRecordCheckpoint && base.Kind != LogRecordGenesis {
+		return false
+	}
+	after := len(recs) - 1
+	if after >= a.cfg.CheckpointEvery {
+		return true
+	}
+	// Both times are the store's clock, so a manager clock skewed from the
+	// store's moves nothing.
+	last := recs[len(recs)-1]
+	return !base.StoredAt.IsZero() && last.StoredAt.Sub(base.StoredAt) >= a.cfg.CheckpointAge
+}
+
+// checkpointOf summarises recs (from the newest checkpoint, or the genesis,
+// on): the head is filled in by the log as the record before the
+// checkpoint.
+func checkpointOf(recs []LogRecord) LogCheckpoint {
+	var cp LogCheckpoint
+	revoked := map[string]bool{}
+	for _, r := range recs {
+		cp.HighestGeneration = max(cp.HighestGeneration, r.Generation)
+		switch r.Kind {
+		case LogRecordCheckpoint:
+			if c := r.Checkpoint; c != nil {
+				cp.HighestCounter = max(cp.HighestCounter, c.HighestCounter)
+				cp.HighestGeneration = max(cp.HighestGeneration, c.HighestGeneration)
+				cp.ProviderRetired = cp.ProviderRetired || c.ProviderRetired
+				for _, id := range c.RevokedEnrolments {
+					revoked[id] = true
+				}
+			}
+		case LogRecordReserve:
+			cp.HighestCounter = max(cp.HighestCounter, r.Counter)
+		case LogRecordRevokeHost:
+			revoked[r.EnrolmentID] = true
+		case LogRecordRetireProvider:
+			cp.ProviderRetired = true
+		}
+	}
+	for id := range revoked {
+		cp.RevokedEnrolments = append(cp.RevokedEnrolments, id)
+	}
+	slices.Sort(cp.RevokedEnrolments)
+	return cp
+}
