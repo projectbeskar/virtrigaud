@@ -1719,11 +1719,31 @@ whose identity verified (`unverifiable`); a held binding refuses a grow
 (`BINDING_NOT_LIVE`). Any other failure to verify leaves the rewrite pending,
 reported like the start-up verification pass reports it, and retried.
 
-**An open resize record.** A grow that failed after its extension without a
-hold (or held) leaves its `resize` record open. Until a fenced Delete
-resolves it, another grow of the binding is refused (`GROW_IN_DOUBT`) and so
-is a boot. Recovery of a grow refuses a tombstoned binding (`BINDING_TOMBSTONED`,
-not performed, since the disk is going away) and holds one that is not live
+**An open resize record.** The binding record carries an open-resize mark
+(`open_resize`), set in the grow's intent transaction and cleared in its
+terminal one (done or not performed). While it names a grow, another grow of
+the binding is refused (`GROW_IN_DOUBT`) and so is a boot; both read the mark
+from the binding record they already read, not the operation records. A grow
+that failed after its extension without recording a hold, or that is held,
+keeps the mark. Recovery keeps the mark in step with the resize records, which
+win: a binding with an unfinished or held resize record is marked with it, a
+mark for a finished or missing record is cleared.
+
+*Held grows.* Recovery (start-up, and every later run of the pool's recovery)
+reopens a held grow whose reason is retryable and resumes it: `fsync_error`,
+`pool_not_ready`, `unverifiable` and `binding_missing`. Resuming decides from
+`READY` and the store's generation and never extends a disk, so it is safe:
+the grow ends done (READY and the store agree, the mark is cleared and the VM
+boots) or is held again. After an fsync fault, acknowledge the pool and
+restart the agent (or let its retry run) and the grow completes. The other
+holds are *hard* and stay held through every recovery: `ready_gen_mismatch`,
+`inconsistent_store`, `frozen_resize` and `grow_size_below_target` need
+operator action, and today the only resolver of a hard hold is a fenced
+Delete, which destroys the binding's data. A held binding refuses another
+grow and a boot until then.
+
+Recovery of a grow refuses a tombstoned binding (`BINDING_TOMBSTONED`, not
+performed, since the disk is going away) and holds one that is not live
 (`inconsistent_store`), and reads the mode recorded in the intent strictly
 (offline or online; anything else holds as `inconsistent_store`).
 

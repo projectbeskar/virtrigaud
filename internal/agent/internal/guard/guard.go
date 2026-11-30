@@ -1083,6 +1083,16 @@ const (
 	StorageGrowModeStrict Name = "storage-grow-mode-strict"
 	// StorageBootGrowOpen: a boot refuses a binding with an unfinished or held resize record.
 	StorageBootGrowOpen Name = "storage-boot-grow-open"
+	// StorageGrowHoldRetryable: recovery reopens a held grow whose reason is retryable (fsync fault, pool not ready, unverifiable, binding missing).
+	StorageGrowHoldRetryable Name = "storage-grow-hold-retryable"
+	// StorageGrowHoldHard: recovery never reopens a held grow whose reason needs an operator (generation mismatch, inconsistent store, frozen enrolment, size below target).
+	StorageGrowHoldHard Name = "storage-grow-hold-hard"
+	// StorageGrowMarkerSet: a grow's intent transaction marks the binding as having an open resize.
+	StorageGrowMarkerSet Name = "storage-grow-marker-set"
+	// StorageGrowMarkerCleared: a grow's terminal transaction (done or not performed) clears the binding's open-resize mark.
+	StorageGrowMarkerCleared Name = "storage-grow-marker-cleared"
+	// StorageGrowMarkerReconcile: recovery repairs a binding's open-resize mark from the resize records, which win.
+	StorageGrowMarkerReconcile Name = "storage-grow-marker-reconcile"
 )
 
 // All lists every guard, in a fixed order.
@@ -1245,5 +1255,6 @@ func All() []Name {
 		StorageIntentFirst, StoragePositiveEvidence, StorageFsyncLatch, StorageTombstoneRecheck, StorageDeleteTombstones, StorageVMMEvidence, StoragePin, StorageHelperKillFirst, StorageBindingLock, StoragePublishOwnerCheck, StorageRecheckAfterWait, StorageHoldUnknown, StorageGoalHoldError, StorageSpacePrecheck, StorageSizeBelowImage, StorageExistenceGuard, StorageFrozenNoRollForward, StorageUndoOwnBinding, StorageTrashGCOpenKept, StorageVerifyACL, StorageVerifyNlink, StorageVerifyOwner, StorageVerifyRegular, StorageBootSeedHash, StorageBootUIDMatch, StorageBootEvidence, StorageSyncStagingMkdir, StorageSyncDisk, StorageSyncDataDisk, StorageSyncSeed, StorageSyncStagingFiles, StorageSyncReady, StorageSyncStagingReady, StorageSyncVMsMkdir, StorageSyncVMPublish, StorageSyncStagingPublish, StorageSyncDiscard, StorageSyncDeleteVM, StorageSyncDeleteTrash, StorageSyncDeleteStaging, StorageSyncDeleteRmtree, StorageSyncDeleteVMs, StorageSyncGCTrash,
 		StorageGrowShrinkRefused, StorageGrowNoTruncateDown, StorageGrowBindingLive, StorageGrowOwnerCheck, StorageGrowSizeBelowTarget, StorageSyncGrow, StorageSyncReadyRewritePart, StorageSyncReadyRewriteDir, StorageReadyRewriteGen, StorageReadyRewriteStalePart, StorageGrowRecoverGen, StorageGrowRecoverSize, StorageGrowPendingRecorded, StorageGrowPendingCompletes, StorageGrowPendingFirst, StorageGrowFrozenHold,
 		StorageGrowFaultNotPending, StorageGrowPendingHoldDefinite, StorageGrowPendingSize, StorageGrowOpenResize, StorageGrowRecoverBindingState, StorageGrowGoalShrink, StorageGrowModeStrict, StorageBootGrowOpen,
+		StorageGrowHoldRetryable, StorageGrowHoldHard, StorageGrowMarkerSet, StorageGrowMarkerCleared, StorageGrowMarkerReconcile,
 	}
 }

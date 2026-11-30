@@ -897,3 +897,163 @@ func TestGrowLockAndPoolState(t *testing.T) {
 	assert.Equal(t, ReasonStorageNotReady, ReasonOf(err))
 	assert.Equal(t, int64(8192), x.diskSize(s))
 }
+
+// bootRefusedByGrow and bootable assert whether Boot of the binding is
+// refused because of an unfinished or held grow.
+func (x *bx) bootRefusedByGrow(s *BindingSpec) bool {
+	x.t.Helper()
+	h, err := x.m.Boot(context.Background(), s.VMUID, s.BindingID, testUID)
+	if err == nil {
+		h.Abort()
+		return false
+	}
+	return ReasonOf(err) == ReasonGrowInDoubt
+}
+
+// A grow held for a fault (an EIO on the disk's fsync, the READY.part fsync
+// or the directory fsync after the rename) blocks the binding until recovery
+// reopens it: after the pool is acknowledged and the agent restarts, the grow
+// is done, READY and the store agree, and the VM boots (guards
+// storage-grow-hold-retryable, storage-grow-marker-set).
+func TestGrowRetryableHoldIsReopenedByRecovery(t *testing.T) {
+	for _, g := range []guard.Name{guard.StorageSyncGrow, guard.StorageSyncReadyRewritePart, guard.StorageSyncReadyRewriteDir} {
+		t.Run(string(g), func(t *testing.T) {
+			x := newBx(t)
+			s := x.spec(4096)
+			x.mustCreate(s)
+			x.h.failSync = map[guard.Name]error{g: errors.New("EIO")}
+			x.open()
+			ref, err := x.grow(s, growTarget)
+			require.ErrorIs(t, err, ErrInDoubt)
+			assert.Equal(t, string(HoldFsyncError), ReasonOf(err))
+			assert.NotNil(t, x.mustBinding(s).GetOpenResize())
+			x.pools.SetState(true, false)
+			assert.True(t, x.bootRefusedByGrow(s), "a held grow blocks the boot")
+			_, err = x.grow(s, 2*growTarget)
+			assert.Equal(t, ReasonGrowInDoubt, ReasonOf(err))
+
+			x.restart()
+			op, _ := x.op(ref)
+			assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_DONE, op.GetSubStep())
+			br := x.mustBinding(s)
+			assert.Nil(t, br.GetOpenResize())
+			assert.Equal(t, uint64(2), br.GetReadyGen())
+			assert.Equal(t, uint64(2), x.readyOf(s).Gen)
+			assert.Equal(t, uint64(growTarget), rootMin(x.readyOf(s)))
+			x.requireVerified(s)
+			assert.False(t, x.bootRefusedByGrow(s), "the VM boots")
+			reached, err := x.goal(ref, s, growTarget)
+			require.NoError(t, err)
+			assert.True(t, reached)
+		})
+	}
+}
+
+// A hard hold (a generation that fits no case, a frozen enrolment, an online
+// disk below its target) stays held through recovery and blocks the grow and
+// the boot; only a fenced delete resolves it (guards storage-grow-hold-hard,
+// storage-grow-open-resize, storage-boot-grow-open).
+func TestGrowHardHoldStaysHeld(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	ref := x.crashGrow(s, "after-grow-intent", growTarget, false)
+	br := proto2(x.mustBinding(s))
+	br.ReadyGen = 5
+	x.putBinding(s, br)
+	x.restart()
+	op, _ := x.op(ref)
+	require.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, op.GetSubStep())
+	require.Equal(t, string(HoldReadyGenMismatch), op.GetHoldReason())
+	x.restart()
+	op, _ = x.op(ref)
+	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, op.GetSubStep(), "still held after another recovery")
+	assert.Equal(t, string(HoldReadyGenMismatch), op.GetHoldReason())
+	assert.NotNil(t, x.mustBinding(s).GetOpenResize())
+	assert.True(t, x.bootRefusedByGrow(s))
+	_, err := x.grow(s, 2*growTarget)
+	assert.Equal(t, ReasonGrowInDoubt, ReasonOf(err))
+
+	t.Run("frozen and online", func(t *testing.T) {
+		x := newBx(t)
+		s := x.spec(4096)
+		x.mustCreate(s)
+		fref := x.moveToFrozen(x.crashGrow(s, "after-grow-sync", growTarget, false))
+		x.restart()
+		x.restart()
+		fop, _ := x.op(fref)
+		assert.Equal(t, string(HoldFrozenResize), fop.GetHoldReason())
+		assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, fop.GetSubStep())
+		assert.True(t, x.bootRefusedByGrow(s))
+
+		y := newBx(t)
+		s2 := y.spec(4096)
+		y.mustCreate(s2)
+		oref, _ := y.runnable()
+		require.ErrorIs(t, y.m.RecordOnlineGrow(context.Background(), oref, s2.VMUID, s2.BindingID, growTarget), ErrInDoubt)
+		y.restart()
+		oop, _ := y.op(oref)
+		assert.Equal(t, string(HoldGrowSizeBelowTarget), oop.GetHoldReason())
+		assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, oop.GetSubStep())
+		assert.True(t, y.bootRefusedByGrow(s2))
+	})
+}
+
+// The open-resize mark is set in the intent's transaction and cleared in the
+// terminal's, whether done or not performed (guards storage-grow-marker-set,
+// storage-grow-marker-cleared).
+func TestGrowMarkerLifecycle(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	ref := x.crashGrow(s, "after-grow-intent", growTarget, false)
+	br := x.mustBinding(s)
+	require.NotNil(t, br.GetOpenResize())
+	assert.Equal(t, ref.OpID, br.GetOpenResize().GetOpId())
+	x.restart()
+	assert.Nil(t, x.mustBinding(s).GetOpenResize(), "cleared by the not-performed terminal")
+	assert.False(t, x.bootRefusedByGrow(s))
+
+	_, err := x.grow(s, growTarget)
+	require.NoError(t, err)
+	assert.Nil(t, x.mustBinding(s).GetOpenResize(), "cleared by the done terminal")
+	assert.False(t, x.bootRefusedByGrow(s))
+
+	x.fence.set(false, errors.New("unknown"))
+	_, err = x.grow(s, 2*growTarget)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.Nil(t, x.mustBinding(s).GetOpenResize(), "cleared by a refusal after the intent")
+}
+
+// Recovery repairs a mark that disagrees with the resize records, which win
+// (guard storage-grow-marker-reconcile).
+func TestGrowMarkerReconciledFromRecords(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	ref, err := x.grow(s, growTarget)
+	require.NoError(t, err)
+	br := proto2(x.mustBinding(s))
+	br.OpenResize = &pb.StorageOpRef{EnrolmentId: ref.EnrolmentID, OpId: ref.OpID}
+	x.putBinding(s, br)
+	assert.True(t, x.bootRefusedByGrow(s), "a stale mark blocks")
+	x.restart()
+	assert.Nil(t, x.mustBinding(s).GetOpenResize(), "the finished record wins")
+	assert.False(t, x.bootRefusedByGrow(s))
+
+	y := newBx(t)
+	s2 := y.spec(4096)
+	y.mustCreate(s2)
+	href := y.crashGrow(s2, "after-grow-intent", growTarget, false)
+	br2 := proto2(y.mustBinding(s2))
+	br2.ReadyGen = 5
+	y.putBinding(s2, br2)
+	y.restart() // held, hard
+	br2 = proto2(y.mustBinding(s2))
+	br2.OpenResize = nil
+	y.putBinding(s2, br2)
+	y.restart()
+	got := y.mustBinding(s2).GetOpenResize()
+	require.NotNil(t, got, "the held record wins: the mark is set again")
+	assert.Equal(t, href.OpID, got.GetOpId())
+}

@@ -56,6 +56,22 @@ func open(op *pb.StorageOp) bool {
 	return !storage.Terminal(op.GetSubStep()) && op.GetSubStep() != pb.StorageSubStep_STORAGE_SUB_STEP_HOLD
 }
 
+// resumable reports whether recovery resumes op: it is open, or it is a
+// held grow whose reason is retryable (a fault, a pool not ready, a read
+// that failed). Other holds stay held for an operator.
+func resumable(op *pb.StorageOp) bool {
+	if open(op) {
+		return true
+	}
+	if op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_RESIZE || op.GetSubStep() != pb.StorageSubStep_STORAGE_SUB_STEP_HOLD {
+		return false
+	}
+	if guard.Off(guard.StorageGrowHoldHard) {
+		return !guard.Off(guard.StorageGrowHoldRetryable)
+	}
+	return retryableHold(op.GetHoldReason()) && !guard.Off(guard.StorageGrowHoldRetryable)
+}
+
 // poolOps returns the binding operations recorded on the pool.
 func (m *Manager) poolOps(ctx context.Context, poolName string) ([]storedOp, error) {
 	var out []storedOp
@@ -140,7 +156,7 @@ func (m *Manager) recoverPool(ctx context.Context, poolName string, startup bool
 		}
 	}
 	for _, o := range ops {
-		if open(o.op) && (len(todo) == 0 || !bytes.Equal(todo[0].ref.OpID, o.ref.OpID) || todo[0].ref.Step != o.ref.Step) {
+		if resumable(o.op) && (len(todo) == 0 || !bytes.Equal(todo[0].ref.OpID, o.ref.OpID) || todo[0].ref.Step != o.ref.Step) {
 			todo = append(todo, o)
 		}
 	}
@@ -149,12 +165,15 @@ func (m *Manager) recoverPool(ctx context.Context, poolName string, startup bool
 	}
 	var errs []error
 	for _, o := range todo {
-		if !open(o.op) {
+		if !resumable(o.op) {
 			continue
 		}
 		if err := m.recoverOp(ctx, root, o); err != nil {
 			errs = append(errs, fmt.Errorf("storage operation %s: %w", hexID(o.ref.OpID), err))
 		}
+	}
+	if err := m.reconcileResizeMarkers(ctx, poolName); err != nil {
+		errs = append(errs, err)
 	}
 	if err := m.collectStaging(ctx, root, poolName); err != nil {
 		errs = append(errs, err)
@@ -236,7 +255,7 @@ func (m *Manager) recoverOp(ctx context.Context, root *fsx.Root, o storedOp) err
 		if err != nil {
 			return err
 		}
-		if !ok || !open(cur) {
+		if !ok || !resumable(cur) {
 			return nil
 		}
 		o.op = cur

@@ -652,6 +652,11 @@ message StorageBinding {
   // and size. Set in the grow's terminal commit, cleared by the commit of the
   // rewrite. Absent when nothing is pending.
   StoragePendingReady pending_ready_rewrite = 10;
+  // open_resize names the disk grow that is unfinished or held on the binding:
+  // set in the grow's intent transaction, cleared in its terminal one. It
+  // lets a boot or another grow refuse without scanning the operation
+  // records; the records win when the two disagree (recovery repairs it).
+  StorageOpRef open_resize = 11;
 }
 
 // StoragePendingReady is a completion-marker rewrite still to be done after a
