@@ -924,7 +924,9 @@ cache, the disk bindings of VMs, and the storage operations that change them.
 They are ordinary client records of the same store (same file, same record
 trailers, same chain), in buckets of their own. The library for them is
 `internal/agent/storage`; pool records are written by the pool package (see
-[Storage pools](#storage-pools-development-builds)), no executor writes any of
+[Storage pools](#storage-pools-development-builds)), cache entries and the
+cache's internal operations by the image cache (see
+[Image cache](#image-cache-development-builds)), no executor writes any of
 them yet, and a release build neither opens the buckets nor changes its schema.
 
 | Bucket | Key | Holds | Kept |
@@ -1369,6 +1371,209 @@ plaintext copy of the user data is written anywhere and no external tool runs.
 in (`FuzzDecode` and `FuzzVerify` in `ready`; `FuzzWrite` and `FuzzReadISO`
 in `seed`). Run one for a while with, for example,
 `go test -tags virtrigaud_dev -run XXX -fuzz '^FuzzDecode$' -fuzztime 60s ./internal/agent/storage/ready`.
+
+### Image cache (development builds)
+
+Each pool holds an **image cache** under `cache/`: digest-verified base
+images, keyed by source digest and format, on the pool's own filesystem so
+that disks can later be cloned from them. The cache is
+`internal/agent/storage/cache`, part of the development build only (a release
+binary does not link it) and Linux-only. Nothing in the agent starts a cache
+yet: the disk bindings that consume it, the agent configuration of the image
+sources and the scheduling of its maintenance come later. The package is
+tested on its own and against a registered pool.
+
+**Who fetches.** The agent downloads images itself, in process, with Go's
+HTTP client and no helper. A request names the pool, the source URL, the
+SHA-256 digest of the source bytes and the format. Only raw images are
+accepted for now; `qcow2` (and every other format) is refused with
+`IMAGE_FORMAT_UNSUPPORTED`.
+
+**Image source allow-list.** Default deny: a URL is fetched only when it
+matches an entry. An entry is structured, never a string prefix:
+
+```yaml
+# shape of one entry (the agent configuration does not read it yet)
+- id: mirror            # lower-case letters, digits and dashes; used in audit
+  scheme: https         # https (default) or http, which must be named explicitly
+  host: mirror.example.org   # exact host in canonical lower-case ASCII, or an IP literal
+  port: 443             # optional; the scheme's default
+  pathPrefix: /images/  # starts and ends with "/"
+  allowedCIDRs:         # optional: restricts the dialled address
+    - 203.0.113.0/24
+```
+
+The URL is parsed and refused before matching when it carries userinfo, a
+fragment, a percent-encoded `/` or `\`, a `.` or `..` segment (raw or
+encoded), no host, or a host whose IDNA (UTS-46) form differs from what it
+says other than in case (a full-width or other look-alike spelling). The host
+is compared exactly (no suffix match: `mirror.example.org.evil.net` never
+matches), the port explicitly or by the scheme's default, and the prefix on
+the decoded path. An invalid entry refuses the whole list, and so do two
+entries that name the same host and port (whatever their scheme or path) with
+different `allowedCIDRs`: the address a download dials belongs to the host, so
+one entry's path must not widen another's ranges.
+
+**Fetching.** For every connection the host is resolved once and each address
+is checked; the agent then dials the checked address itself, so a second
+resolution (DNS rebinding) cannot change the target. An IPv4-mapped answer
+is checked as the IPv4 address it carries. Only global unicast addresses are
+dialled by default: loopback, link-local, unspecified, multicast and broadcast
+addresses, private ranges (RFC 1918 and unique local `fc00::/7`), shared
+address space (`100.64.0.0/10`), `0.0.0.0/8` and the other reserved IPv4
+ranges, the IPv4-compatible (`::/96`), NAT64 (`64:ff9b::/96`,
+`64:ff9b:1::/48`), 6to4 (`2002::/16`) and Teredo forms, the deprecated
+site-local range (`fec0::/10`), and the agent's own
+addresses are refused unless the entry's `allowedCIDRs` name them; an entry
+with `allowedCIDRs` admits only those ranges. **An internal mirror (on a
+private or otherwise non-global address) must be named with `allowedCIDRs`**:
+security over convenience, so that an allowed host name that resolves inward
+(or is made to) cannot reach internal services. Every redirect is checked against the allow-list
+again, at most three hops. No proxy is taken from the environment. The client
+never asks for compression and never decodes a body: the bytes are hashed as
+received, and a response with a `Content-Encoding` other than `identity` is
+refused. A size cap (64 GiB by default; a declared length above it is refused
+before the body is read), an idle timeout (2 minutes without a byte) and a
+total timeout (the cap at 50 MB/s plus 10 minutes) bound each download. A
+digest mismatch is a definite failure. TLS uses the system roots or a
+configured pool of roots.
+
+Errors are closed reasons, never the URL (which may carry a token in its
+query): `IMAGE_SOURCE_NOT_ALLOWED{url|redirect|address}`,
+`IMAGE_FETCH_FAILED{dns|connect|tls|http_status|timeout|abandoned}`,
+`IMAGE_DIGEST_MISMATCH`, `IMAGE_TOO_LARGE`, `IMAGE_FORMAT_UNSUPPORTED`,
+`INSUFFICIENT_SPACE`, `STORAGE_NOT_READY`, `DEADLINE`, `CACHE_INTERNAL`. A Go
+`*url.Error` is never wrapped, logged or recorded. Every failure is definite
+for the requester: the cache is not visible to tenants, and nothing of the
+requester's binding exists before its image is in the cache.
+
+**Publishing is an agent-internal operation.** A miss starts a cache publish
+whose record lives in `stor_internal`, keyed by an agent-generated id, with
+the agent's own context and deadline. Concurrent requests for the same image
+in the same pool **through the same URL** (compared in canonical form, so
+`HTTPS://Mirror.example.org/a` and `https://mirror.example.org:443/a` are one
+URL) join it: one download, many
+waiters. A requester never joins a download from another URL, so a tenant
+whose URL is wrong or slow cannot fail or delay another tenant's request;
+downloads of one image from different URLs run in parallel (within the
+per-pool limit) and the first to publish wins the name: the others are
+cancelled (a download that has not started yet sees the entry and does not
+start), their waiters get the published entry, and a copy that was already
+complete is discarded. A requester's deadline or cancellation ends only its own wait;
+the download goes on for the others. When the entry is evicted between the
+end of a download and the requester's hit check, the requester fetches it
+again (at most three downloads per request).
+While it waits, a requester releases what it holds (its storage-operation
+slot and its binding lock, through the `Waiter` it passes) and takes it back
+afterwards, so image downloads never starve deletes or grows; it re-checks its
+own operation after taking them back. Downloads are bounded per pool (4 by
+default) and take no storage-operation slot. Each one reserves its expected
+size (the declared length when there is one and it is below the cap, else the
+cap) plus headroom (1 GiB by default) against the pool's free space, and every
+free-space check (`Cache.Available`) subtracts the part of the running
+reservations not written yet (written bytes are already gone from the free
+space), so concurrent downloads cannot all pass it. A download nobody has
+waited for during a whole grace period (5 minutes by default; a waiter that
+joins and leaves restarts it) is stopped and ends not performed
+(`abandoned`). Once its body is complete and verified, a publish is no longer
+abandoned or cancelled, and has no deadline: the steps left (an fsync of the
+whole image, which cannot be interrupted and may take long on a slow pool,
+renames and short commits) are local, and a deadline would only turn a slow
+but successful fsync into a discarded image. A
+publish whose publishing record cannot be committed, or whose rename fails
+without a storage fault, removes its staged image at once. A closing cache
+starts no new download and waits for the running ones; a download stopped by
+the close keeps its records for recovery.
+
+The publish, in order (P is the pool, J the store; each fsync is a named
+durability point):
+
+| Step | What | Durable after |
+|------|------|---------------|
+| 1 | The response's headers are checked, the space is reserved. | — |
+| 2 | J: the intent (digest, format, expected size, the SHA-256 of the URL, the reservation). | J |
+| 3 | P: `cache/tmp/<op>` created, then fsync of `cache/tmp` (`cache-sync-tmp-mkdir`). | P |
+| 4 | P: the body streamed into `source.part`, hashed as received; aligned all-zero 64 KiB chunks are left as holes. A mismatch, the cap, a timeout or an abandonment removes `cache/tmp/<op>`, fsyncs `cache/tmp` (`cache-sync-discard-tmp`) and ends the publish not performed with its reason. | — |
+| 5 | P: `source.part` renamed `image.raw`; the stamp `user.virtrigaud.stamp=cache/<op>` set, then mode `0400`; fsync of the image (`cache-sync-image`) and of `cache/tmp/<op>` (`cache-sync-tmp-op`). | P |
+| 6 | J: publishing, with the image's identity (inode, birth time, stamp, size). | J |
+| 7 | P: `cache/tmp/<op>` renamed `cache/sha256/<digest>.<format>` (never replacing); an unrecorded directory already there is moved to `cache/trash/<op>q` first (`cache-sync-quarantine-sha256`, `cache-sync-quarantine-trash`); then fsync of `cache/sha256` (`cache-sync-sha256-publish`) and `cache/tmp` (`cache-sync-tmp-publish`). | P |
+| 8 | J, under the pool mutex: the operation done and the entry `published`, one transaction. The pool marker is not bumped: cache content is verified on use. | J |
+
+**Hits.** A hit is served only when the entry is `published` and its image,
+opened beneath the pool root without following links and without blocking
+(a FIFO planted in its place is refused, never waited on), is a regular file owned
+by the agent, mode `0400`, with one link, the recorded inode and birth time,
+the recorded stamp and size. The requester gets the image opened read-only;
+while it is open the entry cannot be evicted. An entry that does not verify is
+quarantined (moved to `cache/trash/<op>q` by an eviction operation, audit
+`cache_corrupt`) and fetched again. A hit refreshes the entry's last use at
+most hourly.
+
+**Eviction.** `Cache.Evict` removes least recently used entries while the
+cache is above its quota (the pool record's, a fifth of the filesystem by
+default) or the pool's free space is below the low watermark (5% by default).
+It never evicts an entry with an open image or one that a storage operation
+that is not terminal names in its intent. An eviction is an agent-internal
+operation: under the entry's mutex, held from the pin check through the move,
+it commits its intent together with the entry's `evicting` state, renames the
+entry to `cache/trash/<op>` and fsyncs `cache/sha256` and `cache/trash`
+(`cache-sync-evict-sha256`, `cache-sync-evict-trash`), removes it and fsyncs
+`cache/trash` (`cache-sync-evict-rmtree`), then removes the entry's record
+and ends the operation in one transaction. An `evicting` entry is never
+served; a request that meets one finishes the eviction first.
+
+**Trash, scrub and recovery.** `Cache.CollectTrash` removes `cache/trash`
+entries whose operation is terminal or unknown, and keeps those of operations
+still open (`cache-sync-gc-trash` after each removal). `Cache.Scrub` re-hashes
+every published entry at a bounded rate (50 MiB/s by default, one entry at a
+time, never on a pool that is not ready) and quarantines an entry whose
+content changed; hits check identity and size only, the scrub catches bit
+rot. `Cache.Recover` runs at start, before the pool is ready: a publish
+stopped before its publishing record (or held there) has its scratch removed
+and ends not performed; from the publishing record on it is rolled forward
+when the final or the staged image verifies against the recorded identity,
+and otherwise whatever exists is quarantined and it ends not performed
+(`lost_staged`: the image is fetched again on demand; the staged directory is
+moved to `cache/trash/<op>q`, `cache-sync-recover-quarantine-tmp`,
+`cache-sync-recover-quarantine-trash`). An eviction is rolled forward (a
+quarantine keeps its `q` name, also after a fault held it). Scratch in `cache/tmp` no open operation owns is removed
+(`cache-sync-recover-tmp`), entries in `cache/sha256` without a record are
+quarantined (audit `cache_unexplained_entry`), and the trash is collected.
+`Cache.Referenced` tells storage compaction whether a pool entry still carries
+a finished internal operation's id.
+
+**Faults.** An fsync or I/O error on the pool latches the pool's fault (the
+file is never synced again) and is recorded with the pool layer, which then
+refuses new work until an operator acknowledges it (`vrtg-agent pool
+ack-fault`); the cache operation is held (`fsync_error`) and decided by
+recovery afterwards. Running out of space while downloading ends the publish
+not performed (`INSUFFICIENT_SPACE`), never held.
+
+**Audit and logs.** `cache_published`, `cache_hit`, `cache_evicted`,
+`cache_corrupt`, `cache_unexplained_entry`, `cache_publish_not_performed`,
+`cache_publish_held`, `cache_recovered`, with the pool, operation id, digest,
+format, allow-list entry id and closed reason. Never a URL, a header or a
+path.
+
+**Mutation guards.** Every single check above has a guard named `cache-*` in
+`internal/agent/internal/guard`, each with a test that fails when it is
+switched off (`hack/agent-mutation.sh`); a static test checks that every fsync
+of the package goes through a named durability point.
+
+**Not implemented yet.**
+
+- `qcow2` images (the confined conversion helper) and every other format.
+- Authenticated sources: headers and credentials are not supported, so every
+  source is public and an entry may serve every tenant. When authenticated
+  sources arrive, a hit must not bypass the source's authorisation.
+- An explicit proxy setting, a configured TLS trust bundle location, and the
+  agent configuration that reads the allow-list.
+- Wiring into the agent: starting the cache, recovery in the start-up order,
+  scheduling eviction, trash collection and the scrub, and passing
+  `Cache.Referenced` to storage compaction.
+- The disk bindings that use a published image, and the trash collection of
+  binding directories (`trash/`).
+- Metrics.
 
 ## Host inventory
 

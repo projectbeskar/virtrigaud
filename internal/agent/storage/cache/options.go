@@ -1,0 +1,195 @@
+//go:build virtrigaud_dev
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cache
+
+import (
+	"context"
+	"crypto/sha256"
+	"time"
+
+	"github.com/go-logr/logr"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
+)
+
+// Format is an image's source format.
+type Format string
+
+// The formats. Only raw images are published; qcow2 needs the confined
+// conversion helper, which comes later.
+const (
+	// FormatRaw is a raw disk image.
+	FormatRaw Format = "raw"
+	// FormatQCOW2 is a qcow2 image (refused for now).
+	FormatQCOW2 Format = "qcow2"
+)
+
+// code is the format's byte in a cache key.
+func (f Format) code() (byte, bool) {
+	switch f {
+	case FormatRaw:
+		return 1, true
+	case FormatQCOW2:
+		return 2, true
+	}
+	return 0, false
+}
+
+// formatOf is the inverse of code.
+func formatOf(c byte) (Format, bool) {
+	switch c {
+	case 1:
+		return FormatRaw, true
+	case 2:
+		return FormatQCOW2, true
+	}
+	return "", false
+}
+
+// supported reports whether images of the format can be published.
+func (f Format) supported() bool {
+	return f == FormatRaw || guard.Off(guard.CacheFormatCheck)
+}
+
+// Request names the image a requester needs in a pool's cache.
+type Request struct {
+	// Pool is the pool name.
+	Pool string
+	// URL is the source URL. It is held in memory only: never logged,
+	// recorded or returned in an error.
+	URL string
+	// Digest is the SHA-256 digest of the source bytes.
+	Digest [sha256.Size]byte
+	// Format is the source format.
+	Format Format
+}
+
+// Waiter is how a requester gives up what it holds while it waits for a
+// download another goroutine runs, and takes it back afterwards. A disk
+// preparation step holds a storage-operation slot and its binding lock;
+// holding them across a download would let image downloads starve every
+// other storage operation. Release is called before the wait and Reacquire
+// once after it (in the requester's own order: slot, then binding lock).
+// Reacquire is where the requester re-checks what may have changed while it
+// held nothing (its operation still runnable, its binding not tombstoned).
+// The requester's intent record, which names the digest, keeps the entry
+// pinned against eviction meanwhile.
+type Waiter interface {
+	// Release gives up the requester's slot and lock.
+	Release()
+	// Reacquire takes them back. When it fails, the requester holds
+	// neither.
+	Reacquire(ctx context.Context) error
+}
+
+// Pools is what the cache needs from the pool layer; *pool.Manager
+// satisfies it.
+type Pools interface {
+	// Root returns the root of a pool storage work may run on: a ready
+	// pool, or with recovery true a pool whose recovery is running.
+	Root(name string, recovery bool) (*fsx.Root, error)
+	// Locked runs fn under the pool mutex.
+	Locked(name string, fn func() error) error
+	// Space reports the pool filesystem's free and total bytes.
+	Space(name string) (free, total uint64, err error)
+	// RecordFault latches and records an fsync or I/O error on the pool.
+	RecordFault(ctx context.Context, name string, ref opstore.OpRef, cause error) error
+}
+
+// AuditEvent is one audit record of the cache. It never holds a URL, a
+// header or a path; digests, operation ids and allow-list entry ids are
+// fine.
+type AuditEvent struct {
+	// Event is cache_published, cache_hit, cache_evicted, cache_corrupt,
+	// cache_unexplained_entry, cache_publish_not_performed,
+	// cache_publish_held, cache_recovered.
+	Event string
+	// Pool is the pool name.
+	Pool string
+	// Op is the internal operation id in hex, when there is one.
+	Op string
+	// Digest is the image digest in hex, when known.
+	Digest string
+	// Format is the image format, when known.
+	Format string
+	// Source is the allow-list entry id of a download.
+	Source string
+	// Reason is the closed reason of a failure.
+	Reason string
+	// Detail qualifies the event; never a secret.
+	Detail string
+}
+
+// Defaults of Options.
+const (
+	// DefaultFetchLimit is the per-pool limit of concurrent downloads.
+	DefaultFetchLimit = 4
+	// DefaultAbandonGrace is how long a download may run with nobody
+	// waiting for it.
+	DefaultAbandonGrace = 5 * time.Minute
+	// DefaultHeadroomBytes is the free space a download must leave.
+	DefaultHeadroomBytes uint64 = 1 << 30
+	// DefaultLowWatermarkPercent is the free-space share below which
+	// eviction runs whatever the cache's size.
+	DefaultLowWatermarkPercent = 5
+	// DefaultScrubBytesPerSecond is the deep scrub's read rate.
+	DefaultScrubBytesPerSecond = 50 << 20
+)
+
+// Options configure a Cache.
+type Options struct {
+	// Journal is the agent's store, opened with the storage buckets.
+	Journal *journal.Store
+	// Pools is the pool layer.
+	Pools Pools
+	// Fetcher downloads images; its allow-list decides what may be
+	// fetched.
+	Fetcher *Fetcher
+	// AgentUID is the agent's user id, the owner of every cache file; a
+	// negative value means the effective uid.
+	AgentUID int
+	// FetchLimit bounds concurrent downloads per pool; 0 means
+	// DefaultFetchLimit.
+	FetchLimit int
+	// AbandonGrace is how long a download runs with no waiter before it is
+	// abandoned; 0 means DefaultAbandonGrace.
+	AbandonGrace time.Duration
+	// PublishDeadline bounds one publish; 0 means the fetcher's
+	// DefaultTotalTimeout for its cap.
+	PublishDeadline time.Duration
+	// HeadroomBytes is the free space a download must leave beyond its
+	// reservation; 0 means DefaultHeadroomBytes.
+	HeadroomBytes uint64
+	// LowWatermarkPercent is the free-space share below which eviction
+	// runs; 0 means DefaultLowWatermarkPercent.
+	LowWatermarkPercent int
+	// ScrubBytesPerSecond is the deep scrub's read rate; 0 means
+	// DefaultScrubBytesPerSecond.
+	ScrubBytesPerSecond int64
+	// Audit receives every audit event; nil drops them (the log keeps
+	// them).
+	Audit func(AuditEvent)
+	// Log is the logger.
+	Log logr.Logger
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+}
