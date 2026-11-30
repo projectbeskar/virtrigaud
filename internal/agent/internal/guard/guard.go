@@ -898,6 +898,93 @@ const (
 	SeedCapMetaData Name = "seed-cap-meta-data"
 	// SeedCapNetworkConfig: the seed ISO writer refuses network-config above its cap.
 	SeedCapNetworkConfig Name = "seed-cap-network-config"
+	// Disk bindings (development builds only).
+	// StorageIntentFirst: a create commits its intent record before it creates any pool entry (write-ahead).
+	StorageIntentFirst Name = "storage-intent-first"
+	// StoragePositiveEvidence: recovery holds a publish that neither the published nor the staged binding verifies, never declares it not performed.
+	StoragePositiveEvidence Name = "storage-positive-evidence"
+	// StorageFsyncLatch: an fsync or I/O fault during a binding operation holds it (the pool latched), never discards it as not performed.
+	StorageFsyncLatch Name = "storage-fsync-latch"
+	// StorageTombstoneRecheck: the transaction that records a create's publish reads both tombstones and aborts on either.
+	StorageTombstoneRecheck Name = "storage-tombstone-recheck"
+	// StorageDeleteTombstones: DeleteBinding always commits the storage tombstone with its intent.
+	StorageDeleteTombstones Name = "storage-delete-tombstones"
+	// StorageVMMEvidence: a fenced delete kills and requires positive no-VMM evidence before and after pinning, before the rename.
+	StorageVMMEvidence Name = "storage-vmm-evidence"
+	// StoragePin: a fenced delete pins every file of the binding across the rename to the trash.
+	StoragePin Name = "storage-pin"
+	// StorageHelperKillFirst: an operation's helpers are killed before anything they may have written is removed.
+	StorageHelperKillFirst Name = "storage-helper-kill-first"
+	// StorageBindingLock: every binding operation holds the binding's lock.
+	StorageBindingLock Name = "storage-binding-lock"
+	// StoragePublishOwnerCheck: the transaction that records a create's publish reads the owning operation and aborts unless it executes in a current enrolment.
+	StoragePublishOwnerCheck Name = "storage-publish-owner-check"
+	// StorageRecheckAfterWait: a create that waited for the image cache checks again, under its retaken lock, that its operation runs and its binding is not tombstoned.
+	StorageRecheckAfterWait Name = "storage-recheck-after-wait"
+	// StorageHoldUnknown: a held create step is inspected as unknown, never absent.
+	StorageHoldUnknown Name = "storage-hold-unknown"
+	// StorageGoalHoldError: a held delete step's goal is an error (unknown), never false.
+	StorageGoalHoldError Name = "storage-goal-hold-error"
+	// StorageSpacePrecheck: a create refuses a pool without the space the binding needs, before creating anything.
+	StorageSpacePrecheck Name = "storage-space-precheck"
+	// StorageSizeBelowImage: a create refuses a root size below the image's.
+	StorageSizeBelowImage Name = "storage-size-below-image"
+	// StorageExistenceGuard: a create holds when the binding directory exists without a record, never overwrites it.
+	StorageExistenceGuard Name = "storage-existence-guard"
+	// StorageFrozenNoRollForward: recovery never rolls the publish of a frozen or retired enrolment's create forward.
+	StorageFrozenNoRollForward Name = "storage-frozen-no-roll-forward"
+	// StorageUndoOwnBinding: an undo removes only a binding its own operation created.
+	StorageUndoOwnBinding Name = "storage-undo-own-binding"
+	// StorageTrashGCOpenKept: trash collection keeps the trash entry of an unfinished delete.
+	StorageTrashGCOpenKept Name = "storage-trash-gc-open-kept"
+	// StorageVerifyACL: verification requires the exact access ACL entry set on the binding directory and every file.
+	StorageVerifyACL Name = "storage-verify-acl"
+	// StorageVerifyNlink: verification requires a link count of 1 on every binding file.
+	StorageVerifyNlink Name = "storage-verify-nlink"
+	// StorageVerifyOwner: verification requires every binding file and directory to be owned by the agent.
+	StorageVerifyOwner Name = "storage-verify-owner"
+	// StorageVerifyRegular: verification requires every binding file to be a regular file.
+	StorageVerifyRegular Name = "storage-verify-regular"
+	// StorageBootSeedHash: a boot verifies the seed's SHA-256.
+	StorageBootSeedHash Name = "storage-boot-seed-hash"
+	// StorageBootUIDMatch: a boot refuses a binding whose READY names another VM uid.
+	StorageBootUIDMatch Name = "storage-boot-uid-match"
+	// StorageBootEvidence: a boot requires positive no-VMM evidence.
+	StorageBootEvidence Name = "storage-boot-evidence"
+	// StorageSyncStagingMkdir: durability point: fsync(staging/) after the staging directory is created.
+	StorageSyncStagingMkdir Name = "storage-sync-staging-mkdir"
+	// StorageSyncDisk: durability point: fsync of the root disk before its rename.
+	StorageSyncDisk Name = "storage-sync-disk"
+	// StorageSyncDataDisk: durability point: fsync of each data disk before its rename.
+	StorageSyncDataDisk Name = "storage-sync-data-disk"
+	// StorageSyncSeed: durability point: fsync of the seed before its rename.
+	StorageSyncSeed Name = "storage-sync-seed"
+	// StorageSyncStagingFiles: durability point: fsync of the staging directory after the files' renames.
+	StorageSyncStagingFiles Name = "storage-sync-staging-files"
+	// StorageSyncReady: durability point: fsync of READY.part before its rename.
+	StorageSyncReady Name = "storage-sync-ready"
+	// StorageSyncStagingReady: durability point: fsync of the staging directory after the READY rename.
+	StorageSyncStagingReady Name = "storage-sync-staging-ready"
+	// StorageSyncVMsMkdir: durability point: fsync(vms/) after vms/<vm-uid> is created.
+	StorageSyncVMsMkdir Name = "storage-sync-vms-mkdir"
+	// StorageSyncVMPublish: durability point: fsync(vms/<vm-uid>) after the publish rename.
+	StorageSyncVMPublish Name = "storage-sync-vm-publish"
+	// StorageSyncStagingPublish: durability point: fsync(staging/) after the publish rename.
+	StorageSyncStagingPublish Name = "storage-sync-staging-publish"
+	// StorageSyncDiscard: durability point: fsync(staging/) after a staging is removed.
+	StorageSyncDiscard Name = "storage-sync-discard"
+	// StorageSyncDeleteVM: durability point: fsync(vms/<vm-uid>) after the delete's rename to the trash.
+	StorageSyncDeleteVM Name = "storage-sync-delete-vm"
+	// StorageSyncDeleteTrash: durability point: fsync(trash/) after the delete's rename to the trash.
+	StorageSyncDeleteTrash Name = "storage-sync-delete-trash"
+	// StorageSyncDeleteStaging: durability point: fsync(staging/) after a delete removed the binding's stagings.
+	StorageSyncDeleteStaging Name = "storage-sync-delete-staging"
+	// StorageSyncDeleteRmtree: durability point: fsync(trash/) after a delete removed its trash entry.
+	StorageSyncDeleteRmtree Name = "storage-sync-delete-rmtree"
+	// StorageSyncDeleteVMs: durability point: fsync(vms/) after a delete removed an empty vms/<vm-uid>.
+	StorageSyncDeleteVMs Name = "storage-sync-delete-vms"
+	// StorageSyncGCTrash: durability point: fsync(trash/) after trash collection removed an entry.
+	StorageSyncGCTrash Name = "storage-sync-gc-trash"
 )
 
 // All lists every guard, in a fixed order.
@@ -1053,5 +1140,6 @@ func All() []Name {
 		ReadyFileIno, ReadyFileBtime, ReadyFileStamp, ReadySizeMin, ReadySeedSize, ReadySeedHash,
 		SeedCapUserData, SeedCapMetaData, SeedCapNetworkConfig,
 		ReadyFileOrder, ReadyCheckValidates, ReadyStoreMatch,
+		StorageIntentFirst, StoragePositiveEvidence, StorageFsyncLatch, StorageTombstoneRecheck, StorageDeleteTombstones, StorageVMMEvidence, StoragePin, StorageHelperKillFirst, StorageBindingLock, StoragePublishOwnerCheck, StorageRecheckAfterWait, StorageHoldUnknown, StorageGoalHoldError, StorageSpacePrecheck, StorageSizeBelowImage, StorageExistenceGuard, StorageFrozenNoRollForward, StorageUndoOwnBinding, StorageTrashGCOpenKept, StorageVerifyACL, StorageVerifyNlink, StorageVerifyOwner, StorageVerifyRegular, StorageBootSeedHash, StorageBootUIDMatch, StorageBootEvidence, StorageSyncStagingMkdir, StorageSyncDisk, StorageSyncDataDisk, StorageSyncSeed, StorageSyncStagingFiles, StorageSyncReady, StorageSyncStagingReady, StorageSyncVMsMkdir, StorageSyncVMPublish, StorageSyncStagingPublish, StorageSyncDiscard, StorageSyncDeleteVM, StorageSyncDeleteTrash, StorageSyncDeleteStaging, StorageSyncDeleteRmtree, StorageSyncDeleteVMs, StorageSyncGCTrash,
 	}
 }
