@@ -114,6 +114,12 @@ type pool struct {
 	repair  *RepairRef
 	pending *Marker
 	st      Status
+	// needRecovery is set while the pool's storage recovery has failed and
+	// not yet succeeded again (MarkRecoveryFailed, MarkRecovered): every
+	// re-evaluation of the pool (an administration command, refused or
+	// not) then reports RECOVERY_FAILED, never READY. Guarded by mu.
+	needRecovery bool
+	failDetail   string
 }
 
 // Open opens the configured pools and runs the start-up checks on each one,
@@ -246,6 +252,7 @@ func (m *Manager) MarkRecoveryFailed(name, detail string) {
 	defer m.mu.Unlock()
 	if recoveryReason(p.st.Reason) && !guard.Off(guard.PoolRecoveryFailedKept) {
 		p.st.Ready, p.st.Reason, p.st.Detail = false, ReasonRecoveryFailed, detail
+		p.needRecovery, p.failDetail = true, detail
 	}
 }
 
@@ -261,6 +268,7 @@ func (m *Manager) MarkRecovered(name string) {
 	defer p.mu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	p.needRecovery, p.failDetail = false, ""
 	if p.st.Reason != ReasonRecoveryFailed {
 		return
 	}
@@ -701,6 +709,9 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 	}
 	if r, d := m.preparePart(p); r != "" {
 		return notReady(r, d)
+	}
+	if p.needRecovery && !guard.Off(guard.PoolRecoveryNeededSticky) {
+		return notReady(ReasonRecoveryFailed, p.failDetail)
 	}
 	m.mu.Lock()
 	rec2 := m.recovered

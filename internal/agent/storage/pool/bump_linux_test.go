@@ -481,3 +481,25 @@ func TestRecoveryFailedKeepsPoolNotReady(t *testing.T) {
 	h.m.MarkRecoveryFailed(testPool, "late")
 	assert.True(t, h.status().Ready, "a ready pool is not marked failed")
 }
+
+// An administration command (here a refused ack-fault) re-evaluates the
+// pool; a pool whose storage recovery failed stays RECOVERY_FAILED through
+// it, never READY, until the recovery succeeds (guard
+// pool-recovery-needed-sticky).
+func TestAdminCommandKeepsRecoveryFailed(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.open()
+	h.m.MarkRecoveryFailed(testPool, "bindings")
+	h.m.RecoveryDone()
+	err := h.m.AckFault(context.Background(), testPeer, testPool)
+	require.Error(t, err)
+	st := h.status()
+	assert.False(t, st.Ready)
+	assert.Equal(t, ReasonRecoveryFailed, st.Reason)
+	assert.Equal(t, "bindings", st.Detail)
+	h.m.MarkRecovered(testPool)
+	assert.True(t, h.status().Ready)
+	_ = h.m.AckFault(context.Background(), testPeer, testPool)
+	assert.True(t, h.status().Ready, "a recovered pool re-evaluates to READY")
+}

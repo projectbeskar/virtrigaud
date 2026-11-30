@@ -687,6 +687,8 @@ const (
 	PoolScanSeenAfterInspect Name = "pool-scan-seen-after-inspect"
 	// PoolRecoveryFailedKept: a pool whose storage recovery failed is kept not ready (RECOVERY_FAILED).
 	PoolRecoveryFailedKept Name = "pool-recovery-failed-kept"
+	// PoolRecoveryNeededSticky: a re-evaluation of a pool whose storage recovery failed (an administration command, refused or not) keeps it RECOVERY_FAILED.
+	PoolRecoveryNeededSticky Name = "pool-recovery-needed-sticky"
 	// StorageRecoveryFailureHoldsPool: a pool whose cache or binding recovery fails is marked RECOVERY_FAILED (not ready).
 	StorageRecoveryFailureHoldsPool Name = "storage-recovery-failure-holds-pool"
 	// StoragePublishVMDirOwner: a publish requires vms/<vm-uid> to be an agent-owned directory.
@@ -1096,6 +1098,7 @@ func All() []Name {
 		PoolScanSeenAfterInspect,
 		PoolAdminSocketCleanup,
 		PoolRecoveryFailedKept,
+		PoolRecoveryNeededSticky,
 		StorageRecoveryFailureHoldsPool,
 		StoragePublishVMDirOwner, StorageDeleteBothPlaces, StorageUndoNeverBooted, StorageUndoNoVMM, StorageStepKindMatch, StorageDoneShortcutVerified, StorageSizeOverflow, StorageSizeCap, StorageVerifyReadyPrivate, StorageVerifyDirOwner, StorageVerifyRole, StorageBootInputCheck, StorageBootLiveOnly, StorageBootReleaseConfirmed, StorageRecoverReadyOp, StorageRecoverStagedCount, StorageRecoverStagedIdentity, StorageGCHeldStagingKept,
 		CacheURLNoUserinfo,
