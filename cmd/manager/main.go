@@ -273,6 +273,8 @@ func main() {
 	flag.StringVar(&devFencingNamespace, fencing.DevFencingNamespaceFlagName, "",
 		devOnly+"Namespace of the leader-election Lease and the fencing authority objects (empty: the pod's namespace). "+
 			"Needs --"+fencing.DevFencingAuthorityFlagName+".")
+	var authorityLogFlags fencing.LogFlags
+	authorityLogFlags.Register(flag.CommandLine, devOnly)
 	var hostLedgerKeyDir, hostLedgerKeySecret string
 	flag.StringVar(&hostLedgerKeyDir, controller.DevHostLedgerKeyDirFlagName, "",
 		devOnly+"Directory holding the host ledger keys (files current, optional previous, and identity, each 64 "+
@@ -454,6 +456,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := fencing.CheckLogOutageGrace(devFencingAuthority, devAuthorityLogOutageGrace); err != nil {
+		setupLog.Error(err, "invalid fencing authority flags")
+		os.Exit(1)
+	}
+	if err := fencing.CheckLogFlags(devFencingAuthority, authorityLogFlags); err != nil {
 		setupLog.Error(err, "invalid fencing authority flags")
 		os.Exit(1)
 	}
@@ -721,19 +727,32 @@ func main() {
 		}
 	}
 
-	// The fencing authority evaluates fencing Providers (held without an
-	// external authority log, which has no backend yet).
+	// The fencing authority evaluates fencing Providers: held without a
+	// qualified external authority log.
 	var providerFencing controller.ProviderFencing
 	var fencingAuthority controller.FencingAuthority
 	if fencingLock != nil {
+		authorityLog, staticCreds, err := newAuthorityLog(context.Background(), authorityLogFlags, devOperationSigner)
+		if err != nil {
+			setupLog.Error(err, "unable to build the external authority log")
+			os.Exit(1)
+		}
 		authority, err := newFencingAuthority(context.Background(), restConfig, fencingLock, mgr.GetAPIReader(),
-			devOperationSigner.InstallID(), devAuthorityHold, devAuthorityLogOutageGrace)
+			devOperationSigner.InstallID(), devAuthorityHold, devAuthorityLogOutageGrace, logOrNil(authorityLog))
 		if err != nil {
 			setupLog.Error(err, "unable to build the fencing authority")
 			os.Exit(1)
 		}
 		providerFencing, fencingAuthority = authority, authority
-		setupLog.Info("WARNING: no external authority log is configured; every fencing Provider is held")
+		switch {
+		case authorityLog == nil:
+			setupLog.Info("WARNING: no external authority log is configured; every fencing Provider is held")
+		case staticCreds:
+			setupLog.Info("WARNING: the external authority log uses static credentials (a development convenience; "+
+				"release builds will need the workload's identity)", "objectLock", authorityLog.ObjectLockMode())
+		default:
+			setupLog.Info("External authority log configured", "objectLock", authorityLog.ObjectLockMode())
+		}
 		// Hosts enrolled in fencing mode are attested and activated under
 		// the term's epoch, and their operation grants are signed at grant
 		// version 3.

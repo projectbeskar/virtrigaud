@@ -584,8 +584,10 @@ type ProviderFencingStatus struct {
 	// +optional
 	EALConfigured *bool `json:"ealConfigured,omitempty"`
 
-	// EALObjectLock names the object-lock mode the external authority
-	// log's store reports. Not populated in this release.
+	// EALObjectLock names the retention mode the external authority log's
+	// store applied when it last qualified (COMPLIANCE); empty while no log
+	// is configured or the store does not qualify. Development builds with
+	// the external authority log only.
 	// +optional
 	EALObjectLock string `json:"ealObjectLock,omitempty"`
 
@@ -607,7 +609,8 @@ type ProviderFencingStatus struct {
 	HeldReason string `json:"heldReason,omitempty"`
 
 	// RevocationsUnlogged counts host revocations applied but not yet
-	// written to the external authority log. Not populated in this release.
+	// written to the external authority log (queued during a log outage).
+	// Development builds with the external authority log only.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	RevocationsUnlogged int32 `json:"revocationsUnlogged,omitempty"`
