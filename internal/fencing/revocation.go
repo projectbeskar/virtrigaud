@@ -142,13 +142,13 @@ func (a *Authority) revokeOnce(ctx context.Context, providerUID, nonce string, r
 	if len(v.recs) > 0 {
 		head = v.recs[len(v.recs)-1]
 	}
+	if hold == nil && revokedIn(v.recs, r.EnrolmentID) {
+		return RevocationAlreadyLogged, false, effect()
+	}
 	if hold != nil || head.Position != v.floor.applied {
 		// The log cannot take a record now (unreadable, unconfigured,
 		// jammed, or not at the floor record's position): fail-safe.
 		return a.queueRevocation(ctx, providerUID, v.floor, r, effect)
-	}
-	if revokedIn(v.recs, r.EnrolmentID) {
-		return RevocationAlreadyLogged, false, effect()
 	}
 	if len(v.floor.pending) > 0 && !mutationOff(guardRevokeQueueFirst) {
 		if st, _, _ := a.drainOne(ctx, providerUID, nonce, v, head); st.Held {
