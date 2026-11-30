@@ -87,9 +87,11 @@ alias="authlogtb$$"
 export MC_CONFIG_DIR
 MC_CONFIG_DIR=$(mktemp -d)
 trap 'rm -rf -- "$MC_CONFIG_DIR"' EXIT
-# The credentials go to mc's private config directory, not to argv.
-printf '%s\n%s\n' "$AUTHLOG_TESTBED_ACCESS_KEY" "$AUTHLOG_TESTBED_SECRET_KEY" |
-	mc alias set "$alias" "$AUTHLOG_TESTBED_ENDPOINT" >/dev/null
+# mc reads the alias from MC_HOST_<alias> in its environment: the
+# credentials are never on a command line (keys with URL-reserved
+# characters must be percent-encoded by the operator).
+scheme=${AUTHLOG_TESTBED_ENDPOINT%%://*}
+export "MC_HOST_${alias}=${scheme}://${AUTHLOG_TESTBED_ACCESS_KEY}:${AUTHLOG_TESTBED_SECRET_KEY}@${hostport}"
 if mc stat "$alias/$bucket" >/dev/null 2>&1; then
 	die "the bucket already exists"
 fi
@@ -104,11 +106,18 @@ AUTHLOG_TESTBED_CONFIRM=disposable-testbed-writes-worm-objects \
 
 echo "authority-log-testbed: an expiring lifecycle rule must make the store unqualified"
 mc ilm rule add --expire-days 1 "$alias/$bucket" >/dev/null
-if AUTHLOG_TESTBED_CONFIRM=disposable-testbed-writes-worm-objects \
+out=$(AUTHLOG_TESTBED_CONFIRM=disposable-testbed-writes-worm-objects \
 	AUTHLOG_TESTBED_ENDPOINT="$AUTHLOG_TESTBED_ENDPOINT" AUTHLOG_TESTBED_BUCKET="$bucket" \
 	AUTHLOG_TESTBED_ACCESS_KEY="$AUTHLOG_TESTBED_ACCESS_KEY" AUTHLOG_TESTBED_SECRET_KEY="$AUTHLOG_TESTBED_SECRET_KEY" \
-	"$AUTHLOG_TEST" -test.run '^TestAuthorityLogTestbed$' >/dev/null 2>&1; then
+	"$AUTHLOG_TEST" -test.run '^TestAuthorityLogTestbed$' 2>&1) && {
 	echo "authority-log-testbed: FAIL: the store still qualifies with an expiring lifecycle rule" >&2
 	exit 1
-fi
+}
+case "$out" in
+*"lifecycle rule"*) ;;
+*)
+	echo "authority-log-testbed: FAIL: the second run failed for another reason than the lifecycle rule" >&2
+	exit 1
+	;;
+esac
 echo "authority-log-testbed: PASS (bucket $bucket keeps its WORM objects until their retention ends)"
