@@ -685,6 +685,10 @@ const (
 	PoolScanDevMatch Name = "pool-scan-dev-match"
 	// PoolScanSeenAfterInspect: the duplicate scan counts a device as seen only once one of its mount entries was actually inspected.
 	PoolScanSeenAfterInspect Name = "pool-scan-seen-after-inspect"
+	// PoolRecoveryFailedKept: a pool whose storage recovery failed is kept not ready (RECOVERY_FAILED).
+	PoolRecoveryFailedKept Name = "pool-recovery-failed-kept"
+	// StorageRecoveryFailureHoldsPool: a pool whose cache or binding recovery fails is marked RECOVERY_FAILED (not ready).
+	StorageRecoveryFailureHoldsPool Name = "storage-recovery-failure-holds-pool"
 	// PoolAdminSocketCleanup: the admin socket removes only leftover private bind directories of the agent's user, never following symbolic links.
 	PoolAdminSocketCleanup Name = "pool-admin-socket-cleanup"
 	// CacheURLNoUserinfo: an image URL with userinfo is refused before matching.
@@ -1055,6 +1059,8 @@ func All() []Name {
 		PoolScanDevMatch,
 		PoolScanSeenAfterInspect,
 		PoolAdminSocketCleanup,
+		PoolRecoveryFailedKept,
+		StorageRecoveryFailureHoldsPool,
 		CacheURLNoUserinfo,
 		CacheURLNoFragment,
 		CacheURLNoEncodedSlash,

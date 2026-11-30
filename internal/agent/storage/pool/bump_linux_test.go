@@ -453,3 +453,31 @@ func TestAdminCommandFsyncFaultIsRecorded(t *testing.T) {
 		require.NoError(t, err)
 	})
 }
+
+// A pool whose storage recovery failed stays not ready through
+// RecoveryDone (RECOVERY_FAILED), still admits recovery work (its root and a
+// recovery bump) so that the recovery can run again, and becomes ready once
+// that succeeds (guard pool-recovery-failed-kept).
+func TestRecoveryFailedKeepsPoolNotReady(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.open() // recovering
+	h.m.MarkRecoveryFailed(testPool, "bindings")
+	h.m.RecoveryDone()
+	st := h.status()
+	assert.False(t, st.Ready)
+	assert.Equal(t, ReasonRecoveryFailed, st.Reason)
+	_, err := h.m.Root(testPool, false)
+	assert.Equal(t, ReasonRecoveryFailed, ReasonOf(err))
+	_, err = h.m.Root(testPool, true)
+	require.NoError(t, err, "recovery may run again")
+	r, sub := h.putOp(testPool, pb.StorageSubStep_STORAGE_SUB_STEP_PUBLISHED)
+	done := h.setOpStep(r, sub, pb.StorageSubStep_STORAGE_SUB_STEP_DONE, nil)
+	_, err = h.m.Bump(context.Background(), testPool, BumpRequest{Ref: r, Step: sub, Recovery: true,
+		Terminal: func(tx *journal.Tx) error { return done(tx, "") }})
+	require.NoError(t, err)
+	h.m.MarkRecovered(testPool)
+	assert.True(t, h.status().Ready)
+	h.m.MarkRecoveryFailed(testPool, "late")
+	assert.True(t, h.status().Ready, "a ready pool is not marked failed")
+}

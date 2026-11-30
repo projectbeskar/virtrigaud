@@ -47,7 +47,7 @@ func (m *Manager) Root(name string, recovery bool) (*fsx.Root, error) {
 	m.mu.Lock()
 	st := p.st
 	m.mu.Unlock()
-	usable := st.Ready || (recovery && st.Reason == ReasonRecovering)
+	usable := st.Ready || (recovery && recoveryReason(st.Reason))
 	if !usable || p.root == nil {
 		return nil, refused(name, st.Reason, st.Detail)
 	}

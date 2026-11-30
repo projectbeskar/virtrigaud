@@ -225,6 +225,51 @@ func (m *Manager) RecoveryDone() {
 	}
 }
 
+// recoveryReason reports a pool whose storage recovery runs or must run
+// again: storage work may use its root in recovery mode.
+func recoveryReason(r Reason) bool { return r == ReasonRecovering || r == ReasonRecoveryFailed }
+
+// MarkRecoveryFailed keeps a pool whose storage recovery failed (or left an
+// operation it could not resolve) not ready, with ReasonRecoveryFailed and
+// the detail (closed words, never a secret). It applies to a pool that is
+// recovering, or whose recovery already failed; RecoveryDone then leaves it
+// not ready. Recovery can run again on it (Root and Bump in recovery mode);
+// MarkRecovered ends it.
+func (m *Manager) MarkRecoveryFailed(name, detail string) {
+	p, ok := m.pools[name]
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if recoveryReason(p.st.Reason) && !guard.Off(guard.PoolRecoveryFailedKept) {
+		p.st.Ready, p.st.Reason, p.st.Detail = false, ReasonRecoveryFailed, detail
+	}
+}
+
+// MarkRecovered ends a failed recovery that ran again successfully: the pool
+// is recovering again, and ready once RecoveryDone has run (at once when it
+// already has) and no forward repair is pending.
+func (m *Manager) MarkRecovered(name string) {
+	p, ok := m.pools[name]
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p.st.Reason != ReasonRecoveryFailed {
+		return
+	}
+	p.st.Reason, p.st.Detail = ReasonRecovering, ""
+	if m.recovered && p.repair == nil {
+		p.st.Ready, p.st.Reason = true, ReasonReady
+	}
+}
+
 // RepairPending returns the storage operation whose first commit must absorb
 // an interrupted marker bump on the pool, if any (the forward repair row of
 // the start-up table). Recovery commits it with CommitRepair.

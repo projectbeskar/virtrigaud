@@ -168,7 +168,7 @@ func (m *Manager) Bump(ctx context.Context, name string, req BumpRequest) (uint6
 	m.mu.Lock()
 	st := p.st
 	m.mu.Unlock()
-	usable := st.Ready || (req.Recovery && st.Reason == ReasonRecovering && p.repair == nil)
+	usable := st.Ready || (req.Recovery && recoveryReason(st.Reason) && p.repair == nil)
 	if (!usable || p.root == nil) && !guard.Off(guard.PoolBumpReady) {
 		return 0, refused(name, st.Reason, st.Detail)
 	}
@@ -370,6 +370,9 @@ func (m *Manager) CommitRepair(ctx context.Context, name string, ref opstore.OpR
 	}); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	failed := p.st.Reason == ReasonRecoveryFailed
+	m.mu.Unlock()
 	p.repair, p.pending = nil, nil
 	st := statusFromRecord(next)
 	if r, d := m.preparePart(p); r != "" {
@@ -379,7 +382,9 @@ func (m *Manager) CommitRepair(ctx context.Context, name string, ref opstore.OpR
 		recovered := m.recovered
 		m.mu.Unlock()
 		st.Reason = ReasonRecovering
-		if recovered {
+		if failed {
+			st.Reason = ReasonRecoveryFailed
+		} else if recovered {
 			st.Reason = ReasonReady
 		}
 	}

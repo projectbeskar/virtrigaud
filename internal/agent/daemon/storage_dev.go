@@ -30,6 +30,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor/fakestorage"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
@@ -235,12 +236,8 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 			log.Info("storage pool not ready; its bindings are held", "pool", ps.Name, "reason", string(ps.Reason), "detail", ps.Detail)
 			continue
 		}
-		if err := s.cache.Recover(ctx, ps.Name); err != nil {
-			log.Error(err, "image cache recovery failed", "pool", ps.Name)
-			continue
-		}
-		if err := s.bindings.Recover(ctx, ps.Name); err != nil {
-			log.Error(err, "binding recovery left operations unresolved", "pool", ps.Name)
+		if err := recoverPool(ctx, pm, s.cache, s.bindings, ps.Name); err != nil {
+			log.Error(err, "storage recovery failed; the pool stays not ready and recovery is retried", "pool", ps.Name)
 		}
 	}
 	pm.RecoveryDone()
@@ -268,16 +265,89 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	return nil
 }
 
-// maintain evicts, collects trash and scrubs each ready pool every period
-// until ctx ends.
+// poolRecovery is what recoverPool needs from the pool layer; *pool.Manager
+// satisfies it.
+type poolRecovery interface {
+	MarkRecoveryFailed(name, detail string)
+	MarkRecovered(name string)
+}
+
+// recoverer is a storage layer's start-up recovery of one pool.
+type recoverer interface {
+	Recover(ctx context.Context, pool string) error
+}
+
+// Details of a failed pool recovery.
+const (
+	recoveryFailedCache    = "image_cache"
+	recoveryFailedBindings = "bindings"
+)
+
+// recoverPool runs the image cache's recovery of the pool, then the
+// bindings'. When either fails, or the bindings' recovery leaves an
+// operation it could not resolve (it returns an error), the pool is kept not
+// ready (RECOVERY_FAILED) and the error returned; nothing runs on it until a
+// later recovery succeeds. A recovery that succeeds on a pool that had
+// failed makes it ready again.
+func recoverPool(ctx context.Context, pm poolRecovery, cache, bindings recoverer, name string) error {
+	fail := func(detail string, err error) error {
+		if !guard.Off(guard.StorageRecoveryFailureHoldsPool) {
+			pm.MarkRecoveryFailed(name, detail)
+		}
+		return err
+	}
+	if err := cache.Recover(ctx, name); err != nil {
+		return fail(recoveryFailedCache, fmt.Errorf("image cache recovery: %w", err))
+	}
+	if err := bindings.Recover(ctx, name); err != nil {
+		return fail(recoveryFailedBindings, fmt.Errorf("binding recovery: %w", err))
+	}
+	pm.MarkRecovered(name)
+	return nil
+}
+
+// Retry bounds of a failed pool recovery: it runs again after
+// storageRetryFirst, doubling up to storageRetryMax between attempts, for
+// as long as the agent runs. An operator's pool command (ack-fault,
+// reregister) re-checks the pool on its own.
+const (
+	storageRetryFirst = time.Minute
+	storageRetryMax   = 30 * time.Minute
+)
+
+// maintain evicts, collects trash and scrubs each ready pool every period,
+// and runs a failed pool recovery again on its backoff, until ctx ends.
 func (s *agentStorage) maintain(ctx context.Context) {
 	log := s.d.log.WithName("storage")
 	t := time.NewTicker(storageMaintEvery)
 	defer t.Stop()
+	retryWait := storageRetryFirst
+	retry := time.NewTimer(retryWait)
+	defer retry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-retry.C:
+			failed := false
+			for _, ps := range s.pools.Status() {
+				if ps.Reason != pool.ReasonRecoveryFailed || ctx.Err() != nil {
+					continue
+				}
+				if err := recoverPool(ctx, s.pools, s.cache, s.bindings, ps.Name); err != nil {
+					failed = true
+					log.Error(err, "storage recovery failed again; retried later", "pool", ps.Name, "after", retryWait)
+				} else {
+					log.Info("storage recovery succeeded; the pool is ready", "pool", ps.Name)
+				}
+			}
+			if failed {
+				retryWait = min(2*retryWait, storageRetryMax)
+			} else {
+				retryWait = storageRetryFirst
+			}
+			retry.Reset(retryWait)
+			continue
 		case <-t.C:
 		}
 		for _, ps := range s.pools.Status() {
