@@ -126,6 +126,10 @@ type PreparedOperation struct {
 	// with a receipt the host ledger covers (grant version 2 only). Chosen
 	// for each send and never stored.
 	ExpectKnown bool
+	// AttestationID is the host's current attestation session, required at
+	// grant version 3 (host-scoped fencing, development builds) and unset
+	// below it. Chosen for each send and never stored.
+	AttestationID []byte
 	// LedgerStoreID and LedgerGeneration name the host ledger (its store
 	// and generation) the attempt was prepared under; empty and 0 when it
 	// was prepared without one. They are stored with the attempt's intent

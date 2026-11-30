@@ -13,6 +13,10 @@ seconds instead of after the kubelet's Secret volume sync.
 
 It renders only with experimental.agentProviderInventoryWatch.developmentBuild
 =true, an explicit statement that the Provider image is a development build.
+
+With experimental.agentProviderInventoryWatch.fencingLease=true it also grants
+each listed Provider get and watch on the manager's leader-election Lease
+(host-scoped fencing; see below).
 */ -}}
 {{- $w := ((.Values.experimental | default dict).agentProviderInventoryWatch | default dict) }}
 {{- if and .Values.rbac.create $w.enabled }}
@@ -64,5 +68,47 @@ subjects:
 - kind: ServiceAccount
   name: {{ $sa }}
   namespace: {{ $p.namespace }}
+{{- if $w.fencingLease }}
+---
+{{- /*
+Host-scoped fencing (development builds only, with fencingLease=true): the
+Provider follows the epoch the manager commits for it on the manager's
+leader-election Lease. A Role in the manager namespace grants get and watch on
+exactly that Lease (resourceNames; no list, no write, no other Lease), bound
+to the Provider's ServiceAccount by a RoleBinding in the manager namespace
+whose subject is in the Provider's namespace.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-fencing-lease" $sa | trunc 253 }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "virtrigaud.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: provider-fencing-lease
+rules:
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "watch"]
+  resourceNames:
+  - "8da97394.virtrigaud.io"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-fencing-lease" $sa | trunc 253 }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "virtrigaud.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: provider-fencing-lease
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "%s-fencing-lease" $sa | trunc 253 }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $sa }}
+  namespace: {{ $p.namespace }}
+{{- end }}
 {{- end }}
 {{- end }}

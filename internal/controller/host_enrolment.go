@@ -90,6 +90,7 @@ import (
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/clustered/hostsecret"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity/certrequest"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
@@ -195,6 +196,12 @@ const (
 	eventReasonAgentRekeyed              = "AgentRekeyed"
 	eventReasonAgentRekeyWindow          = "AgentRekeyWindow"
 	eventReasonAgentStartEpochFloor      = "AgentStartEpochFloor"
+	// eventReasonAgentFenceFloorUnavailable: no fencing-mode enrolment
+	// record could be drawn (the Provider is held).
+	eventReasonAgentFenceFloorUnavailable = "AgentFenceFloorUnavailable"
+	// eventReasonAgentRekeyDowngradeRefused: no identity-mode record is
+	// drawn for a host enrolled in fencing mode.
+	eventReasonAgentRekeyDowngradeRefused = "AgentRekeyDowngradeRefused"
 )
 
 // errForeignPinsSecret is returned when a Secret with a Host's pins Secret
@@ -579,6 +586,14 @@ type enrolmentRecord struct {
 	InstallID   string `json:"installID"`
 	// StartEpoch is the record's start epoch; zero is the first epoch.
 	StartEpoch uint64 `json:"startEpoch,omitempty"`
+	// Mode is the record's enrolment mode: empty for identity mode,
+	// hostidentity.ModeFencing for a fencing-mode record (development
+	// builds with the fencing authority).
+	Mode string `json:"mode,omitempty"`
+	// FenceFloor is the fencing floor of a fencing-mode record: the
+	// Provider's epoch counter committed in the manager's term when the
+	// record was drawn (0 in identity mode).
+	FenceFloor uint64 `json:"fenceFloor,omitempty"`
 	// Unknown are the members a newer manager wrote that this one does
 	// not know, written back unchanged (host_state_compat.go).
 	Unknown unknownMembers `json:"-"`
@@ -636,8 +651,20 @@ func (c *currentEnrolment) renewalOverdueAt() (at time.Time, ok bool) {
 // same reports whether two records are the same record: their known fields
 // are equal (members a newer manager added are not compared).
 func (e enrolmentRecord) same(o enrolmentRecord) bool {
-	return e.EnrolmentID == o.EnrolmentID && e.ProviderUID == o.ProviderUID && e.InstallID == o.InstallID && e.StartEpoch == o.StartEpoch
+	return e.EnrolmentID == o.EnrolmentID && e.ProviderUID == o.ProviderUID && e.InstallID == o.InstallID && e.StartEpoch == o.StartEpoch &&
+		e.Mode == o.Mode && e.FenceFloor == o.FenceFloor
 }
+
+// rekeyDowngradeRefused reports whether no record may be drawn for a host
+// whose current enrolment is current when the manager would draw in fencing
+// mode exactly when wantFencing: a host in fencing mode is never moved back
+// to identity mode by a re-key.
+func rekeyDowngradeRefused(current *currentEnrolment, wantFencing bool) bool {
+	return current != nil && current.Record.fencing() && !wantFencing && !mutationOff(guardRekeyNoDowngrade)
+}
+
+// fencing reports whether e is a fencing-mode record.
+func (e enrolmentRecord) fencing() bool { return e.Mode == hostidentity.ModeFencing }
 
 // epoch returns the start epoch of a record (FirstStartEpoch when unset).
 func (e enrolmentRecord) epoch() uint64 {
@@ -802,6 +829,9 @@ func (e enrolmentRecord) toRecord() (hostidentity.Record, error) {
 	}
 	rec := hostidentity.Record{EnrolmentID: eid, ProviderUID: e.ProviderUID, InstallID: iid, Mode: hostidentity.ModeIdentity,
 		StartEpoch: e.StartEpoch}
+	if e.fencing() {
+		rec.Mode, rec.FenceFloor = hostidentity.ModeFencing, e.FenceFloor
+	}
 	return rec, rec.Validate()
 }
 
@@ -1043,6 +1073,10 @@ type HostEnrolmentReconciler struct {
 	// attempt under a predecessor blocks its freeze confirmation (nil: every
 	// open attempt on the Host blocks every predecessor).
 	IntentAuth operation.IntentAuthenticator
+	// Fencing draws the fencing floor of fencing-mode enrolment records
+	// (development builds started with the fencing authority; nil: every
+	// record is in identity mode).
+	Fencing FencingFloors
 
 	// freezeWaits counts, per Host, the consecutive checks a predecessor
 	// stayed blocked (the recheck backoff). The zero value is ready.
@@ -1082,6 +1116,9 @@ func (r *HostEnrolmentReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 // reconcile is Reconcile without the conflict handling.
 func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	// fencingWait is when to try again to draw a fencing-mode record the
+	// Provider's hold prevented (0: no such wait).
+	var fencingWait time.Duration
 	host := &infravirtrigaudiov1beta1.Host{}
 	if err := r.Get(ctx, req.NamespacedName, host); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -1189,7 +1226,9 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 				st.retireOpenRecords()
 				p, changed = nil, true
 			}
-			draw := ok && (p == nil || p.ProviderUID != string(provider.UID) || p.InstallID != hex.EncodeToString(r.Config.InstallID))
+			wantFencing := r.Fencing != nil && fencing.AppliesTo(provider.Spec.Type)
+			draw := ok && (p == nil || p.ProviderUID != string(provider.UID) || p.InstallID != hex.EncodeToString(r.Config.InstallID) ||
+				p.fencing() != wantFencing)
 			if draw && !identityInUse && st.Current == nil {
 				// The decision is made on a live List of every Host, never on
 				// the cache index alone (which may lag a Host just created).
@@ -1199,6 +1238,19 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 				}
 				identityInUse = len(live) > 0
 			}
+			if draw && rekeyDowngradeRefused(st.Current, wantFencing) {
+				// A re-key never moves a host in fencing mode back to identity
+				// mode (a manager started without the fencing authority):
+				// no record is drawn.
+				draw = false
+				if p != nil {
+					st.retireOpenRecords()
+					changed = true
+				}
+				r.event(host, corev1.EventTypeWarning, eventReasonAgentRekeyDowngradeRefused,
+					"the host is enrolled in fencing mode and this manager runs without the fencing authority: no identity-mode "+
+						"enrolment record is drawn for it")
+			}
 			if draw && identityInUse {
 				draw = false
 				if p != nil {
@@ -1206,6 +1258,19 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 					changed = true
 				}
 				r.event(host, corev1.EventTypeWarning, reasonEnrolRefused, "no enrolment record can be drawn for this Host now")
+			}
+			// A fencing-mode record carries the Provider's epoch committed in
+			// this term as its fencing floor; none can be drawn while the
+			// Provider is held (fail closed: no record, retried later).
+			var fenceFloor uint64
+			if draw && wantFencing {
+				f, err := r.Fencing.DrawFloor(ctx, string(provider.UID))
+				if err != nil {
+					draw, fencingWait = false, fencingHeldRecheck
+					r.event(host, corev1.EventTypeWarning, eventReasonAgentFenceFloorUnavailable,
+						"no fencing-mode enrolment record can be drawn now: "+err.Error())
+				}
+				fenceFloor = f
 			}
 			if draw {
 				if p != nil {
@@ -1218,6 +1283,9 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 				st.Pending = &enrolmentRecord{EnrolmentID: id, ProviderUID: string(provider.UID), InstallID: hex.EncodeToString(r.Config.InstallID)}
 				if epoch > hostidentity.FirstStartEpoch {
 					st.Pending.StartEpoch = epoch
+				}
+				if wantFencing {
+					st.Pending.Mode, st.Pending.FenceFloor = hostidentity.ModeFencing, fenceFloor
 				}
 				changed = true
 				if floored {
@@ -1252,6 +1320,9 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	r.collectRenewalRequests(ctx, host)
 	res := ctrl.Result{}
 	res.RequeueAfter = freezeRecheckAfter
+	if fencingWait > 0 && (res.RequeueAfter == 0 || fencingWait < res.RequeueAfter) {
+		res.RequeueAfter = fencingWait
+	}
 	if renewalRecheck > 0 && (res.RequeueAfter == 0 || renewalRecheck < res.RequeueAfter) {
 		res.RequeueAfter = renewalRecheck
 	}

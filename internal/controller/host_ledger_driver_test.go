@@ -100,10 +100,10 @@ func TestSendAttest_NeverWithoutALedgerObject(t *testing.T) {
 		"archived ledger of store":  {StoreID: store, resourceVersion: "7", Archived: true, PendingSessions: []HostLedgerPendingSession{{ID: nonce}}},
 		"another session is begun:": {StoreID: store, resourceVersion: "7", PendingSessions: []HostLedgerPendingSession{{ID: [16]byte{8}}}},
 	} {
-		_, err := h.sendAttest(context.Background(), provider, auth, "h", HostTrust{}, rec, nonce)
+		_, _, err := h.sendAttest(context.Background(), provider, auth, "h", HostTrust{}, rec, nonce)
 		require.ErrorIs(t, err, errNotAttestable, name)
 	}
-	_, err = (&HostAnswers{}).sendAttest(context.Background(), provider, auth, "h", HostTrust{},
+	_, _, err = (&HostAnswers{}).sendAttest(context.Background(), provider, auth, "h", HostTrust{},
 		&HostLedgerRecord{StoreID: store, resourceVersion: "7", PendingSessions: []HostLedgerPendingSession{{ID: nonce}}}, nonce)
 	require.ErrorIs(t, err, errNotAttestable, "no host ledger")
 	assert.Zero(t, auth.attests, "no attestation grant was asked for")

@@ -376,7 +376,9 @@ Lease has lost its epoch annotations, and stays held until a restore ceremony.
 
 - No external authority log backend: every fencing Provider is held
   `eal_unconfigured`. Acquisition is exercised in tests only, against a stand-in log.
-- Nothing is signed with the epoch, and no agent checks it yet.
+- The epoch is what the manager's grants to hosts in fencing mode carry, and what the
+  agents activate: see [Fencing activation](fencing-activation.md). With no log backend,
+  no host is activated outside tests.
 - No restore ceremony: a Provider held by `eal_ahead`, `eal_behind`,
   `eal_ahead_uninitialised`, `authority_state_missing` or `authority_state_mismatch`
   stays held.

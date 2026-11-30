@@ -385,6 +385,11 @@ func (p *Provider) mutate(ctx context.Context, r route, raw []byte, decoded prot
 	if err != nil {
 		return nil, err
 	}
+	if env, err := grantverify.CheckOuter(decoded); err == nil {
+		if err := p.opts.LeaseGate.Allow(env.GetGrant()); err != nil {
+			return nil, err
+		}
+	}
 	out := &emptypb.Empty{}
 	if err := p.forward(ctx, host, r.method, rawFrame(raw), out, true, 0); err != nil {
 		return nil, err

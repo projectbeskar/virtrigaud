@@ -142,3 +142,16 @@ func writeTestKeyPair(t *testing.T, dir string) (string, string) {
 	}
 	return certFile, keyFile
 }
+
+// TestFencingLeaseFlags: --fencing-lease-namespace needs --provider-uid.
+func TestFencingLeaseFlags(t *testing.T) {
+	var errOut bytes.Buffer
+	base := []string{"--agent-client-cert=c", "--agent-client-key=k"}
+	if _, err := parseFlags(append(base, "--fencing-lease-namespace=virtrigaud-system"), &errOut); err == nil {
+		t.Fatal("--fencing-lease-namespace without --provider-uid is accepted")
+	}
+	f, err := parseFlags(append(base, "--fencing-lease-namespace=virtrigaud-system", "--provider-uid=u"), &errOut)
+	if err != nil || f.fencingLeaseNamespace != "virtrigaud-system" {
+		t.Fatalf("--fencing-lease-namespace: %+v %v", f, err)
+	}
+}

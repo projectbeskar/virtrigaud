@@ -45,6 +45,16 @@
 # envtest, so KUBEBUILDER_ASSETS must be set (the script refuses to run
 # without it rather than count skipped tests as surviving guards).
 #
+# The host answer verifier (internal/hostidentity/mutation_guard.go: the
+# fencing field rules of answers from a host in fencing mode) has guards of
+# its own too; each must make a test of ./internal/hostidentity/... fail, in
+# a release or a development build.
+#
+# The clustered Provider for per-host agents
+# (internal/providers/cloudhypervisor/mutation_guard.go, development builds
+# only: its lease gate) has guards of its own too; each must make a lease
+# gate test fail.
+#
 # MUTATION_GUARDS, when set, limits a run to the guards it names
 # (space-separated, agent or manager); the default is every guard.
 set -euo pipefail
@@ -104,7 +114,7 @@ run_model() {
 # The manager's guards and the tests that cover them.
 MANAGER_PKG="./internal/controller"
 MANAGER_TAGS="virtrigaud_dev,virtrigaud_mutation"
-MANAGER_RUN='^(TestAgentIdentity_Retire.*|TestAuthorityCustodySecretAccess|TestMutationGuardsListed)$'
+MANAGER_RUN='^(TestAgentIdentity_Retire.*|TestAuthorityCustodySecretAccess|TestMutationGuardsListed|TestFencingManager_.*|TestFencingProtocolModel)$'
 
 # run_manager_tests runs the manager's retirement tests.
 run_manager_tests() {
@@ -128,6 +138,25 @@ FENCING_SKIP='^(TestMutationGuardsListed|TestElection_.*)$'
 # run_fencing_tests runs the fencing authority's tests.
 run_fencing_tests() {
 	go test -count=1 -tags "${TAGS}" -skip "${FENCING_SKIP}" "${FENCING_PKG}"
+}
+
+# The host answer verifier's guards and the tests that cover them.
+HOSTIDENTITY_PKGS="./internal/hostidentity/..."
+HOSTIDENTITY_SKIP='^TestMutationGuardsListed$'
+
+# run_hostidentity_tests runs the host answer verifier's tests in both builds.
+run_hostidentity_tests() {
+	go test -count=1 -tags "${TAGS}" -skip "${HOSTIDENTITY_SKIP}" ${HOSTIDENTITY_PKGS} &&
+		go test -count=1 -tags "${DEV_TAGS}" -skip "${HOSTIDENTITY_SKIP}" ${HOSTIDENTITY_PKGS}
+}
+
+# The Provider's guards and the tests that cover them.
+PROVIDER_PKG="./internal/providers/cloudhypervisor"
+PROVIDER_RUN='^(TestLeaseGate.*|TestFencingRoutes.*)$'
+
+# run_provider_tests runs the Provider's lease gate tests (a development build).
+run_provider_tests() {
+	go test -count=1 -tags "${DEV_TAGS}" -run "${PROVIDER_RUN}" "${PROVIDER_PKG}"
 }
 
 # selected reports whether guard $1 is in MUTATION_GUARDS (or that is unset).
@@ -176,6 +205,16 @@ if [ -z "${fencing_guards}" ]; then
 	echo "agent-mutation: no fencing guards found" >&2
 	exit 1
 fi
+hostidentity_guards="$(guard_names mutationGuard internal/hostidentity/mutation_guard.go)"
+if [ -z "${hostidentity_guards}" ]; then
+	echo "agent-mutation: no host answer verifier guards found" >&2
+	exit 1
+fi
+provider_guards="$(guard_names mutationGuard internal/providers/cloudhypervisor/mutation_guard.go)"
+if [ -z "${provider_guards}" ]; then
+	echo "agent-mutation: no Provider guards found" >&2
+	exit 1
+fi
 if [ -z "${KUBEBUILDER_ASSETS:-}" ]; then
 	echo "agent-mutation: KUBEBUILDER_ASSETS is not set; the fencing guards' tests need envtest" >&2
 	exit 1
@@ -211,6 +250,16 @@ if ! VIRTRIGAUD_MUTATION="" run_fencing_tests >/dev/null; then
 	exit 1
 fi
 
+if ! VIRTRIGAUD_MUTATION="" run_hostidentity_tests >/dev/null; then
+	echo "agent-mutation: the host answer verifier tests fail with no guard off" >&2
+	exit 1
+fi
+
+if ! VIRTRIGAUD_MUTATION="" run_provider_tests >/dev/null; then
+	echo "agent-mutation: the Provider tests fail with no guard off" >&2
+	exit 1
+fi
+
 survivors=()
 total=0
 for g in ${manager_guards}; do
@@ -241,6 +290,26 @@ for g in ${fencing_guards}; do
 		survivors+=("${g}")
 	else
 		echo "killed    ${g} (fencing)"
+	fi
+done
+for g in ${provider_guards}; do
+	selected "${g}" || continue
+	total=$((total + 1))
+	if VIRTRIGAUD_MUTATION="${g}" run_provider_tests >/dev/null 2>&1; then
+		echo "SURVIVED  ${g} (Provider)"
+		survivors+=("${g}")
+	else
+		echo "killed    ${g} (Provider)"
+	fi
+done
+for g in ${hostidentity_guards}; do
+	selected "${g}" || continue
+	total=$((total + 1))
+	if VIRTRIGAUD_MUTATION="${g}" run_hostidentity_tests >/dev/null 2>&1; then
+		echo "SURVIVED  ${g} (host answer verifier)"
+		survivors+=("${g}")
+	else
+		echo "killed    ${g} (host answer verifier)"
 	fi
 done
 for g in ${guards}; do

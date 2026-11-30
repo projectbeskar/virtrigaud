@@ -19,9 +19,12 @@ limitations under the License.
 package operation
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -49,4 +52,34 @@ func TestFencingV3_ReleaseRefuses(t *testing.T) {
 	assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(ch, grantverify.FencingGrantVersion)))
 	act2 := &providerv1.ActivateRequest{TargetHostId: testHostID, AnswerNonce: bytesOf(1, 16)}
 	assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(act2, grantverify.FencingGrantVersion)))
+}
+
+// TestFencingV3_ReleaseMinterRefuses: a release build mints no version 3
+// grant of any kind (operation, attestation with the authority half,
+// activation, ledger mark, retirement).
+func TestFencingV3_ReleaseMinterRefuses(t *testing.T) {
+	ctx := context.Background()
+	pki := validPKI(t)
+	kind := providerv1.OperationKind_OPERATION_KIND_CREATE
+	reqBytes, err := proto.Marshal(testRequest(kind))
+	require.NoError(t, err)
+	ep := Epoch{Counter: 9, Holder: bytesOf(0xC9, IDLen)}
+	_, err = MintOperationGrant(ctx, pki, MintRequest{Identity: testIdentity(kind), DigestSalt: bytesOf(0x5A, SaltLen),
+		Request: reqBytes, IssuedAt: testEpoch, GrantVersion: grantverify.FencingGrantVersion, AttestationID: bytesOf(3, 16)})
+	assert.ErrorContains(t, err, "not yet implemented")
+	_, err = MintAttestGrant(ctx, pki, AttestMintRequest{ProviderUID: testProviderUID, HostID: testHostID, EnrolmentID: testEnrolment,
+		Epoch: ep, ChallengeNonce: bytesOf(0x22, 16), Ledger: LedgerPosition{StoreID: bytesOf(0x33, 16), Seq: 4, Head: bytesOf(0x44, 32)},
+		IssuedAt: testEpoch, Fencing: &AttestFencing{EALSeq: 5, IssuedFloor: 9, HWAcked: ep}})
+	assert.ErrorContains(t, err, "not yet implemented")
+	_, err = MintActivateGrant(ctx, pki, ActivateMintRequest{ProviderUID: testProviderUID, HostID: testHostID,
+		EnrolmentID: testEnrolment, Epoch: ep, EALSeq: 5, AttestationID: bytesOf(0xA1, 16), IssuedAt: testEpoch})
+	assert.ErrorContains(t, err, "not yet implemented")
+	_, err = MintLedgerMarkGrant(ctx, pki, LedgerMarkMintRequest{ProviderUID: testProviderUID, HostID: testHostID,
+		EnrolmentID: testEnrolment, Epoch: ep, AttestationID: bytesOf(0xA1, 16),
+		Ledger: LedgerPosition{StoreID: bytesOf(0x33, 16), Seq: 4, Head: bytesOf(0x44, 32)}, IssuedAt: testEpoch,
+		GrantVersion: grantverify.FencingGrantVersion})
+	assert.ErrorContains(t, err, "not yet implemented")
+	_, err = MintRetireGrant(ctx, pki, RetireMintRequest{Identity: testIdentity(kind), IntentDigest: bytesOf(1, DigestLen),
+		AttestationID: bytesOf(0xA1, 16), IssuedAt: testEpoch, GrantVersion: grantverify.FencingGrantVersion})
+	assert.ErrorContains(t, err, "not yet implemented")
 }

@@ -613,9 +613,10 @@ replaced starts from none: the minimum then comes back with the first activation
 
 Not implemented yet: ceremonies (a grant or request that names a ceremony record is
 refused, so a jump beyond the bounds always needs a re-enrolment), administrative and
-time synchronisation grants, the clock-floor reset, the manager's verifier of fencing
-answers (it still refuses them), the Cloud Hypervisor Provider's routing of `Activate`,
-and the whole manager side.
+time synchronisation grants, and the clock-floor reset. The manager side (attestation
+with the authority half, activation, inherited operations, version 3 grants) and the
+Cloud Hypervisor Provider's routing of `Activate` are described in
+[Fencing activation](fencing-activation.md).
 
 ## Operations
 

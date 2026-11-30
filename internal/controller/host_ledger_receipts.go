@@ -273,8 +273,15 @@ func (r *VirtualMachineReconciler) signedSend(ctx context.Context, vm *infravirt
 	if !ok {
 		return contracts.OperationAnswer{}, errLedgerNotAttested
 	}
-	if version == grantverify.LedgerGrantVersion {
+	if version == grantverify.LedgerGrantVersion || version == grantverify.FencingGrantVersion {
 		if err := r.HostAnswers.ledgerStillReady(ctx, ia.providerCR, a.HostID); err != nil {
+			return contracts.OperationAnswer{}, err
+		}
+	}
+	if version == grantverify.FencingGrantVersion {
+		// Grant version 3: the ledger's adopted session, and the grant epoch
+		// re-minted at the term's epoch (the attempt keeps its mint epoch).
+		if err := r.HostAnswers.prepareFencingSend(ia.providerCR, a.HostID, p); err != nil {
 			return contracts.OperationAnswer{}, err
 		}
 	}

@@ -32,6 +32,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectbeskar/virtrigaud/internal/controller"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
 )
 
@@ -131,7 +132,7 @@ func managerUsername(ctx context.Context, restConfig *rest.Config) (string, erro
 // log backend exists yet, so every fencing Provider is held
 // (eal_unconfigured) until one is configured.
 func newFencingAuthority(ctx context.Context, restConfig *rest.Config, lock *fencing.LeaseLock, reader client.Reader,
-	installID []byte, hold bool) (*fencing.Authority, error) {
+	installID []byte, hold bool, logOutageGrace time.Duration) (*fencing.Authority, error) {
 	cs, err := kubernetes.NewForConfig(timeoutConfig(restConfig))
 	if err != nil {
 		return nil, fmt.Errorf("build the fencing authority client: %w", err)
@@ -142,12 +143,31 @@ func newFencingAuthority(ctx context.Context, restConfig *rest.Config, lock *fen
 	}
 	ns, leaseName := lock.Namespace(), lock.Name()
 	return fencing.NewAuthority(fencing.Config{
-		Client:       cs,
-		Lock:         lock,
-		InstallID:    installID,
-		OperatorHold: hold,
+		Client:         cs,
+		Lock:           lock,
+		InstallID:      installID,
+		OperatorHold:   hold,
+		LogOutageGrace: logOutageGrace,
 		PolicyCheck: func(ctx context.Context) error {
 			return fencing.CheckPolicy(ctx, reader, ns, user, leaseName)
 		},
 	})
+}
+
+// fencingFloors returns a as the enrolment controllers' fencing floor source,
+// or nil (an untyped nil, so the controllers see none) without one.
+func fencingFloors(a controller.FencingAuthority) controller.FencingFloors {
+	if a == nil {
+		return nil
+	}
+	return a
+}
+
+// fencingLeaseNamespace is the namespace of the fencing election Lease, or
+// "" without the fencing authority.
+func fencingLeaseNamespace(lock *fencing.LeaseLock) string {
+	if lock == nil {
+		return ""
+	}
+	return lock.Namespace()
 }

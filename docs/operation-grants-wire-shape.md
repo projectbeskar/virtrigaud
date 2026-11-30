@@ -964,13 +964,20 @@ present, even empty, wherever it is not implemented.
   every fencing shape, in every build. The strict host authority request check of a host
   in fencing mode accepts a `ChallengeRequest` with a `fencing_version` and an
   `ActivateRequest` (an `after_op_id` of 0 or 16 bytes), and still refuses a `TIME` or
-  `RESET` challenge, `AdminRequest` and `TimeSyncRequest`. The manager's minter issues
-  no version 3 grant.
-- **Host answer verifier** (`internal/hostidentity`, the manager): unchanged. An answer
+  `RESET` challenge, `AdminRequest` and `TimeSyncRequest`. A development build's
+  minter issues version 3 `OPERATION` (with the session), `ATTEST` (with the authority
+  half), `ACTIVATE`, `LEDGER_MARK` and `RETIRE_IF_UNKNOWN` grants, each checked against
+  these rules before it is signed; a release build's minter issues none
+  ([Fencing activation](fencing-activation.md)).
+- **Host answer verifier** (`internal/hostidentity`, the manager): for a host the
+  manager holds in identity mode, and in every release build, unchanged: an answer
   that sets `AnswerContext.fencing_version_echo`, `HostAnswer.fencing`,
   `ChallengeAnswer.fencing` or any of `AuthorityAnswer` 9 to 16, reports
   `AGENT_MODE_FENCING`, or names a `TIME` or `RESET` challenge purpose is "no answer",
-  whatever the request asked for. `provider.v1.EALRecord` is outside the closed set of
+  whatever the request asked for. For a host the manager holds in fencing mode (a
+  development build), the answer must be signed with a fencing-mode certificate and its
+  fencing fields are checked against the rules the agent signs them under
+  ([Fencing activation](fencing-activation.md#answers-of-a-host-in-fencing-mode)). `provider.v1.EALRecord` is outside the closed set of
   answer body types. The closed set of ledger quarantine reasons gains `hw_regressed`.
 - **Agent** (development builds): a host whose certificate carries a fencing-mode
   enrolment record (`mode/fencing` and `fencefloor/<n>`, see

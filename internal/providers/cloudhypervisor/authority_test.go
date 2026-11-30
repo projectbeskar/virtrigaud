@@ -48,6 +48,8 @@ func authorityMethods(host string) map[string]proto.Message {
 		providerv1.HostAuthority_Attest_FullMethodName:          &providerv1.AttestRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
 		providerv1.HostAuthority_LedgerMark_FullMethodName:      &providerv1.LedgerMarkRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
 		providerv1.HostAuthority_RetireIfUnknown_FullMethodName: &providerv1.RetireIfUnknownRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
+		// Routed by a development build (host-scoped fencing).
+		providerv1.HostAuthority_Activate_FullMethodName: &providerv1.ActivateRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
 	}
 }
 

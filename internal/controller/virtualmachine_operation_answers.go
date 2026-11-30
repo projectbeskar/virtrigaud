@@ -89,6 +89,23 @@ func (r *VirtualMachineReconciler) grantEnrolment(ctx context.Context, vm *infra
 		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationEnrolmentUnavailable,
 			fmt.Sprintf("no operation-identity enrolment is configured for host %s; nothing is sent", host), operationHoldRecheckInterval), false
 	}
+	if hr.trust.FencingMode && hr.trust.Enrolment.Epoch.Counter == 0 && !mutationOff(guardFencingNoEpochHold) {
+		// A host in fencing mode takes grants only under the manager term's
+		// epoch, and the manager holds none for the Provider now (held,
+		// deposed, or no fencing authority): nothing is minted.
+		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable, fmt.Sprintf(
+			"host %s is in fencing mode and the manager holds no epoch for its Provider (see the Provider's %s condition); "+
+				"nothing new is signed for it", host, ProviderConditionFencingAuthorityHeld), operationHoldRecheckInterval), false
+	}
+	if orphans := r.HostAnswers.orphanHold(ia.providerCR, host, string(vm.UID)); len(orphans) > 0 {
+		// The host holds an operation for this VM from an earlier epoch that
+		// no open attempt names: nothing new is sent for the VM until an
+		// operator resolves it.
+		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOrphan, fmt.Sprintf(
+			"host %s holds %d operation(s) for this VM from an earlier manager term that no open attempt names (op_id %s); "+
+				"nothing new is sent for the VM until an operator resolves them", host, len(orphans), orphans[0]),
+			operationHoldRecheckInterval), false
+	}
 	_, err = r.HostAnswers.grantReady(ia.providerCR, host, hr.trust.Enrolment.EnrolmentID)
 	if err != nil && ia.reader != nil && r.HostAnswers.ledgerAsk(ia.providerCR, host) > 0 {
 		// A host the host ledger drives is attested on demand (the Host
@@ -271,6 +288,12 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 	pre := predecessor || poll.predecessor()
 	switch st := poll.state(); st {
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING:
+		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) {
+			// An operation the host holds from an earlier manager term:
+			// delivered again, same op_id, under the term's epoch, so the
+			// host adopts it and it resumes at its next step.
+			return r.sendAttempt(ctx, vm, ia, a, prepared, false)
+		}
 		cur := a
 		if vr := r.acceptedAnswerReceipt(ctx, ia, a, prepared, poll); vr != nil {
 			// The answer stands for the operation's receipt (its reply was

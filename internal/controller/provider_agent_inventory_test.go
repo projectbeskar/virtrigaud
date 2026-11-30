@@ -410,3 +410,24 @@ func TestAgentProviderMountsNoMigrationStorage(t *testing.T) {
 	}
 	assert.Equal(t, !devgate.Compiled, mounted, "the migration PVC is mounted only where the Provider can use it")
 }
+
+// TestAgentProviderFencingLease: a fencing Provider that follows its
+// inventory through the API is started with --fencing-lease-namespace when
+// the manager runs the fencing authority (a development build); without
+// it, or for a Provider that keeps the mounted inventory, the argument is
+// not rendered.
+func TestAgentProviderFencingLease(t *testing.T) {
+	ch := agentProvider("ch")
+	listed := map[types.NamespacedName]struct{}{{Namespace: "default", Name: "ch"}: {}}
+	want := "--fencing-lease-namespace=virtrigaud-system"
+	spec := deploymentFor(t, &ProviderReconciler{AgentProviderInventoryWatch: listed, FencingLeaseNamespace: "virtrigaud-system"}, ch)
+	if devgate.Compiled {
+		assert.Contains(t, spec.Containers[0].Args, want)
+	} else {
+		assert.NotContains(t, spec.Containers[0].Args, want)
+	}
+	spec = deploymentFor(t, &ProviderReconciler{AgentProviderInventoryWatch: listed}, ch)
+	assert.NotContains(t, spec.Containers[0].Args, want, "no fencing authority")
+	spec = deploymentFor(t, &ProviderReconciler{FencingLeaseNamespace: "virtrigaud-system"}, ch)
+	assert.NotContains(t, spec.Containers[0].Args, want, "the Provider has no API credentials")
+}

@@ -1301,7 +1301,7 @@ func (w *pmWorld) attest(m *pmMgr, rec *HostLedgerRecord, purpose providerv1.Cha
 	}
 	w.log("  m%d begun session (purpose %d) at %d", m.epoch, purpose, begun.Position.Seq)
 	w.reply = nil
-	if _, err := m.ha.sendAttest(w.ctx, w.provider, w.auth, pmHostID, w.hostTrust(), begun, nonce); err != nil {
+	if _, _, err := m.ha.sendAttest(w.ctx, w.provider, w.auth, pmHostID, w.hostTrust(), begun, nonce); err != nil {
 		w.log("  m%d sendAttest refused: %v", m.epoch, err)
 		return
 	}

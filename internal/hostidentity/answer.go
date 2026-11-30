@@ -206,6 +206,20 @@ type AnswerExpectation struct {
 	// them.
 	GrantKind   providerv1.GrantKind
 	GrantDigest []byte
+	// FencingMode reports that the manager holds the host's current
+	// enrolment in fencing mode (development builds): the answer must be
+	// signed with a fencing-mode certificate, and its fencing fields follow
+	// their rules (fencing_answer.go). False: the certificate must be in
+	// identity mode and no fencing field is allowed.
+	FencingMode bool
+	// FencingVersion is the fencing version the manager sent in a host or
+	// challenge request (0: it asked for none); the answer of a host in
+	// fencing mode must echo it, with its fencing state exactly when it is
+	// at least 1.
+	FencingVersion uint32
+	// AfterOpID is the inherited operations cursor an activation request
+	// carried; its answer must echo it.
+	AfterOpID []byte
 	// Now is the manager's clock.
 	Now time.Time
 }
@@ -237,6 +251,8 @@ type VerifiedAnswer struct {
 	Challenge *providerv1.ChallengeAnswer
 	// Authority is the body of an AuthorityAnswer.
 	Authority *providerv1.AuthorityAnswer
+	// Record is the enrolment record of the answer's signer certificate.
+	Record Record
 	// Ledger is the host ledger state of a HostAnswer to a request that
 	// asked for it, or of a ChallengeAnswer; nil otherwise.
 	Ledger *providerv1.HostLedgerState
@@ -332,7 +348,7 @@ func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedA
 		return VerifiedAnswer{}, err
 	}
 	// Body.
-	out := VerifiedAnswer{SignerPin: pin, SignerCertificate: bytes.Clone(blob.GetSignerCertificate())}
+	out := VerifiedAnswer{SignerPin: pin, SignerCertificate: bytes.Clone(blob.GetSignerCertificate()), Record: rec}
 	var body proto.Message
 	switch exp.BodyType {
 	case BodyTypeOperationAnswer:
@@ -364,9 +380,11 @@ func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedA
 	if canon, err := (proto.MarshalOptions{Deterministic: true}).Marshal(body); err != nil || !bytes.Equal(canon, blob.GetBody()) {
 		return VerifiedAnswer{}, refuse("the body is not canonically encoded")
 	}
-	// The fields reserved for host-scoped fencing: refused in every answer,
-	// whatever the request asked for (fencing_reserved.go).
-	if err := CheckNoFencingFields(body); err != nil {
+	// The fields of host-scoped fencing: refused in every answer of a host
+	// in identity mode, whatever the request asked for
+	// (fencing_reserved.go); checked against their rules for a host in
+	// fencing mode (fencing_answer.go, development builds).
+	if err := checkFencingAnswer(body, rec, exp); err != nil {
 		return VerifiedAnswer{}, err
 	}
 	// The host ledger fields: refused when the request asked for none,
@@ -417,8 +435,10 @@ func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedA
 		return VerifiedAnswer{}, refuse("the answer names another installation")
 	case !bytes.Equal(ctx.GetEnrolmentId(), exp.EnrolmentID) || !bytes.Equal(rec.EnrolmentID, exp.EnrolmentID):
 		return VerifiedAnswer{}, refuse("the answer names another enrolment")
-	case out.Host != nil && (out.Host.GetMode() != providerv1.AgentMode_AGENT_MODE_IDENTITY || rec.Mode != ModeIdentity):
+	case out.Host != nil && !fencingRecord(rec) && (out.Host.GetMode() != providerv1.AgentMode_AGENT_MODE_IDENTITY || rec.Mode != ModeIdentity):
 		return VerifiedAnswer{}, refuse("the answer's mode is not the certificate's identity mode")
+	case out.Host != nil && fencingRecord(rec) && out.Host.GetMode() != providerv1.AgentMode_AGENT_MODE_FENCING:
+		return VerifiedAnswer{}, refuse("the answer's mode is not the certificate's fencing mode")
 	}
 	// The host inventory, judged only once everything else passed, so an
 	// inventory fault is known to be the agent's (or, for the echo, the

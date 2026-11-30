@@ -27,6 +27,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 )
 
 // ProviderFencing evaluates a fencing Provider's authority for the manager's
@@ -37,6 +38,39 @@ type ProviderFencing interface {
 	// its epoch for this term, acquiring one first if needed.
 	Evaluate(ctx context.Context, providerUID string) fencing.State
 }
+
+// FencingFloors draws and re-checks the fencing floor of fencing-mode
+// enrolment records (fencing.Authority; development builds started with
+// --dev-fencing-authority only).
+type FencingFloors interface {
+	// DrawFloor returns the Provider's epoch committed in the manager's
+	// current term (acquiring one first), or an error while none can be
+	// drawn (fail closed).
+	DrawFloor(ctx context.Context, providerUID string) (uint64, error)
+	// CurrentFloor returns the highest counter committed or reserved for
+	// the Provider, read uncached.
+	CurrentFloor(ctx context.Context, providerUID string) (uint64, error)
+}
+
+// FencingTerms returns the manager term's epoch for a fencing Provider
+// without reading anything (fencing.Authority).
+type FencingTerms interface {
+	// TermEpoch returns the term's epoch and the authority log head the
+	// last evaluation verified; ok only while the term lasts and the
+	// Provider's last evaluation did not hold it.
+	TermEpoch(providerUID string) (operation.Epoch, fencing.LogPosition, bool)
+}
+
+// FencingAuthority is everything the manager's controllers use of the
+// fencing authority (fencing.Authority).
+type FencingAuthority interface {
+	ProviderFencing
+	FencingFloors
+	FencingTerms
+}
+
+// Compile-time assertion that the fencing authority serves the controllers.
+var _ FencingAuthority = (*fencing.Authority)(nil)
 
 // Provider fencing condition and requeue intervals.
 const (

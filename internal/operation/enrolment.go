@@ -41,8 +41,23 @@ type Enrolment struct {
 	// EnrolmentID is the host's 16-byte enrolment identifier.
 	EnrolmentID []byte
 	// Epoch is the epoch grants for the host are issued under; an op_id is
-	// minted at it too. Counter is at least 1.
+	// minted at it too, unless MintEpoch is set. Counter is at least 1.
 	Epoch Epoch
+	// MintEpoch, when its counter is not 0, is the epoch an op_id is minted
+	// at, apart from Epoch: in host-scoped fencing (development builds)
+	// Epoch is the manager term's fencing epoch for the Provider and
+	// MintEpoch carries the enrolment's start epoch, the two never being
+	// compared. Zero: op_ids are minted at Epoch.
+	MintEpoch Epoch
+}
+
+// Mint returns the epoch an op_id is minted at: MintEpoch when set, else
+// Epoch.
+func (e Enrolment) Mint() Epoch {
+	if e.MintEpoch.Counter != 0 {
+		return e.MintEpoch
+	}
+	return e.Epoch
 }
 
 // EnrolmentSource returns the enrolment of a Provider's host. It is a

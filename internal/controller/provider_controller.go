@@ -235,6 +235,14 @@ type ProviderReconciler struct {
 	// List a Provider only together with the chart's
 	// experimental.agentProviderInventoryWatch grant for it.
 	AgentProviderInventoryWatch map[types.NamespacedName]struct{}
+	// FencingLeaseNamespace, when set (development builds started with the
+	// fencing authority), is the manager namespace holding its
+	// leader-election Lease: a fencing Provider that follows its inventory
+	// Secret through the API is started with --fencing-lease-namespace, and
+	// relays no grant below the epoch the Lease commits for it (its gate
+	// stays open while it cannot read the Lease, for example without the
+	// chart's experimental.agentProviderInventoryWatch.fencingLease grant).
+	FencingLeaseNamespace string
 
 	// HostEnrolment is the per-host agent enrolment configuration
 	// (development builds only; nil: none). The host-inventory render reads
@@ -344,6 +352,11 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	// runtime kept up; it is released (runtime torn down, finalizer removed)
 	// only once nothing does, or on force-delete (ADR-0010).
 	if !provider.DeletionTimestamp.IsZero() {
+		// Its fencing state in this process is dropped: a Provider being
+		// deleted is never evaluated again.
+		if f, ok := r.Fencing.(interface{ Forget(providerUID string) }); ok {
+			f.Forget(string(provider.UID))
+		}
 		return r.handleDeletion(ctx, &provider)
 	}
 
@@ -1484,10 +1497,14 @@ func (r *ProviderReconciler) agentProviderArgs(provider *infravirtrigaudiov1beta
 	if !r.providerReadsInventorySecret(provider) {
 		return args
 	}
-	return append(args,
+	args = append(args,
 		"--hosts-secret="+hostInventorySecretName(provider),
 		"--provider-uid="+string(provider.UID),
 	)
+	if r.FencingLeaseNamespace != "" && fencing.AppliesTo(provider.Spec.Type) {
+		args = append(args, "--fencing-lease-namespace="+r.FencingLeaseNamespace)
+	}
+	return args
 }
 
 // providerReadsInventorySecret reports whether the Provider's pod reads its

@@ -162,3 +162,53 @@ func TestChart_FencingAuthority(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, out, "Kubernetes 1.30 or later")
 }
+
+// TestChart_ProviderFencingLeaseGrant: with
+// experimental.agentProviderInventoryWatch.fencingLease each listed Provider's
+// ServiceAccount gets a Role in the manager namespace with get and watch on
+// exactly the election Lease (by name, no wildcard, no write), bound by a
+// RoleBinding in the manager namespace to the ServiceAccount in the
+// Provider's namespace; without it, no such grant renders.
+func TestChart_ProviderFencingLeaseGrant(t *testing.T) {
+	base := []string{"--set", "experimental.agentProviderInventoryWatch.enabled=true",
+		"--set", "experimental.agentProviderInventoryWatch.developmentBuild=true",
+		"--set", "experimental.agentProviderInventoryWatch.providers[0].namespace=infra",
+		"--set", "experimental.agentProviderInventoryWatch.providers[0].name=ch"}
+	out, err := renderChart(t, append(base, "--set", "experimental.agentProviderInventoryWatch.fencingLease=true")...)
+	require.NoError(t, err, out)
+	docs := chartDocs(t, out)
+	const name = "virtrigaud-provider-infra-ch-fencing-lease"
+	var role *rbacv1.Role
+	for _, d := range docs["Role"] {
+		var r rbacv1.Role
+		require.NoError(t, yaml.Unmarshal([]byte(d), &r))
+		if r.Name == name {
+			role = &r
+		}
+	}
+	require.NotNil(t, role, "the Provider's lease Role renders")
+	assert.Equal(t, chartNamespace, role.Namespace)
+	require.Len(t, role.Rules, 1)
+	rule := role.Rules[0]
+	assert.Equal(t, []string{"coordination.k8s.io"}, rule.APIGroups)
+	assert.Equal(t, []string{"leases"}, rule.Resources)
+	assert.ElementsMatch(t, []string{"get", "watch"}, rule.Verbs)
+	assert.Equal(t, []string{LeaderElectionID}, rule.ResourceNames)
+	var binding *rbacv1.RoleBinding
+	for _, d := range docs["RoleBinding"] {
+		var b rbacv1.RoleBinding
+		require.NoError(t, yaml.Unmarshal([]byte(d), &b))
+		if b.Name == name {
+			binding = &b
+		}
+	}
+	require.NotNil(t, binding)
+	assert.Equal(t, chartNamespace, binding.Namespace)
+	assert.Equal(t, name, binding.RoleRef.Name)
+	require.Len(t, binding.Subjects, 1)
+	assert.Equal(t, rbacv1.Subject{Kind: "ServiceAccount", Name: "virtrigaud-provider-infra-ch", Namespace: "infra"}, binding.Subjects[0])
+
+	out, err = renderChart(t, base...)
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "fencing-lease", "no lease grant without fencingLease")
+}

@@ -66,7 +66,7 @@ const metadataAgentAPIVersion = "agentApiVersion"
 
 // authorityRoutes are the methods of the host authority service, each
 // routed by the target_host_id of its request.
-var authorityRoutes = map[string]route{
+var authorityRoutes = withFencingRoutes(map[string]route{
 	providerv1.HostAuthority_Challenge_FullMethodName: {method: providerv1.HostAuthority_Challenge_FullMethodName, authority: true,
 		newRequest: func() proto.Message { return &providerv1.ChallengeRequest{} }},
 	providerv1.HostAuthority_Attest_FullMethodName: {method: providerv1.HostAuthority_Attest_FullMethodName, authority: true,
@@ -75,6 +75,16 @@ var authorityRoutes = map[string]route{
 		newRequest: func() proto.Message { return &providerv1.LedgerMarkRequest{} }},
 	providerv1.HostAuthority_RetireIfUnknown_FullMethodName: {method: providerv1.HostAuthority_RetireIfUnknown_FullMethodName, authority: true,
 		newRequest: func() proto.Message { return &providerv1.RetireIfUnknownRequest{} }},
+})
+
+// withFencingRoutes adds to routes the host authority method of host-scoped
+// fencing this (development-only) Provider routes: Activate, to the
+// addressed host's agent, which serves it only for an enrolment in fencing
+// mode. Admin and TimeSync are not routed.
+func withFencingRoutes(routes map[string]route) map[string]route {
+	routes[providerv1.HostAuthority_Activate_FullMethodName] = route{method: providerv1.HostAuthority_Activate_FullMethodName,
+		authority: true, newRequest: func() proto.Message { return &providerv1.ActivateRequest{} }}
+	return routes
 }
 
 // AuthorityServiceDesc is the provider.v1 HostAuthority service description
@@ -102,6 +112,13 @@ func (p *Provider) authorize(ctx context.Context, r route, raw []byte, decoded p
 		return nil, status.Error(codes.InvalidArgument, "the request names no target_host_id")
 	}
 	host := h.GetTargetHostId()
+	if g, ok := decoded.(interface {
+		GetGrant() *providerv1.OperationGrant
+	}); ok {
+		if err := p.opts.LeaseGate.Allow(g.GetGrant()); err != nil {
+			return nil, err
+		}
+	}
 	out := &emptypb.Empty{}
 	// mutating: a call that was sent and got no answer may have changed the
 	// agent's state, so it is never reported as not performed.
@@ -180,6 +197,11 @@ func (p *Provider) Attest(ctx context.Context, req *providerv1.AttestRequest) (*
 // LedgerMark implements providerv1.HostAuthorityServer.
 func (p *Provider) LedgerMark(ctx context.Context, req *providerv1.LedgerMarkRequest) (*providerv1.AuthorityResponse, error) {
 	return typed(ctx, p, providerv1.HostAuthority_LedgerMark_FullMethodName, req, &providerv1.AuthorityResponse{})
+}
+
+// Activate implements providerv1.HostAuthorityServer.
+func (p *Provider) Activate(ctx context.Context, req *providerv1.ActivateRequest) (*providerv1.AuthorityResponse, error) {
+	return typed(ctx, p, providerv1.HostAuthority_Activate_FullMethodName, req, &providerv1.AuthorityResponse{})
 }
 
 // RetireIfUnknown implements providerv1.HostAuthorityServer.

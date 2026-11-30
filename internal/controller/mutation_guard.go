@@ -35,9 +35,79 @@ const (
 	// guardCustodySecretReadReview: the custody signer is refused while the
 	// manager may read the authority custody key Secret.
 	guardCustodySecretReadReview mutationGuard = "custody-secret-read-review"
+	// guardFenceFloorRecheck: a fencing-mode enrolment record is approved
+	// only while its fencing floor is not below the counters reserved or
+	// committed for its Provider, read at approval.
+	guardFenceFloorRecheck mutationGuard = "fence-floor-recheck-at-approval"
+	// guardMintEpochIsStartEpoch: in fencing mode an op_id is minted at the
+	// enrolment's start epoch, never at the term's fencing epoch (off: the
+	// mint epoch is taken from the current epoch).
+	guardMintEpochIsStartEpoch mutationGuard = "mint-epoch-is-start-epoch"
+	// guardGrantEpochIsTermEpoch: in fencing mode a grant carries the
+	// term's fencing epoch, never the enrolment's start epoch (off: the
+	// grant epoch is taken from the start epoch).
+	guardGrantEpochIsTermEpoch mutationGuard = "grant-epoch-is-term-epoch"
+	// guardIntentMintEpoch: in fencing mode a stored attempt is re-sent
+	// only when its enrolment and mint epoch are the current enrolment's.
+	guardIntentMintEpoch mutationGuard = "intent-check-mint-epoch"
+	// guardHWAckedReset: the acknowledged activated epoch of an
+	// attestation is the one recorded for the grant's enrolment; a new
+	// enrolment starts at its fencing floor with the all-zero holder.
+	guardHWAckedReset mutationGuard = "hw-acked-reset-on-reenrolment"
+	// guardOrphanHold: an inherited operation that no attempt marker names
+	// holds its VM instead of being adopted.
+	guardOrphanHold mutationGuard = "inherited-orphan-hold"
+	// guardOperationSession: an operation grant to a host in fencing mode
+	// names the host's current attestation session.
+	guardOperationSession mutationGuard = "operation-grant-session"
+	// guardActivationComplete: grants at grant version 3 go to a host only
+	// once the activation run at the term's epoch read a page with nothing
+	// more to follow (an empty truncated page is not the end).
+	guardActivationComplete mutationGuard = "activation-run-complete"
+	// guardFencingStateScope: a host's activation, orphans and adoptions
+	// are reset when its enrolment changes.
+	guardFencingStateScope mutationGuard = "fencing-state-enrolment-scope"
+	// guardMarkerListFailClosed: an inherited page whose attempt markers
+	// cannot be read is not classified (the run fails and is retried).
+	guardMarkerListFailClosed mutationGuard = "inherited-marker-list-fail-closed"
+	// guardInheritedIdentity: an open marker names an inherited operation
+	// only with the same kind, attempt and binding.
+	guardInheritedIdentity mutationGuard = "inherited-marker-identity"
+	// guardAdoptionVerified: a re-sent adoption request is cleared only by an
+	// adoption check (the host's signed inherited list no longer naming it);
+	// one still listed is re-sent.
+	guardAdoptionVerified mutationGuard = "adoption-until-verified"
+	// guardAckNeverLowered: the acknowledged activated epoch of an
+	// enrolment is never lowered.
+	guardAckNeverLowered mutationGuard = "ack-never-lowered"
+	// guardAckCurrentEnrolment: an activation is acknowledged only for the
+	// ledger host's current enrolment.
+	guardAckCurrentEnrolment mutationGuard = "ack-current-enrolment"
+	// guardRekeyNoDowngrade: no identity-mode record is drawn for a host
+	// whose current enrolment is in fencing mode.
+	guardRekeyNoDowngrade mutationGuard = "rekey-no-mode-downgrade"
+	// guardFencingNoEpochHold: a VM on a host in fencing mode is held,
+	// with nothing minted, while the manager holds no epoch.
+	guardFencingNoEpochHold mutationGuard = "fencing-no-epoch-hold"
+	// guardFencingSendVersion: attestations, ledger marks and retirements
+	// to a host in fencing mode go at grant version 3.
+	guardFencingSendVersion mutationGuard = "fencing-authority-grants-v3"
+	// guardActivationPacingAtTerm: the pacing and the metrics of activation
+	// runs count a run as complete only at the term's epoch.
+	guardActivationPacingAtTerm mutationGuard = "activation-pacing-at-term"
+	// guardAdoptionCheckAtActivated: an adoption check runs only at the
+	// term's epoch the host activated, read without evaluating.
+	guardAdoptionCheckAtActivated mutationGuard = "adoption-check-at-activated"
+	// guardAdoptionRefusalBound: an adoption request whose re-sends are
+	// refused adoptionMaxRefusals times holds its VM as an orphan.
+	guardAdoptionRefusalBound mutationGuard = "adoption-refusal-bound"
 )
 
 // mutationGuards lists every manager mutation guard.
 func mutationGuards() []mutationGuard {
-	return []mutationGuard{guardRetireLedgerRaise, guardRetireAnswerPosition, guardCustodySecretReadReview}
+	return []mutationGuard{guardRetireLedgerRaise, guardRetireAnswerPosition, guardCustodySecretReadReview, guardFenceFloorRecheck,
+		guardMintEpochIsStartEpoch, guardGrantEpochIsTermEpoch, guardIntentMintEpoch, guardHWAckedReset, guardOrphanHold,
+		guardOperationSession, guardActivationComplete, guardFencingStateScope, guardMarkerListFailClosed, guardInheritedIdentity,
+		guardAdoptionVerified, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
+		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound}
 }

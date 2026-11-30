@@ -109,6 +109,10 @@ type Options struct {
 	// Logger receives one line per refused host, Hello and inventory
 	// change; never request bytes. Nil uses slog.Default().
 	Logger *slog.Logger
+	// LeaseGate, when set (development builds with host-scoped fencing),
+	// stops grants below the epoch the manager's Lease commits for the
+	// Provider (leasegate.go); the caller runs it. Nil relays every grant.
+	LeaseGate *LeaseGate
 }
 
 // Provider is the clustered Provider that routes to per-host agents. It is

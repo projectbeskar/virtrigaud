@@ -92,6 +92,13 @@ var AuthorityReasons = []string{"grant_invalid", AuthorityReasonStaleAttestation
 	AuthorityReasonChallengeExpired, "not_attested", "already_attested", "session_replaced", AuthorityReasonOpKnown, AuthorityReasonOpTraceFound,
 	AuthorityReasonEnrolmentNotActive, AuthorityReasonTraceScanUnavailable, "ledger_mismatch", "ledger_ahead", "ledger_unverifiable", "ledger_store_mismatch", "store_busy"}
 
+// FencingAuthorityReasons are the upper-case outcome reasons of a grant at
+// grant version 3 (host-scoped fencing), accepted only in an answer of a host
+// in fencing mode (development builds); they equal the set such an agent
+// signs.
+var FencingAuthorityReasons = []string{"STALE_EPOCH", "STALE_ISSUED", "EPOCH_NOT_ACTIVATED", "JUMP_TOO_LARGE", "EAL_BEHIND",
+	"HW_REGRESSED"}
+
 // authorityGrantKinds is the closed set of AuthorityAnswer.grant_kind.
 var authorityGrantKinds = []providerv1.GrantKind{providerv1.GrantKind_GRANT_KIND_ATTEST,
 	providerv1.GrantKind_GRANT_KIND_LEDGER_MARK, providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN}
@@ -141,7 +148,7 @@ func checkLedgerAnswer(out *VerifiedAnswer, exp AnswerExpectation) error {
 		}
 		out.Ledger = out.Challenge.GetLedger()
 	case out.Authority != nil:
-		if err := checkAuthorityAnswer(out.Authority, exp, out.Position); err != nil {
+		if err := checkAuthorityAnswer(out.Authority, exp, out.Position, out.Record); err != nil {
 			return err
 		}
 	}
@@ -248,14 +255,18 @@ func checkChallengeAnswer(a *providerv1.ChallengeAnswer, exp AnswerExpectation, 
 }
 
 // checkAuthorityAnswer applies the rules of an AuthorityAnswer.
-func checkAuthorityAnswer(a *providerv1.AuthorityAnswer, exp AnswerExpectation, pos ChainPosition) error {
+func checkAuthorityAnswer(a *providerv1.AuthorityAnswer, exp AnswerExpectation, pos ChainPosition, rec Record) error {
 	kind := providerv1.GrantKind(a.GetGrantKind())
+	fencing := fencingRecord(rec)
+	knownKind := slices.Contains(authorityGrantKinds, kind) || (fencing && kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE)
+	knownReason := slices.Contains(AuthorityReasons, a.GetOutcomeReason()) ||
+		((fencing || mutationOff(guardAnswerFencingReasons)) && slices.Contains(FencingAuthorityReasons, a.GetOutcomeReason()))
 	switch {
-	case !slices.Contains(authorityGrantKinds, kind) || kind != exp.GrantKind:
+	case !knownKind || kind != exp.GrantKind:
 		return refuse("the authority answer names another grant kind than the request's")
 	case a.GetOutcome() == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_UNSPECIFIED:
 		return refuse("the authority outcome is unspecified")
-	case a.GetOutcomeReason() != "" && !slices.Contains(AuthorityReasons, a.GetOutcomeReason()):
+	case a.GetOutcomeReason() != "" && !knownReason:
 		return refuse("the outcome reason is outside the closed set")
 	case len(a.GetGrantDigest()) == 0 && a.GetOutcome() != providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED:
 		return refuse("an authority answer that names no grant is not a refusal")

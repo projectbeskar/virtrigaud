@@ -634,7 +634,7 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 		BindingID:   bindingBytes,
 		OpID:        opID,
 		Attempt:     uint64(attemptNo), // #nosec G115 -- attemptNo >= 1
-		MintEpoch:   contracts.OperationEpoch{Counter: enrol.Epoch.Counter, Holder: enrol.Epoch.Holder},
+		MintEpoch:   contracts.OperationEpoch{Counter: enrol.Mint().Counter, Holder: enrol.Mint().Holder},
 	}
 	prepared, err := ia.sender.BuildOperation(ctx, identity, opReq)
 	if err != nil {
@@ -821,9 +821,7 @@ func (r *VirtualMachineReconciler) checkIntentIdentity(ctx context.Context, vm *
 		}
 		return errNoEnrolmentSource
 	}
-	enrol := trust.Enrolment
-	if !bytes.Equal(enrol.EnrolmentID, id.EnrolmentID) || enrol.Epoch.Counter != id.Epoch.Counter ||
-		!bytes.Equal(enrol.Epoch.Holder, id.Epoch.Holder) {
+	if !intentEnrolmentCurrent(trust, id) {
 		for _, pre := range trust.Predecessors {
 			if bytes.Equal(pre, id.EnrolmentID) {
 				return errIntentPredecessor
@@ -839,6 +837,27 @@ func (r *VirtualMachineReconciler) checkIntentIdentity(ctx context.Context, vm *
 		return fmt.Errorf("enrolment: %w", errIntentTampered)
 	}
 	return nil
+}
+
+// intentEnrolmentCurrent reports whether the stored identity id names the
+// host's current enrolment of trust. Identity mode compares the enrolment
+// and the epoch (one counter for the grant and the mint). Fencing mode
+// compares the enrolment and the mint epoch only: the grant epoch is the
+// term's, re-minted at every send, so a re-send or an adoption under a newer
+// term is still the same attempt.
+func intentEnrolmentCurrent(trust HostTrust, id contracts.OperationAttemptIdentity) bool {
+	enrol := trust.Enrolment
+	if !bytes.Equal(enrol.EnrolmentID, id.EnrolmentID) {
+		return false
+	}
+	if trust.FencingMode {
+		mint := enrol.Mint()
+		if mutationOff(guardIntentMintEpoch) {
+			return true
+		}
+		return mint.Counter == id.MintEpoch.Counter && bytes.Equal(mint.Holder, id.MintEpoch.Holder)
+	}
+	return enrol.Epoch.Counter == id.Epoch.Counter && bytes.Equal(enrol.Epoch.Holder, id.Epoch.Holder)
 }
 
 // errNoEnrolmentSource is checkIntent's answer when the host's enrolment
@@ -1016,6 +1035,11 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 	if err != nil {
 		log.FromContext(ctx).Info("The operation was not accepted; the host is asked about its op_id", "kind", a.Kind,
 			"attempt", a.Attempt, "first", first, "error", providerFailureDetail(err))
+		if prepared.GrantVersion == grantverify.FencingGrantVersion {
+			// A refused re-send of an adoption request waits, and after
+			// adoptionMaxRefusals holds the VM as an orphan.
+			r.HostAnswers.adoptionRefused(ia.providerCR, a.HostID, a.OpID, string(vm.UID))
+		}
 		if contracts.HasErrorInfoReason(err, contracts.ProviderMismatchReason) {
 			return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationProviderMismatch, msgOperationProviderMismatch,
 				operationHoldRecheckInterval), nil
@@ -1024,6 +1048,12 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 		ia.noteResult(nil, &answer)
 		sentAnswer = &answer
 		receipt = r.acceptReceipt(ctx, vm, ia, a, prepared, answer)
+		if prepared.GrantVersion == grantverify.FencingGrantVersion {
+			// Re-sent at grant version 3 and answered: an adoption request
+			// waits for the host's signed inherited list to confirm it
+			// (verifyAdoptions) instead of being sent on every reconcile.
+			r.HostAnswers.adoptionSent(ia.providerCR, a.HostID, a.OpID)
+		}
 	}
 	sent, werr := r.markSentWith(ctx, vm, a, sentAnswer, receipt)
 	if werr != nil {
