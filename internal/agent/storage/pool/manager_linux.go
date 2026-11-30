@@ -705,6 +705,11 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 	p.root = s.root
 	if dec.Row == RowRepairForward {
 		p.repair, p.pending = dec.Repair, s.marker
+		// A pool whose storage recovery failed stays RECOVERY_FAILED, so the
+		// retry still finds it, even while its forward repair is pending.
+		if p.needRecovery && !guard.Off(guard.PoolRecoveryNeededSticky) {
+			return notReady(ReasonRecoveryFailed, p.failDetail)
+		}
 		return notReady(ReasonRecovering, "repair forward pending")
 	}
 	if r, d := m.preparePart(p); r != "" {

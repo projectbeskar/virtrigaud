@@ -371,7 +371,7 @@ func (m *Manager) CommitRepair(ctx context.Context, name string, ref opstore.OpR
 		return err
 	}
 	m.mu.Lock()
-	failed := p.st.Reason == ReasonRecoveryFailed
+	failed := p.st.Reason == ReasonRecoveryFailed || (p.needRecovery && !guard.Off(guard.PoolRecoveryNeededSticky))
 	m.mu.Unlock()
 	p.repair, p.pending = nil, nil
 	st := statusFromRecord(next)

@@ -503,3 +503,33 @@ func TestAdminCommandKeepsRecoveryFailed(t *testing.T) {
 	_ = h.m.AckFault(context.Background(), testPeer, testPool)
 	assert.True(t, h.status().Ready, "a recovered pool re-evaluates to READY")
 }
+
+// A pool whose storage recovery failed while its forward repair is pending
+// stays RECOVERY_FAILED through an administration command (so the retry still
+// finds it), and committing the repair keeps it failed until MarkRecovered.
+func TestRecoveryFailedWithPendingRepair(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.h.crash = func(p string) bool { return p == "before-terminal-commit" }
+	h.open()
+	h.m.RecoveryDone()
+	ref, _, err := h.bump()
+	require.ErrorIs(t, err, errCrashed)
+	h.h.crash = nil
+	h.open()
+	h.m.MarkRecoveryFailed(testPool, "bindings")
+	h.m.RecoveryDone()
+	require.Equal(t, ReasonRecoveryFailed, h.status().Reason)
+	_ = h.m.AckFault(context.Background(), testPeer, testPool)
+	st := h.status()
+	assert.False(t, st.Ready)
+	assert.Equal(t, ReasonRecoveryFailed, st.Reason, "an administration command keeps the failure while the repair is pending")
+	_, ok := h.m.RepairPending(testPool)
+	require.True(t, ok)
+
+	hold := h.setOpStep(ref, 1, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, nil)
+	require.NoError(t, h.m.CommitRepair(context.Background(), testPool, ref, 1, func(tx *journal.Tx) error { return hold(tx, "vmm_evidence_unknown") }))
+	assert.Equal(t, ReasonRecoveryFailed, h.status().Reason, "committing the repair does not make a failed pool ready")
+	h.m.MarkRecovered(testPool)
+	assert.True(t, h.status().Ready)
+}
