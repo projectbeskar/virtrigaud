@@ -1644,7 +1644,7 @@ half of a future compensation (sub-key with the compensation flag), does
 not. Under the binding lock and before recording anything, an undo refuses
 (`NOT_CREATED_BY_OPERATION`, not performed) a binding its own create did not
 make, one that may have booted (or whose boot history cannot be read) and
-one whose VM may run; it never kills a VMM.
+one whose VM may run; it never kills a VMM (not even when it holds later).
 
 **Verification** (read-only): `READY` (seal, pool, VM, binding, generation
 against the store's record), every file's inode, birth time and stamp
@@ -1657,7 +1657,10 @@ keeps the binding lock and the verified files open until the VMM holds its
 own lock on those inodes (`ConfirmLocked` probes with `F_OFD_GETLK`).
 `Release` drops the binding lock only after `ConfirmLocked` succeeded on the
 handle; before that it refuses with `ErrNotConfirmed` and keeps the lock, and
-the caller kills the VMM, confirms its absence and calls `Abort`. `READY`
+the caller kills the VMM, confirms its absence and calls `Abort`. Ignoring
+that error without calling `Abort` leaks the binding lock and the handle's
+descriptors for the life of the process; `Release` after `Abort` returns
+`ErrNotConfirmed` harmlessly. `READY`
 itself must be agent-only (`0600`, no extended ACL), and a store file record
 without a role is unverifiable.
 
@@ -1722,8 +1725,13 @@ over every executor's plans.
    recovery fails or leaves an operation it could not resolve, stays not
    ready (`RECOVERY_FAILED`, with `image_cache` or `bindings` as detail);
    its recovery runs again after one minute, doubling up to 30 minutes, for
-   as long as the agent runs, and the pool becomes ready once it succeeds
-   (an operator's pool command re-checks it too).
+   as long as the agent runs, and the pool becomes ready only once it
+   succeeds: an administration command that re-checks the pool (refused or
+   not) keeps it `RECOVERY_FAILED`. A recovery that runs again kills only
+   the helpers of that pool's operations, and resumes an operation only when
+   its record, read again under the binding lock, is still open (a live
+   operation may have held it meanwhile). Live storage operations use only
+   a ready pool, never a recovering or failed one.
 
 At stop, after the runs drain, the storage operations reach a durable
 sub-step and the cache's downloads stop, both bounded by the drain timeout.

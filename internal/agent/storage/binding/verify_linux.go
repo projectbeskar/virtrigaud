@@ -347,7 +347,12 @@ func (m *Manager) Verify(ctx context.Context, vm string, b []byte) (Verification
 // The contract: Boot, then start the VMM on Disks; ConfirmLocked must
 // succeed before Release drops the binding lock (Release refuses with
 // ErrNotConfirmed otherwise and keeps the lock); on any failure the caller
-// kills the VMM, confirms its absence and calls Abort.
+// kills the VMM, confirms its absence and calls Abort. A caller that ignores
+// Release's error and never calls Abort leaks the binding lock and the
+// handle's descriptors for the life of the process (no storage operation
+// can run on the binding again until the agent restarts). Release after
+// Abort returns ErrNotConfirmed harmlessly (unless the lock was confirmed,
+// when it is a no-op).
 type BootHandle struct {
 	// Disks are the files to attach: the root disk first, then the data
 	// disks by name, then the seed.
