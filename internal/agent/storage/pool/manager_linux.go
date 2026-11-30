@@ -114,6 +114,12 @@ type pool struct {
 	repair  *RepairRef
 	pending *Marker
 	st      Status
+	// needRecovery is set while the pool's storage recovery has failed and
+	// not yet succeeded again (MarkRecoveryFailed, MarkRecovered): every
+	// re-evaluation of the pool (an administration command, refused or
+	// not) then reports RECOVERY_FAILED, never READY. Guarded by mu.
+	needRecovery bool
+	failDetail   string
 }
 
 // Open opens the configured pools and runs the start-up checks on each one,
@@ -222,6 +228,53 @@ func (m *Manager) RecoveryDone() {
 		}
 		m.mu.Unlock()
 		p.mu.Unlock()
+	}
+}
+
+// recoveryReason reports a pool whose storage recovery runs or must run
+// again: storage work may use its root in recovery mode.
+func recoveryReason(r Reason) bool { return r == ReasonRecovering || r == ReasonRecoveryFailed }
+
+// MarkRecoveryFailed keeps a pool whose storage recovery failed (or left an
+// operation it could not resolve) not ready, with ReasonRecoveryFailed and
+// the detail (closed words, never a secret). It applies to a pool that is
+// recovering, or whose recovery already failed; RecoveryDone then leaves it
+// not ready. Recovery can run again on it (Root and Bump in recovery mode);
+// MarkRecovered ends it.
+func (m *Manager) MarkRecoveryFailed(name, detail string) {
+	p, ok := m.pools[name]
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if recoveryReason(p.st.Reason) && !guard.Off(guard.PoolRecoveryFailedKept) {
+		p.st.Ready, p.st.Reason, p.st.Detail = false, ReasonRecoveryFailed, detail
+		p.needRecovery, p.failDetail = true, detail
+	}
+}
+
+// MarkRecovered ends a failed recovery that ran again successfully: the pool
+// is recovering again, and ready once RecoveryDone has run (at once when it
+// already has) and no forward repair is pending.
+func (m *Manager) MarkRecovered(name string) {
+	p, ok := m.pools[name]
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p.needRecovery, p.failDetail = false, ""
+	if p.st.Reason != ReasonRecoveryFailed {
+		return
+	}
+	p.st.Reason, p.st.Detail = ReasonRecovering, ""
+	if m.recovered && p.repair == nil {
+		p.st.Ready, p.st.Reason = true, ReasonReady
 	}
 }
 
@@ -652,10 +705,18 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 	p.root = s.root
 	if dec.Row == RowRepairForward {
 		p.repair, p.pending = dec.Repair, s.marker
+		// A pool whose storage recovery failed stays RECOVERY_FAILED, so the
+		// retry still finds it, even while its forward repair is pending.
+		if p.needRecovery && !guard.Off(guard.PoolRecoveryNeededSticky) {
+			return notReady(ReasonRecoveryFailed, p.failDetail)
+		}
 		return notReady(ReasonRecovering, "repair forward pending")
 	}
 	if r, d := m.preparePart(p); r != "" {
 		return notReady(r, d)
+	}
+	if p.needRecovery && !guard.Off(guard.PoolRecoveryNeededSticky) {
+		return notReady(ReasonRecoveryFailed, p.failDetail)
 	}
 	m.mu.Lock()
 	rec2 := m.recovered

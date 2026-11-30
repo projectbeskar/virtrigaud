@@ -685,6 +685,56 @@ const (
 	PoolScanDevMatch Name = "pool-scan-dev-match"
 	// PoolScanSeenAfterInspect: the duplicate scan counts a device as seen only once one of its mount entries was actually inspected.
 	PoolScanSeenAfterInspect Name = "pool-scan-seen-after-inspect"
+	// PoolRecoveryFailedKept: a pool whose storage recovery failed is kept not ready (RECOVERY_FAILED).
+	PoolRecoveryFailedKept Name = "pool-recovery-failed-kept"
+	// PoolRecoveryNeededSticky: a re-evaluation of a pool whose storage recovery failed (an administration command, refused or not) keeps it RECOVERY_FAILED.
+	PoolRecoveryNeededSticky Name = "pool-recovery-needed-sticky"
+	// StorageRecoveryFailureHoldsPool: a pool whose cache or binding recovery fails is marked RECOVERY_FAILED (not ready).
+	StorageRecoveryFailureHoldsPool Name = "storage-recovery-failure-holds-pool"
+	// StorageLiveRootReadyOnly: a live storage operation uses only a ready pool, never the recovery-mode root of a recovering or failed pool.
+	StorageLiveRootReadyOnly Name = "storage-live-root-ready-only"
+	// StorageRecoverReread: recovery resumes an operation only when its record, read again under the binding lock, is still open.
+	StorageRecoverReread Name = "storage-recover-reread"
+	// StorageRetryHelpersScoped: a runtime recovery kills only the helpers of the pool's own operations.
+	StorageRetryHelpersScoped Name = "storage-retry-helpers-scoped"
+	// StorageUndoNoKill: an undo never kills a VMM.
+	StorageUndoNoKill Name = "storage-undo-no-kill"
+	// StoragePublishVMDirOwner: a publish requires vms/<vm-uid> to be an agent-owned directory.
+	StoragePublishVMDirOwner Name = "storage-publish-vm-dir-owner"
+	// StorageDeleteBothPlaces: a delete holds when the binding is both published and in the trash.
+	StorageDeleteBothPlaces Name = "storage-delete-both-places"
+	// StorageUndoNeverBooted: an undo refuses a binding that may have booted (or whose boot history cannot be read).
+	StorageUndoNeverBooted Name = "storage-undo-never-booted"
+	// StorageUndoNoVMM: an undo refuses, without killing, when a VMM of the VM may run.
+	StorageUndoNoVMM Name = "storage-undo-no-vmm"
+	// StorageStepKindMatch: a step whose storage record is of another kind is in doubt.
+	StorageStepKindMatch Name = "storage-step-kind-match"
+	// StorageDoneShortcutVerified: a create re-run over its own binding is done only when the binding verifies.
+	StorageDoneShortcutVerified Name = "storage-done-shortcut-verified"
+	// StorageSizeOverflow: a create refuses sizes whose sums overflow.
+	StorageSizeOverflow Name = "storage-size-overflow"
+	// StorageSizeCap: a binding spec refuses a size above the cap.
+	StorageSizeCap Name = "storage-size-cap"
+	// StorageVerifyReadyPrivate: verification requires READY to be agent-only, without an extended ACL.
+	StorageVerifyReadyPrivate Name = "storage-verify-ready-private"
+	// StorageVerifyDirOwner: verification requires the binding directory to be owned by the agent.
+	StorageVerifyDirOwner Name = "storage-verify-dir-owner"
+	// StorageVerifyRole: verification refuses a binding file with no role in the store.
+	StorageVerifyRole Name = "storage-verify-role"
+	// StorageBootInputCheck: a boot refuses a malformed VM uid or binding id.
+	StorageBootInputCheck Name = "storage-boot-input-check"
+	// StorageBootLiveOnly: a boot refuses a binding that is not live.
+	StorageBootLiveOnly Name = "storage-boot-live-only"
+	// StorageBootReleaseConfirmed: a boot handle releases the binding lock only after ConfirmLocked succeeded.
+	StorageBootReleaseConfirmed Name = "storage-boot-release-confirmed"
+	// StorageRecoverReadyOp: recovery rolls forward only a READY naming the operation as its writer and creator, generation 1.
+	StorageRecoverReadyOp Name = "storage-recover-ready-op"
+	// StorageRecoverStagedCount: recovery rolls forward only a READY listing as many files as were staged.
+	StorageRecoverStagedCount Name = "storage-recover-staged-count"
+	// StorageRecoverStagedIdentity: recovery rolls forward only a READY whose files have the staged identities.
+	StorageRecoverStagedIdentity Name = "storage-recover-staged-identity"
+	// StorageGCHeldStagingKept: staging collection keeps the staging of an open or held create.
+	StorageGCHeldStagingKept Name = "storage-gc-held-staging-kept"
 	// PoolAdminSocketCleanup: the admin socket removes only leftover private bind directories of the agent's user, never following symbolic links.
 	PoolAdminSocketCleanup Name = "pool-admin-socket-cleanup"
 	// CacheURLNoUserinfo: an image URL with userinfo is refused before matching.
@@ -898,6 +948,93 @@ const (
 	SeedCapMetaData Name = "seed-cap-meta-data"
 	// SeedCapNetworkConfig: the seed ISO writer refuses network-config above its cap.
 	SeedCapNetworkConfig Name = "seed-cap-network-config"
+	// Disk bindings (development builds only).
+	// StorageIntentFirst: a create commits its intent record before it creates any pool entry (write-ahead).
+	StorageIntentFirst Name = "storage-intent-first"
+	// StoragePositiveEvidence: recovery holds a publish that neither the published nor the staged binding verifies, never declares it not performed.
+	StoragePositiveEvidence Name = "storage-positive-evidence"
+	// StorageFsyncLatch: an fsync or I/O fault during a binding operation holds it (the pool latched), never discards it as not performed.
+	StorageFsyncLatch Name = "storage-fsync-latch"
+	// StorageTombstoneRecheck: the transaction that records a create's publish reads both tombstones and aborts on either.
+	StorageTombstoneRecheck Name = "storage-tombstone-recheck"
+	// StorageDeleteTombstones: DeleteBinding always commits the storage tombstone with its intent.
+	StorageDeleteTombstones Name = "storage-delete-tombstones"
+	// StorageVMMEvidence: a fenced delete kills and requires positive no-VMM evidence before and after pinning, before the rename.
+	StorageVMMEvidence Name = "storage-vmm-evidence"
+	// StoragePin: a fenced delete pins every file of the binding across the rename to the trash.
+	StoragePin Name = "storage-pin"
+	// StorageHelperKillFirst: an operation's helpers are killed before anything they may have written is removed.
+	StorageHelperKillFirst Name = "storage-helper-kill-first"
+	// StorageBindingLock: every binding operation holds the binding's lock.
+	StorageBindingLock Name = "storage-binding-lock"
+	// StoragePublishOwnerCheck: the transaction that records a create's publish reads the owning operation and aborts unless it executes in a current enrolment.
+	StoragePublishOwnerCheck Name = "storage-publish-owner-check"
+	// StorageRecheckAfterWait: a create that waited for the image cache checks again, under its retaken lock, that its operation runs and its binding is not tombstoned.
+	StorageRecheckAfterWait Name = "storage-recheck-after-wait"
+	// StorageHoldUnknown: a held create step is inspected as unknown, never absent.
+	StorageHoldUnknown Name = "storage-hold-unknown"
+	// StorageGoalHoldError: a held delete step's goal is an error (unknown), never false.
+	StorageGoalHoldError Name = "storage-goal-hold-error"
+	// StorageSpacePrecheck: a create refuses a pool without the space the binding needs, before creating anything.
+	StorageSpacePrecheck Name = "storage-space-precheck"
+	// StorageSizeBelowImage: a create refuses a root size below the image's.
+	StorageSizeBelowImage Name = "storage-size-below-image"
+	// StorageExistenceGuard: a create holds when the binding directory exists without a record, never overwrites it.
+	StorageExistenceGuard Name = "storage-existence-guard"
+	// StorageFrozenNoRollForward: recovery never rolls the publish of a frozen or retired enrolment's create forward.
+	StorageFrozenNoRollForward Name = "storage-frozen-no-roll-forward"
+	// StorageUndoOwnBinding: an undo removes only a binding its own operation created.
+	StorageUndoOwnBinding Name = "storage-undo-own-binding"
+	// StorageTrashGCOpenKept: trash collection keeps the trash entry of an unfinished delete.
+	StorageTrashGCOpenKept Name = "storage-trash-gc-open-kept"
+	// StorageVerifyACL: verification requires the exact access ACL entry set on the binding directory and every file.
+	StorageVerifyACL Name = "storage-verify-acl"
+	// StorageVerifyNlink: verification requires a link count of 1 on every binding file.
+	StorageVerifyNlink Name = "storage-verify-nlink"
+	// StorageVerifyOwner: verification requires every binding file and directory to be owned by the agent.
+	StorageVerifyOwner Name = "storage-verify-owner"
+	// StorageVerifyRegular: verification requires every binding file to be a regular file.
+	StorageVerifyRegular Name = "storage-verify-regular"
+	// StorageBootSeedHash: a boot verifies the seed's SHA-256.
+	StorageBootSeedHash Name = "storage-boot-seed-hash"
+	// StorageBootUIDMatch: a boot refuses a binding whose READY names another VM uid.
+	StorageBootUIDMatch Name = "storage-boot-uid-match"
+	// StorageBootEvidence: a boot requires positive no-VMM evidence.
+	StorageBootEvidence Name = "storage-boot-evidence"
+	// StorageSyncStagingMkdir: durability point: fsync(staging/) after the staging directory is created.
+	StorageSyncStagingMkdir Name = "storage-sync-staging-mkdir"
+	// StorageSyncDisk: durability point: fsync of the root disk before its rename.
+	StorageSyncDisk Name = "storage-sync-disk"
+	// StorageSyncDataDisk: durability point: fsync of each data disk before its rename.
+	StorageSyncDataDisk Name = "storage-sync-data-disk"
+	// StorageSyncSeed: durability point: fsync of the seed before its rename.
+	StorageSyncSeed Name = "storage-sync-seed"
+	// StorageSyncStagingFiles: durability point: fsync of the staging directory after the files' renames.
+	StorageSyncStagingFiles Name = "storage-sync-staging-files"
+	// StorageSyncReady: durability point: fsync of READY.part before its rename.
+	StorageSyncReady Name = "storage-sync-ready"
+	// StorageSyncStagingReady: durability point: fsync of the staging directory after the READY rename.
+	StorageSyncStagingReady Name = "storage-sync-staging-ready"
+	// StorageSyncVMsMkdir: durability point: fsync(vms/) after vms/<vm-uid> is created.
+	StorageSyncVMsMkdir Name = "storage-sync-vms-mkdir"
+	// StorageSyncVMPublish: durability point: fsync(vms/<vm-uid>) after the publish rename.
+	StorageSyncVMPublish Name = "storage-sync-vm-publish"
+	// StorageSyncStagingPublish: durability point: fsync(staging/) after the publish rename.
+	StorageSyncStagingPublish Name = "storage-sync-staging-publish"
+	// StorageSyncDiscard: durability point: fsync(staging/) after a staging is removed.
+	StorageSyncDiscard Name = "storage-sync-discard"
+	// StorageSyncDeleteVM: durability point: fsync(vms/<vm-uid>) after the delete's rename to the trash.
+	StorageSyncDeleteVM Name = "storage-sync-delete-vm"
+	// StorageSyncDeleteTrash: durability point: fsync(trash/) after the delete's rename to the trash.
+	StorageSyncDeleteTrash Name = "storage-sync-delete-trash"
+	// StorageSyncDeleteStaging: durability point: fsync(staging/) after a delete removed the binding's stagings.
+	StorageSyncDeleteStaging Name = "storage-sync-delete-staging"
+	// StorageSyncDeleteRmtree: durability point: fsync(trash/) after a delete removed its trash entry.
+	StorageSyncDeleteRmtree Name = "storage-sync-delete-rmtree"
+	// StorageSyncDeleteVMs: durability point: fsync(vms/) after a delete removed an empty vms/<vm-uid>.
+	StorageSyncDeleteVMs Name = "storage-sync-delete-vms"
+	// StorageSyncGCTrash: durability point: fsync(trash/) after trash collection removed an entry.
+	StorageSyncGCTrash Name = "storage-sync-gc-trash"
 )
 
 // All lists every guard, in a fixed order.
@@ -968,6 +1105,10 @@ func All() []Name {
 		PoolScanDevMatch,
 		PoolScanSeenAfterInspect,
 		PoolAdminSocketCleanup,
+		PoolRecoveryFailedKept,
+		PoolRecoveryNeededSticky,
+		StorageRecoveryFailureHoldsPool, StorageLiveRootReadyOnly, StorageRecoverReread, StorageRetryHelpersScoped, StorageUndoNoKill,
+		StoragePublishVMDirOwner, StorageDeleteBothPlaces, StorageUndoNeverBooted, StorageUndoNoVMM, StorageStepKindMatch, StorageDoneShortcutVerified, StorageSizeOverflow, StorageSizeCap, StorageVerifyReadyPrivate, StorageVerifyDirOwner, StorageVerifyRole, StorageBootInputCheck, StorageBootLiveOnly, StorageBootReleaseConfirmed, StorageRecoverReadyOp, StorageRecoverStagedCount, StorageRecoverStagedIdentity, StorageGCHeldStagingKept,
 		CacheURLNoUserinfo,
 		CacheURLNoFragment,
 		CacheURLNoEncodedSlash,
@@ -1053,5 +1194,6 @@ func All() []Name {
 		ReadyFileIno, ReadyFileBtime, ReadyFileStamp, ReadySizeMin, ReadySeedSize, ReadySeedHash,
 		SeedCapUserData, SeedCapMetaData, SeedCapNetworkConfig,
 		ReadyFileOrder, ReadyCheckValidates, ReadyStoreMatch,
+		StorageIntentFirst, StoragePositiveEvidence, StorageFsyncLatch, StorageTombstoneRecheck, StorageDeleteTombstones, StorageVMMEvidence, StoragePin, StorageHelperKillFirst, StorageBindingLock, StoragePublishOwnerCheck, StorageRecheckAfterWait, StorageHoldUnknown, StorageGoalHoldError, StorageSpacePrecheck, StorageSizeBelowImage, StorageExistenceGuard, StorageFrozenNoRollForward, StorageUndoOwnBinding, StorageTrashGCOpenKept, StorageVerifyACL, StorageVerifyNlink, StorageVerifyOwner, StorageVerifyRegular, StorageBootSeedHash, StorageBootUIDMatch, StorageBootEvidence, StorageSyncStagingMkdir, StorageSyncDisk, StorageSyncDataDisk, StorageSyncSeed, StorageSyncStagingFiles, StorageSyncReady, StorageSyncStagingReady, StorageSyncVMsMkdir, StorageSyncVMPublish, StorageSyncStagingPublish, StorageSyncDiscard, StorageSyncDeleteVM, StorageSyncDeleteTrash, StorageSyncDeleteStaging, StorageSyncDeleteRmtree, StorageSyncDeleteVMs, StorageSyncGCTrash,
 	}
 }

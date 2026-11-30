@@ -68,6 +68,9 @@ const (
 	// FakeExecutorDirName is the fake executor's directory inside the state
 	// directory (development builds).
 	FakeExecutorDirName = "fake-executor"
+	// FakeStorageExecutorDirName is the fakestorage executor's directory of
+	// fake VMs inside the state directory (development builds).
+	FakeStorageExecutorDirName = "fakestorage-executor"
 )
 
 // Flag names.
@@ -100,6 +103,9 @@ const (
 	// FlagAuditRetainBytes names the development-only audit retention byte
 	// bound flag.
 	FlagAuditRetainBytes = "audit-retain-bytes"
+	// FlagDevStorageConfig names the development-only local storage
+	// configuration file flag.
+	FlagDevStorageConfig = "dev-storage-config"
 )
 
 // ExecutorNone is the no-op executor's name.
@@ -107,6 +113,10 @@ const ExecutorNone = "none"
 
 // ExecutorFake is the development-only fake executor's name.
 const ExecutorFake = "fake"
+
+// ExecutorFakeStorage is the development-only executor of fake VMs on real
+// local storage (Linux only).
+const ExecutorFakeStorage = "fakestorage"
 
 // ErrDevOnly is returned when a release build is asked for a
 // development-only setting.
@@ -153,6 +163,10 @@ type Config struct {
 	AuditRetainEvents int
 	// AuditRetainBytes bounds the record bytes of the audit events kept.
 	AuditRetainBytes int64
+	// DevStorageConfig names the local storage configuration file (pools,
+	// image sources, the development VM uid range); required by the
+	// fakestorage executor (development builds only).
+	DevStorageConfig string
 }
 
 // Register registers the agent's flags on fs with their defaults and returns
@@ -167,11 +181,12 @@ func Register(fs *flag.FlagSet) *Config {
 	fs.StringVar(&c.SignerSocket, FlagSignerSocket, DefaultSignerSocket, "the Unix socket of the signer process that holds the host key")
 	fs.StringVar(&c.SignerUser, FlagSignerUser, DefaultSignerUser, "the signer process's user (name or uid); the agent talks to no other peer")
 	fs.StringVar(&c.SignerKeyFile, FlagSignerKeyFile, DefaultSignerKeyFile, "the host key file the signer reads; the agent refuses to start when it can read it")
-	fs.StringVar(&c.Executor, FlagExecutor, ExecutorNone, "the executor: none (every build) or fake (development builds only)")
+	fs.StringVar(&c.Executor, FlagExecutor, ExecutorNone, "the executor: none (every build), fake or fakestorage (development builds only)")
 	fs.StringVar(&c.DevTrustDir, FlagDevTrustDir, "", "development builds only: read the trust configuration from this directory")
 	fs.StringVar(&c.DevEnrolmentFile, FlagDevEnrolmentFile, "", "development builds only: enrol a fresh store from this file and the host certificate")
 	fs.IntVar(&c.AuditRetainEvents, FlagAuditRetainEvents, 0, "development builds only: the newest audit events the operation store keeps (0: 100000); the system journal keeps every event")
 	fs.Int64Var(&c.AuditRetainBytes, FlagAuditRetainBytes, 0, "development builds only: the record bytes of the audit events the operation store keeps (0: 32 MiB)")
+	fs.StringVar(&c.DevStorageConfig, FlagDevStorageConfig, "", "development builds only: the local storage configuration file (pools, image sources, VM uid range) of the fakestorage executor")
 	return c
 }
 
@@ -211,11 +226,21 @@ func (c *Config) Validate() error {
 		if !DevBuild {
 			return fmt.Errorf("--%s=%s: %w", FlagExecutor, ExecutorFake, ErrDevOnly)
 		}
+	case ExecutorFakeStorage:
+		if !DevBuild {
+			return fmt.Errorf("--%s=%s: %w", FlagExecutor, ExecutorFakeStorage, ErrDevOnly)
+		}
+		if c.DevStorageConfig == "" {
+			return fmt.Errorf("--%s=%s needs --%s", FlagExecutor, ExecutorFakeStorage, FlagDevStorageConfig)
+		}
 	default:
 		return fmt.Errorf("--%s=%q is not an executor", FlagExecutor, c.Executor)
 	}
 	if c.DevEnrolmentFile != "" && !DevBuild {
 		return fmt.Errorf("--%s: %w", FlagDevEnrolmentFile, ErrDevOnly)
+	}
+	if c.DevStorageConfig != "" && !DevBuild {
+		return fmt.Errorf("--%s: %w", FlagDevStorageConfig, ErrDevOnly)
 	}
 	for name, v := range map[string]int64{FlagAuditRetainEvents: int64(c.AuditRetainEvents), FlagAuditRetainBytes: c.AuditRetainBytes} {
 		switch {
@@ -242,7 +267,7 @@ type Executor interface {
 
 // NewExecutor returns the configured executor.
 func (c *Config) NewExecutor() (Executor, error) {
-	return newExecutor(c.Executor, filepath.Join(c.StateDir, FakeExecutorDirName))
+	return newExecutor(c, filepath.Join(c.StateDir, FakeExecutorDirName))
 }
 
 // DevEnrolment is the development enrolment stand-in for what the host

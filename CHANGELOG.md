@@ -5,6 +5,36 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-30 18:00] - Agent disk bindings and the fakestorage executor (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/storage/binding`: The per-VM disk bindings (`vms/<vm-uid>/<binding>/`: root disk cloned or sparse-copied from the image cache, empty data disks, in-process NoCloud seed, sealed READY). Agent-owned files with the exact POSIX ACL for the VM uid (base mode first, then the complete entry set with its mask; seed `0600` + `r--`; no default ACLs). Create as a journalled sub-protocol (write-ahead intent, cache wait that releases the slot and binding lock and re-checks the owning operation and tombstones, staging with every durability point, READY, staged, a publishing transaction that reads the owning operation and both tombstones, publish by rename, terminal with the pool marker bump). Fenced delete (tombstone with the intent, kill and positive no-VMM evidence, OFD write pins on every file across the rename to the trash, removal, terminal). Read-only verification (identity, size, type, link count, owner, exact ACL, label), boot hand-off that keeps the binding lock until the VMM holds its locks on the verified inodes, `UndoCreate` (no tombstone, own binding only), start-up recovery of every unfinished operation (frozen enrolments never rolled forward, the marker's operation first), staging and trash collection, `Referenced` and `Traces`. The storage API the Cloud Hypervisor executor will call is frozen; disk grow is part of it but refuses for now.
+- `internal/agent/storage/binding` (security review): `BootHandle.Release` returns an error and refuses (`ErrNotConfirmed`, lock kept) unless `ConfirmLocked` succeeded. `UndoCreate` checks its creator, the boot history and the no-VMM evidence under the binding lock before recording anything and never kills. A publish's creation of `vms/<vm-uid>` and rename, and a delete's removal of an empty `vms/<vm-uid>`, run under the pool mutex. Sizes are capped at 2^62 with overflow-checked sums. READY must be agent-only without an extended ACL, and a file record without a role is unverifiable. The closed hold set gains `ready_gen_mismatch` and `pool_reregistered`; a missing birth time before the publish is not performed (`NO_BIRTH_TIME`). Negative tests for the boot, undo, recovery, staging collection, re-run, owner, trash and kind checks. Live operations use only a ready pool; only recovery admits its terminal bump on a recovering pool (passed explicitly); recovery re-reads each record under the binding lock and resumes only an open one; a recovery run again at runtime (`RecoverAgain`) kills only its pool's helpers; an undo never kills.
+- `internal/agent/storage/vmmfence`: The no-VMM evidence interface, `Unknown` (default: every probe unknown) and the development fence, which serves only the fakestorage executor.
+- `internal/agent/executor/fakestorage`: Development executor of fake VMs on real local storage. Create is `prepare-storage, define (Once), start`; Delete is `destroy (Irreversible), storage-delete (Irreversible)`; a held storage step is unknown on both of the operation store's paths, never a definite failure.
+- `internal/agent/executor`: `CheckPlanOrder`, the rule that `prepare-storage` is the last reversible step before the first Once or Irreversible step, checked over every executor's plans.
+- `internal/agent/daemon`: With `--executor=fakestorage`, the agent kills storage helpers before attestation, opens the pools, the image cache and the bindings after continuity, recovers them before the operation store's recovery, serves the pool administration socket, runs eviction, trash collection and the scrub hourly, compacts the storage records, folds held storage operations at a re-enrolment discard, sets the Create and Delete step deadlines, and bounds the storage stop by the drain timeout.
+- `internal/agent/config`: `--executor=fakestorage` and `--dev-storage-config` (pools, default pool, profile, image sources, size cap, VM uid range, admin socket).
+- `internal/agent/storage`: `RemoveCreatedBinding` (an undo removes only the binding its own create made).
+- `internal/agent/storage/pool`: `BumpRequest.Recovery`, a terminal bump while the pool's start-up recovery runs (refused while a forward repair is pending). `RECOVERY_FAILED`, `MarkRecoveryFailed` and `MarkRecovered`: a pool whose cache or binding recovery fails stays not ready, also through every re-evaluation by an administration command (refused or not), until its recovery succeeds; the agent retries it after one minute, doubling up to 30 minutes.
+- `internal/agent/internal/guard`: 68 new guards (`storage-*`, `pool-recovery-failed-kept`, `pool-recovery-needed-sticky`), each killed by a test.
+- `docs/per-host-agent-development.md`: Disk bindings section with the frozen storage API.
+
+### Changed
+- `internal/agent/daemon`: A store with storage records is accepted by the fakestorage executor and still refused to every other.
+- `cmd/vrtg-agent/release_test.go`: A release build links none of the new packages.
+
+### Why
+VMs need crash-safe local disks before the hypervisor executor exists: bindings give exactly-once publish, fenced deletion and positive-evidence recovery, behind an API frozen now so that the hypervisor work can start against it.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only (`virtrigaud_dev`, Linux); release builds are unchanged. No proto, CRD or store schema change.
+
 ## [2026-11-29 21:00] - Agent image cache (development builds only)
 **Author:** @wrkode (William Rizzo)
 

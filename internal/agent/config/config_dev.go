@@ -42,15 +42,22 @@ func trustDir(dir string) (string, error) {
 	return dir, nil
 }
 
-// newExecutor returns the named executor; the fake keeps its VMs in dir.
-func newExecutor(name, dir string) (Executor, error) {
-	switch name {
+// newExecutor returns the configured executor; the fake keeps its VMs in
+// dir.
+func newExecutor(c *Config, dir string) (Executor, error) {
+	switch c.Executor {
 	case ExecutorNone:
 		return none.Executor{}, nil
 	case ExecutorFake:
 		return fake.New(dir)
+	case ExecutorFakeStorage:
+		sc, err := c.LoadStorageConfig()
+		if err != nil {
+			return nil, err
+		}
+		return newFakeStorage(sc, filepath.Join(c.StateDir, FakeStorageExecutorDirName))
 	}
-	return nil, fmt.Errorf("--%s=%q is not an executor", FlagExecutor, name)
+	return nil, fmt.Errorf("--%s=%q is not an executor", FlagExecutor, c.Executor)
 }
 
 // maxDevEnrolmentBytes bounds the development enrolment file.

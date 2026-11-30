@@ -1379,10 +1379,9 @@ Each pool holds an **image cache** under `cache/`: digest-verified base
 images, keyed by source digest and format, on the pool's own filesystem so
 that disks can later be cloned from them. The cache is
 `internal/agent/storage/cache`, part of the development build only (a release
-binary does not link it) and Linux-only. Nothing in the agent starts a cache
-yet: the disk bindings that consume it, the agent configuration of the image
-sources and the scheduling of its maintenance come later. The package is
-tested on its own and against a registered pool.
+binary does not link it) and Linux-only. The agent starts it only with the
+`fakestorage` executor (below). The package is tested on its own and against a
+registered pool.
 
 **Who fetches.** The agent downloads images itself, in process, with Go's
 HTTP client and no helper. A request names the pool, the source URL, the
@@ -1394,7 +1393,7 @@ accepted for now; `qcow2` (and every other format) is refused with
 matches an entry. An entry is structured, never a string prefix:
 
 ```yaml
-# shape of one entry (the agent configuration does not read it yet)
+# shape of one entry (imageSources in the storage configuration file)
 - id: mirror            # lower-case letters, digits and dashes; used in audit
   scheme: https         # https (default) or http, which must be named explicitly
   host: mirror.example.org   # exact host in canonical lower-case ASCII, or an IP literal
@@ -1567,14 +1566,271 @@ of the package goes through a named durability point.
 - Authenticated sources: headers and credentials are not supported, so every
   source is public and an entry may serve every tenant. When authenticated
   sources arrive, a hit must not bypass the source's authorisation.
-- An explicit proxy setting, a configured TLS trust bundle location, and the
-  agent configuration that reads the allow-list.
-- Wiring into the agent: starting the cache, recovery in the start-up order,
-  scheduling eviction, trash collection and the scrub, and passing
-  `Cache.Referenced` to storage compaction.
-- The disk bindings that use a published image, and the trash collection of
-  binding directories (`trash/`).
+- An explicit proxy setting and a configured TLS trust bundle location.
 - Metrics.
+
+The agent starts the cache only with the `fakestorage` executor (see
+[Disk bindings](#disk-bindings-development-builds)): it reads the allow-list
+from the storage configuration file, recovers the cache in the start-up order,
+runs eviction, trash collection and the scrub hourly, and passes
+`Cache.Referenced` to storage compaction.
+
+### Disk bindings (development builds)
+
+A **binding** is the storage of one VM placement on a pool:
+`vms/<vm-uid>/<binding>/` holding the root disk `disk.raw` (cloned from the
+image cache with reflinks, or sparse-copied where the filesystem has none),
+the empty data disks `data-<name>.raw` created with it, the NoCloud seed
+`seed.iso` and the sealed `READY` record that mirrors their identities. The
+package is `internal/agent/storage/binding`, part of the development build
+only and Linux-only. The executor that uses it is `fakestorage` (fake VMs,
+real storage); the Cloud Hypervisor executor will use the same API.
+
+**Files and access.** Every directory and file is owned by the agent; the
+VM's allocated unix uid reaches its disks and seed only through a POSIX
+access ACL. Each new file is created exclusively, given its base mode with
+`fchmod` (`0600`), stamped (`user.virtrigaud.stamp` = `<binding>/<op_id>`),
+and only then given the complete ACL `{user::rw-, user:<vm-uid>:<perm>,
+group::---, mask::<perm>, other::---}` (`rw-` for disks, `r--` for the seed);
+`fchmod` is never called afterwards, since it would rewrite the mask. The
+binding directory is `0700` with `user:<vm-uid>:--x`, mask `--x`; no pool
+directory carries a default ACL. `vms/<vm-uid>` is `0711`. The seed stays
+writable by the agent so that the agent's write pin can conflict with a
+running VMM's read lock.
+
+**Create** (the Create plan's `prepare-storage` step), under the binding lock:
+
+1. Preconditions, before any record: the pool is ready, the owning operation
+   is executing in the current enrolment, neither the storage nor the VM
+   tombstone exists, the binding has no record and no directory (an existing
+   directory is never overwritten: the step holds `inconsistent_store`).
+2. Intent record (write-ahead: nothing exists on the pool before it).
+3. The image from the cache. While the cache downloads, the step releases its
+   storage-operation slot and its binding lock, and afterwards takes them
+   back and checks again that its operation runs and its binding is not
+   tombstoned. The intent record keeps the cache entry from being evicted.
+4. Root size at least the image's (`SIZE_BELOW_IMAGE` otherwise, never a
+   shrink); free space for the copy, the seed and a headroom
+   (`INSUFFICIENT_SPACE`).
+5. `staging/<vm-uid>.<binding>.<op_id>` with the directory ACL, fsynced; the
+   root disk, the data disks and the seed, each fsynced and renamed from its
+   `.part` name; the staging directory fsynced; each file's identity read
+   on its own descriptor (birth time mandatory); `READY` written as
+   `READY.part`, fsynced, renamed and the directory fsynced.
+6. `staged` record, then `publishing` in one transaction that reads the
+   owning operation (still executing in a current enrolment) and both
+   tombstones; otherwise the staging is removed and the step is not
+   performed.
+7. The staging is renamed to `vms/<vm-uid>/<binding>` (never replacing
+   anything), both directories fsynced, and the terminal commits with the
+   pool marker bump: the operation done and the binding record live.
+
+**Fenced delete** (the Delete plan's `storage-delete` step), under the
+binding lock: the intent, the storage tombstone and the binding's
+`deleting` state in one transaction (after which a create of the binding is
+refused); the VM's processes killed and positive no-VMM evidence required;
+every file opened for writing and pinned (an OFD write lock on the whole
+file) in inode order, the evidence checked again; the binding directory
+renamed to `trash/<op_id>` with both directory fsyncs under the pins; the
+binding's staging entries removed (their helpers killed first); the trash
+entry and an empty `vms/<vm-uid>` removed; the terminal with the marker
+bump removes the binding record. The removal of an empty `vms/<vm-uid>`
+and a publish's creation of it and rename into it both run under the pool
+mutex, so one binding's delete never removes the directory under another
+binding's publish. A delete of a binding with no record commits the
+tombstone when no pool has its directory, and holds when one does.
+`DeleteBinding` always writes the tombstone; only `UndoCreate`, the storage
+half of a future compensation (sub-key with the compensation flag), does
+not. Under the binding lock and before recording anything, an undo refuses
+(`NOT_CREATED_BY_OPERATION`, not performed) a binding its own create did not
+make, one that may have booted (or whose boot history cannot be read) and
+one whose VM may run; it never kills a VMM (not even when it holds later).
+
+**Verification** (read-only): `READY` (seal, pool, VM, binding, generation
+against the store's record), every file's inode, birth time and stamp
+against `READY` and the store, its size, that it is a regular file with one
+link owned by the agent, the exact access ACL entry set (never the `st_mode`
+group bits) and, on labelling hosts, the label. At boot the seed's SHA-256
+is compared too. **Boot** verifies, checks that `READY` names the VM uid it
+is given and that no VMM runs (it never kills), and returns a handle that
+keeps the binding lock and the verified files open until the VMM holds its
+own lock on those inodes (`ConfirmLocked` probes with `F_OFD_GETLK`).
+`Release` drops the binding lock only after `ConfirmLocked` succeeded on the
+handle; before that it refuses with `ErrNotConfirmed` and keeps the lock, and
+the caller kills the VMM, confirms its absence and calls `Abort`. Ignoring
+that error without calling `Abort` leaks the binding lock and the handle's
+descriptors for the life of the process; `Release` after `Abort` returns
+`ErrNotConfirmed` harmlessly. `READY`
+itself must be agent-only (`0600`, no extended ACL), and a store file record
+without a role is unverifiable.
+
+**Results** (normative for every storage step):
+
+| Storage record of the step | `Run` returns | `Inspect` | `Goal` |
+|---|---|---|---|
+| `done` | nil | present | true |
+| `not_performed` | wraps `ErrNotPerformed` (closed reason) | absent | false |
+| none (`prepare-storage`), no request bytes | wraps `ErrNotPerformed` (`NO_REQUEST`) | absent | false |
+| unfinished (only while a run is in progress) | in doubt | unknown | error |
+| `hold{reason}` | in doubt (wraps `binding.ErrInDoubt`) | unknown | error |
+| store read error | in doubt | unknown, error | error |
+
+A hold is durable: a re-run of the step with the same reference answers
+from it and never retries, even when it came from a transient failure (a
+deadline during the kill or the no-VMM evidence); a new operation (a fenced
+Delete) or an operator resolves it. The hold reasons are a closed set:
+`publish_unverifiable`, `inconsistent_store`, `frozen_publish`,
+`frozen_delete`, `binding_missing`, `journal_behind`, `pool_behind`,
+`ready_gen_mismatch` (reserved for disk grow), `unverifiable`,
+`vmm_present`, `vmm_evidence_unknown`, `fsync_error`, `marker_changed`,
+`pool_not_ready` and `pool_reregistered`. Every size of a binding is capped
+at 2^62 bytes and the space computations are overflow-checked; a missing
+birth time on a new file before the publish ends the step not performed
+(`NO_BIRTH_TIME`).
+
+A hold therefore ends `OutcomeUnknown` on both of the operation store's
+paths (a live run that returned in doubt, and recovery), never
+`FailedDirty`. Before the publish is recorded, a deadline or a stop removes
+the staging synchronously (helpers killed first, on a bounded detached
+context) and the step is not performed (`DEADLINE`); once the publish is
+recorded it is finished, on a bounded detached context. Nothing keeps
+running after a step method returns. An fsync or I/O fault holds the
+operation (`fsync_error`) and latches the pool; running out of space before
+the publish is not performed, never held.
+
+**Plan order.** In every plan, `prepare-storage` is the last reversible
+step before the first Once (or Irreversible) step, whose intent marks the
+operation irreversible before it runs: no clean failure can follow a
+published binding. `executor.CheckPlanOrder` checks a plan; a test runs it
+over every executor's plans.
+
+**Recovery and start-up order** (with `--executor=fakestorage`):
+
+1. Before attestation (no commit): every storage helper leaf is killed.
+2. After continuity is established: the pools open and run their start-up
+   checks (identity, epoch rule); the image cache and the bindings open, and
+   the executor is attached.
+3. For each pool whose checks passed: the cache's recovery, then the
+   bindings' recovery: every unfinished create or delete is finished or
+   discarded from its records and the pool's state, under its binding lock,
+   the operation the pool marker names first (its first commit absorbs the
+   marker); an operation of a frozen or retired enrolment never has an
+   effect rolled forward (`frozen_publish`, `frozen_delete`); staging no open
+   create explains is removed, trash of finished deletes is collected, a
+   binding directory without a record is reported (`unexplained_entry`),
+   never removed; every live binding is verified.
+4. The pools become ready, the administration socket listens, then the
+   operation store's recovery runs and reads the storage outcomes through
+   the executor. A pool whose cache recovery fails, or whose binding
+   recovery fails or leaves an operation it could not resolve, stays not
+   ready (`RECOVERY_FAILED`, with `image_cache` or `bindings` as detail);
+   its recovery runs again after one minute, doubling up to 30 minutes, for
+   as long as the agent runs, and the pool becomes ready only once it
+   succeeds: an administration command that re-checks the pool (refused or
+   not) keeps it `RECOVERY_FAILED`. A recovery that runs again kills only
+   the helpers of that pool's operations, and resumes an operation only when
+   its record, read again under the binding lock, is still open (a live
+   operation may have held it meanwhile). Live storage operations use only
+   a ready pool, never a recovering or failed one.
+
+At stop, after the runs drain, the storage operations reach a durable
+sub-step and the cache's downloads stop, both bounded by the drain timeout.
+Storage compaction runs after the operation store's own; the retired
+enrolment discard hook folds held storage operations into their bindings.
+
+**The storage API** (frozen; the Cloud Hypervisor executor calls it):
+
+```go
+type StepRef struct{ EnrolmentID, OpID []byte; Step uint16 }
+type ImageRef struct{ URL string; Digest [32]byte; Format cache.Format }
+type DataDisk struct{ Name string; Size uint64 }
+type SeedContent struct{ UserData, MetaData, NetworkConfig []byte }
+type BindingSpec struct {
+	Pool      string
+	VMUID     string
+	BindingID []byte
+	VMUnixUID uint32
+	Image     ImageRef
+	RootSize  uint64 // 0: the image's size
+	DataDisks []DataDisk
+	Seed      *SeedContent
+}
+
+func (m *Manager) PrepareBinding(ctx context.Context, ref StepRef, spec *BindingSpec) error
+func (m *Manager) ResolvePrepare(ctx context.Context, ref StepRef) (executor.Evidence, error)
+func (m *Manager) GrowOffline(ctx context.Context, ref StepRef, vm string, b []byte, target uint64) error
+func (m *Manager) RecordOnlineGrow(ctx context.Context, ref StepRef, vm string, b []byte, target uint64) error
+func (m *Manager) GrowGoal(ctx context.Context, ref StepRef, vm string, b []byte, target uint64) (bool, error)
+func (m *Manager) DeleteBinding(ctx context.Context, ref StepRef, vm string, b []byte) error
+func (m *Manager) UndoCreate(ctx context.Context, ref StepRef, vm string, b []byte) error
+func (m *Manager) DeleteGoal(ctx context.Context, ref StepRef, vm string, b []byte) (bool, error)
+func (m *Manager) Verify(ctx context.Context, vm string, b []byte) (Verification, error)
+func (m *Manager) Boot(ctx context.Context, vm string, b []byte, vmUnixUID uint32) (*BootHandle, error)
+func (m *Manager) Traces(ctx context.Context, op executor.Operation) (executor.Trace, error)
+
+type BootHandle struct{ Disks []Attachment /* root, data disks by name, seed */ }
+type Attachment struct{ ID, Path string; ReadOnly bool; Size uint64 }
+func (h *BootHandle) ConfirmLocked(ctx context.Context) error // ErrNotLocked on timeout
+func (h *BootHandle) Release()
+func (h *BootHandle) Abort()
+```
+
+`StepRef.Step` is the step's index in its plan (a compensation sets
+`storage.CompensationFlag`). Errors are `*binding.Error` with a closed
+reason; `binding.ReasonOf` returns it. `Recover`, `CollectTrash` and
+`Referenced` serve the agent's start-up, maintenance and compaction.
+
+**Configuration** (development builds): `--executor=fakestorage
+--dev-storage-config=<file>`. The file (a regular file, not writable by group
+or others, at most 64 KiB, no unknown member):
+
+```json
+{
+  "pools": [{"name": "pool-a", "path": "/srv/pool-a"}],
+  "defaultPool": "pool-a",
+  "profile": "standard",
+  "imageSources": [{"id": "mirror", "host": "mirror.example.org", "pathPrefix": "/images/"}],
+  "maxImageBytes": 0,
+  "vmUIDBase": 200000,
+  "vmUIDCount": 100000,
+  "adminSocket": "/run/virtrigaud-agent/admin.sock"
+}
+```
+
+A pool must still be registered with `vrtg-agent pool register` before it is
+used; until then creates are not performed (`STORAGE_NOT_READY`). The
+binding lock file `locks/bindings.lock` in the state directory is created
+once and never unlinked. The Create step deadline defaults to the cache's
+download timeout plus a copy of the size cap at 50 MiB/s plus 5 minutes; the
+Delete step deadline to 15 minutes. `fakestorage` reads the image (`URL`,
+`Checksum` as SHA-256, `Format` raw), the class's default disk size (else
+the image's) and the disks from the Create request; meta-data defaults to the
+instance id. A store that holds a storage record is refused to every
+executor other than `fakestorage`. With the development fence a fake VM has
+no process: the evidence is "absent" and the kill does nothing.
+
+**Mutation guards.** Every single check above has a guard named `storage-*`
+in `internal/agent/internal/guard` (write-ahead intent, positive evidence,
+fsync fault latch, tombstone re-check, delete tombstone, no-VMM evidence,
+pins, helper kill first, binding lock, owner re-check at the publish and
+after the cache wait, hold mapping, space and size checks, existence guard,
+frozen enrolments, undo ownership, trash collection, every verification and
+boot check, and one per durability point), each with a test that fails when
+it is switched off; a static test checks that every fsync of the package
+goes through a named durability point and that no `flock` is used.
+
+**Not implemented yet.**
+
+- Disk grow: `GrowOffline`, `RecordOnlineGrow` and `GrowGoal` are part of the
+  frozen API but refuse (not performed, `NOT_IMPLEMENTED`; the goal is
+  unknown); the Reconfigure plan has no storage step yet.
+- The real no-VMM fence (VM scope, per-VM leaf, privileged kill, helper
+  leaves), the VM uid allocator, per-binding project quotas and SELinux
+  labels (the label hook exists; nothing sets labels).
+- The boot record `UndoCreate` needs (it refuses without one) and the
+  compensation mechanism that would call it.
+- Reporting storage readiness to the manager, metrics, the exhaustive crash
+  model and the testbed and hardware evidence runs.
 
 ## Host inventory
 

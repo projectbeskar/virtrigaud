@@ -40,9 +40,9 @@ func trustDir(dir string) (string, error) {
 
 // newExecutor returns the no-op executor: a release build has no executor
 // that performs effects.
-func newExecutor(name, _ string) (Executor, error) {
-	if name != ExecutorNone {
-		return nil, fmt.Errorf("--%s=%q: %w", FlagExecutor, name, ErrDevOnly)
+func newExecutor(c *Config, _ string) (Executor, error) {
+	if c.Executor != ExecutorNone {
+		return nil, fmt.Errorf("--%s=%q: %w", FlagExecutor, c.Executor, ErrDevOnly)
 	}
 	return none.Executor{}, nil
 }

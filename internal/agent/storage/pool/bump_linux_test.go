@@ -90,6 +90,40 @@ func TestBumpRefusedWhenNotReady(t *testing.T) {
 	assert.Equal(t, uint64(1), h.rec().GetEpochHw())
 }
 
+// A recovery bump (BumpRequest.Recovery) is admitted while the pool's
+// start-up recovery runs, so that recovery can complete an operation it
+// rolls forward; it is refused while a forward repair is pending (that
+// operation must absorb the marker first) and on a pool that is not
+// recovering (guard pool-bump-ready).
+func TestRecoveryBump(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.h.crash = func(p string) bool { return p == "before-terminal-commit" }
+	h.open()
+	h.m.RecoveryDone()
+	ref, _, err := h.bump()
+	require.ErrorIs(t, err, errCrashed)
+	h.h.crash = nil
+	h.open() // recovering, with a forward repair pending
+
+	recoveryBump := func() error {
+		r, sub := h.putOp(testPool, pb.StorageSubStep_STORAGE_SUB_STEP_PUBLISHED)
+		done := h.setOpStep(r, sub, pb.StorageSubStep_STORAGE_SUB_STEP_DONE, nil)
+		_, err := h.m.Bump(context.Background(), testPool, BumpRequest{Ref: r, Step: sub, Recovery: true,
+			Terminal: func(tx *journal.Tx) error { return done(tx, "") }})
+		return err
+	}
+	assert.Equal(t, ReasonRecovering, ReasonOf(recoveryBump()), "refused while a repair is pending")
+	hold := h.setOpStep(ref, 1, pb.StorageSubStep_STORAGE_SUB_STEP_DONE, nil)
+	require.NoError(t, h.m.CommitRepair(context.Background(), testPool, ref, 1, func(tx *journal.Tx) error { return hold(tx, "") }))
+
+	h.open() // recovering, no repair
+	_, _, err = h.bump()
+	assert.Equal(t, ReasonRecovering, ReasonOf(err), "an ordinary bump waits for the end of recovery")
+	require.NoError(t, recoveryBump())
+	assert.Equal(t, uint64(3), h.rec().GetEpochHw())
+}
+
 // A marker changed under the running agent latches MARKER_CHANGED: nothing
 // is written to the pool, the operation holds, the fault is committed and
 // stays recorded across a restart; ack-fault refuses it and reregister
@@ -418,4 +452,84 @@ func TestAdminCommandFsyncFaultIsRecorded(t *testing.T) {
 		_, err = h.m.Adopt(ctx, testPeer, testPool, true, TakeOver{})
 		require.NoError(t, err)
 	})
+}
+
+// A pool whose storage recovery failed stays not ready through
+// RecoveryDone (RECOVERY_FAILED), still admits recovery work (its root and a
+// recovery bump) so that the recovery can run again, and becomes ready once
+// that succeeds (guard pool-recovery-failed-kept).
+func TestRecoveryFailedKeepsPoolNotReady(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.open() // recovering
+	h.m.MarkRecoveryFailed(testPool, "bindings")
+	h.m.RecoveryDone()
+	st := h.status()
+	assert.False(t, st.Ready)
+	assert.Equal(t, ReasonRecoveryFailed, st.Reason)
+	_, err := h.m.Root(testPool, false)
+	assert.Equal(t, ReasonRecoveryFailed, ReasonOf(err))
+	_, err = h.m.Root(testPool, true)
+	require.NoError(t, err, "recovery may run again")
+	r, sub := h.putOp(testPool, pb.StorageSubStep_STORAGE_SUB_STEP_PUBLISHED)
+	done := h.setOpStep(r, sub, pb.StorageSubStep_STORAGE_SUB_STEP_DONE, nil)
+	_, err = h.m.Bump(context.Background(), testPool, BumpRequest{Ref: r, Step: sub, Recovery: true,
+		Terminal: func(tx *journal.Tx) error { return done(tx, "") }})
+	require.NoError(t, err)
+	h.m.MarkRecovered(testPool)
+	assert.True(t, h.status().Ready)
+	h.m.MarkRecoveryFailed(testPool, "late")
+	assert.True(t, h.status().Ready, "a ready pool is not marked failed")
+}
+
+// An administration command (here a refused ack-fault) re-evaluates the
+// pool; a pool whose storage recovery failed stays RECOVERY_FAILED through
+// it, never READY, until the recovery succeeds (guard
+// pool-recovery-needed-sticky).
+func TestAdminCommandKeepsRecoveryFailed(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.open()
+	h.m.MarkRecoveryFailed(testPool, "bindings")
+	h.m.RecoveryDone()
+	err := h.m.AckFault(context.Background(), testPeer, testPool)
+	require.Error(t, err)
+	st := h.status()
+	assert.False(t, st.Ready)
+	assert.Equal(t, ReasonRecoveryFailed, st.Reason)
+	assert.Equal(t, "bindings", st.Detail)
+	h.m.MarkRecovered(testPool)
+	assert.True(t, h.status().Ready)
+	_ = h.m.AckFault(context.Background(), testPeer, testPool)
+	assert.True(t, h.status().Ready, "a recovered pool re-evaluates to READY")
+}
+
+// A pool whose storage recovery failed while its forward repair is pending
+// stays RECOVERY_FAILED through an administration command (so the retry still
+// finds it), and committing the repair keeps it failed until MarkRecovered.
+func TestRecoveryFailedWithPendingRepair(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.h.crash = func(p string) bool { return p == "before-terminal-commit" }
+	h.open()
+	h.m.RecoveryDone()
+	ref, _, err := h.bump()
+	require.ErrorIs(t, err, errCrashed)
+	h.h.crash = nil
+	h.open()
+	h.m.MarkRecoveryFailed(testPool, "bindings")
+	h.m.RecoveryDone()
+	require.Equal(t, ReasonRecoveryFailed, h.status().Reason)
+	_ = h.m.AckFault(context.Background(), testPeer, testPool)
+	st := h.status()
+	assert.False(t, st.Ready)
+	assert.Equal(t, ReasonRecoveryFailed, st.Reason, "an administration command keeps the failure while the repair is pending")
+	_, ok := h.m.RepairPending(testPool)
+	require.True(t, ok)
+
+	hold := h.setOpStep(ref, 1, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, nil)
+	require.NoError(t, h.m.CommitRepair(context.Background(), testPool, ref, 1, func(tx *journal.Tx) error { return hold(tx, "vmm_evidence_unknown") }))
+	assert.Equal(t, ReasonRecoveryFailed, h.status().Reason, "committing the repair does not make a failed pool ready")
+	h.m.MarkRecovered(testPool)
+	assert.True(t, h.status().Ready)
 }

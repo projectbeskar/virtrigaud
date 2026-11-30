@@ -64,6 +64,10 @@ const (
 	// ReasonRecovering: the pool passed its checks and waits for storage
 	// recovery.
 	ReasonRecovering Reason = "RECOVERING"
+	// ReasonRecoveryFailed: the pool passed its checks but its storage
+	// recovery (image cache or bindings) failed or left an operation it
+	// could not resolve; it is retried, and the pool is not ready meanwhile.
+	ReasonRecoveryFailed Reason = "RECOVERY_FAILED"
 	// ReasonLowSpace: the next marker could not be pre-allocated.
 	ReasonLowSpace Reason = "LOW_SPACE"
 	// ReasonRefused: an administration command was refused for a reason that

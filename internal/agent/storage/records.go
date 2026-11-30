@@ -42,6 +42,9 @@ var (
 	// ErrInvalidRecord reports a record that is not written because it is
 	// malformed.
 	ErrInvalidRecord = errors.New("storage record invalid")
+	// ErrNotCreatedBy is returned when a binding record would be removed
+	// without its tombstone by an operation that did not create it.
+	ErrNotCreatedBy = errors.New("binding not created by that operation")
 )
 
 // marshal is the deterministic encoding of every record.
@@ -279,6 +282,28 @@ func RemoveBinding(tx *journal.Tx, vmUID string, bindingID []byte) error {
 		if !ok {
 			return fmt.Errorf("%w: vm %q", ErrNoTombstone, vmUID)
 		}
+	}
+	return tx.Delete(BucketBindings, k)
+}
+
+// RemoveCreatedBinding removes the binding record of a VM placement without
+// a storage tombstone, for the undo of the create that made it: it refuses
+// (ErrNotCreatedBy) unless the record names createOp as its creator. Such an
+// undo is a compensation, and the only later creator of the placement is a
+// legitimate retry, which a tombstone would refuse.
+func RemoveCreatedBinding(tx *journal.Tx, vmUID string, bindingID []byte, createOp opstore.OpRef) error {
+	k, err := BindingKey(vmUID, bindingID)
+	if err != nil {
+		return err
+	}
+	b := &pb.StorageBinding{}
+	ok, err := get(tx, BucketBindings, k, b)
+	if err != nil || !ok {
+		return err
+	}
+	own := bytes.Equal(b.GetCreateOp().GetEnrolmentId(), createOp.EnrolmentID) && bytes.Equal(b.GetCreateOp().GetOpId(), createOp.OpID)
+	if !own && !guard.Off(guard.StorageUndoOwnBinding) {
+		return fmt.Errorf("%w: vm %q", ErrNotCreatedBy, vmUID)
 	}
 	return tx.Delete(BucketBindings, k)
 }

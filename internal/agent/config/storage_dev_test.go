@@ -1,0 +1,73 @@
+//go:build virtrigaud_dev
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+)
+
+const goodStorage = `{"pools":[{"name":"pool-a","path":"/srv/pool-a"}],"defaultPool":"pool-a","vmUIDBase":200000,"vmUIDCount":1000,
+"imageSources":[{"id":"mirror","host":"mirror.example.org","pathPrefix":"/images/"}]}`
+
+func TestParseStorageConfig(t *testing.T) {
+	sc, err := config.ParseStorageConfig([]byte(goodStorage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.DefaultPool != "pool-a" || len(sc.ImageSources) != 1 {
+		t.Fatalf("parsed %+v", sc)
+	}
+	for name, bad := range map[string]string{
+		"unknown member":   strings.Replace(goodStorage, `"defaultPool"`, `"extra":1,"defaultPool"`, 1),
+		"no default pool":  strings.Replace(goodStorage, `"defaultPool":"pool-a"`, `"defaultPool":"pool-b"`, 1),
+		"relative path":    strings.Replace(goodStorage, `/srv/pool-a`, `srv/pool-a`, 1),
+		"bad pool name":    strings.Replace(goodStorage, `"name":"pool-a"`, `"name":"Pool A"`, 1),
+		"empty uid range":  strings.Replace(goodStorage, `"vmUIDCount":1000`, `"vmUIDCount":0`, 1),
+		"low uid base":     strings.Replace(goodStorage, `"vmUIDBase":200000`, `"vmUIDBase":10`, 1),
+		"unknown profile":  strings.Replace(goodStorage, `"defaultPool"`, `"profile":"other","defaultPool"`, 1),
+		"trailing content": goodStorage + `{}`,
+	} {
+		if _, err := config.ParseStorageConfig([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestFakeStorageExecutorNeedsItsConfig(t *testing.T) {
+	if err := parse(t, "--executor=fakestorage").Validate(); err == nil {
+		t.Fatal("fakestorage without --dev-storage-config is accepted")
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "storage.json")
+	if err := os.WriteFile(p, []byte(goodStorage), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := parse(t, "--executor=fakestorage", "--dev-storage-config="+p, "--state-dir="+dir)
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.NewExecutor(); err != nil {
+		t.Fatal(err)
+	}
+}
