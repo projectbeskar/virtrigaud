@@ -731,6 +731,7 @@ func main() {
 	// qualified external authority log.
 	var providerFencing controller.ProviderFencing
 	var fencingAuthority controller.FencingAuthority
+	var fencingAuth *fencing.Authority
 	if fencingLock != nil {
 		authorityLog, staticCreds, err := newAuthorityLog(context.Background(), authorityLogFlags, devOperationSigner)
 		if err != nil {
@@ -744,7 +745,7 @@ func main() {
 			setupLog.Error(err, "unable to build the fencing authority")
 			os.Exit(1)
 		}
-		providerFencing, fencingAuthority = authority, authority
+		providerFencing, fencingAuthority, fencingAuth = authority, authority, authority
 		switch {
 		case authorityLog == nil:
 			setupLog.Info("WARNING: no external authority log is configured; every fencing Provider is held")
@@ -1011,24 +1012,33 @@ func main() {
 			setupLog.Info("Per-host agent certificate renewal requests are created and approved under the manager's identity",
 				"username", id.Username)
 		}
-		if err = (&controller.HostEnrolmentReconciler{
-			Client:     mgr.GetClient(),
-			APIReader:  mgr.GetAPIReader(),
-			Config:     hostEnrolment,
-			Recorder:   mgr.GetEventRecorderFor("host-enrolment-controller"),
-			IntentAuth: operation.IntentAuthenticatorOf(devOperationSigner),
-			Fencing:    fencingFloors(fencingAuthority),
-		}).SetupWithManager(mgr); err != nil {
+		hostEnrolmentR := &controller.HostEnrolmentReconciler{
+			Client:      mgr.GetClient(),
+			APIReader:   mgr.GetAPIReader(),
+			Config:      hostEnrolment,
+			Recorder:    mgr.GetEventRecorderFor("host-enrolment-controller"),
+			IntentAuth:  operation.IntentAuthenticatorOf(devOperationSigner),
+			Fencing:     fencingFloors(fencingAuthority),
+			Revocations: fencingRevocationsOf(fencingAuth),
+		}
+		if fencingAuth != nil {
+			// Host revocations of fencing Providers: the authority applies
+			// the Host controller's effect (and re-applies it when it absorbs
+			// a revocation record) and reports queued ones as Events.
+			fencingAuth.SetRevocationHooks(hostEnrolmentR.RevocationEffect, hostEnrolmentR.RevocationQueued)
+		}
+		if err = hostEnrolmentR.SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "HostEnrolment")
 			os.Exit(1)
 		}
 		if err = (&controller.HostEnrolmentRequestReconciler{
-			Client:    mgr.GetClient(),
-			APIReader: mgr.GetAPIReader(),
-			Config:    hostEnrolment,
-			Admission: admissionGate,
-			Recorder:  mgr.GetEventRecorderFor("host-enrolment-controller"),
-			Fencing:   fencingFloors(fencingAuthority),
+			Client:      mgr.GetClient(),
+			APIReader:   mgr.GetAPIReader(),
+			Config:      hostEnrolment,
+			Admission:   admissionGate,
+			Recorder:    mgr.GetEventRecorderFor("host-enrolment-controller"),
+			Fencing:     fencingFloors(fencingAuthority),
+			Revocations: fencingRevocationsOf(fencingAuth),
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "HostEnrolmentRequest")
 			os.Exit(1)

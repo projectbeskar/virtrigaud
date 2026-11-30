@@ -167,6 +167,9 @@ type Authority struct {
 	// hostAhead is, per Provider, the highest log position a host proved
 	// with a grant this manager's authority signed (under mu).
 	hostAhead map[string]LogPosition
+	// revokedSeen is, per Provider, the enrolments its last verified log
+	// read revokes (under mu).
+	revokedSeen map[string]map[string]bool
 
 	// hook, when set (tests), is called at each hookPoint; an error stops
 	// acquisition there.
@@ -200,15 +203,16 @@ func NewAuthority(cfg Config) (*Authority, error) {
 		return nil, fmt.Errorf("fencing authority: generation %d is outside 1..%d", gen, maxGeneration-1)
 	}
 	return &Authority{
-		cfg:        cfg,
-		obj:        objects{client: cfg.Client, namespace: cfg.Lock.Namespace(), leaseName: cfg.Lock.Name()},
-		generation: gen,
-		installHex: hex.EncodeToString(cfg.InstallID),
-		terms:      map[string]termEpoch{},
-		last:       map[string]lastRead{},
-		now:        bootNow,
-		unlogged:   map[string]int{},
-		hostAhead:  map[string]LogPosition{},
+		cfg:         cfg,
+		obj:         objects{client: cfg.Client, namespace: cfg.Lock.Namespace(), leaseName: cfg.Lock.Name()},
+		generation:  gen,
+		installHex:  hex.EncodeToString(cfg.InstallID),
+		terms:       map[string]termEpoch{},
+		last:        map[string]lastRead{},
+		now:         bootNow,
+		unlogged:    map[string]int{},
+		hostAhead:   map[string]LogPosition{},
+		revokedSeen: map[string]map[string]bool{},
 	}, nil
 }
 
@@ -402,6 +406,9 @@ func (a *Authority) read(ctx context.Context, providerUID string) (view, *State)
 	if err := checkRecords(v.recs, providerUID); err != nil {
 		st := held(HeldLogJammed, err.Error())
 		return v, &st
+	}
+	if !v.grace {
+		a.noteRevoked(providerUID, v.recs)
 	}
 	return v, nil
 }

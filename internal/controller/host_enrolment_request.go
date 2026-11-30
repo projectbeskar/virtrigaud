@@ -119,6 +119,10 @@ type HostEnrolmentRequestReconciler struct {
 	// the request for it is approved (development builds started with the
 	// fencing authority; nil: a fencing-mode record is never approved).
 	Fencing FencingFloors
+	// Revocations answers whether the external authority log revokes an
+	// enrolment (development builds started with the fencing authority);
+	// a fencing-mode record it revokes is never pinned.
+	Revocations FencingRevocations
 }
 
 // liveReader returns the APIReader, or the Client when none is set.
@@ -503,6 +507,13 @@ func (r *HostEnrolmentRequestReconciler) complete(ctx context.Context, cr *unstr
 	issued, verr := r.validateIssued(ctx, host, a, chain)
 	if errors.Is(verr, hostidentity.ErrLifetimeTooShort) {
 		verr = fmt.Errorf("%s: %w", hostidentity.ReasonIssuedLifetimeTooShort, verr)
+	}
+	if verr == nil {
+		refused, err := revokedBeforePin(ctx, r.Revocations, a.Record)
+		if err != nil {
+			return fmt.Errorf("check the external authority log before pinning request %s: %w", reqName, err)
+		}
+		verr = refused
 	}
 	if verr == nil {
 		if reason, msg := l.state.rekeyBlocked(a.Record.ProviderUID); reason != "" {

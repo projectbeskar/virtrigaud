@@ -482,3 +482,26 @@ func TestAuthority_ProvenHostPositionHolds(t *testing.T) {
 	a.mu.Unlock()
 	requireEpoch(t, a, uid)
 }
+
+// The revocation hooks can be set after construction (the manager builds
+// the authority before the Host controller), and an evaluation remembers
+// which enrolments the log revokes (RevokedKnown, no read).
+func TestAuthority_RevocationHooksAndRevokedKnown(t *testing.T) {
+	cs, ns := testClient(t)
+	f := newLogFixture(t)
+	_, a := logTerm(t, cs, ns, f.log, nil, nil)
+	uid := newUID()
+	requireEpoch(t, a, uid)
+	e := testEnrolment(6)
+	_, err := a.Revoke(context.Background(), uid, Revocation{HostID: "ns/h", EnrolmentID: e})
+	require.Error(t, err, "no effect yet")
+	sink := newRevocationSink()
+	a.SetRevocationHooks(sink.effect, sink.onQueued)
+	out, err := a.Revoke(context.Background(), uid, Revocation{HostID: "ns/h", EnrolmentID: e})
+	require.NoError(t, err)
+	assert.Equal(t, RevocationLogged, out)
+	assert.False(t, a.RevokedKnown(uid, e), "not read back yet")
+	requireEpoch(t, a, uid)
+	assert.True(t, a.RevokedKnown(uid, e))
+	assert.False(t, a.RevokedKnown(uid, testEnrolment(7)))
+}

@@ -1077,6 +1077,10 @@ type HostEnrolmentReconciler struct {
 	// (development builds started with the fencing authority; nil: every
 	// record is in identity mode).
 	Fencing FencingFloors
+	// Revocations records host revocations of fencing Providers in the
+	// external authority log (development builds started with the fencing
+	// authority; nil: revocations are local only).
+	Revocations FencingRevocations
 
 	// freezeWaits counts, per Host, the consecutive checks a predecessor
 	// stayed blocked (the recheck backoff). The zero value is ready.
@@ -1170,6 +1174,29 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	}
 	identityInUse := len(dups) > 0 && st.Current == nil
 	identityDuplicated := len(dups) > 0 && st.Current != nil
+	var revokeRequeue time.Duration
+	if host.Spec.Revoked && st.Current != nil && r.fencingRevocations(provider) {
+		// The log first: its record, then the effect (applied and saved
+		// by the authority), then the floor record. The state is read
+		// again afterwards.
+		revokeRequeue = r.revokeInLog(ctx, host, provider, st.Current.Record.EnrolmentID)
+		if l, err = loadHostEnrolment(ctx, r.Client, r.Config, host); err != nil {
+			return ctrl.Result{}, err
+		}
+		st, changed = &l.state, false
+	}
+	if !host.Spec.Revoked && st.Current != nil && r.fencingRevocations(provider) &&
+		r.Revocations.RevokedKnown(string(provider.UID), st.Current.Record.EnrolmentID) {
+		// The log revokes the current enrolment (for example after an
+		// etcd restore brought its pins back): retire it again.
+		id := st.Current.Record.EnrolmentID
+		retireEnrolmentByID(st, id)
+		changed = true
+		log.FromContext(ctx).Info("The host's enrolment is revoked in the external authority log; its pins are removed",
+			"host", req.String(), "enrolment", id)
+		r.event(host, corev1.EventTypeWarning, eventReasonRevokedInLog, "the agent enrolment "+id+
+			" is revoked in the external authority log; its key pins are removed")
+	}
 	switch {
 	case host.Spec.Revoked:
 		if st.Current != nil || st.Pending != nil || st.Authorised != nil {
@@ -1322,6 +1349,9 @@ func (r *HostEnrolmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	res.RequeueAfter = freezeRecheckAfter
 	if fencingWait > 0 && (res.RequeueAfter == 0 || fencingWait < res.RequeueAfter) {
 		res.RequeueAfter = fencingWait
+	}
+	if revokeRequeue > 0 && (res.RequeueAfter == 0 || revokeRequeue < res.RequeueAfter) {
+		res.RequeueAfter = revokeRequeue
 	}
 	if renewalRecheck > 0 && (res.RequeueAfter == 0 || renewalRecheck < res.RequeueAfter) {
 		res.RequeueAfter = renewalRecheck

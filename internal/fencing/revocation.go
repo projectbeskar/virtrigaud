@@ -353,3 +353,42 @@ func (a *Authority) annotateLog(st *State, providerUID string) {
 	st.RevocationsUnlogged = a.unlogged[providerUID]
 	a.mu.Unlock()
 }
+
+// noteRevoked remembers the enrolments recs (a verified read) revoke.
+func (a *Authority) noteRevoked(providerUID string, recs []LogRecord) {
+	set := map[string]bool{}
+	for _, r := range recs {
+		switch {
+		case r.Kind == LogRecordRevokeHost:
+			set[r.EnrolmentID] = true
+		case r.Kind == LogRecordCheckpoint && r.Checkpoint != nil:
+			for _, id := range r.Checkpoint.RevokedEnrolments {
+				set[id] = true
+			}
+		}
+	}
+	a.mu.Lock()
+	a.revokedSeen[providerUID] = set
+	a.mu.Unlock()
+}
+
+// RevokedKnown reports whether the last verified read of providerUID's log
+// in this process revokes enrolmentID, without reading anything. Every
+// evaluation reads the log, so it is as fresh as the Provider's last
+// evaluation. It never says "not revoked" with authority: Revoked does.
+func (a *Authority) RevokedKnown(providerUID, enrolmentID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.revokedSeen[providerUID][enrolmentID]
+}
+
+// SetRevocationHooks sets Config.RevocationEffect and
+// Config.OnRevocationQueued after construction (the manager builds the
+// authority before the Host controller that supplies them). It must be
+// called before the authority is used.
+func (a *Authority) SetRevocationHooks(effect func(ctx context.Context, providerUID string, r Revocation) error,
+	onQueued func(providerUID string, r Revocation)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cfg.RevocationEffect, a.cfg.OnRevocationQueued = effect, onQueued
+}

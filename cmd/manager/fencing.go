@@ -193,3 +193,12 @@ func grantAnchorsOf(signer any) []*x509.Certificate {
 	}
 	return nil
 }
+
+// fencingRevocationsOf returns a as the Host controllers' revocation
+// recorder, or an untyped nil without one.
+func fencingRevocationsOf(a *fencing.Authority) controller.FencingRevocations {
+	if a == nil {
+		return nil
+	}
+	return a
+}

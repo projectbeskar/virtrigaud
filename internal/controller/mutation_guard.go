@@ -105,6 +105,13 @@ const (
 	// position beyond the head without a grant naming it gets nothing at
 	// grant version 3.
 	guardPositionQuarantine mutationGuard = "host-position-quarantine"
+	// guardRevocationThroughLog: the revocation of a fencing Provider's
+	// host enrolment goes through the external authority log, and an
+	// enrolment the log revokes is retired whatever the Host's spec says.
+	guardRevocationThroughLog mutationGuard = "revocation-through-log"
+	// guardNoRepinRevokedEnrolment: a fencing-mode record the external
+	// authority log revokes is never pinned.
+	guardNoRepinRevokedEnrolment mutationGuard = "no-repin-revoked-enrolment"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -114,5 +121,5 @@ func mutationGuards() []mutationGuard {
 		guardOperationSession, guardActivationComplete, guardFencingStateScope, guardMarkerListFailClosed, guardInheritedIdentity,
 		guardAdoptionVerified, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
 		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound,
-		guardPositionQuarantine}
+		guardPositionQuarantine, guardRevocationThroughLog, guardNoRepinRevokedEnrolment}
 }
