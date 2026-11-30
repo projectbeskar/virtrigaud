@@ -53,7 +53,7 @@ Manager flags (all refused by a release build, and all refused without
 | `--dev-authority-log-s3-path-style` | `false` | Path-style addressing (most stores other than AWS). |
 | `--dev-authority-log-prefix` | `virtrigaud-authority-log` | Key prefix of the install's logs, without a leading or trailing slash. |
 | `--dev-authority-log-credentials-dir` | (none) | A directory holding the files `accessKeyID` and `secretAccessKey` (a Secret volume). Empty: the workload's identity. |
-| `--dev-authority-log-retention` | `17568h` (two years) | COMPLIANCE retention each record is written with; at least `8784h` (a year and a day). |
+| `--dev-authority-log-retention` | `17568h` (two years) | COMPLIANCE retention each record is written with; at least `8784h` (a year and a day). Reads check every record against that minimum, not against this value, so raising it (or a rolling upgrade where managers carry different values) never jams a log. |
 
 The manager also needs the operation signer whose authority generation issuer signs
 the records: the development signer key file or the custody sidecar
@@ -90,7 +90,9 @@ At startup the manager builds the store client, runs the
 [qualification](#qualification) once and logs whether the store qualified (never the
 endpoint, the bucket, the prefix or the credentials). A store that does not qualify
 does not stop the manager: every fencing Provider stays held, and the log qualifies
-again, at most once a minute, on later evaluations.
+again on later evaluations, after a back-off that starts at a minute and doubles up to
+an hour (each attempt writes a locked probe object, so a failing store does not collect
+one per evaluation).
 
 ## What the store must provide
 
@@ -197,11 +199,23 @@ Every evaluation of a fencing Provider reads its log:
 - the versions are read and verified newest first, back to the newest checkpoint, or
   to the genesis when there is none;
 - from that point on, any delete marker, any second version of a key, any gap, any
-  record written with less than the configured COMPLIANCE retention
-  (`retain-until − LastModified`, measured at the write, not as the time left), any
+  record written with less than the minimum COMPLIANCE retention (8784h;
+  `retain-until − LastModified`, measured at the write, not as the time left), any
   object that is not a record, or any record that does not verify jams the log
   (`eal_jammed`). Records before the newest checkpoint may expire; a gap there is not
-  an anomaly.
+  an anomaly;
+- generations only rise along the log: no record is of an older generation than the
+  records before it or than the newest checkpoint's highest generation, and, while the
+  installation's generation never advances (no ceremony exists yet), a record's
+  generation is its incarnation's. A retired generation's issuer key, which can still
+  sign, therefore cannot write a record the log accepts. This rule changes when
+  generation advances land;
+- the newest checkpoint's content is verified once (and remembered) against the
+  records before it, back to the previous checkpoint or the genesis, while they are
+  still listed: its highest counter, highest generation, revoked enrolments and
+  retirement must be what those records summarise to, and they must chain. A
+  checkpoint that does not is a jam; one whose earlier records have expired is taken as
+  written.
 
 The minio-go client does not report the delete-marker header of a `404` answer to a
 `HEAD`; the store client tells a key whose current version is a delete marker from an
@@ -212,7 +226,9 @@ absent key by listing the key's versions.
 A record is appended by conditional create at the position after the head, with
 COMPLIANCE retention until now plus the configured retention plus one day (so a store
 clock somewhat ahead of the manager's still reads it as written with the full
-period), and a `Content-MD5` checksum (object lock requires one). A lost conditional
+period), and a `Content-MD5` checksum (object lock requires one). The record an append
+returns has no store time (an S3 `PUT` answers none); the next read fills it in, and it
+only schedules checkpoints. A lost conditional
 create (`412`) means another writer took the position: the caller re-reads and starts
 its step again.
 
@@ -236,6 +252,10 @@ the next evaluation. Reads, revocation checks and the floor record's checks all 
 the newest checkpoint's summary for everything before it.
 
 ## Jams
+
+Only a checkpoint, reservation or revocation of the manager's own generation (and
+install) is absorbed one position ahead of the floor record; anything else holds the
+Provider (`eal_ahead`).
 
 A jam holds the Provider (`eal_jammed`) until a ceremony, which is not implemented
 yet. The error says where and why, and whether a valid record version lies masked at
@@ -297,6 +317,16 @@ queue is appended before any other record of the Provider: each queued revocatio
 appended, its effect applied again, and the floor record raised and the entry dropped
 in one write.
 
+**A revocation is never dropped.** The effect that retires an enrolment also adds its
+id to the Host's "retired, not yet logged" list (in the pins Secret, in the same
+write), and so does a revoked Host's unpinned record retired locally. The Host
+controller asks the authority to record every id on that list, 30 seconds after the
+last attempt and doubling up to 10 minutes, and drops an id only when the outcome says
+the log holds it, already held it, or queues it. So a revocation whose record the
+authority could not write (it held no term, the Provider had no floor record yet, its
+retries ran out, a floor write failed after the record, or the manager crashed between
+the fail-safe effect and the queue write) is recorded once that is possible.
+
 **Stated residual:** an etcd restore taken during an outage crosses no log record (the
 queued revocation was never appended), so it can go undetected and lose the queued
 revocation and its effect. After every etcd restore, re-check the revocations
@@ -305,7 +335,9 @@ them again.
 
 The authority also answers "is this enrolment revoked?" from the log's records, the
 newest checkpoint's revoked set and the queue. It fails closed: an unreadable log is an
-error. The certificate request controller asks it before it pins a fencing-mode record
+error, and so is a log whose head is behind the floor record's applied position (a
+listing that lags a write could miss a revocation). What each evaluation remembers as
+revoked comes only from a read that caught up with the floor record. The certificate request controller asks it before it pins a fencing-mode record
 (an unreadable log defers the pin; a revoked enrolment is refused). And every
 evaluation remembers which enrolments the log revokes: the Host controller removes the
 pins of a current enrolment the log revokes, whatever the Host's spec says (for example
@@ -333,6 +365,17 @@ that position. A quarantined host gets nothing at grant version 3 under its curr
 enrolment (until it is enrolled again). Neither is persisted: after a manager restart
 the host reports its position again at its next activation.
 
+Two bounds keep a leaked grant key from holding Providers at will. A position in
+another incarnation than the head's cannot be compared (a grant names its authority
+generation, which is the incarnation only while generations never advance; the
+mapping must carry the incarnation before generation advances land), and a position
+more than 4096 records beyond the head (`MaxProvenPositionAhead`) is not a plausible
+restore: either only quarantines the host. **Recovery** for a Provider held
+`eal_behind_host_position`: check the host's reported position against the log (the
+log was taken back, or the host holds a grant it should not), resolve with the restore
+ceremony once it exists, or quarantine the host (revoke and re-enrol it) and restart the
+manager, which forgets proofs kept in memory.
+
 ## Provider status
 
 `status.fencing` of a fencing Provider:
@@ -344,16 +387,21 @@ the host reports its position again at its next activation.
 | `revocationsUnlogged` | revocations queued during an outage |
 | `heldReason` | for example `eal_unconfigured`, `eal_unreadable`, `eal_jammed`, `eal_ahead` |
 
-Conditions: `FencingAuthorityHeld` (as before) and `RevocationNotLogged` (`True` with
-reason `RevocationsQueued` while revocations are queued).
+Conditions: `FencingAuthorityHeld` (as before), `RevocationNotLogged` (`True` with
+reason `RevocationsQueued` while revocations are queued), and, with a log configured,
+`AuthorityLogStaticCredentials` (`True`, reason `StaticCredentials`, while the store
+is reached with static credentials).
 
 ## Credentials and store permissions
 
-Use the workload's identity (web identity token or instance role) where the store
-supports it. Static credentials (`--dev-authority-log-credentials-dir`, chart
-`credentialsSecret`) are a development convenience: the Secret is mounted into the
-manager container only, its values are never logged, and the startup log says static
-credentials are in use. Whether release builds may use static credentials is an open
+Use the workload's identity where the store supports it: a projected web identity
+token (`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`). Without one the manager
+refuses to build the store client: it never falls back to the node's instance role
+(IMDS), which every pod on the node shares. Static credentials
+(`--dev-authority-log-credentials-dir`, chart `credentialsSecret`) are a development
+convenience: the Secret is mounted into the manager container only (mode `0400`), its
+values are never logged, and both the startup log and every fencing Provider's
+`AuthorityLogStaticCredentials` condition say static credentials are in use. Whether release builds may use static credentials is an open
 question for stores that do not support workload identity.
 
 The manager's store identity needs only:
@@ -416,9 +464,9 @@ run yet**: no real object-lock store has been qualified.
   `eal_behind`, `eal_jammed`, `eal_ahead_uninitialised`) stays held.
 - Judging the positions in hosts' heartbeat answers (`HostAnswer.fencing`): only
   activation and version 3 attestation answers are judged.
-- A revocation whose effect was applied while the manager held no term, or for a
-  Provider that was never initialised, is not recorded in the log afterwards (its pins
-  are already gone, so nothing asks again).
+- Rotating the authority anchor: records are verified against the configured anchor,
+  so a new anchor would jam every log written under the old one. Anchor rotation is
+  tracked with the ceremony work.
 - Generation advances, ceremony, enrolment and pin-change records.
 - Google Cloud Storage and Azure Blob backends; a transparency-log notary.
 - A decision on static credentials for release builds.
