@@ -39,6 +39,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -195,4 +196,35 @@ type TraceScanner interface {
 type Stopper interface {
 	// StopAll stops every VM. It returns nil when nothing runs.
 	StopAll(ctx context.Context) error
+}
+
+// StepPrepareStorage is the name of the step that prepares a VM's disks on
+// the host (the Create plan's storage step).
+const StepPrepareStorage = "prepare-storage"
+
+// ErrPlanOrder reports a plan that breaks the storage ordering rule.
+var ErrPlanOrder = errors.New("plan breaks the storage ordering rule")
+
+// CheckPlanOrder enforces the storage ordering rule on a plan: the step that
+// prepares storage is the last reversible step before the first step that
+// is Once or Irreversible. That step's intent marks the operation
+// irreversible before it runs, so no clean (definite) failure can be
+// recorded after the disks were published while nothing marks the
+// operation as having effects. A plan without the storage step passes.
+func CheckPlanOrder(steps []Step) error {
+	for i, st := range steps {
+		if st.Name != StepPrepareStorage {
+			continue
+		}
+		if st.Once || st.Irreversible {
+			return fmt.Errorf("%w: %s must be a reversible step", ErrPlanOrder, StepPrepareStorage)
+		}
+		if i+1 >= len(steps) {
+			return fmt.Errorf("%w: %s is the last step", ErrPlanOrder, StepPrepareStorage)
+		}
+		if next := steps[i+1]; !next.Once && !next.Irreversible {
+			return fmt.Errorf("%w: the reversible step %q follows %s", ErrPlanOrder, next.Name, StepPrepareStorage)
+		}
+	}
+	return nil
 }
