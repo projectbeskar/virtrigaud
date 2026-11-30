@@ -166,16 +166,22 @@ const ReasonSignerUnavailable = "SignerUnavailable"
 // development build only; a release build runs no executor).
 const ReasonExecutorChanged = "ExecutorChanged"
 
+// ReasonStorageConfig is the start refusal reason for a fakestorage executor
+// whose local storage configuration cannot be read (development builds
+// only).
+const ReasonStorageConfig = "StorageConfigInvalid"
+
 // ReasonExecutorUnverified is the start refusal reason for a store whose
 // executor check could not read the store. The agent starts nothing it cannot
 // verify, and records no executor for the run.
 const ReasonExecutorUnverified = "ExecutorUnverified"
 
 // executorsWithStorage names the executors that keep the storage records they
-// find in the store. No executor does yet: any store that holds a pool,
-// binding or storage operation record is refused in every build, so that an
-// executor that does not know them never answers for the disks they describe.
-var executorsWithStorage = map[string]bool{}
+// find in the store: only the development fakestorage executor (a
+// development build on Linux). A store that holds a pool, binding or storage
+// operation record is refused for every other executor, so that an executor
+// that does not know them never answers for the disks they describe.
+var executorsWithStorage = map[string]bool{config.ExecutorFakeStorage: config.DevBuild}
 
 // executorPlanVersion is the version of the plans the agent's executors
 // return. It changes when a plan of any executor changes in a way an
@@ -568,6 +574,9 @@ type daemon struct {
 	// agent is what the server reads about the agent, once the store is
 	// open.
 	agent *agentState
+	// stor is the local storage of the fakestorage executor; nil for every
+	// other executor (and in a release build).
+	stor *agentStorage
 }
 
 // Run runs the agent until ctx ends or a stop signal arrives on signals, and
@@ -676,12 +685,29 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		_ = d.notifier.Notify(statusOpening)
 	}
 	hooks, rotate := devJournalHooks(d.log)
+	// The fakestorage executor's local storage (development builds): its
+	// buckets, its discard hook and its step deadlines go into the store's
+	// options.
+	stor, err := d.newStorage()
+	if err != nil {
+		d.log.Error(err, "start refused", "reason", ReasonStorageConfig)
+		return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonStorageConfig, err)
+	}
+	d.stor = stor
+	var opened *opstore.Store
+	deadlines := stor.stepDeadlines(d.o.StepDeadlines)
 	st, err := opstore.Open(ctx, opstore.Options{
-		Journal: journal.Options{Dir: d.o.Config.StateDir, FS: d.o.JournalFS, Events: d.journalEvent,
-			Hooks: hooks, AnchorRotateBytes: rotate, LedgerRetention: config.DevBuild},
-		Executor:      d.o.Executor,
+		Journal: stor.journalOptions(journal.Options{Dir: d.o.Config.StateDir, FS: d.o.JournalFS, Events: d.journalEvent,
+			Hooks: hooks, AnchorRotateBytes: rotate, LedgerRetention: config.DevBuild}),
+		Executor: d.o.Executor,
+		BeforeDiscard: stor.beforeDiscard(func() *journal.Store {
+			if opened == nil {
+				return nil
+			}
+			return opened.Journal()
+		}),
 		Audit:         d.auditEvent,
-		StepDeadlines: d.o.StepDeadlines,
+		StepDeadlines: deadlines,
 		MaxStoreBytes: d.o.MaxStoreBytes,
 		ReplayAudit:   config.DevBuild,
 		// A development build speaks the host ledger protocol: no accepted
@@ -709,6 +735,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		}
 		return fmt.Errorf("open the operation store: %w", err)
 	}
+	opened = st
 	// The executor is part of the store's recorded state: another one is
 	// refused while it could answer wrongly for effects the first one made.
 	if err := d.checkExecutor(ctx, st); err != nil {
@@ -728,6 +755,9 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 			d.log.Info("removed temporary files left by an interrupted write", "directory", d.o.Config.PKIDir(), "files", removed)
 		}
 	}
+	// Orphan storage helpers are killed before attestation: no commit is
+	// needed for it.
+	stor.preAttest(ctx)
 	agent := &agentState{store: st, renewal: d.renewal}
 	var authority server.Authority
 	if config.DevBuild {
@@ -767,7 +797,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	// its evidence (see package runner).
 	fatal := make(chan any, 1)
 	giveUp := opstore.DefaultStepDeadline
-	for _, dl := range d.o.StepDeadlines {
+	for _, dl := range deadlines {
 		giveUp = max(giveUp, dl)
 	}
 	pool := runner.New(poolCtx, st, d.log.WithName("runner"), runner.Options{GiveUpAfter: giveUp, OnPanic: func(r any) {
@@ -864,6 +894,10 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		if !pool.Drain(dctx) {
 			d.log.Error(dctx.Err(), "operation runs did not stop within the drain timeout; abandoned to the next start's recovery")
 		}
+		// The local storage stops after the runs: its operations reach a
+		// durable sub-step and the image cache's downloads stop, bounded by
+		// the drain timeout.
+		stor.close(dctx)
 		if f := agent.floor.Load(); f != nil {
 			if js, _ := st.Journal().State(); js == journal.StateLost {
 				f.StopPersisting()
@@ -1358,6 +1392,15 @@ func (d *daemon) establish(ctx context.Context, st *opstore.Store, floor *clockf
 			}
 			return nil
 		}
+	}
+	// The local storage recovers first (pools, image cache, bindings): the
+	// operation store's recovery then reads the storage outcomes through the
+	// executor. Without it, no operation is recovered or run.
+	if err := d.stor.start(ctx, st); err != nil {
+		if ctx.Err() == nil {
+			d.log.Error(err, "the local storage cannot be started; no operation is recovered or run")
+		}
+		return nil
 	}
 	refs, err := st.Recover(ctx)
 	if err != nil {

@@ -155,6 +155,12 @@ func (d *daemon) compactLoop(ctx context.Context, st *opstore.Store) {
 		if js != journal.StateLost && st.Recovered() && !st.Freezing() && due {
 			before := j.LiveSize()
 			n, err := st.Compact(ctx, opstore.DefaultCompactBatch)
+			if err == nil && ctx.Err() == nil {
+				// The storage records go after the operation store's own.
+				var sn int
+				sn, err = d.stor.compact(ctx, j)
+				n += sn
+			}
 			trimmed := 0
 			if err == nil && ctx.Err() == nil {
 				trimmed, err = st.TrimAudit(ctx, opstore.DefaultCompactBatch)

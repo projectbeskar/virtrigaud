@@ -1,0 +1,380 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/executor/fakestorage"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+)
+
+// Step deadlines of the storage plans: a Create's covers the image download
+// (the cache's own total timeout for its size cap), a copy of that size at
+// the degraded copy rate, and a margin; a Delete's covers the kill and the
+// removal.
+const (
+	storageCopyBytesPerSecond = 50 << 20
+	storageCreateMargin       = 5 * time.Minute
+	storageDeleteDeadline     = 15 * time.Minute
+	// storageMaintEvery is the period of the cache eviction, the trash
+	// collection and the deep scrub.
+	storageMaintEvery = time.Hour
+)
+
+// agentStorage is the local storage of a development agent that runs the
+// fakestorage executor: the pools, the image cache and the disk bindings,
+// started in the recovery order (after continuity, before the operation
+// store's recovery), with the pool administration socket, the maintenance
+// loop and the storage compaction. Nil (any other executor) does nothing.
+type agentStorage struct {
+	d     *daemon
+	sc    *config.StorageConfig
+	exec  *fakestorage.Executor
+	fence vmmfence.Fence
+
+	locks    *fsx.Root
+	pools    *pool.Manager
+	cache    *cache.Cache
+	bindings *binding.Manager
+
+	stop      context.CancelFunc
+	adminDone chan struct{}
+	maintDone chan struct{}
+	admin     *pool.AdminServer
+}
+
+// newStorage returns the agent's storage when its executor is fakestorage,
+// nil otherwise.
+func (d *daemon) newStorage() (*agentStorage, error) {
+	exec, ok := d.o.Executor.(*fakestorage.Executor)
+	if !ok {
+		return nil, nil
+	}
+	sc, err := d.o.Config.LoadStorageConfig()
+	if err != nil {
+		return nil, err
+	}
+	fence, err := vmmfence.NewDev(fakestorage.Name)
+	if err != nil {
+		return nil, err
+	}
+	return &agentStorage{d: d, sc: sc, exec: exec, fence: fence}, nil
+}
+
+// journalOptions adds the storage buckets and schema to the store's options.
+func (s *agentStorage) journalOptions(o journal.Options) journal.Options {
+	if s == nil {
+		return o
+	}
+	return storage.JournalOptions(o)
+}
+
+// beforeDiscard is the operation store's discard hook: a retired enrolment's
+// held storage operations are folded into their bindings first.
+func (s *agentStorage) beforeDiscard(journalOf func() *journal.Store) func(ctx context.Context, enrolmentID []byte) error {
+	if s == nil {
+		return nil
+	}
+	return storage.BeforeDiscard(journalOf, storage.FoldOptions{Referenced: s.referenced})
+}
+
+// stepDeadlines returns the per-kind step deadlines with the storage plans'
+// defaults for the kinds the caller did not set.
+func (s *agentStorage) stepDeadlines(set map[providerv1.OperationKind]time.Duration) map[providerv1.OperationKind]time.Duration {
+	if s == nil {
+		return set
+	}
+	out := map[providerv1.OperationKind]time.Duration{}
+	for k, v := range set {
+		out[k] = v
+	}
+	maxBytes := s.sc.MaxImageBytes
+	if maxBytes == 0 {
+		maxBytes = cache.DefaultMaxImageBytes
+	}
+	create := cache.DefaultTotalTimeout(maxBytes) + time.Duration(maxBytes/storageCopyBytesPerSecond)*time.Second + storageCreateMargin
+	if _, ok := out[providerv1.OperationKind_OPERATION_KIND_CREATE]; !ok {
+		out[providerv1.OperationKind_OPERATION_KIND_CREATE] = create
+	}
+	if _, ok := out[providerv1.OperationKind_OPERATION_KIND_DELETE]; !ok {
+		out[providerv1.OperationKind_OPERATION_KIND_DELETE] = storageDeleteDeadline
+	}
+	return out
+}
+
+// preAttest kills every helper leaf before the store is attested: it needs
+// no commit, so orphan helpers stop even while the host waits for the
+// manager.
+func (s *agentStorage) preAttest(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if err := s.fence.KillHelpers(ctx, nil); err != nil {
+		s.d.log.Error(err, "the storage helpers could not be killed before attestation")
+	}
+}
+
+// fenceEvidence is the pool layer's adoption evidence from the fence.
+type fenceEvidence struct{ f vmmfence.Fence }
+
+func (e fenceEvidence) ScopeQuiet(context.Context) (bool, error) { return true, nil }
+
+func (e fenceEvidence) LeafEmpty(ctx context.Context, vmUID string) (bool, error) {
+	return e.f.Absent(ctx, vmUID)
+}
+
+// ensureLockFile creates the binding lock file under the state directory
+// once; it is never unlinked.
+func ensureLockFile(stateDir string) error {
+	dir := filepath.Join(stateDir, "locks")
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	fd, err := unix.Open(filepath.Join(stateDir, binding.DefaultLockFile), unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if errors.Is(err, unix.EEXIST) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return unix.Close(fd)
+}
+
+// start opens the pools (their start-up checks and epoch rule), the image
+// cache and the bindings, attaches the executor, and runs the storage
+// recovery of every pool whose checks passed (the cache's, then the
+// bindings'), then marks recovery done. It runs after continuity is
+// established and before the operation store's recovery, which then reads
+// the storage outcomes. The administration socket and the maintenance loop
+// start afterwards.
+func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
+	if s == nil {
+		return nil
+	}
+	d := s.d
+	log := d.log.WithName("storage")
+	j := st.Journal()
+	var cfgs []pool.Config
+	for _, p := range s.sc.Pools {
+		cfgs = append(cfgs, pool.Config{Name: p.Name, Path: p.Path})
+	}
+	profile := pool.Profile(s.sc.Profile)
+	pm, err := pool.Open(ctx, pool.Options{Journal: j, Pools: cfgs, Profile: profile, Evidence: fenceEvidence{f: s.fence},
+		StateDir: d.o.Config.StateDir, Log: log.WithName("pool"),
+		Audit: func(ev pool.AuditEvent) {
+			log.Info("pool audit", "event", ev.Event, "pool", ev.Pool, "result", ev.Result, "reason", string(ev.Reason), "detail", ev.Detail)
+		}})
+	if err != nil {
+		return fmt.Errorf("open the storage pools: %w", err)
+	}
+	s.pools = pm
+	var srcs []cache.Source
+	for _, is := range s.sc.ImageSources {
+		srcs = append(srcs, cache.Source{ID: is.ID, Scheme: is.Scheme, Host: is.Host, Port: is.Port, PathPrefix: is.PathPrefix, AllowedCIDRs: is.AllowedCIDRs})
+	}
+	allow, err := cache.NewAllowList(srcs)
+	if err != nil {
+		return fmt.Errorf("the image source allow-list: %w", err)
+	}
+	if s.cache, err = cache.Open(ctx, cache.Options{Journal: j, Pools: pm, Fetcher: cache.NewFetcher(cache.FetchOptions{Allow: allow, MaxBytes: s.sc.MaxImageBytes}),
+		AgentUID: -1, Log: log.WithName("cache"),
+		Audit: func(ev cache.AuditEvent) {
+			log.Info("cache audit", "event", ev.Event, "pool", ev.Pool, "op", ev.Op, "digest", ev.Digest, "source", ev.Source, "reason", ev.Reason)
+		}}); err != nil {
+		return fmt.Errorf("open the image cache: %w", err)
+	}
+	if err := ensureLockFile(d.o.Config.StateDir); err != nil {
+		return fmt.Errorf("the binding lock file: %w", err)
+	}
+	if s.locks, err = fsx.OpenRoot(d.o.Config.StateDir, fsx.Options{}); err != nil {
+		return fmt.Errorf("open the state directory: %w", err)
+	}
+	if s.bindings, err = binding.Open(ctx, binding.Options{Journal: j, Pools: pm, Images: s.cache, Fence: s.fence, Locks: s.locks,
+		AgentUID: -1, Log: log.WithName("bindings"),
+		Audit: func(ev binding.AuditEvent) {
+			log.Info("binding audit", "event", ev.Event, "pool", ev.Pool, "vm", ev.VM, "binding", ev.Binding, "op", ev.Op, "reason", ev.Reason)
+		}}); err != nil {
+		return fmt.Errorf("open the disk bindings: %w", err)
+	}
+	s.exec.Attach(s.bindings, j)
+	for _, ps := range pm.Status() {
+		if ps.Reason != pool.ReasonRecovering {
+			log.Info("storage pool not ready; its bindings are held", "pool", ps.Name, "reason", string(ps.Reason), "detail", ps.Detail)
+			continue
+		}
+		if err := s.cache.Recover(ctx, ps.Name); err != nil {
+			log.Error(err, "image cache recovery failed", "pool", ps.Name)
+			continue
+		}
+		if err := s.bindings.Recover(ctx, ps.Name); err != nil {
+			log.Error(err, "binding recovery left operations unresolved", "pool", ps.Name)
+		}
+	}
+	pm.RecoveryDone()
+	sctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	s.stop = stop
+	socket := s.sc.AdminSocket
+	if socket == "" {
+		socket = pool.DefaultAdminSocket
+	}
+	if adm, err := pm.ListenAdmin(socket); err != nil {
+		log.Error(err, "the pool administration socket is not available")
+	} else {
+		s.admin = adm
+		s.adminDone = make(chan struct{})
+		go func() {
+			defer close(s.adminDone)
+			_ = adm.Serve(sctx)
+		}()
+	}
+	s.maintDone = make(chan struct{})
+	go func() {
+		defer close(s.maintDone)
+		s.maintain(sctx)
+	}()
+	return nil
+}
+
+// maintain evicts, collects trash and scrubs each ready pool every period
+// until ctx ends.
+func (s *agentStorage) maintain(ctx context.Context) {
+	log := s.d.log.WithName("storage")
+	t := time.NewTicker(storageMaintEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		for _, ps := range s.pools.Status() {
+			if !ps.Ready || ctx.Err() != nil {
+				continue
+			}
+			if _, err := s.cache.Evict(ctx, ps.Name); err != nil && ctx.Err() == nil {
+				log.Error(err, "cache eviction failed", "pool", ps.Name)
+			}
+			if _, err := s.cache.CollectTrash(ctx, ps.Name); err != nil && ctx.Err() == nil {
+				log.Error(err, "cache trash collection failed", "pool", ps.Name)
+			}
+			if _, err := s.bindings.CollectTrash(ctx, ps.Name); err != nil && ctx.Err() == nil {
+				log.Error(err, "binding trash collection failed", "pool", ps.Name)
+			}
+			if _, err := s.cache.Scrub(ctx, ps.Name); err != nil && ctx.Err() == nil {
+				log.Error(err, "cache scrub failed", "pool", ps.Name)
+			}
+		}
+	}
+}
+
+// referenced reports whether a pool entry still carries an operation id
+// (cache or bindings). It reads without the pool lock: an entry carrying a
+// finished operation's id is never created after that operation's terminal,
+// so a stale read can only keep a record longer, never drop one an entry
+// still needs.
+func (s *agentStorage) referenced(ctx context.Context, poolName string, opID []byte) (bool, error) {
+	if s.cache == nil || s.bindings == nil {
+		return true, nil
+	}
+	if ok, err := s.cache.Referenced(ctx, poolName, opID); err != nil || ok {
+		return true, err
+	}
+	return s.bindings.Referenced(ctx, poolName, opID)
+}
+
+// compact drops the storage records nothing needs any more, after the
+// operation store's own compaction.
+func (s *agentStorage) compact(ctx context.Context, j *journal.Store) (int, error) {
+	if s == nil || s.bindings == nil {
+		return 0, nil
+	}
+	res, err := storage.Compact(ctx, j, storage.CompactOptions{Referenced: s.referenced})
+	return res.Ops + res.Internal + res.Tombstones + res.Discarded, err
+}
+
+// close stops the administration socket and the maintenance loop, waits
+// for the running storage operations to reach a durable sub-step and for the
+// image cache's downloads to stop, each bounded by ctx (the unit's stop
+// timeout), and closes the pools.
+func (s *agentStorage) close(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	log := s.d.log.WithName("storage")
+	if s.stop != nil {
+		s.stop()
+	}
+	if s.admin != nil {
+		_ = s.admin.Close()
+	}
+	for _, ch := range []chan struct{}{s.adminDone, s.maintDone} {
+		if ch == nil {
+			continue
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			log.Error(ctx.Err(), "a storage background task did not stop within the drain timeout; abandoned")
+		}
+	}
+	bounded := func(what string, fn func()) bool {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			fn()
+		}()
+		select {
+		case <-done:
+			return true
+		case <-ctx.Done():
+			log.Error(ctx.Err(), what+" did not finish within the drain timeout; abandoned to the next start's recovery")
+			return false
+		}
+	}
+	closed := true
+	if s.bindings != nil {
+		closed = bounded("the storage operations", s.bindings.Close)
+	}
+	if s.cache != nil {
+		closed = bounded("the image cache", s.cache.Close) && closed
+	}
+	if closed && s.pools != nil {
+		s.pools.Close()
+	}
+	if s.locks != nil {
+		_ = s.locks.Close()
+	}
+}
