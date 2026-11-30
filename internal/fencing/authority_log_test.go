@@ -402,3 +402,38 @@ func TestJudgeHostPosition(t *testing.T) {
 	assert.Equal(t, HostPositionHoldProvider, JudgeHostPosition(head, LogPosition{Incarnation: 2, Seq: 1}, []byte("g"),
 		ok(LogPosition{Incarnation: 2, Seq: 1})))
 }
+
+// While the outage grace stands in for an unreadable log, an evaluation
+// neither drains queued revocations nor writes a due checkpoint (both are
+// appends that would fail and hold the Provider); once the log is back, the
+// queue is drained first (guard fencing-no-upkeep-in-grace).
+func TestAuthority_NoUpkeepInGrace(t *testing.T) {
+	cs, ns := testClient(t)
+	f := newLogFixture(t)
+	sink := newRevocationSink()
+	clock := time.Hour
+	_, a := logTerm(t, cs, ns, f.log, sink, func(c *Config) { c.LogOutageGrace = 5 * time.Minute; c.CheckpointEvery = 1 })
+	a.now = func() (time.Duration, bool) { return clock, true }
+	uid := newUID()
+	e := requireEpoch(t, a, uid)
+	// The checkpoint was written while the log was readable.
+	requireEpoch(t, a, uid)
+
+	f.srv.FailWith("", http.StatusServiceUnavailable)
+	out, err := a.Revoke(context.Background(), uid, Revocation{HostID: "host-g", EnrolmentID: testEnrolment(8)})
+	require.NoError(t, err)
+	require.Equal(t, RevocationQueued, out)
+	clock += time.Minute
+	st := a.Evaluate(context.Background(), uid)
+	require.False(t, st.Held, "within the grace: %s: %s", st.Reason, st.Message)
+	assert.True(t, st.LogGrace)
+	assert.Equal(t, e, st.Epoch.Counter)
+	assert.Equal(t, 1, st.RevocationsUnlogged, "still queued")
+
+	f.srv.FailWith("", 0)
+	requireEpoch(t, a, uid)
+	assert.Empty(t, floorOf(t, cs, ns, uid).pending, "drained once the log is back")
+	revoked, err := a.Revoked(context.Background(), uid, testEnrolment(8))
+	require.NoError(t, err)
+	assert.True(t, revoked)
+}

@@ -501,8 +501,12 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	}
 	// The log is at the floor record's position: queued revocations are
 	// appended first, then a due checkpoint, before anything else.
-	if st, retry, done := a.logUpkeep(ctx, providerUID, nonce, v, head); done {
-		return st, retry
+	// Not while the outage grace stands in for an unreadable log: both
+	// are appends, which would fail and hold the Provider the grace keeps.
+	if !v.grace || mutationOff(guardNoUpkeepInGrace) {
+		if st, retry, done := a.logUpkeep(ctx, providerUID, nonce, v, head); done {
+			return st, retry
+		}
 	}
 
 	// This term's epoch, while the Lease still carries it.

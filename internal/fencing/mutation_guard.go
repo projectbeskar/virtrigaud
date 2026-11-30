@@ -199,6 +199,10 @@ const (
 	// guardAbsorbRevokeNeedsEffect: a revocation record is absorbed only by
 	// a manager that can apply its effect.
 	guardAbsorbRevokeNeedsEffect mutationGuard = "fencing-absorb-revoke-needs-effect"
+	// guardNoUpkeepInGrace: while the outage grace stands in for an
+	// unreadable log, no queued revocation is drained and no checkpoint is
+	// written (both are appends).
+	guardNoUpkeepInGrace mutationGuard = "fencing-no-upkeep-in-grace"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -214,5 +218,5 @@ func mutationGuards() []mutationGuard {
 		guardLogRetentionExtend, guardJamExitVersionAware, guardLogConfigRecheck, guardLogQualifiedOnly,
 		guardRevokeEffectBeforeApplied, guardRevokeQueueFirst, guardRevocationQueuedEvent, guardNoRepinRevoked,
 		guardCheckpointDue, guardSignedPositionOnly, guardLogRecordIssuerProfile, guardLogRecordProvider, guardRevokeFailSafe,
-		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect}
+		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace}
 }
