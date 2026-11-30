@@ -214,8 +214,15 @@ Every evaluation of a fencing Provider reads its log:
   records before it, back to the previous checkpoint or the genesis, while they are
   still listed: its highest counter, highest generation, revoked enrolments and
   retirement must be what those records summarise to, and they must chain. A
-  checkpoint that does not is a jam; one whose earlier records have expired is taken as
-  written.
+  checkpoint that does not is a jam. A checkpoint whose earlier records have expired
+  cannot be verified any more; the authority trusts it only as one it applied itself:
+  its digest is the one the floor record keeps (`ealCheckpointDigest`, written with the
+  applied position whenever the authority writes or absorbs a verified checkpoint), or,
+  for a floor record written before that key existed, it lies at or before the floor
+  record's applied position. Any other unverifiable checkpoint is a jam, and stays one
+  after the records it misrepresents expire (a forged checkpoint cannot heal by
+  waiting). A checkpoint is absorbed one position ahead only when its content was
+  verified.
 
 The minio-go client does not report the delete-marker header of a `404` answer to a
 `HEAD`; the store client tells a key whose current version is a delete marker from an
@@ -325,7 +332,9 @@ last attempt and doubling up to 10 minutes, and drops an id only when the outcom
 the log holds it, already held it, or queues it. So a revocation whose record the
 authority could not write (it held no term, the Provider had no floor record yet, its
 retries ran out, a floor write failed after the record, or the manager crashed between
-the fail-safe effect and the queue write) is recorded once that is possible.
+the fail-safe effect and the queue write) is recorded once that is possible. An id
+still unrecorded after a day raises a `RevocationNotRecorded` Warning Event on the Host,
+repeated at most daily.
 
 **Stated residual:** an etcd restore taken during an outage crosses no log record (the
 queued revocation was never appended), so it can go undetected and lose the queued
@@ -395,7 +404,9 @@ is reached with static credentials).
 ## Credentials and store permissions
 
 Use the workload's identity where the store supports it: a projected web identity
-token (`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`). Without one the manager
+token (`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`), exchanged with AWS STS. A
+store outside AWS (MinIO, Ceph RGW, an appliance) needs static credentials in this
+release. Without one the manager
 refuses to build the store client: it never falls back to the node's instance role
 (IMDS), which every pod on the node shares. Static credentials
 (`--dev-authority-log-credentials-dir`, chart `credentialsSecret`) are a development

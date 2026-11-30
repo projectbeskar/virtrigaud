@@ -69,6 +69,14 @@ with the generation and a digest of the input only. The manager checks the answe
 before it uses it: the issuer verifies to the pinned anchor and names the manager's
 generation, and the signature verifies under it.
 
+The sidecar signs records **only for its highest certified generation** (`403` for any
+other): a retired generation's issuer key, which may still sit in the Secret, signs no
+record. The manager also takes the highest generation at start. So do not pre-stage the
+next generation's issuer in the custody Secret before the manager is meant to move to
+it: a sidecar restarted with it signs only for the new generation, the running manager's
+appends for its own generation are refused, and every fencing Provider is held until the
+manager restarts on the new generation. That fails closed; it is not a way to rotate.
+
 ## What the manager does
 
 Started with `--dev-authority-custody-socket`, `--dev-authority-custody-key-secret` and
