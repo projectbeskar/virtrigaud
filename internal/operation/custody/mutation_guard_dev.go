@@ -57,11 +57,18 @@ const (
 	// guardPeerUIDRequired: the sidecar refuses to serve on Linux without
 	// an allowed peer user unless explicitly told to.
 	guardPeerUIDRequired mutationGuard = "custody-peer-uid-required"
+	// guardRecordInputShape: the sidecar signs with an issuer key's record
+	// role only the frame of a well-formed authority log record of its
+	// install and the named generation.
+	guardRecordInputShape mutationGuard = "custody-record-input-shape"
+	// guardRecordSignatureCheck: the manager refuses a record signature
+	// that does not verify under its own generation's issuer.
+	guardRecordSignatureCheck mutationGuard = "custody-record-signature-check"
 )
 
 // mutationGuards lists every custody mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardUnknownRequestField, guardKeyCurve, guardPeerUID, guardIssuerUnderAnchor,
 		guardLeafKeyMatch, guardLeafChainCheck, guardRenewAtHalfLife, guardPreflightRefusal, guardRoundTimeout,
-		guardPeerUIDRequired}
+		guardPeerUIDRequired, guardRecordInputShape, guardRecordSignatureCheck}
 }

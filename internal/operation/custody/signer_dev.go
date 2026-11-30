@@ -391,3 +391,39 @@ func (s *Signer) Sign(ctx context.Context, body []byte, notAfter time.Time) (ope
 	}
 	return operation.Signature{Signature: sig, Chain: [][]byte{cur.leaf.Raw, cur.issuer.Raw}}, nil
 }
+
+var _ operation.AuthorityRecordSigner = (*Signer)(nil)
+
+// SignAuthorityRecord implements operation.AuthorityRecordSigner: the
+// sidecar signs input with this signer's generation issuer key in its record
+// role. The answer is checked before it is returned: the issuer verifies to
+// the pinned anchor and names this signer's authority, and the signature
+// verifies under it (low-S). It needs no grant key, so a manager signs
+// records while it renews its grant key.
+func (s *Signer) SignAuthorityRecord(ctx context.Context, input []byte) ([]byte, []byte, error) {
+	if err := operation.CheckAuthorityRecordInput(input, s.installID, s.generation); err != nil {
+		return nil, nil, fmt.Errorf("custody signer: %w", err)
+	}
+	cctx, cancel := s.callContext(ctx)
+	defer cancel()
+	resp, err := s.cfg.Client.SignAuthorityRecord(cctx, s.generation, input)
+	if err != nil {
+		return nil, nil, fmt.Errorf("custody signer: %w", err)
+	}
+	if mutationOff(guardRecordSignatureCheck) {
+		return resp.Signature, resp.Issuer, nil
+	}
+	issuer, err := x509.ParseCertificate(resp.Issuer)
+	if err != nil {
+		return nil, nil, errors.New("custody signer: the record signer's issuer does not parse")
+	}
+	if err := s.checkIssuer(issuer, s.now()); err != nil {
+		return nil, nil, fmt.Errorf("custody signer: the record signer's issuer: %w", err)
+	}
+	pub, ok := issuer.PublicKey.(*ecdsa.PublicKey)
+	d := sha256.Sum256(input)
+	if !ok || !grantverify.IsLowS(resp.Signature, pub.Curve) || !ecdsa.VerifyASN1(pub, d[:], resp.Signature) {
+		return nil, nil, errors.New("custody signer: the record signature does not verify under the issuer")
+	}
+	return resp.Signature, resp.Issuer, nil
+}
