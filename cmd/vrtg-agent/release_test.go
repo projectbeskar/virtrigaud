@@ -52,13 +52,18 @@ func TestNotInReleaseArtefacts(t *testing.T) {
 	}
 }
 
-// TestCodecPackagesAreDevelopmentOnly: the READY and seed codecs have no Go
-// file at all in a release build, so nothing in a release build can import
-// them, now or by a later change; a development build has files.
+// TestCodecPackagesAreDevelopmentOnly: the READY and seed codecs, the disk
+// bindings, the no-VMM fence and the fakestorage executor have no Go file at
+// all in a release build, so nothing in a release build can import them, now
+// or by a later change; a development build has files.
 func TestCodecPackagesAreDevelopmentOnly(t *testing.T) {
 	for _, pkg := range []string{
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/ready",
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/seed",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding/bindingtest",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence",
+		"github.com/projectbeskar/virtrigaud/internal/agent/executor/fakestorage",
 	} {
 		count := func(tags string) string {
 			args := []string{"list", "-e", "-f", "{{len .GoFiles}}"}
@@ -114,20 +119,36 @@ func TestReleaseBuildLinksNoEffectfulExecutor(t *testing.T) {
 		t.Fatal("a development build of vrtg-agent does not link the fake executor")
 	}
 	// The local storage pools, their filesystem primitives, the binding
-	// codecs and the image cache are development-only too.
+	// codecs, the image cache, the disk bindings, the no-VMM fence and the
+	// fakestorage executor are development-only too.
+	release := deps(t, "")
 	for _, p := range []string{
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool",
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx",
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/ready",
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/seed",
 		"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding/bindingtest",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence",
+		"github.com/projectbeskar/virtrigaud/internal/agent/executor/fakestorage",
 	} {
-		if has(deps(t, ""), p) {
+		if has(release, p) {
 			t.Fatalf("a release build of vrtg-agent links %s", p)
 		}
 	}
-	if !has(deps(t, "virtrigaud_dev"), "github.com/projectbeskar/virtrigaud/internal/agent/storage/pool") {
-		t.Fatal("a development build of vrtg-agent does not link the pool administration")
+	dev := deps(t, "virtrigaud_dev")
+	for _, p := range []string{
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool",
+		"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding",
+		"github.com/projectbeskar/virtrigaud/internal/agent/executor/fakestorage",
+	} {
+		if !has(dev, p) {
+			t.Fatalf("a development build of vrtg-agent does not link %s", p)
+		}
+	}
+	if has(dev, "github.com/projectbeskar/virtrigaud/internal/agent/storage/binding/bindingtest") {
+		t.Fatal("a development build of vrtg-agent links the binding test doubles")
 	}
 }
 
