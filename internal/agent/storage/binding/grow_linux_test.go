@@ -974,6 +974,24 @@ func TestGrowHardHoldStaysHeld(t *testing.T) {
 	_, err := x.grow(s, 2*growTarget)
 	assert.Equal(t, ReasonGrowInDoubt, ReasonOf(err))
 
+	t.Run("never reopened even when the cause went away", func(t *testing.T) {
+		x := newBx(t)
+		s := x.spec(4096)
+		x.mustCreate(s)
+		ref := x.crashGrow(s, "after-grow-sync", growTarget, false)
+		live := proto2(x.mustBinding(s))
+		held := proto2(live)
+		held.State = pb.StorageBindingState_STORAGE_BINDING_STATE_HELD
+		x.putBinding(s, held)
+		x.restart()
+		op, _ := x.op(ref)
+		require.Equal(t, string(HoldInconsistentStore), op.GetHoldReason())
+		x.putBinding(s, live) // the binding is live again; the hold is hard all the same
+		x.restart()
+		op, _ = x.op(ref)
+		assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, op.GetSubStep(), "a hard hold needs an operator, not a recovery")
+		assert.Equal(t, uint64(1), x.readyOf(s).Gen)
+	})
 	t.Run("frozen and online", func(t *testing.T) {
 		x := newBx(t)
 		s := x.spec(4096)
