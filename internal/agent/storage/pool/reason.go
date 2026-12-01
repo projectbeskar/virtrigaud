@@ -84,6 +84,9 @@ const (
 	detailNoPrjquota     = "no_prjquota"
 	detailNotEnrolled    = "not_enrolled"
 	detailUnstableDevice = "unstable_device"
+	// detailVerifyPass qualifies RECOVERING while the pool owes a
+	// verification pass (an acknowledged fsync fault, a re-registration).
+	detailVerifyPass = "verify_pass"
 )
 
 // ErrUnsupported is returned on platforms where pools cannot exist.

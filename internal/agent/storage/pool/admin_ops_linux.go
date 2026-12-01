@@ -62,12 +62,21 @@ type ReregisterOptions struct {
 // replaced, a filesystem restored) or its marker became invalid, keeping its
 // pool UUID: every unfinished storage operation of the pool is held
 // (pool_reregistered) and every binding on it is held until it is verified
-// again (reverify). confirm is the operator's acknowledgement that those
-// operations become lost. A marker of another host needs the take-over rule;
+// again (reverify), and the pool owes a verification pass (it serves no
+// storage work until the pass ends). confirm is the operator's
+// acknowledgement that those operations become lost. A marker of another host needs the take-over rule;
 // a missing or invalid marker needs NoMarker with the confirmation that any
 // other host is down; another filesystem UUID needs ReplacedDevice. An fsync
 // fault must be acknowledged first.
 func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, o ReregisterOptions) error {
+	wake := false
+	defer func() {
+		// After the pool lock is released and the pool checked again, so
+		// that the storage loop finds the pool owing its pass.
+		if wake {
+			m.wakeVerify()
+		}
+	}()
 	return m.admin("reregister", name, peer, func() (detail string, err error) {
 		if !o.ConfirmOpsLost {
 			return "", refused(name, ReasonRefused, "--i-understand-ops-become-lost is required")
@@ -151,14 +160,20 @@ func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, o Rer
 		// Write-ahead: the new epoch is recorded before the marker is
 		// written, so whichever marker survives a crash is explained.
 		next.EpochHw, next.LastMarker = e, unconfirmed(mk, prev)
-		var held, reverify int
+		var held, reverify, entries int
 		if _, err := m.update(ctx, "reregister-intent", func(tx *journal.Tx) error {
 			var err error
 			if held, err = holdOpenOps(tx, name); err != nil {
 				return err
 			}
-			if reverify, err = holdBindings(tx, name); err != nil {
+			if reverify, err = holdBindings(tx, name, guard.PoolReregisterReverify); err != nil {
 				return err
+			}
+			if entries, err = countCacheTx(tx, name); err != nil {
+				return err
+			}
+			if !guard.Off(guard.PoolReregisterRequestsPass) {
+				requestPass(tx, next, reverify+entries)
 			}
 			return storage.PutPool(tx, name, next)
 		}); err != nil {
@@ -171,7 +186,9 @@ func (m *Manager) Reregister(ctx context.Context, peer *Peer, name string, o Rer
 		if _, err := m.update(ctx, "reregistered", func(tx *journal.Tx) error { return storage.PutPool(tx, name, next) }); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("epoch=%d held_ops=%d reverify_bindings=%d take_over=%t", e, held, reverify, s.marker != nil && s.marker.HostID != host), nil
+		wake = next.GetVerifyPass() != nil
+		return fmt.Sprintf("epoch=%d held_ops=%d reverify_bindings=%d scrub_entries=%d verify_pass=%t take_over=%t",
+			e, held, reverify, entries, next.GetVerifyPass() != nil, s.marker != nil && s.marker.HostID != host), nil
 	})
 }
 
@@ -224,9 +241,11 @@ func holdOpenOps(tx *journal.Tx, name string) (int, error) {
 }
 
 // holdBindings holds every binding of the pool until a verification pass
-// releases it (reverify) and returns their number.
-func holdBindings(tx *journal.Tx, name string) (int, error) {
-	if guard.Off(guard.PoolReregisterReverify) {
+// releases it (reverify) and returns their number. g is the caller's guard.
+// A binding whose Delete began keeps its deleting state: the reverify hold
+// is added beside it, and the pass never makes it live.
+func holdBindings(tx *journal.Tx, name string, g guard.Name) (int, error) {
+	if guard.Off(g) {
 		return 0, nil
 	}
 	type bRec struct {
@@ -254,7 +273,9 @@ func holdBindings(tx *journal.Tx, name string) (int, error) {
 	}
 	for _, r := range bs {
 		storage.AddHold(r.b, &pb.StorageHold{Reason: holdReverif})
-		r.b.State = pb.StorageBindingState_STORAGE_BINDING_STATE_HELD
+		if r.b.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_DELETING || guard.Off(guard.PoolReverifyKeepsDeleting) {
+			r.b.State = pb.StorageBindingState_STORAGE_BINDING_STATE_HELD
+		}
 		if err := storage.PutBinding(tx, r.vm, r.id, r.b); err != nil {
 			return 0, err
 		}
@@ -267,10 +288,26 @@ func holdBindings(tx *journal.Tx, name string) (int, error) {
 // root is fsynced, and the marker is compared with the store's: when the
 // marker rename that failed was not durable, the store follows the marker on
 // the pool. It cannot vouch for guest data lost to the writeback error.
-// Pools that hold bindings or cache entries need their verification pass,
-// which this build does not have yet, so the acknowledgement is refused.
+//
+// When bindings or cache entries live on the pool, the commit that clears
+// the fault also holds every binding for reverification (reverify) and
+// records the verification pass the pool owes: the pool stays not ready
+// (RECOVERING, detail verify_pass) until the pass has verified every
+// binding again (releasing those that verify, keeping the others held with
+// the reason found) and deep-scrubbed every cache entry. The pass runs in
+// the agent's storage loop, at once and at every start until it ends.
+// Bindings the faulted operation itself held (fsync_error) stay held: the
+// pass releases only the reverify hold.
 func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
-	return m.admin("ack-fault", name, peer, func() (string, error) {
+	wake := false
+	defer func() {
+		// After the pool lock is released and the pool checked again, so
+		// that the storage loop finds the pool owing its pass.
+		if wake {
+			m.wakeVerify()
+		}
+	}()
+	return m.admin("ack-fault", name, peer, func() (detail string, err error) {
 		p, err := m.pool(name)
 		if err != nil {
 			return "", err
@@ -292,11 +329,36 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 			}
 			return "", refused(name, ReasonRefused, "no fsync fault is latched")
 		}
-		if n, err := countPoolRecords(ctx, m.o.Journal, name); err != nil {
-			return "", err
-		} else if n > 0 {
-			return "", refused(name, ReasonRefused, "the pool holds bindings or cache entries that need a verification pass")
+		// clear is every commit below that clears the fault: in the same
+		// transaction it holds the pool's bindings for reverification and
+		// records the verification pass the pool then owes.
+		var reverify, entries int
+		clear := func(tx *journal.Tx, next *pb.StoragePool) error {
+			next.Fault = nil
+			var err error
+			if reverify, err = holdBindings(tx, name, guard.PoolAckReverify); err != nil {
+				return err
+			}
+			if entries, err = countCacheTx(tx, name); err != nil {
+				return err
+			}
+			if !guard.Off(guard.PoolAckRequestsPass) {
+				requestPass(tx, next, reverify+entries)
+			}
+			return storage.PutPool(tx, name, next)
 		}
+		defer func() {
+			if err != nil || (reverify == 0 && entries == 0) {
+				return
+			}
+			wake = true
+			pass := fmt.Sprintf("verification pass owed: reverify_bindings=%d scrub_entries=%d", reverify, entries)
+			if detail == "" {
+				detail = pass
+			} else {
+				detail += "; " + pass
+			}
+		}()
 		host, err := m.requireHost(ctx, name)
 		if err != nil {
 			return "", err
@@ -332,8 +394,7 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 		}
 		if registering && rec.GetLastMarker() == nil {
 			next := clonePool(rec)
-			next.Fault = nil
-			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return storage.PutPool(tx, name, next) }); err != nil {
+			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return clear(tx, next) }); err != nil {
 				return "", err
 			}
 			return "run the interrupted command again", nil
@@ -345,21 +406,19 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 		switch {
 		case last.GetRenameUnconfirmed() && s.marker.sameWriter(last):
 			next := clonePool(rec)
-			next.Fault = nil
 			next.LastMarker = s.marker.record()
-			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return storage.PutPool(tx, name, next) }); err != nil {
+			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return clear(tx, next) }); err != nil {
 				return "", err
 			}
 			return "the marker rename was durable", nil
 		case last.GetRenameUnconfirmed() && s.marker.sameWriter(last.GetPrevious()):
-			if err := m.reconcile(ctx, p, rec, peer, true); err != nil {
+			if err := m.reconcile(ctx, p, rec, peer, clear); err != nil {
 				return "", err
 			}
 			return "reconciled to the marker on the pool", nil
 		case s.marker.sameWriter(last):
 			next := clonePool(rec)
-			next.Fault = nil
-			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return storage.PutPool(tx, name, next) }); err != nil {
+			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return clear(tx, next) }); err != nil {
 				return "", err
 			}
 			return "", nil
@@ -372,33 +431,29 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 	})
 }
 
-// countPoolRecords counts the binding and cache records of a pool.
-func countPoolRecords(ctx context.Context, j *journal.Store, name string) (int, error) {
-	n := 0
-	err := j.View(ctx, func(tx *journal.Tx) error {
-		if err := tx.ForEach(storage.BucketBindings, nil, func(_, v []byte) error {
-			b := &pb.StorageBinding{}
-			if err := proto.Unmarshal(v, b); err != nil {
-				return fmt.Errorf("decode binding record: %w", err)
-			}
-			if b.GetPool() == name {
-				n++
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		k, err := storage.PoolKey(name)
-		if err != nil {
-			return err
-		}
-		return tx.ForEach(storage.BucketCache, k, func(_, _ []byte) error {
-			n++
-			return nil
-		})
-	})
+// countCacheTx counts the cache records of a pool.
+func countCacheTx(tx *journal.Tx, name string) (int, error) {
+	k, err := storage.PoolKey(name)
 	if err != nil {
-		return 0, fmt.Errorf("count the pool's records: %w", err)
+		return 0, err
+	}
+	n := 0
+	if err := tx.ForEach(storage.BucketCache, k, func(_, _ []byte) error {
+		n++
+		return nil
+	}); err != nil {
+		return 0, fmt.Errorf("count the pool's cache records: %w", err)
 	}
 	return n, nil
+}
+
+// requestPass records on next the verification pass the pool owes when n
+// bindings or cache entries live on it. A request made while another is
+// owed replaces it: the pass that ends must have started after the last
+// request.
+func requestPass(tx *journal.Tx, next *pb.StoragePool, n int) {
+	if n == 0 {
+		return
+	}
+	next.VerifyPass = &pb.StorageVerifyPass{RequestedSeq: max(tx.Seq(), 1)}
 }
