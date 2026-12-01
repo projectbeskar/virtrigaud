@@ -29,10 +29,10 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 )
 
-// HoldReverify: the binding's pool had an fsync fault acknowledged, or was
-// registered again; the binding is held until a verification pass verifies
-// it again. The pool layer sets it on every binding of the pool; only the
-// pass removes it.
+// HoldReverify is the hold of a binding whose pool had an fsync fault
+// acknowledged, or was registered again: the binding is held until a
+// verification pass verifies it again. The pool layer sets it on every
+// binding of the pool; only the pass removes it.
 const HoldReverify HoldReason = "reverify"
 
 // isReverify reports a reverify hold (it names no operation).
