@@ -359,6 +359,23 @@ func owesRecovery(ps pool.Status) bool {
 	return ps.Reason == pool.ReasonRecoveryFailed || (ps.VerifyPass && ps.Reason == pool.ReasonRecovering)
 }
 
+// passDue reports a pool whose verification pass runs as soon as one is
+// requested: it owes a pass and its checks passed, including a pool whose
+// previous pass failed or was superseded by the newer request (it does not
+// wait for the recovery backoff).
+func passDue(ps pool.Status) bool {
+	return ps.VerifyPass && (ps.Reason == pool.ReasonRecovering || ps.Reason == pool.ReasonRecoveryFailed)
+}
+
+// readyNote is the log message after a recovery or a pass that succeeded:
+// the pool may still not be ready (another pass is owed, a repair pending).
+func readyNote(pm *pool.Manager, name, done string) string {
+	if st, ok := pm.PoolStatus(name); ok && st.Ready {
+		return done + "; the pool is ready"
+	}
+	return done + "; the pool is not ready yet"
+}
+
 // maintain evicts, collects trash and scrubs each ready pool every period,
 // runs a verification pass as soon as one is requested, and runs a failed
 // pool recovery (or pass) again on its backoff, until ctx ends.
@@ -375,13 +392,13 @@ func (s *agentStorage) maintain(ctx context.Context) {
 			return
 		case <-s.pools.VerifyWake():
 			for _, ps := range s.pools.Status() {
-				if !ps.VerifyPass || ps.Reason != pool.ReasonRecovering || ctx.Err() != nil {
+				if !passDue(ps) || ctx.Err() != nil {
 					continue
 				}
 				if err := recoverPool(ctx, s.pools, s.cache, s.cache, recoverAgain{s.bindings}, ps.Name); err != nil {
 					log.Error(err, "the verification pass failed; retried later", "pool", ps.Name, "after", retryWait)
 				} else {
-					log.Info("the verification pass ended; the pool is ready", "pool", ps.Name)
+					log.Info(readyNote(s.pools, ps.Name, "the verification pass ended"), "pool", ps.Name)
 				}
 			}
 			continue
@@ -395,7 +412,7 @@ func (s *agentStorage) maintain(ctx context.Context) {
 					failed = true
 					log.Error(err, "storage recovery failed again; retried later", "pool", ps.Name, "after", retryWait)
 				} else {
-					log.Info("storage recovery succeeded; the pool is ready", "pool", ps.Name)
+					log.Info(readyNote(s.pools, ps.Name, "storage recovery succeeded"), "pool", ps.Name)
 				}
 			}
 			if failed {

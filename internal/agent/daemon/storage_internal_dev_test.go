@@ -178,3 +178,24 @@ func TestOwesRecovery(t *testing.T) {
 		}
 	}
 }
+
+// A requested pass runs at once on a pool that owes one, also when its last
+// pass failed or was superseded (RECOVERY_FAILED), never on a pool whose
+// checks fail or that owes none.
+func TestPassDue(t *testing.T) {
+	for _, c := range []struct {
+		st   pool.Status
+		want bool
+	}{
+		{pool.Status{Reason: pool.ReasonRecovering, VerifyPass: true}, true},
+		{pool.Status{Reason: pool.ReasonRecoveryFailed, VerifyPass: true}, true},
+		{pool.Status{Reason: pool.ReasonRecoveryFailed}, false},
+		{pool.Status{Reason: pool.ReasonRecovering}, false},
+		{pool.Status{Reason: pool.ReasonFsyncFault, VerifyPass: true}, false},
+		{pool.Status{Reason: pool.ReasonReady, Ready: true}, false},
+	} {
+		if got := passDue(c.st); got != c.want {
+			t.Errorf("%+v: pass due %t, want %t", c.st, got, c.want)
+		}
+	}
+}
