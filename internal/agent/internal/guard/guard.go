@@ -713,11 +713,11 @@ const (
 	PoolRecoveryNeededSticky Name = "pool-recovery-needed-sticky"
 	// StorageRecoveryFailureHoldsPool: a pool whose cache or binding recovery fails is marked RECOVERY_FAILED (not ready).
 	StorageRecoveryFailureHoldsPool Name = "storage-recovery-failure-holds-pool"
-	// StorageReverifyVerified: the verification pass releases a binding's reverify hold only when the binding verifies.
 	// StorageReverifySameRequest: the verification pass releases a binding only while the pool's pass request is the one read before the binding was verified.
 	StorageReverifySameRequest Name = "storage-reverify-same-request"
 	// StorageGrowReverifyOnly: grow recovery proceeds on a held binding only when every hold it carries is a reverify hold.
 	StorageGrowReverifyOnly Name = "storage-grow-reverify-only"
+	// StorageReverifyVerified: the verification pass releases a binding's reverify hold only when the binding verifies.
 	StorageReverifyVerified Name = "storage-reverify-verified"
 	// StorageReverifyOnlyReverify: the verification pass removes only the reverify hold; a binding with another hold stays held.
 	StorageReverifyOnlyReverify Name = "storage-reverify-only-reverify"

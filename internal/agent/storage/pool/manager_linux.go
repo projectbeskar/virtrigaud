@@ -603,12 +603,11 @@ func latchFor(rec *pb.StoragePool) *fsx.Latch {
 func (m *Manager) refreshLocked(ctx context.Context, p *pool) error {
 	p.closeLocked()
 	p.repair, p.pending = nil, nil
-	// evaluate sets verifyPass from the pool record; a check that fails
-	// leaves the last value read.
-	owed := p.verifyPass
+	// evaluate sets verifyPass as soon as it has read the pool record and
+	// keeps it when a later check fails; when the record cannot be read,
+	// verifyPass keeps the last value read.
 	st, err := m.evaluate(ctx, p)
 	if err != nil {
-		p.verifyPass = owed
 		return err
 	}
 	m.setStatus(p, st)
