@@ -20,6 +20,7 @@ package binding
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
@@ -239,4 +241,103 @@ func TestReverifyCompletesPendingRewrite(t *testing.T) {
 	assert.Equal(t, uint64(2), br.GetReadyGen())
 	assert.Equal(t, hexID(ref.OpID), x.readyOf(s).OpID)
 	x.requireVerified(s)
+}
+
+// setPassRequest sets the pool record's verification pass request (0: none).
+func (x *bx) setPassRequest(seq uint64) {
+	x.t.Helper()
+	_, err := x.j.Update(context.Background(), func(tx *journal.Tx) error {
+		rec, _, err := storage.GetPool(tx, testPool)
+		if err != nil {
+			return err
+		}
+		if rec.GetPoolUuid() == "" {
+			rec.PoolUuid = "00112233445566778899aabbccddeeff"
+		}
+		rec.VerifyPass = nil
+		if seq != 0 {
+			rec.VerifyPass = &pb.StorageVerifyPass{RequestedSeq: seq}
+		}
+		return storage.PutPool(tx, testPool, rec)
+	})
+	require.NoError(x.t, err)
+}
+
+// A pass request made between a binding's verification and its release (a
+// second ack-fault or a re-registration) keeps the binding held: the
+// verification predates the newer request, whose pass verifies it again
+// (guard storage-reverify-same-request).
+func TestReverifySupersededRequestKeepsBindingHeld(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	x.setPassRequest(5)
+	x.holdReverify(s)
+	bumped := false
+	x.h.beforeReverifyCommit = func() {
+		if !bumped {
+			bumped = true
+			x.setPassRequest(9)
+		}
+	}
+	x.open()
+	require.NoError(t, x.pass(context.Background()))
+	br := x.mustBinding(s)
+	assert.Equal(t, pb.StorageBindingState_STORAGE_BINDING_STATE_HELD, br.GetState())
+	assert.True(t, reverifyHeld(br), "a verification made before the newer request releases nothing")
+	assert.True(t, x.hasAudit("binding_reverify_kept", "superseded"))
+
+	require.NoError(t, x.pass(context.Background()), "the newer request's pass")
+	assert.Equal(t, pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE, x.mustBinding(s).GetState())
+}
+
+// A grow held by an fsync fault is resolved by the verification pass that
+// the acknowledgement starts, although the binding is then held for
+// reverification: the grow is done from READY and the store, then the pass
+// releases the binding (guard storage-grow-reverify-only: a binding with any
+// other hold is still refused by grow recovery).
+func TestReverifyResolvesGrowHeldByFault(t *testing.T) {
+	x := newBx(t)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	x.h.failSync = map[guard.Name]error{guard.StorageSyncReadyRewritePart: errors.New("EIO")}
+	x.open()
+	ref, err := x.grow(s, growTarget)
+	require.ErrorIs(t, err, ErrInDoubt)
+	assert.Equal(t, string(HoldFsyncError), ReasonOf(err))
+	x.h.failSync = nil
+	x.pools.Reopen()
+	x.open()
+	x.holdReverify(s) // what ack-fault does
+
+	require.NoError(t, x.pass(context.Background()))
+	op, _ := x.op(ref)
+	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_DONE, op.GetSubStep())
+	br := x.mustBinding(s)
+	assert.Equal(t, pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE, br.GetState())
+	assert.Nil(t, br.GetHold())
+	assert.Nil(t, br.GetOpenResize())
+	assert.Equal(t, uint64(2), br.GetReadyGen())
+	assert.Equal(t, uint64(growTarget), rootMin(x.readyOf(s)))
+	x.requireVerified(s)
+
+	// The same with another hold beside the reverify one: grow recovery
+	// still refuses the binding as in doubt.
+	s2 := x.spec(4096)
+	x.mustCreate(s2)
+	x.h.failSync = map[guard.Name]error{guard.StorageSyncReadyRewritePart: errors.New("EIO")}
+	x.open()
+	ref2, err := x.grow(s2, growTarget)
+	require.ErrorIs(t, err, ErrInDoubt)
+	x.h.failSync = nil
+	x.pools.Reopen()
+	x.open()
+	x.editBinding(s2, func(b *pb.StorageBinding) {
+		b.State = pb.StorageBindingState_STORAGE_BINDING_STATE_HELD
+		b.Hold, b.ExtraHolds = opHold(HoldFrozenPublish), []*pb.StorageHold{{Reason: string(HoldReverify)}}
+	})
+	_ = x.pass(context.Background())
+	op, _ = x.op(ref2)
+	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, op.GetSubStep())
+	assert.Equal(t, string(HoldInconsistentStore), op.GetHoldReason())
 }

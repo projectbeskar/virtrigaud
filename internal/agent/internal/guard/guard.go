@@ -627,6 +627,12 @@ const (
 	PoolVerifyPassFaultKept Name = "pool-verify-pass-fault-kept"
 	// PoolVerifyPassSameRequest: a verification pass ends only the request it started under, never a newer one.
 	PoolVerifyPassSameRequest Name = "pool-verify-pass-same-request"
+	// PoolReverifyHoldRenewed: a new verification pass request renews a binding's reverify hold with its request, so a pass under an older request sees the record change.
+	PoolReverifyHoldRenewed Name = "pool-reverify-hold-renewed"
+	// PoolVerifyPassLatchKept: a verification pass is not ended while the pool's open root has a fault latched.
+	PoolVerifyPassLatchKept Name = "pool-verify-pass-latch-kept"
+	// PoolRepairKeepsVerifyPass: the forward repair's commit does not make ready a pool that owes a verification pass.
+	PoolRepairKeepsVerifyPass Name = "pool-repair-keeps-verify-pass"
 	// PoolAdoptUnknownOnly: adoption runs only for a pool the store has no record of.
 	PoolAdoptUnknownOnly Name = "pool-adopt-unknown-only"
 	// PoolAdoptPopulatedRefused: adoption refuses while the VM scope is unverified or any VM leaf is populated.
@@ -708,6 +714,10 @@ const (
 	// StorageRecoveryFailureHoldsPool: a pool whose cache or binding recovery fails is marked RECOVERY_FAILED (not ready).
 	StorageRecoveryFailureHoldsPool Name = "storage-recovery-failure-holds-pool"
 	// StorageReverifyVerified: the verification pass releases a binding's reverify hold only when the binding verifies.
+	// StorageReverifySameRequest: the verification pass releases a binding only while the pool's pass request is the one read before the binding was verified.
+	StorageReverifySameRequest Name = "storage-reverify-same-request"
+	// StorageGrowReverifyOnly: grow recovery proceeds on a held binding only when every hold it carries is a reverify hold.
+	StorageGrowReverifyOnly Name = "storage-grow-reverify-only"
 	StorageReverifyVerified Name = "storage-reverify-verified"
 	// StorageReverifyOnlyReverify: the verification pass removes only the reverify hold; a binding with another hold stays held.
 	StorageReverifyOnlyReverify Name = "storage-reverify-only-reverify"
@@ -1176,7 +1186,8 @@ func All() []Name {
 		PoolSyncMarkerPrealloc, PoolSyncPurgeSource, PoolSyncPurgeTrash, PoolSyncPurgeTrashMkdir, PoolSyncPurgeVMs,
 		PoolSyncAckRoot,
 		PoolAckReverify, PoolAckRequestsPass, PoolReregisterRequestsPass, PoolReverifyKeepsDeleting, PoolVerifyPassNotReady,
-		PoolVerifyPassKeepsRecovering, PoolVerifyPassFaultKept, PoolVerifyPassSameRequest,
+		PoolVerifyPassKeepsRecovering, PoolVerifyPassFaultKept, PoolVerifyPassSameRequest, PoolReverifyHoldRenewed, PoolVerifyPassLatchKept, PoolRepairKeepsVerifyPass,
+		StorageReverifySameRequest, StorageGrowReverifyOnly,
 		StorageReverifyVerified, StorageReverifyOnlyReverify, StorageReverifyTombstoneKept, StorageReverifyLock, StorageReverifyReread,
 		StorageReverifyFailureRecorded, StorageReverifyCompletesPending, StorageVerifyPassScrubs, StorageVerifyPassEnds,
 		PoolQuotaEnforced,

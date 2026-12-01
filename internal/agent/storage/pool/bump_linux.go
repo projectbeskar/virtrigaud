@@ -382,9 +382,13 @@ func (m *Manager) CommitRepair(ctx context.Context, name string, ref opstore.OpR
 		recovered := m.recovered
 		m.mu.Unlock()
 		st.Reason = ReasonRecovering
-		if failed {
+		switch {
+		case failed:
 			st.Reason = ReasonRecoveryFailed
-		} else if recovered {
+		case p.owesPass() && !guard.Off(guard.PoolRepairKeepsVerifyPass):
+			// The verification pass the pool owes still has to run.
+			st.Detail = detailVerifyPass
+		case recovered:
 			st.Reason = ReasonReady
 		}
 	}

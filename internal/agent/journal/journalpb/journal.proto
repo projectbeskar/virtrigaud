@@ -620,6 +620,11 @@ message StorageHold {
   // verification pass found the binding not verified with; empty before
   // the first pass.
   string verify_failure = 3;
+  // pass_seq is, on a reverify hold, the requested_seq of the
+  // verification pass request that set (or last renewed) the hold. A newer
+  // request renews it, so a pass that started under an older request sees
+  // the binding's record change and does not release it.
+  uint64 pass_seq = 4;
 }
 
 // StorageBindingFile is one file of a binding.

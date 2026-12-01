@@ -21,6 +21,7 @@ package pool
 import (
 	"context"
 	"errors"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -198,4 +199,96 @@ func TestAckFaultEmptyPoolOwesNoPass(t *testing.T) {
 	assert.Equal(t, ReasonReady, h.status().Reason)
 	_, ok := h.m.VerifyPass(testPool)
 	assert.False(t, ok)
+}
+
+// A second request (a new fault acknowledged while the pass is owed) renews
+// every binding's reverify hold with the new request, in place, so a pass
+// that started under the first request sees the record change (guard
+// pool-reverify-hold-renewed).
+func TestNewRequestRenewsReverifyHold(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.m.RecoveryDone()
+	ctx := context.Background()
+	b := rid()
+	h.update(func(tx *journal.Tx) error {
+		return storage.PutBinding(tx, "vm-a", b, &pb.StorageBinding{Pool: testPool, State: pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE})
+	})
+	require.NoError(t, h.m.RecordFault(ctx, testPool, opstore.OpRef{}, errors.New("EIO")))
+	require.NoError(t, h.m.AckFault(ctx, testPeer, testPool))
+	first := h.rec().GetVerifyPass().GetRequestedSeq()
+	assert.Equal(t, first, h.binding("vm-a", b).GetHold().GetPassSeq())
+	h.update(func(tx *journal.Tx) error {
+		cur, _, err := storage.GetBinding(tx, "vm-a", b)
+		if err != nil {
+			return err
+		}
+		cur.Hold.VerifyFailure = "unverifiable"
+		return storage.PutBinding(tx, "vm-a", b, cur)
+	})
+
+	require.NoError(t, h.m.RecordFault(ctx, testPool, opstore.OpRef{}, errors.New("EIO")))
+	require.NoError(t, h.m.AckFault(ctx, testPeer, testPool))
+	second := h.rec().GetVerifyPass().GetRequestedSeq()
+	require.Greater(t, second, first)
+	br := h.binding("vm-a", b)
+	assert.Equal(t, second, br.GetHold().GetPassSeq(), "the hold carries the newer request")
+	assert.Empty(t, br.GetHold().GetVerifyFailure(), "the last failure belongs to the older request")
+	assert.Empty(t, br.GetExtraHolds(), "one reverify hold, renewed, never two")
+}
+
+// A pass is not ended while the pool's open root has a fault latched, even
+// before the fault reaches the record (guard pool-verify-pass-latch-kept).
+func TestFinishVerifyPassRefusedWhileLatched(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.m.RecoveryDone()
+	ctx := context.Background()
+	h.update(func(tx *journal.Tx) error {
+		return storage.PutBinding(tx, "vm-a", rid(), &pb.StorageBinding{Pool: testPool, State: pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE})
+	})
+	require.NoError(t, h.m.RecordFault(ctx, testPool, opstore.OpRef{}, errors.New("EIO")))
+	require.NoError(t, h.m.AckFault(ctx, testPeer, testPool))
+	request, ok := h.m.VerifyPass(testPool)
+	require.True(t, ok)
+	p := h.m.pools[testPool]
+	p.mu.Lock()
+	require.NotNil(t, p.root)
+	_ = p.root.Latch().Record("io", "test", syscall.EIO)
+	p.mu.Unlock()
+	assert.Nil(t, h.rec().GetFault())
+	err := h.m.FinishVerifyPass(ctx, testPool, request)
+	require.Error(t, err)
+	assert.Equal(t, ReasonFsyncFault, ReasonOf(err))
+	assert.NotNil(t, h.rec().GetVerifyPass())
+}
+
+// The commit of a forward repair leaves a pool that owes a verification pass
+// RECOVERING (guard pool-repair-keeps-verify-pass).
+func TestRepairKeepsOwedPassRecovering(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.h.crash = func(p string) bool { return p == "before-terminal-commit" }
+	h.open()
+	h.m.RecoveryDone()
+	ref, _, err := h.bump()
+	require.ErrorIs(t, err, errCrashed)
+	h.h.crash = nil
+	h.update(func(tx *journal.Tx) error {
+		rec, _, err := storage.GetPool(tx, testPool)
+		if err != nil {
+			return err
+		}
+		rec.VerifyPass = &pb.StorageVerifyPass{RequestedSeq: 3}
+		return storage.PutPool(tx, testPool, rec)
+	})
+	h.open()
+	h.m.RecoveryDone()
+	_, ok := h.m.RepairPending(testPool)
+	require.True(t, ok)
+	hold := h.setOpStep(ref, 1, pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, nil)
+	require.NoError(t, h.m.CommitRepair(context.Background(), testPool, ref, 1, func(tx *journal.Tx) error { return hold(tx, "vmm_evidence_unknown") }))
+	requireOwesPass(t, h, "the repaired pool still owes its pass")
+	require.NoError(t, h.m.FinishVerifyPass(context.Background(), testPool, 3))
+	assert.Equal(t, ReasonReady, h.status().Reason)
 }

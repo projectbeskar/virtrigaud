@@ -602,9 +602,13 @@ func latchFor(rec *pb.StoragePool) *fsx.Latch {
 // status. On success p.root stays open.
 func (m *Manager) refreshLocked(ctx context.Context, p *pool) error {
 	p.closeLocked()
-	p.repair, p.pending, p.verifyPass = nil, nil, 0
+	p.repair, p.pending = nil, nil
+	// evaluate sets verifyPass from the pool record; a check that fails
+	// leaves the last value read.
+	owed := p.verifyPass
 	st, err := m.evaluate(ctx, p)
 	if err != nil {
+		p.verifyPass = owed
 		return err
 	}
 	m.setStatus(p, st)
@@ -619,6 +623,7 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 		return Status{}, err
 	}
 	if !ok {
+		p.verifyPass = 0
 		st := Status{Reason: ReasonNotRegistered}
 		if s, _, _, err := m.openSite(p, nil); err == nil && s != nil {
 			if s.marker != nil {

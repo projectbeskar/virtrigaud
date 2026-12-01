@@ -53,6 +53,23 @@ func reverifyHeld(br *pb.StorageBinding) bool {
 	return false
 }
 
+// onlyReverifyHeld reports a held binding whose every hold is a reverify
+// hold.
+func onlyReverifyHeld(br *pb.StorageBinding) bool {
+	if br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_HELD || !reverifyHeld(br) {
+		return false
+	}
+	if guard.Off(guard.StorageGrowReverifyOnly) {
+		return true
+	}
+	for _, h := range append([]*pb.StorageHold{br.GetHold()}, br.GetExtraHolds()...) {
+		if h != nil && !isReverify(h) {
+			return false
+		}
+	}
+	return true
+}
+
 // dropReverify removes the reverify holds of b and keeps every other hold:
 // the first remaining extra hold becomes the hold when the hold was the
 // reverify one.
@@ -98,6 +115,18 @@ func (m *Manager) reverifyLocked(ctx context.Context, poolName, vm string, b []b
 	if !reverifyHeld(br) {
 		return br, nil
 	}
+	// The pool's pass request, read before the binding is verified: the
+	// release below is made only while it is still the same, so that a
+	// verification made before a newer acknowledgement or re-registration
+	// never releases the binding under that newer request.
+	var request uint64
+	if err := m.o.Journal.View(ctx, func(tx *journal.Tx) error {
+		var err error
+		request, err = passRequestTx(tx, poolName)
+		return err
+	}); err != nil {
+		return br, err
+	}
 	v := m.verifyLocked(ctx, vm, b, br, false, true)
 	if m.h.beforeReverifyCommit != nil {
 		m.h.beforeReverifyCommit()
@@ -134,6 +163,16 @@ func (m *Manager) reverifyLocked(ctx context.Context, poolName, vm string, b []b
 			kept = "changed"
 			return nil
 		}
+		now, err := passRequestTx(tx, poolName)
+		if err != nil {
+			return err
+		}
+		if now != request && !guard.Off(guard.StorageReverifySameRequest) {
+			// A newer pass was requested since the verification: that
+			// pass verifies the binding again.
+			kept = "superseded"
+			return nil
+		}
 		tomb, err := storage.Tombstoned(tx, vm, b)
 		if err != nil {
 			return err
@@ -162,6 +201,16 @@ func (m *Manager) reverifyLocked(ctx context.Context, poolName, vm string, b []b
 		m.audit(ev)
 	}
 	return out, nil
+}
+
+// passRequestTx returns the request of the verification pass the pool owes,
+// 0 when it owes none (or has no record).
+func passRequestTx(tx *journal.Tx, poolName string) (uint64, error) {
+	rec, _, err := storage.GetPool(tx, poolName)
+	if err != nil {
+		return 0, err
+	}
+	return rec.GetVerifyPass().GetRequestedSeq(), nil
 }
 
 // recordReverifyFailure records reason on the binding's reverify holds and

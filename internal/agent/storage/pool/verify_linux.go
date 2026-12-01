@@ -98,13 +98,11 @@ func (m *Manager) FinishVerifyPass(ctx context.Context, name string, request uin
 		p.verifyPass = 0
 		return nil
 	}
-	if !guard.Off(guard.PoolVerifyPassFaultKept) {
-		if rec.GetFault() != nil {
-			return refused(name, ReasonFsyncFault, "a fault was latched during the verification pass")
-		}
-		if p.root == nil || p.root.Latch().Check() != nil {
-			return refused(name, ReasonFsyncFault, "a fault was latched during the verification pass")
-		}
+	if rec.GetFault() != nil && !guard.Off(guard.PoolVerifyPassFaultKept) {
+		return refused(name, ReasonFsyncFault, "a fault was latched during the verification pass")
+	}
+	if (p.root == nil || p.root.Latch().Check() != nil) && !guard.Off(guard.PoolVerifyPassLatchKept) {
+		return refused(name, ReasonFsyncFault, "a fault was latched during the verification pass")
 	}
 	if vp.GetRequestedSeq() != request && !guard.Off(guard.PoolVerifyPassSameRequest) {
 		return refused(name, ReasonRecovering, "a newer verification pass was requested")

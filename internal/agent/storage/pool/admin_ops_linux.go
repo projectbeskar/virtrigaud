@@ -272,7 +272,7 @@ func holdBindings(tx *journal.Tx, name string, g guard.Name) (int, error) {
 		return 0, err
 	}
 	for _, r := range bs {
-		storage.AddHold(r.b, &pb.StorageHold{Reason: holdReverif})
+		setReverifyHold(r.b, passSeq(tx))
 		if r.b.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_DELETING || guard.Off(guard.PoolReverifyKeepsDeleting) {
 			r.b.State = pb.StorageBindingState_STORAGE_BINDING_STATE_HELD
 		}
@@ -447,6 +447,31 @@ func countCacheTx(tx *journal.Tx, name string) (int, error) {
 	return n, nil
 }
 
+// passSeq is the request sequence of a verification pass requested in tx.
+func passSeq(tx *journal.Tx) uint64 { return max(tx.Seq(), 1) }
+
+// isReverifyHold reports the reverify hold (it names no operation).
+func isReverifyHold(h *pb.StorageHold) bool {
+	return h.GetReason() == holdReverif && len(h.GetOpRef().GetOpId()) == 0
+}
+
+// setReverifyHold holds b for reverification under the pass request seq. A
+// reverify hold b already carries is renewed (its request and its last
+// failure replaced), so the record changes and a pass that started under an
+// older request does not release it; otherwise the hold is added beside any
+// other.
+func setReverifyHold(b *pb.StorageBinding, seq uint64) {
+	for _, h := range append([]*pb.StorageHold{b.GetHold()}, b.GetExtraHolds()...) {
+		if isReverifyHold(h) {
+			if !guard.Off(guard.PoolReverifyHoldRenewed) {
+				h.PassSeq, h.VerifyFailure = seq, ""
+			}
+			return
+		}
+	}
+	storage.AddHold(b, &pb.StorageHold{Reason: holdReverif, PassSeq: seq})
+}
+
 // requestPass records on next the verification pass the pool owes when n
 // bindings or cache entries live on it. A request made while another is
 // owed replaces it: the pass that ends must have started after the last
@@ -455,5 +480,5 @@ func requestPass(tx *journal.Tx, next *pb.StoragePool, n int) {
 	if n == 0 {
 		return
 	}
-	next.VerifyPass = &pb.StorageVerifyPass{RequestedSeq: max(tx.Seq(), 1)}
+	next.VerifyPass = &pb.StorageVerifyPass{RequestedSeq: passSeq(tx)}
 }
