@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-01 21:02] - Agent storage verification pass after ack-fault and re-registration (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/storage/pool`: `ack-fault` on a pool that holds bindings or cache entries is now accepted (still local, root-only, audited, with the identity re-check and the marker comparison). The commit that clears the fault also holds every binding of the pool for reverification (`reverify`; a binding whose Delete began stays deleting) and records the verification pass the pool owes (`StoragePool.verify_pass`). Re-registration of such a pool records the same pass. A pool that owes a pass is `RECOVERING` with detail `verify_pass` (status field `verifyPass`) at once and at every start, and the end of recovery does not make it ready. `FinishVerifyPass` ends only the request the pass started under, never while a fault is latched; `VerifyPass` and `VerifyWake` expose the request and wake the storage loop.
+- `internal/agent/storage/binding`: The verification pass of a binding held for reverification: under its binding lock, a full read-only verification (READY and every file's identity, size, type, link count, owner, exact ACL and label); a binding that verifies loses its `reverify` hold, and only that hold, in one commit made only when its record is still the one verified, and is live again when it has no other hold and no Delete began on it; its pending READY rewrite is then completed. A binding that does not verify stays held, with the reason found recorded on the hold (`StorageHold.verify_failure`), shown by `Verify` and audited (`binding_reverify_failed`).
+- `internal/agent/storage/cache`: `PassScrub`, the deep scrub of a verification pass, which runs while the pool recovers and quarantines a corrupt entry like the maintenance scrub.
+- `internal/agent/daemon`: A pool's recovery runs its verification pass when one is owed (bindings, then the deep scrub of the cache, then the end of the request), at start, as soon as `ack-fault` or `reregister` requests one, and again on the recovery backoff after a failure.
+- `internal/agent/journal/journalpb`: `StoragePool.verify_pass` (field 15), the `StorageVerifyPass` message and `StorageHold.verify_failure` (field 3), additive.
+- `internal/agent/internal/guard`: 17 new guards (`pool-ack-reverify`, `pool-ack-requests-pass`, `pool-reregister-requests-pass`, `pool-reverify-keeps-deleting`, `pool-verify-pass-*`, `storage-reverify-*`, `storage-verify-pass-scrubs`, `storage-verify-pass-ends`), each killed by a behavioural test.
+- `docs/per-host-agent-development.md`: The verification pass, the pool state while it is owed, its limits, and that it cannot vouch for guest data lost to a writeback error.
+
+### Changed
+- `internal/agent/storage/pool`: Holding a pool's bindings for reverification no longer turns a deleting binding into a held one.
+
+### Why
+An fsync fault on a pool with bindings could not be acknowledged, so one writeback error left every VM on the pool unbootable until the agent was rebuilt; the bindings must instead be verified again, one by one and crash-safely, before the pool serves work again.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only (`virtrigaud_dev`, Linux); release builds are unchanged. No CRD or public proto change; the agent's internal journal schema gains optional fields. The pass checks identity and size only and cannot vouch for guest data lost to the writeback error.
+
 ## [2026-11-30 21:00] - Agent disk grow and the READY rewrite (development builds only)
 **Author:** @wrkode (William Rizzo)
 
