@@ -329,11 +329,11 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 			}
 			return "", refused(name, ReasonRefused, "no fsync fault is latched")
 		}
-		// clear is every commit below that clears the fault: in the same
+		// clearFault is every commit below that clears the fault: in the same
 		// transaction it holds the pool's bindings for reverification and
 		// records the verification pass the pool then owes.
 		var reverify, entries int
-		clear := func(tx *journal.Tx, next *pb.StoragePool) error {
+		clearFault := func(tx *journal.Tx, next *pb.StoragePool) error {
 			next.Fault = nil
 			var err error
 			if reverify, err = holdBindings(tx, name, guard.PoolAckReverify); err != nil {
@@ -394,7 +394,7 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 		}
 		if registering && rec.GetLastMarker() == nil {
 			next := clonePool(rec)
-			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return clear(tx, next) }); err != nil {
+			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return clearFault(tx, next) }); err != nil {
 				return "", err
 			}
 			return "run the interrupted command again", nil
@@ -407,18 +407,18 @@ func (m *Manager) AckFault(ctx context.Context, peer *Peer, name string) error {
 		case last.GetRenameUnconfirmed() && s.marker.sameWriter(last):
 			next := clonePool(rec)
 			next.LastMarker = s.marker.record()
-			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return clear(tx, next) }); err != nil {
+			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return clearFault(tx, next) }); err != nil {
 				return "", err
 			}
 			return "the marker rename was durable", nil
 		case last.GetRenameUnconfirmed() && s.marker.sameWriter(last.GetPrevious()):
-			if err := m.reconcile(ctx, p, rec, peer, clear); err != nil {
+			if err := m.reconcile(ctx, p, rec, peer, clearFault); err != nil {
 				return "", err
 			}
 			return "reconciled to the marker on the pool", nil
 		case s.marker.sameWriter(last):
 			next := clonePool(rec)
-			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return clear(tx, next) }); err != nil {
+			if _, err := m.update(ctx, "ack", func(tx *journal.Tx) error { return clearFault(tx, next) }); err != nil {
 				return "", err
 			}
 			return "", nil
