@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
 )
 
 type fakePoolRecovery struct {
@@ -155,5 +156,25 @@ func TestRecoverPoolRunsVerificationPass(t *testing.T) {
 	}
 	if sc.calls != 0 || len(pm.finished) != 0 {
 		t.Errorf("failed bindings: scrubbed %d, ended %v", sc.calls, pm.finished)
+	}
+}
+
+// The storage loop runs the recovery of a pool whose recovery failed, and
+// of a pool that owes a verification pass, never of a ready one.
+func TestOwesRecovery(t *testing.T) {
+	for _, c := range []struct {
+		st   pool.Status
+		want bool
+	}{
+		{pool.Status{Reason: pool.ReasonRecoveryFailed}, true},
+		{pool.Status{Reason: pool.ReasonRecovering, VerifyPass: true}, true},
+		{pool.Status{Reason: pool.ReasonRecoveryFailed, VerifyPass: true}, true},
+		{pool.Status{Reason: pool.ReasonRecovering}, false},
+		{pool.Status{Reason: pool.ReasonReady, Ready: true}, false},
+		{pool.Status{Reason: pool.ReasonFsyncFault, VerifyPass: true}, false},
+	} {
+		if got := owesRecovery(c.st); got != c.want {
+			t.Errorf("%+v: owes recovery %t, want %t", c.st, got, c.want)
+		}
 	}
 }
