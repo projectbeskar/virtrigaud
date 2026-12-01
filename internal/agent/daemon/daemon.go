@@ -186,7 +186,7 @@ var executorsWithStorage = map[string]bool{config.ExecutorFakeStorage: config.De
 // executorPlanVersion is the version of the plans the agent's executors
 // return. It changes when a plan of any executor changes in a way an
 // operation already in progress could not follow.
-const executorPlanVersion uint32 = 1
+const executorPlanVersion uint32 = 2
 
 // signerPollEvery is the pause between start-up attempts to reach the
 // signer. The start waits for the signer without a limit, in a not-ready

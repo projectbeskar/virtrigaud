@@ -56,6 +56,22 @@ func open(op *pb.StorageOp) bool {
 	return !storage.Terminal(op.GetSubStep()) && op.GetSubStep() != pb.StorageSubStep_STORAGE_SUB_STEP_HOLD
 }
 
+// resumable reports whether recovery resumes op: it is open, or it is a
+// held grow whose reason is retryable (a fault, a pool not ready, a read
+// that failed). Other holds stay held for an operator.
+func resumable(op *pb.StorageOp) bool {
+	if open(op) {
+		return true
+	}
+	if op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_RESIZE || op.GetSubStep() != pb.StorageSubStep_STORAGE_SUB_STEP_HOLD {
+		return false
+	}
+	if guard.Off(guard.StorageGrowHoldHard) {
+		return !guard.Off(guard.StorageGrowHoldRetryable)
+	}
+	return retryableHold(op.GetHoldReason()) && !guard.Off(guard.StorageGrowHoldRetryable)
+}
+
 // poolOps returns the binding operations recorded on the pool.
 func (m *Manager) poolOps(ctx context.Context, poolName string) ([]storedOp, error) {
 	var out []storedOp
@@ -140,7 +156,7 @@ func (m *Manager) recoverPool(ctx context.Context, poolName string, startup bool
 		}
 	}
 	for _, o := range ops {
-		if open(o.op) && (len(todo) == 0 || !bytes.Equal(todo[0].ref.OpID, o.ref.OpID) || todo[0].ref.Step != o.ref.Step) {
+		if resumable(o.op) && (len(todo) == 0 || !bytes.Equal(todo[0].ref.OpID, o.ref.OpID) || todo[0].ref.Step != o.ref.Step) {
 			todo = append(todo, o)
 		}
 	}
@@ -149,12 +165,15 @@ func (m *Manager) recoverPool(ctx context.Context, poolName string, startup bool
 	}
 	var errs []error
 	for _, o := range todo {
-		if !open(o.op) {
+		if !resumable(o.op) {
 			continue
 		}
 		if err := m.recoverOp(ctx, root, o); err != nil {
 			errs = append(errs, fmt.Errorf("storage operation %s: %w", hexID(o.ref.OpID), err))
 		}
+	}
+	if err := m.reconcileResizeMarkers(ctx, poolName); err != nil {
+		errs = append(errs, err)
 	}
 	if err := m.collectStaging(ctx, root, poolName); err != nil {
 		errs = append(errs, err)
@@ -236,7 +255,7 @@ func (m *Manager) recoverOp(ctx context.Context, root *fsx.Root, o storedOp) err
 		if err != nil {
 			return err
 		}
-		if !ok || !open(cur) {
+		if !ok || !resumable(cur) {
 			return nil
 		}
 		o.op = cur
@@ -253,11 +272,23 @@ func (m *Manager) recoverOp(ctx context.Context, root *fsx.Root, o storedOp) err
 		d := &deleteRun{m: m, ref: o.ref, vm: o.op.GetVmUid(), b: o.op.GetBindingId(), pool: o.op.GetPool(), root: root,
 			rec: o.op, tombstone: !storage.IsCompensationSubKey(o.ref.Step), frozen: frozen, recovery: true}
 		err = d.resume(ctx)
+	case pb.StorageOpKind_STORAGE_OP_KIND_RESIZE:
+		r := &resizeRun{m: m, ref: o.ref, vm: o.op.GetVmUid(), b: o.op.GetBindingId(), pool: o.op.GetPool(), root: root, rec: o.op,
+			target: o.op.GetTarget().GetSizeBytes(), frozen: frozen, recovery: true}
+		switch mode := o.op.GetTarget().GetFormat(); {
+		case mode == growOnline:
+			r.online = true
+			err = r.resume(ctx)
+		case mode == growOffline || guard.Off(guard.StorageGrowModeStrict):
+			err = r.resume(ctx)
+		default:
+			err = r.hold(ctx, HoldInconsistentStore, errors.New("the grow record names no known mode"))
+		}
 	default:
 		return nil
 	}
 	var se *Error
-	if errors.As(err, &se) && !se.Definite && se.Reason != "delete" && se.Reason != "store" && se.Reason != "discard" {
+	if errors.As(err, &se) && !se.Definite && se.Reason != "delete" && se.Reason != "grow" && se.Reason != "store" && se.Reason != "discard" {
 		m.audit(AuditEvent{Event: "binding_recovered", Pool: o.op.GetPool(), VM: o.op.GetVmUid(), Binding: hexID(o.op.GetBindingId()),
 			Op: hexID(o.ref.OpID), Reason: se.Reason})
 		return nil
@@ -569,7 +600,21 @@ func (m *Manager) verifyAll(ctx context.Context, poolName string) error {
 		if err != nil {
 			return err
 		}
-		v := m.verifyLocked(ctx, k.vm, k.b, brs[i], false, true)
+		br := brs[i]
+		if br.GetPendingReadyRewrite() != nil && !guard.Off(guard.StorageGrowPendingCompletes) {
+			// A grow whose READY rewrite did not fit is completed now, so
+			// that the verification below sees the rewritten record.
+			switch nb, err := m.completePending(ctx, k.vm, k.b, true); {
+			case err != nil:
+				m.audit(AuditEvent{Event: "binding_ready_pending", Pool: poolName, VM: k.vm, Binding: hexID(k.b), Reason: "retry", Detail: err.Error()})
+			case nb == nil || nb.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE:
+				held.Release()
+				continue
+			default:
+				br = nb
+			}
+		}
+		v := m.verifyLocked(ctx, k.vm, k.b, br, false, true)
 		held.Release()
 		if !v.Verified {
 			m.audit(AuditEvent{Event: "binding_unverified", Pool: poolName, VM: k.vm, Binding: hexID(k.b), Reason: string(v.Hold), Detail: v.Detail})

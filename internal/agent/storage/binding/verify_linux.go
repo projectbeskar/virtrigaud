@@ -392,6 +392,9 @@ func (m *Manager) Boot(ctx context.Context, vm string, b []byte, vmUnixUID uint3
 	case br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE && !guard.Off(guard.StorageBootLiveOnly):
 		return fail(string(HoldInconsistentStore), errors.New("binding "+br.GetState().String()))
 	}
+	if openResize(br, StepRef{}) && !guard.Off(guard.StorageBootGrowOpen) {
+		return fail(ReasonGrowInDoubt, nil)
+	}
 	st, ok := m.o.Pools.PoolStatus(br.GetPool())
 	if !ok || !st.Ready {
 		return fail(string(HoldPoolNotReady), nil)

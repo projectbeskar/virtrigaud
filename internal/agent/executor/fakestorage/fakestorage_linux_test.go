@@ -56,8 +56,9 @@ import (
 )
 
 var (
-	kCreate = providerv1.OperationKind_OPERATION_KIND_CREATE
-	kDelete = providerv1.OperationKind_OPERATION_KIND_DELETE
+	kCreate      = providerv1.OperationKind_OPERATION_KIND_CREATE
+	kDelete      = providerv1.OperationKind_OPERATION_KIND_DELETE
+	kReconfigure = providerv1.OperationKind_OPERATION_KIND_RECONFIGURE
 )
 
 func rid() []byte {
@@ -87,6 +88,13 @@ func TestPlanOrder(t *testing.T) {
 	assert.Equal(t, fakestorage.StepPrepareStorage, create[0].Name)
 	assert.False(t, fs.RunsWithoutRequest(kCreate))
 	assert.True(t, fs.RunsWithoutRequest(kDelete))
+
+	reconf, err := fs.Plan(kReconfigure)
+	require.NoError(t, err)
+	require.Len(t, reconf, 2)
+	assert.Equal(t, executor.Step{Name: fakestorage.StepStorageGrow, Irreversible: true}, reconf[0])
+	assert.Equal(t, "reconfigure", reconf[1].Name)
+	assert.False(t, fs.RunsWithoutRequest(kReconfigure), "a reconfigure needs its disk size")
 }
 
 // hx is an agent-like harness: a store with the storage buckets over a
@@ -103,8 +111,9 @@ type hx struct {
 	srv   *httptest.Server
 	fence vmmfence.Fence
 
-	mu    sync.Mutex
-	crash func(journal.Point) bool
+	mu       sync.Mutex
+	crash    func(journal.Point) bool
+	attempts map[string]uint64
 
 	s *opstore.Store
 	c *cache.Cache
@@ -225,7 +234,15 @@ func (x *hx) payload() []byte {
 func (x *hx) admit(vm string, b []byte, kind providerv1.OperationKind, payload []byte) opstore.OpRef {
 	x.t.Helper()
 	d := sha256.Sum256(rid())
-	r := opstore.Request{ProviderUID: "p", EnrolmentID: x.enrol, OpID: rid(), VMUID: vm, BindingID: b, Kind: kind, Attempt: 1,
+	x.mu.Lock()
+	if x.attempts == nil {
+		x.attempts = map[string]uint64{}
+	}
+	key := vm + kind.String()
+	x.attempts[key]++
+	attempt := x.attempts[key]
+	x.mu.Unlock()
+	r := opstore.Request{ProviderUID: "p", EnrolmentID: x.enrol, OpID: rid(), VMUID: vm, BindingID: b, Kind: kind, Attempt: attempt,
 		IntentDigest: d[:], MintEpoch: opstore.Epoch{Counter: 2, Holder: rid()}, Actor: "test", RequestBytes: payload}
 	dec, err := x.s.Admit(context.Background(), r)
 	require.NoError(x.t, err)
@@ -398,4 +415,144 @@ func TestSpecFromRequest(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.Spec(executor.Operation{VMUID: "vm-a", BindingID: rid(), Payload: p})
 	assert.Error(t, err)
+}
+
+// reconfigurePayload is a Reconfigure request whose class names a default
+// disk size of gib GiB (none when gib is 0).
+func reconfigurePayload(t *testing.T, gib int) []byte {
+	t.Helper()
+	desired := `{"Class":{"CPU":2,"MemoryMiB":2048}}`
+	if gib > 0 {
+		desired = `{"Class":{"CPU":2,"MemoryMiB":2048,"DiskDefaults":{"SizeGiB":` + strconv.Itoa(gib) + `}}}`
+	}
+	b, err := proto.Marshal(&providerv1.ReconfigureRequest{Id: "vm", DesiredJson: desired})
+	require.NoError(t, err)
+	return b
+}
+
+func (x *hx) mustCreate(vm string, b []byte) {
+	x.t.Helper()
+	_, v := x.run(vm, b, kCreate, x.payload())
+	require.Equal(x.t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+}
+
+// A Reconfigure through the operation store grows the root disk to the
+// class's default disk size and rewrites READY; one that names no disk size
+// completes and changes nothing on the pool.
+func TestReconfigureGrowsRootDisk(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-grow", rid()
+	x.mustCreate(vm, b)
+	disk := filepath.Join(x.bindingDir(vm, b), "disk.raw")
+
+	ref, v := x.run(vm, b, kReconfigure, reconfigurePayload(t, 0))
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	assert.NotNil(t, ref.OpID)
+	fi, err := os.Stat(disk)
+	require.NoError(t, err)
+	assert.Equal(t, int64(256<<10), fi.Size())
+
+	_, v = x.run(vm, b, kReconfigure, reconfigurePayload(t, 1))
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	fi, err = os.Stat(disk)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1<<30), fi.Size())
+	vr, err := x.m.Verify(context.Background(), vm, b)
+	require.NoError(t, err)
+	assert.True(t, vr.Verified, vr.Detail)
+	assert.Equal(t, uint64(2), vr.Gen)
+
+	// The same size again is done with nothing to change.
+	_, v = x.run(vm, b, kReconfigure, reconfigurePayload(t, 1))
+	assert.Equal(t, opstore.StateCompleted, v.State, "the same size is done: %s", v.Reason)
+	vr, err = x.m.Verify(context.Background(), vm, b)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), vr.Gen, "nothing was rewritten")
+}
+
+// A grow interrupted after its step's intent and before any storage record
+// (nothing reached the disk) is OutcomeUnknown in recovery (the goal is not
+// observed): the disk stays as it was and the binding verifies.
+func TestGrowInterruptedBeforeStorageRecord(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-gi", rid()
+	x.mustCreate(vm, b)
+	x.crashAtIntent(1)
+	ref, _ := x.run(vm, b, kReconfigure, reconfigurePayload(t, 1))
+	x.restart()
+	v, _, err := x.s.Lookup(context.Background(), ref)
+	require.NoError(t, err)
+	assert.Equal(t, opstore.StateOutcomeUnknown, v.State, "goal not observed (recovery has no request bytes): conservative, reason %s", v.Reason)
+	fi, err := os.Stat(filepath.Join(x.bindingDir(vm, b), "disk.raw"))
+	require.NoError(t, err)
+	assert.Equal(t, int64(256<<10), fi.Size())
+	vr, err := x.m.Verify(context.Background(), vm, b)
+	require.NoError(t, err)
+	assert.True(t, vr.Verified, vr.Detail)
+}
+
+// A grow whose storage step holds ends OutcomeUnknown on the live path and in
+// recovery, never FailedDirty (the goal of a held grow is an error).
+func TestGrowHoldIsOutcomeUnknown(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-gh", rid()
+	x.mustCreate(vm, b)
+	ref := x.admit(vm, b, kReconfigure, reconfigurePayload(t, 1))
+	x.putHold(ref, 0, pb.StorageOpKind_STORAGE_OP_KIND_RESIZE, vm, b)
+	v, _ := x.s.Execute(context.Background(), ref, reconfigurePayload(t, 1))
+	assert.Equal(t, opstore.StateOutcomeUnknown, v.State, "live: reason %s", v.Reason)
+
+	vm3, b3 := "vm-gh3", rid()
+	x.mustCreate(vm3, b3)
+	r3 := x.admit(vm3, b3, kReconfigure, reconfigurePayload(t, 1))
+	x.putHold(r3, 0, pb.StorageOpKind_STORAGE_OP_KIND_RESIZE, vm3, b3)
+	x.crashAtIntent(1)
+	_, _ = x.s.Execute(context.Background(), r3, reconfigurePayload(t, 1))
+	x.restart()
+	v3, _, err := x.s.Lookup(context.Background(), r3)
+	require.NoError(t, err)
+	assert.Equal(t, opstore.StateOutcomeUnknown, v3.State, "recovery: reason %s", v3.Reason)
+}
+
+// A grow's request without bytes is not performed; a request that does not
+// decode is not performed and its error never quotes it.
+func TestGrowRequestErrors(t *testing.T) {
+	e, err := fakestorage.New(fakestorage.Options{Dir: t.TempDir(), Pool: "pool-a", UIDBase: 200000, UIDCount: 1000})
+	require.NoError(t, err)
+	step := executor.Step{Name: fakestorage.StepStorageGrow, Irreversible: true}
+	op := executor.Operation{OpID: rid(), VMUID: "vm-a", BindingID: rid(), Kind: kReconfigure}
+	err = e.Run(context.Background(), op, step)
+	assert.ErrorIs(t, err, executor.ErrNotPerformed)
+	op.Payload = []byte("\xff\xff CANARY")
+	err = e.Run(context.Background(), op, step)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.NotContains(t, err.Error(), "CANARY")
+	bad, merr := proto.Marshal(&providerv1.ReconfigureRequest{DesiredJson: "{CANARY"})
+	require.NoError(t, merr)
+	op.Payload = bad
+	err = e.Run(context.Background(), op, step)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.NotContains(t, err.Error(), "CANARY")
+}
+
+// A grow step whose request names no disk size has nothing to do: its goal
+// holds (and its inspection finds it present) with the request bytes, and
+// without them nothing is known (no record: false).
+func TestGrowGoalOfNoOpStep(t *testing.T) {
+	e, err := fakestorage.New(fakestorage.Options{Dir: t.TempDir(), Pool: "pool-a", UIDBase: 200000, UIDCount: 1000})
+	require.NoError(t, err)
+	x := newHx(t)
+	e.Attach(x.m, x.s.Journal())
+	step := executor.Step{Name: fakestorage.StepStorageGrow, Irreversible: true}
+	op := executor.Operation{OpID: rid(), VMUID: "vm-a", BindingID: rid(), Kind: kReconfigure, Payload: reconfigurePayload(t, 0)}
+	ok, err := e.Goal(context.Background(), op, step)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ev, err := e.Inspect(context.Background(), op, step)
+	require.NoError(t, err)
+	assert.Equal(t, executor.EvidencePresent, ev)
+	op.Payload = nil
+	ok, err = e.Goal(context.Background(), op, step)
+	require.NoError(t, err)
+	assert.False(t, ok)
 }

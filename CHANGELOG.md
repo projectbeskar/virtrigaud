@@ -5,6 +5,34 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-30 21:00] - Agent disk grow and the READY rewrite (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/storage/binding`: `GrowOffline`, `RecordOnlineGrow` and `GrowGoal` (signatures unchanged) now work. An offline grow of the root disk: write-ahead intent (re-reading the owning operation in its transaction), positive no-VMM evidence without a kill, the OFD write pin on the verified descriptor, `ftruncate` only when the disk is below the target (a larger disk is never truncated down), `fsync` of the disk, the READY rewrite, terminal with the pool marker bump. A target below the recorded smallest size is refused (`SHRINK_REFUSED`), one equal to it is done with nothing changed; sizes are capped at 2^62 and the space need is overflow-checked. The record of an online grow (the VMM grew the disk) takes no evidence, pin or extension, holds a disk below the target (`grow_size_below_target`) and otherwise makes the size durable and rewrites READY. Recovery resolves an open `resize` record from the pool: READY already rewritten rolls the terminal forward, a disk at the target gets its READY rewrite, a disk below it is not performed (`GROW_REVERTED`), a frozen enrolment's grow holds (`frozen_resize`) and an unexpected generation holds (`ready_gen_mismatch`). `GrowGoal` answers false only for a positively not-performed grow, never for a hold.
+- `internal/agent/storage/binding`: The READY rewrite sub-protocol (stale `READY.part` removed, exclusive create, fsync, rename over READY, fsync of the binding directory, generation plus one committed in the terminal). A rewrite that does not fit on the pool ends the grow done with a pending rewrite on the binding record; the start-up verification pass completes it, and the next grow of the binding completes it first.
+- `internal/agent/journal/journalpb`: `StorageBinding.pending_ready_rewrite` (field 10) and the `StoragePendingReady` message (additive; the store schema number is unchanged); `StorageBinding.open_resize` (field 11).
+- `internal/agent/executor/fakestorage`: The Reconfigure plan is `storage-grow (Irreversible), reconfigure`; the grow target is the request's class default disk size, and a request without one leaves the step a no-op. Reconfigure now needs its request bytes.
+- `internal/agent/internal/guard`: 29 new guards (`storage-grow-*`, `storage-boot-grow-open`, `storage-sync-grow`, `storage-sync-ready-rewrite-part`, `storage-sync-ready-rewrite-dir`, `storage-ready-rewrite-*`), each killed by a test.
+- `internal/agent/storage/binding` (security review): An fsync or I/O fault that reports ENOSPC or EDQUOT during a READY rewrite holds the grow and latches the pool (also in a pending completion) instead of leaving the rewrite pending. Completing a pending rewrite holds the binding only on definite evidence (generation mismatch, a disk below the recorded size); other verification failures stay pending and are retried. A grow refuses a binding with another unfinished or held resize record (`GROW_IN_DOUBT`), a boot too; recovery of a grow refuses a tombstoned binding and holds a non-live one and reads its mode strictly. `GrowGoal` with no record is reached only at exactly the recorded size. READY rewrites use the verified record and never lower a size.
+- `internal/agent/storage/binding` (re-review): Recovery reopens a held grow whose reason is retryable (`fsync_error`, `pool_not_ready`, `unverifiable`, `binding_missing`) and resumes it, so one fsync fault no longer leaves the VM unbootable; `ready_gen_mismatch`, `inconsistent_store`, `frozen_resize` and `grow_size_below_target` stay hard holds (only a fenced Delete resolves them today). A boot and another grow read a binding-level open-resize mark (`StorageBinding.open_resize`, field 11, set at the grow's intent, cleared at its terminal) instead of scanning the pool's operation records; recovery repairs the mark from the records, which win. Five new guards (`storage-grow-hold-retryable`, `storage-grow-hold-hard`, `storage-grow-marker-*`).
+- `internal/agent/executor/fakestorage`: A grow step whose request names no disk size has its goal true.
+- `docs/per-host-agent-development.md`: Disk grow, the READY rewrite, its recovery table and the pending rewrite.
+
+### Changed
+- `internal/agent/daemon`: The executor plan version is 2 (the fakestorage Reconfigure plan gained a step); a store written with version 1 plans is refused for that executor only while an operation is not terminal.
+- `internal/agent/storage/binding`: Recovery resolves `resize` records; the hold set gains `frozen_resize` and `grow_size_below_target`; `ready_gen_mismatch` is now used.
+
+### Why
+A VM's root disk must grow crash-safely, with the completion marker agreeing with the store at every power-loss point, before the hypervisor executor depends on it.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only (`virtrigaud_dev`, Linux); release builds are unchanged. No CRD change; the journal record schema gains one optional field.
+
 ## [2026-11-30 18:00] - Agent disk bindings and the fakestorage executor (development builds only)
 **Author:** @wrkode (William Rizzo)
 

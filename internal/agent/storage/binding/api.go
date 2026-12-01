@@ -151,8 +151,14 @@ const (
 	// HoldPoolNotReady: the binding's pool is not ready.
 	HoldPoolNotReady HoldReason = "pool_not_ready"
 	// HoldReadyGenMismatch: a READY rewrite found a generation that is
-	// neither the store's nor the next one (reserved for disk grow).
+	// neither the store's nor the next one.
 	HoldReadyGenMismatch HoldReason = "ready_gen_mismatch"
+	// HoldFrozenResize: a disk grow of a frozen or retired enrolment had
+	// not rewritten READY; the rewrite is never performed on its behalf.
+	HoldFrozenResize HoldReason = "frozen_resize"
+	// HoldGrowSizeBelowTarget: the record of an online grow found the disk
+	// below the target the VMM reported it had grown to.
+	HoldGrowSizeBelowTarget HoldReason = "grow_size_below_target"
 	// HoldPoolReregistered: the binding's pool was registered again after
 	// its identity changed (the pool layer holds the pool's operations
 	// with this reason).
@@ -184,7 +190,7 @@ const (
 	// the staging was removed.
 	ReasonStagingFailed = "STAGING_FAILED"
 	// ReasonNotImplemented: the step is part of the frozen API but not
-	// implemented yet; nothing was done.
+	// implemented; nothing was done. No step returns it now.
 	ReasonNotImplemented = "NOT_IMPLEMENTED"
 	// ReasonNoBirthTime: the pool's filesystem reported no birth time for a
 	// new file before the publish; the staging was removed.
@@ -192,6 +198,26 @@ const (
 	// ReasonNotCreatedHere: an undo was asked for a binding this operation
 	// did not create, one that may have booted, or one whose VM may run.
 	ReasonNotCreatedHere = "NOT_CREATED_BY_OPERATION"
+	// ReasonNoBinding: the binding has no record.
+	ReasonNoBinding = "NO_BINDING"
+	// ReasonBindingNotLive: the binding is deleting or held.
+	ReasonBindingNotLive = "BINDING_NOT_LIVE"
+	// ReasonShrinkRefused: a grow target is below the disk's recorded
+	// smallest size; a disk is never shrunk.
+	ReasonShrinkRefused = "SHRINK_REFUSED"
+	// ReasonVMMPresent: a VMM holds the disk; an offline grow never kills.
+	ReasonVMMPresent = "VMM_PRESENT"
+	// ReasonVMMEvidenceUnknown: the no-VMM evidence could not be obtained;
+	// nothing was changed.
+	ReasonVMMEvidenceUnknown = "VMM_EVIDENCE_UNKNOWN"
+	// ReasonGrowReverted: recovery found the disk below the grow's target:
+	// the grow never reached the disk, or power loss took it back.
+	ReasonGrowReverted = "GROW_REVERTED"
+	// ReasonGrowInDoubt: another grow of the binding is unfinished or held.
+	ReasonGrowInDoubt = "GROW_IN_DOUBT"
+	// ReasonPendingReady: a pending READY rewrite of an earlier grow could
+	// not be completed, so no new grow was started.
+	ReasonPendingReady = "PENDING_READY"
 )
 
 // Limits.

@@ -38,12 +38,20 @@ limitations under the License.
 //     tombstone in the intent's transaction, the kill and positive no-VMM
 //     evidence, a write pin on every file across the rename to the trash,
 //     then removal and the terminal.
+//   - GrowOffline, the Reconfigure plan's storage-grow step, and
+//     RecordOnlineGrow, the record of a grow the VMM made: a journalled
+//     sub-protocol (write-ahead intent, no-VMM evidence and a pin for an
+//     offline grow, ftruncate only below the target, fsync of the disk, the
+//     READY rewrite through READY.part, terminal with the pool marker bump).
+//     A READY rewrite that does not fit on the pool is left pending on the
+//     binding record and completed by the start-up verification pass.
 //   - UndoCreate: the storage half of a compensation, reserved for the
 //     operation store's compensation design (no tombstone).
 //   - Verify (read-only) and Boot, which keeps the binding lock until the
 //     VMM holds its own lock on the verified inodes (BootHandle).
 //   - Recover, at agent start: every unfinished storage operation is
-//     finished or discarded, from records only.
+//     finished or discarded, from records only (a grow is completed when the
+//     disk reached its target and is not performed when it did not).
 //
 // # Files
 //

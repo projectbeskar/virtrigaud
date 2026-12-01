@@ -180,11 +180,18 @@ type fakeFence struct {
 	helpers   int
 	helperOps [][]byte
 	rec       func(string)
+	// flipAt, when positive, makes every Absent call from the flipAt-th on
+	// report a VMM present (one that started after the first looks).
+	flipAt, calls int
 }
 
 func (f *fakeFence) Absent(context.Context, string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls++
+	if f.flipAt > 0 && f.calls >= f.flipAt {
+		return false, nil
+	}
 	return f.absent, f.err
 }
 

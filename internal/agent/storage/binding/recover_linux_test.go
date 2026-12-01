@@ -282,18 +282,3 @@ func TestReferencedAndTraces(t *testing.T) {
 	_, err = x.m.Traces(context.Background(), executor.Operation{OpID: rid()})
 	assert.Error(t, err, "a pool that cannot be scanned gives no retirement")
 }
-
-// The grow methods are part of the frozen API but not implemented: they do
-// nothing and say so definitely; their goal is unknown, never false.
-func TestGrowNotImplemented(t *testing.T) {
-	x := newBx(t)
-	ref, _ := x.runnable()
-	err := x.m.GrowOffline(context.Background(), ref, "vm-a", rid(), 1<<30)
-	require.ErrorIs(t, err, executor.ErrNotPerformed)
-	assert.Equal(t, ReasonNotImplemented, ReasonOf(err))
-	assert.ErrorIs(t, x.m.RecordOnlineGrow(context.Background(), ref, "vm-a", rid(), 1<<30), executor.ErrNotPerformed)
-	_, err = x.m.GrowGoal(context.Background(), ref, "vm-a", rid(), 1<<30)
-	assert.ErrorIs(t, err, ErrInDoubt)
-	_, ok := x.op(ref)
-	assert.False(t, ok, "nothing recorded")
-}
