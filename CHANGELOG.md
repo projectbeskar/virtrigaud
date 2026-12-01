@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/agent/storage/binding`: The verification pass of a binding held for reverification: under its binding lock, a full read-only verification (READY and every file's identity, size, type, link count, owner, exact ACL and label); a binding that verifies loses its `reverify` hold, and only that hold, in one commit made only when its record is still the one verified, and is live again when it has no other hold and no Delete began on it; its pending READY rewrite is then completed. A binding that does not verify stays held, with the reason found recorded on the hold (`StorageHold.verify_failure`), shown by `Verify` and audited (`binding_reverify_failed`).
 - `internal/agent/storage/cache`: `PassScrub`, the deep scrub of a verification pass, which runs while the pool recovers and quarantines a corrupt entry like the maintenance scrub.
 - `internal/agent/daemon`: A pool's recovery runs its verification pass when one is owed (bindings, then the deep scrub of the cache, then the end of the request), at start, as soon as `ack-fault` or `reregister` requests one, and again on the recovery backoff after a failure.
-- `internal/agent/journal/journalpb`: `StoragePool.verify_pass` (field 15), the `StorageVerifyPass` message and `StorageHold.verify_failure` (field 3), additive.
+- `internal/agent/journal/journalpb`: `StoragePool.verify_pass` (field 15), the `StorageVerifyPass` message, `StorageHold.verify_failure` (field 3) and `StorageHold.pass_seq` (field 4), additive.
+- Security review: a newer pass request renews every binding's reverify hold with its request (`pass_seq`), and a release also requires the pool's pass request to be the one read before the binding was verified, so a verification made before a second acknowledgement or a re-registration never releases a binding. Grow recovery proceeds on a binding held only for reverification, so a grow held by the fault is resolved by the pass instead of becoming `inconsistent_store`. The forward repair keeps a pool that owes a pass `RECOVERING`; a superseded or failed pass runs again as soon as a new pass is requested. Five more guards (`pool-reverify-hold-renewed`, `pool-verify-pass-latch-kept`, `pool-repair-keeps-verify-pass`, `storage-reverify-same-request`, `storage-grow-reverify-only`).
 - `internal/agent/internal/guard`: 17 new guards (`pool-ack-reverify`, `pool-ack-requests-pass`, `pool-reregister-requests-pass`, `pool-reverify-keeps-deleting`, `pool-verify-pass-*`, `storage-reverify-*`, `storage-verify-pass-scrubs`, `storage-verify-pass-ends`), each killed by a behavioural test.
 - `docs/per-host-agent-development.md`: The verification pass, the pool state while it is owed, its limits, and that it cannot vouch for guest data lost to a writeback error.
 
@@ -29,6 +30,7 @@ An fsync fault on a pool with bindings could not be acknowledged, so one writeba
 - [ ] Config change only
 - [ ] Documentation only
 - Development builds only (`virtrigaud_dev`, Linux); release builds are unchanged. No CRD or public proto change; the agent's internal journal schema gains optional fields. The pass checks identity and size only and cannot vouch for guest data lost to the writeback error.
+- Do not downgrade the agent while a verification pass is owed: an older agent ignores `verify_pass` and would serve the pool and its cache unscrubbed.
 
 ## [2026-11-30 21:00] - Agent disk grow and the READY rewrite (development builds only)
 **Author:** @wrkode (William Rizzo)
