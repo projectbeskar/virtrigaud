@@ -80,6 +80,21 @@ const (
 	// providerFencingReasonNotHeld is the condition's reason while the
 	// Provider is not held.
 	providerFencingReasonNotHeld = "EpochCommitted"
+	// ProviderConditionRevocationNotLogged is True while host revocations
+	// applied during an external authority log outage are not yet written
+	// to the log (an alarm: the Provider is not held for it).
+	ProviderConditionRevocationNotLogged = "RevocationNotLogged"
+	// providerRevocationsQueued and providerRevocationsLogged are its
+	// reasons.
+	providerRevocationsQueued = "RevocationsQueued"
+	providerRevocationsLogged = "RevocationsLogged"
+	// ProviderConditionAuthorityLogStaticCredentials is True while the
+	// external authority log's store is reached with static credentials.
+	ProviderConditionAuthorityLogStaticCredentials = "AuthorityLogStaticCredentials"
+	// providerLogStaticCredentials and providerLogWorkloadIdentity are its
+	// reasons.
+	providerLogStaticCredentials = "StaticCredentials" // #nosec G101 -- a condition reason, not a credential
+	providerLogWorkloadIdentity  = "WorkloadIdentity"
 	// fencingHeldRecheck is how soon a held Provider is evaluated again.
 	fencingHeldRecheck = time.Minute
 	// fencingRecheck is how often a Provider that is not held is
@@ -115,6 +130,14 @@ func clampInt64(v uint64) int64 {
 	return int64(v)
 }
 
+// clampInt32 converts a count for the status.
+func clampInt32(v int) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(v) // #nosec G115 -- bounded above; counts are never negative
+}
+
 // reconcileFencingStatus evaluates a fencing Provider's authority and
 // records it in status.fencing and the FencingAuthorityHeld condition. It
 // returns when the Provider should be evaluated again. It writes nothing
@@ -124,7 +147,9 @@ func (r *ProviderReconciler) reconcileFencingStatus(ctx context.Context, provide
 	configured := st.LogConfigured
 	status := &infravirtrigaudiov1beta1.ProviderFencingStatus{
 		EALConfigured:       &configured,
+		EALObjectLock:       st.LogObjectLock,
 		AuthorityGeneration: clampInt64(st.Generation),
+		RevocationsUnlogged: clampInt32(st.RevocationsUnlogged),
 	}
 	cond := metav1.Condition{
 		Type:               ProviderConditionFencingAuthorityHeld,
@@ -145,5 +170,25 @@ func (r *ProviderReconciler) reconcileFencingStatus(ctx context.Context, provide
 	}
 	provider.Status.Fencing = status
 	meta.SetStatusCondition(&provider.Status.Conditions, cond)
+	rev := metav1.Condition{Type: ProviderConditionRevocationNotLogged, ObservedGeneration: provider.Generation,
+		Status: metav1.ConditionFalse, Reason: providerRevocationsLogged,
+		Message: "no host revocation is waiting to be written to the external authority log"}
+	if st.RevocationsUnlogged > 0 {
+		rev.Status, rev.Reason = metav1.ConditionTrue, providerRevocationsQueued
+		rev.Message = "host revocations were applied during an external authority log outage and are queued until " +
+			"the log is back; after an etcd restore taken in the meantime, re-check them from the API audit log"
+	}
+	meta.SetStatusCondition(&provider.Status.Conditions, rev)
+	if st.LogConfigured {
+		sc := metav1.Condition{Type: ProviderConditionAuthorityLogStaticCredentials, ObservedGeneration: provider.Generation,
+			Status: metav1.ConditionFalse, Reason: providerLogWorkloadIdentity,
+			Message: "the external authority log's store is reached with the workload's identity"}
+		if st.LogStaticCredentials {
+			sc.Status, sc.Reason = metav1.ConditionTrue, providerLogStaticCredentials
+			sc.Message = "the external authority log's store is reached with static credentials from a Secret " +
+				"(a development convenience; use a workload identity)"
+		}
+		meta.SetStatusCondition(&provider.Status.Conditions, sc)
+	}
 	return next
 }

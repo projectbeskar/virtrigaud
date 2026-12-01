@@ -42,6 +42,7 @@ import (
 
 	"github.com/go-logr/logr"
 
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 )
 
@@ -72,6 +73,16 @@ const (
 	certifyRefill = time.Minute
 )
 
+// Rate limit of record signatures: a manager signs a record per acquisition,
+// revocation, retirement and checkpoint, a burst of them at a term's start
+// (one or two per fencing Provider).
+const (
+	// recordBurst is the number of record signatures allowed at once.
+	recordBurst = 200
+	// recordRefill is the interval at which one more is allowed.
+	recordRefill = 500 * time.Millisecond
+)
+
 // ServerConfig configures a Server.
 type ServerConfig struct {
 	// Backend holds the issuer keys. Required.
@@ -99,6 +110,9 @@ type Server struct {
 	mu     sync.Mutex
 	tokens float64
 	last   time.Time
+	// recordTokens and recordLast are the record signatures' bucket.
+	recordTokens float64
+	recordLast   time.Time
 }
 
 // NewServer returns a sidecar server for cfg.
@@ -116,7 +130,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Server{cfg: cfg, now: now, tokens: certifyBurst, last: now()}, nil
+	t := now()
+	return &Server{cfg: cfg, now: now, tokens: certifyBurst, last: t, recordTokens: recordBurst, recordLast: t}, nil
 }
 
 // Handler returns the sidecar's HTTP handler.
@@ -125,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(PathGrantKeys, s.certify)
 	mux.HandleFunc(PathGenerations, s.generations)
 	mux.HandleFunc(PathChain, s.chain)
+	mux.HandleFunc(PathAuthorityRecords, s.signRecord)
 	return mux
 }
 
@@ -282,6 +298,81 @@ func (s *Server) certify(w http.ResponseWriter, r *http.Request) {
 	s.cfg.Logger.Info("Grant key certified", "kind", "certify_grant_key", "generation", req.Generation,
 		"leafDigest", digest(der), "publicKeyDigest", digest(req.PublicKey), "notAfter", notAfter.UTC())
 	reply(w, CertifyResponse{Leaf: der, Issuer: issuerCert.Raw})
+}
+
+// allowRecord takes one record-signature token, refilled at recordRefill up
+// to recordBurst.
+func (s *Server) allowRecord() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if elapsed := now.Sub(s.recordLast); elapsed > 0 {
+		s.recordTokens = min(recordBurst, s.recordTokens+float64(elapsed)/float64(recordRefill))
+	}
+	s.recordLast = now
+	if s.recordTokens < 1 {
+		return false
+	}
+	s.recordTokens--
+	return true
+}
+
+// signRecord signs an external authority log record with generation g's
+// issuer key: only an input that is the frame of a well-formed record of
+// this install at g (the record role), so the key signs nothing else
+// through this path.
+func (s *Server) signRecord(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		refuse(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	var req RecordSignRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxRecordRequestBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.More() {
+		refuse(w, http.StatusBadRequest, "the request is not a record signing request")
+		return
+	}
+	gens := s.cfg.Backend.Generations()
+	if (len(gens) == 0 || req.Generation != gens[len(gens)-1]) && !mutationOff(guardRecordCurrentGeneration) {
+		// A retired generation's issuer key signs no record: the log reads
+		// a record's generation as its incarnation's, and an older
+		// generation's record could otherwise rewrite history.
+		refuse(w, http.StatusForbidden, "records are signed only by the current generation's issuer")
+		return
+	}
+	issuerCert, issuerKey, ok := s.cfg.Backend.Issuer(req.Generation)
+	if !ok {
+		refuse(w, http.StatusNotFound, "no certified issuer for that generation")
+		return
+	}
+	if err := operation.CheckAuthorityRecordInput(req.Input, s.cfg.Backend.InstallID(), req.Generation); err != nil &&
+		!mutationOff(guardRecordInputShape) {
+		refuse(w, http.StatusBadRequest, "the input is not an authority log record of this install and generation")
+		return
+	}
+	pub, ok := issuerCert.PublicKey.(*ecdsa.PublicKey)
+	if !ok {
+		refuse(w, http.StatusInternalServerError, "the issuer key is not an ECDSA key")
+		return
+	}
+	if !s.allowRecord() {
+		s.cfg.Logger.Info("Record signature refused: rate limit", "kind", "sign_authority_record", "generation", req.Generation)
+		refuse(w, http.StatusTooManyRequests, "rate limited")
+		return
+	}
+	d := sha256.Sum256(req.Input)
+	sig, err := issuerKey.Sign(rand.Reader, d[:], crypto.SHA256)
+	if err == nil {
+		sig, err = grantverify.NormalizeLowS(sig, pub.Curve)
+	}
+	if err != nil {
+		refuse(w, http.StatusInternalServerError, "the record cannot be signed")
+		return
+	}
+	s.cfg.Logger.Info("Authority record signed", "kind", "sign_authority_record", "generation", req.Generation,
+		"inputDigest", digest(req.Input))
+	reply(w, RecordSignResponse{Signature: sig, Issuer: issuerCert.Raw})
 }
 
 // generations lists the certified generations.

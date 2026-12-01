@@ -35,6 +35,10 @@ const (
 	PathChain = "/v1/chain"
 	// QueryGeneration names the generation of PathChain.
 	QueryGeneration = "generation"
+	// PathAuthorityRecords signs an external authority log record with a
+	// generation issuer's key in its record role (POST RecordSignRequest,
+	// RecordSignResponse).
+	PathAuthorityRecords = "/v1/authority-records"
 )
 
 // Grant-key lifetime and renewal.
@@ -56,6 +60,10 @@ const (
 // maxRequestBytes bounds a request body.
 const maxRequestBytes = 4 << 10
 
+// maxRecordRequestBytes bounds a record signing request body (a record of
+// up to operation.MaxAuthorityRecordBytes, base64 in JSON).
+const maxRecordRequestBytes = 2 << 20
+
 // maxResponseBytes bounds a response body the client reads.
 const maxResponseBytes = 64 << 10
 
@@ -73,6 +81,27 @@ type CertifyRequest struct {
 type CertifyResponse struct {
 	// Leaf is the grant-signing leaf, DER.
 	Leaf []byte `json:"leaf"`
+	// Issuer is the generation's issuer certificate, DER.
+	Issuer []byte `json:"issuer"`
+}
+
+// RecordSignRequest asks the sidecar to sign an external authority log
+// record. The sidecar signs only an input that
+// operation.CheckAuthorityRecordInput accepts for its install and the named
+// generation.
+type RecordSignRequest struct {
+	// Generation is the authority generation whose issuer signs.
+	Generation uint64 `json:"generation"`
+	// Input is the record's signature input
+	// (operation.AuthorityRecordSignatureInput).
+	Input []byte `json:"input"`
+}
+
+// RecordSignResponse is a record's signature and the issuer that made it.
+type RecordSignResponse struct {
+	// Signature is the ECDSA signature over SHA-256 of the input, ASN.1 DER,
+	// low-S.
+	Signature []byte `json:"signature"`
 	// Issuer is the generation's issuer certificate, DER.
 	Issuer []byte `json:"issuer"`
 }

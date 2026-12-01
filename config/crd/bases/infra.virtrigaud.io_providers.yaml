@@ -2279,8 +2279,10 @@ spec:
                     type: boolean
                   ealObjectLock:
                     description: |-
-                      EALObjectLock names the object-lock mode the external authority
-                      log's store reports. Not populated in this release.
+                      EALObjectLock names the retention mode the external authority log's
+                      store applied when it last qualified (COMPLIANCE); empty while no log
+                      is configured or the store does not qualify. Development builds with
+                      the external authority log only.
                     type: string
                   epoch:
                     description: |-
@@ -2303,7 +2305,8 @@ spec:
                   revocationsUnlogged:
                     description: |-
                       RevocationsUnlogged counts host revocations applied but not yet
-                      written to the external authority log. Not populated in this release.
+                      written to the external authority log (queued during a log outage).
+                      Development builds with the external authority log only.
                     format: int32
                     minimum: 0
                     type: integer

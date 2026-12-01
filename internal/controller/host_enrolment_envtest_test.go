@@ -40,6 +40,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity/certrequest"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity/hostidentitytest"
@@ -1169,6 +1170,90 @@ var _ = Describe("Per-host agent enrolment (envtest)", func() {
 			To(Equal(infravirtrigaudiov1beta1.HostReasonAgentCertificateExpired))
 	})
 
+	It("records a fencing Provider's revocation in the authority log before retiring the enrolment", func() {
+		e := newEnv()
+		createHost(e, "host-a", "serial-0001", "ch")
+		enrol(e, "host-a")
+		before, _ := loadState(e, "host-a")
+		id := before.Current.Record.EnrolmentID
+		rec := &revocationRecorder{effect: e.hostR.RevocationEffect, outcome: fencing.RevocationLogged}
+		rec.beforeEffect = func() {
+			st, _ := loadState(e, "host-a")
+			Expect(st.Current).NotTo(BeNil(), "the log record comes before the effect")
+		}
+		e.hostR.Revocations = rec
+		h := reconcileHost(e, "host-a")
+		h.Spec.Revoked = true
+		Expect(k8sClient.Update(ctx, h)).To(Succeed())
+		res, err := e.hostR.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: e.hostNS, Name: "host-a"}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rec.revoked).To(Equal([]fencing.Revocation{{HostID: e.hostNS + "/host-a", EnrolmentID: id}}))
+		st, _ := loadState(e, "host-a")
+		Expect(st.Current).To(BeNil(), "the effect retired the enrolment")
+		Expect(st.RetiredEnrolmentIDs).To(ContainElement(id))
+		Expect(res.RequeueAfter).NotTo(Equal(revocationRetry))
+		// Applied again (absorbed): nothing changes.
+		Expect(e.hostR.RevocationEffect(ctx, string(e.provider.UID), fencing.Revocation{HostID: e.hostNS + "/host-a", EnrolmentID: id})).To(Succeed())
+		reconcileHost(e, "host-a")
+		Expect(rec.revoked).To(HaveLen(1), "a retired enrolment is not revoked again")
+	})
+
+	It("records the unpinned record of a revoked fencing Provider's Host in the authority log too", func() {
+		e := newEnv()
+		createHost(e, "host-a", "serial-0001", "ch")
+		h := reconcileHost(e, "host-a")
+		before, _ := loadState(e, "host-a")
+		Expect(before.Pending).NotTo(BeNil())
+		rec := &revocationRecorder{effect: e.hostR.RevocationEffect, outcome: fencing.RevocationLogged}
+		e.hostR.Revocations = rec
+		h.Spec.Revoked = true
+		Expect(k8sClient.Update(ctx, h)).To(Succeed())
+		reconcileHost(e, "host-a")
+		Expect(rec.revoked).To(ContainElement(fencing.Revocation{HostID: e.hostNS + "/host-a", EnrolmentID: before.Pending.EnrolmentID}))
+		st, _ := loadState(e, "host-a")
+		Expect(st.Pending).To(BeNil())
+		Expect(st.UnloggedRevocations).To(BeEmpty(), "recorded, then dropped from the unlogged list")
+	})
+
+	It("retries a revocation queued during a log outage, with its effect already applied", func() {
+		e := newEnv()
+		createHost(e, "host-a", "serial-0001", "ch")
+		enrol(e, "host-a")
+		rec := &revocationRecorder{effect: e.hostR.RevocationEffect, outcome: fencing.RevocationQueued}
+		e.hostR.Revocations = rec
+		h := reconcileHost(e, "host-a")
+		h.Spec.Revoked = true
+		Expect(k8sClient.Update(ctx, h)).To(Succeed())
+		res, err := e.hostR.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: e.hostNS, Name: "host-a"}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(Equal(revocationRetry))
+		st, _ := loadState(e, "host-a")
+		Expect(st.Current).To(BeNil(), "fail-safe: the effect is applied at once")
+	})
+
+	It("retires an enrolment the authority log revokes, whatever the Host's spec says", func() {
+		e := newEnv()
+		createHost(e, "host-a", "serial-0001", "ch")
+		enrol(e, "host-a")
+		before, _ := loadState(e, "host-a")
+		id := before.Current.Record.EnrolmentID
+		e.hostR.Revocations = &revocationRecorder{known: map[string]bool{id: true}}
+		h := reconcileHost(e, "host-a")
+		Expect(h.Spec.Revoked).To(BeFalse())
+		st, _ := loadState(e, "host-a")
+		Expect(st.Current).To(BeNil(), "the pins are removed")
+		Expect(st.RetiredEnrolmentIDs).To(ContainElement(id))
+	})
+
+	It("keeps revocations local for a Provider that is not a fencing Provider", func() {
+		e := newEnv()
+		e.provider.Spec.Type = infravirtrigaudiov1beta1.ProviderTypeLibvirt
+		Expect(fencing.AppliesTo(e.provider.Spec.Type)).To(BeFalse())
+		rec := &revocationRecorder{}
+		e.hostR.Revocations = rec
+		Expect(e.hostR.fencingRevocations(e.provider)).To(BeFalse())
+	})
+
 	It("retires the enrolment of a revoked Host, removes its pins, and refuses un-revoking (CEL)", func() {
 		e := newEnv()
 		createHost(e, "host-a", "serial-0001", "ch")
@@ -1296,3 +1381,33 @@ var _ = Describe("Per-host agent enrolment (envtest)", func() {
 		Expect(k8sClient.Update(ctx, h)).To(Succeed(), "other fields stay mutable")
 	})
 })
+
+// revocationRecorder is a FencingRevocations that records Revoke calls and
+// applies effect (when set) as the authority would, returning outcome;
+// known answers RevokedKnown and Revoked.
+type revocationRecorder struct {
+	revoked      []fencing.Revocation
+	effect       func(context.Context, string, fencing.Revocation) error
+	beforeEffect func()
+	outcome      fencing.RevocationOutcome
+	known        map[string]bool
+}
+
+func (r *revocationRecorder) Revoke(ctx context.Context, providerUID string, rv fencing.Revocation) (fencing.RevocationOutcome, error) {
+	r.revoked = append(r.revoked, rv)
+	if r.beforeEffect != nil {
+		r.beforeEffect()
+	}
+	if r.effect != nil {
+		if err := r.effect(ctx, providerUID, rv); err != nil {
+			return "", err
+		}
+	}
+	return r.outcome, nil
+}
+
+func (r *revocationRecorder) Revoked(_ context.Context, _, enrolmentID string) (bool, error) {
+	return r.known[enrolmentID], nil
+}
+
+func (r *revocationRecorder) RevokedKnown(_, enrolmentID string) bool { return r.known[enrolmentID] }

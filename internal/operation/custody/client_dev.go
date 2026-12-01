@@ -119,3 +119,11 @@ func (c *Client) CertifyGrantKey(ctx context.Context, g uint64, pub []byte) (Cer
 	err := c.do(ctx, http.MethodPost, PathGrantKeys, nil, CertifyRequest{Generation: g, PublicKey: pub}, &out)
 	return out, err
 }
+
+// SignAuthorityRecord asks the sidecar to sign input, an external authority
+// log record's signature input, with generation g's issuer key.
+func (c *Client) SignAuthorityRecord(ctx context.Context, g uint64, input []byte) (RecordSignResponse, error) {
+	var out RecordSignResponse
+	err := c.do(ctx, http.MethodPost, PathAuthorityRecords, nil, RecordSignRequest{Generation: g, Input: input}, &out)
+	return out, err
+}

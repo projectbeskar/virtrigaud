@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
@@ -128,11 +129,11 @@ func managerUsername(ctx context.Context, restConfig *rest.Config) (string, erro
 
 // newFencingAuthority builds the fencing authority: authority objects read
 // and written through an uncached clientset, the admission policy checked
-// through reader (the manager's uncached API reader). No external authority
-// log backend exists yet, so every fencing Provider is held
-// (eal_unconfigured) until one is configured.
+// through reader (the manager's uncached API reader), on the external
+// authority log log (nil: every fencing Provider is held, eal_unconfigured),
+// with grantAnchors to verify hosts' kept log position grants.
 func newFencingAuthority(ctx context.Context, restConfig *rest.Config, lock *fencing.LeaseLock, reader client.Reader,
-	installID []byte, hold bool, logOutageGrace time.Duration) (*fencing.Authority, error) {
+	installID []byte, hold bool, logOutageGrace time.Duration, log fencing.AuthorityLog, grantAnchors []*x509.Certificate) (*fencing.Authority, error) {
 	cs, err := kubernetes.NewForConfig(timeoutConfig(restConfig))
 	if err != nil {
 		return nil, fmt.Errorf("build the fencing authority client: %w", err)
@@ -148,6 +149,8 @@ func newFencingAuthority(ctx context.Context, restConfig *rest.Config, lock *fen
 		InstallID:      installID,
 		OperatorHold:   hold,
 		LogOutageGrace: logOutageGrace,
+		Log:            log,
+		GrantAnchors:   grantAnchors,
 		PolicyCheck: func(ctx context.Context) error {
 			return fencing.CheckPolicy(ctx, reader, ns, user, leaseName)
 		},
@@ -170,4 +173,32 @@ func fencingLeaseNamespace(lock *fencing.LeaseLock) string {
 		return ""
 	}
 	return lock.Namespace()
+}
+
+// logOrNil returns l as an authority log, or an untyped nil without one (so
+// the authority sees no log, not a nil *ObjectLog).
+func logOrNil(l *fencing.ObjectLog) fencing.AuthorityLog {
+	if l == nil {
+		return nil
+	}
+	return l
+}
+
+// grantAnchorsOf is signer's operation-grant anchor, against which hosts'
+// kept log position grants are verified (none for a signer that names no
+// anchor: no host position is then taken as evidence).
+func grantAnchorsOf(signer any) []*x509.Certificate {
+	if a, ok := signer.(anchorSource); ok && a.Anchor() != nil {
+		return []*x509.Certificate{a.Anchor()}
+	}
+	return nil
+}
+
+// fencingRevocationsOf returns a as the Host controllers' revocation
+// recorder, or an untyped nil without one.
+func fencingRevocationsOf(a *fencing.Authority) controller.FencingRevocations {
+	if a == nil {
+		return nil
+	}
+	return a
 }

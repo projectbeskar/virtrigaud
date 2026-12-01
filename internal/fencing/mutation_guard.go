@@ -87,12 +87,172 @@ const (
 	// guardNoAcquireInGrace: while the outage grace stands in for an
 	// unreadable log, no epoch is acquired (holds before any write).
 	guardNoAcquireInGrace mutationGuard = "fencing-no-acquire-in-grace"
+
+	// The external authority log's store and its qualification.
+
+	// guardLogExtendOnly: the store client refuses to ask for a retention
+	// shorter than the version's current one.
+	guardLogExtendOnly mutationGuard = "fencing-log-extend-only"
+	// guardQualifyObjectLock: a bucket without object lock does not
+	// qualify.
+	guardQualifyObjectLock mutationGuard = "fencing-qualify-object-lock"
+	// guardQualifyNoGovernance: a bucket whose default retention is
+	// GOVERNANCE does not qualify.
+	guardQualifyNoGovernance mutationGuard = "fencing-qualify-no-governance"
+	// guardQualifyVersioning: a bucket without versioning does not qualify.
+	guardQualifyVersioning mutationGuard = "fencing-qualify-versioning"
+	// guardQualifyLifecycle: a bucket with a lifecycle rule that could
+	// expire or remove the log's objects does not qualify.
+	guardQualifyLifecycle mutationGuard = "fencing-qualify-lifecycle"
+	// guardQualifyCreateIfAbsent: a store that does not refuse a second
+	// conditional create of a key does not qualify.
+	guardQualifyCreateIfAbsent mutationGuard = "fencing-qualify-create-if-absent"
+	// guardQualifyReadAfterWrite: a store that does not read a new key
+	// back at once does not qualify.
+	guardQualifyReadAfterWrite mutationGuard = "fencing-qualify-read-after-write"
+	// guardQualifyCompliance: a store that does not apply the write's
+	// COMPLIANCE retention does not qualify.
+	guardQualifyCompliance mutationGuard = "fencing-qualify-compliance"
+	// guardQualifyVersionListing: a store whose version listing does not
+	// name the written version exactly once does not qualify.
+	guardQualifyVersionListing mutationGuard = "fencing-qualify-version-listing"
+	// guardQualifyExtendOnly: a store that shortens a COMPLIANCE retention
+	// does not qualify.
+	guardQualifyExtendOnly mutationGuard = "fencing-qualify-extend-only"
+	// guardQualifyExtension: a store whose retention extension does not
+	// read back does not qualify.
+	guardQualifyExtension mutationGuard = "fencing-qualify-extension"
+
+	// The external authority log's records.
+
+	// guardLogRecordAnchor: a record's signer must be a generation issuer
+	// certified by the authority anchor.
+	guardLogRecordAnchor mutationGuard = "fencing-log-record-anchor"
+	// guardLogRecordSignature: a record's signature must verify under its
+	// signer's key.
+	guardLogRecordSignature mutationGuard = "fencing-log-record-signature"
+	// guardLogRecordGeneration: a record's authority generation must be
+	// its signer's.
+	guardLogRecordGeneration mutationGuard = "fencing-log-record-generation"
+	// guardLogRecordPosition: a record must be stored at its own position.
+	guardLogRecordPosition mutationGuard = "fencing-log-record-position"
+	// guardLogDeleteMarker: a delete marker from the newest checkpoint on
+	// jams the log.
+	guardLogDeleteMarker mutationGuard = "fencing-log-delete-marker"
+	// guardLogSecondVersion: a second version of a record key from the
+	// newest checkpoint on jams the log.
+	guardLogSecondVersion mutationGuard = "fencing-log-second-version"
+	// guardLogRetentionAtWrite: a record written without COMPLIANCE
+	// retention of at least the configured period jams the log.
+	guardLogRetentionAtWrite mutationGuard = "fencing-log-retention-at-write"
+	// guardLogGap: a gap after the newest checkpoint jams the log.
+	guardLogGap mutationGuard = "fencing-log-gap"
+	// guardLogChain: a record must chain to the record before it.
+	guardLogChain mutationGuard = "fencing-log-chain"
+	// guardLogRetentionExtend: the retention of the newest checkpoint and
+	// every record after it is extended before it falls below half the
+	// configured period.
+	guardLogRetentionExtend mutationGuard = "fencing-log-retention-extend"
+	// guardJamExitVersionAware: a jam is classified on every version of
+	// every key from the anomaly on, so a masked valid record is never
+	// taken for a consistent jam.
+	guardJamExitVersionAware mutationGuard = "fencing-jam-exit-version-aware"
+	// guardLogConfigRecheck: the store's configuration is read again every
+	// ten minutes, and a store that no longer qualifies is refused.
+	guardLogConfigRecheck mutationGuard = "fencing-log-config-recheck"
+	// guardLogQualifiedOnly: nothing is read from or appended to a store
+	// that has not passed qualification.
+	guardLogQualifiedOnly mutationGuard = "fencing-log-qualified-only"
+
+	// Revocations, checkpoints and host positions.
+
+	// guardRevokeEffectBeforeApplied: a revocation's effect is applied
+	// before the floor record's applied position passes its record (on
+	// Revoke and on absorbing it).
+	guardRevokeEffectBeforeApplied mutationGuard = "fencing-revoke-effect-before-applied"
+	// guardRevokeQueueFirst: queued revocations are appended before any
+	// other record of the Provider.
+	guardRevokeQueueFirst mutationGuard = "fencing-revoke-queue-first"
+	// guardRevocationQueuedEvent: a queued revocation is reported to the
+	// manager (a Warning Event, a copy outside etcd).
+	guardRevocationQueuedEvent mutationGuard = "fencing-revocation-queued-event"
+	// guardNoRepinRevoked: an enrolment revoked in the log or the queue is
+	// reported revoked, whatever the Host's spec says.
+	guardNoRepinRevoked mutationGuard = "fencing-no-repin-revoked"
+	// guardCheckpointDue: a checkpoint is written once due.
+	guardCheckpointDue mutationGuard = "fencing-checkpoint-due"
+	// guardSignedPositionOnly: only a host position set by a verified
+	// grant holds the Provider; a bare claim quarantines the host.
+	guardSignedPositionOnly mutationGuard = "fencing-signed-position-only"
+	// guardLogRecordIssuerProfile: a record's signer must have the
+	// generation issuer profile (a path-length-0 CA).
+	guardLogRecordIssuerProfile mutationGuard = "fencing-log-record-issuer-profile"
+	// guardLogRecordProvider: a record must name the Provider whose log
+	// holds it.
+	guardLogRecordProvider mutationGuard = "fencing-log-record-provider"
+	// guardRevokeFailSafe: a revocation queued during a log outage has its
+	// effect applied at once.
+	guardRevokeFailSafe mutationGuard = "fencing-revoke-fail-safe"
+	// guardRevokedFailClosed: the revocation check is an error while the
+	// log cannot be read.
+	guardRevokedFailClosed mutationGuard = "fencing-revoked-fail-closed"
+	// guardAbsorbRevokeNeedsEffect: a revocation record is absorbed only by
+	// a manager that can apply its effect.
+	guardAbsorbRevokeNeedsEffect mutationGuard = "fencing-absorb-revoke-needs-effect"
+	// guardNoUpkeepInGrace: while the outage grace stands in for an
+	// unreadable log, no queued revocation is drained and no checkpoint is
+	// written (both are appends).
+	guardNoUpkeepInGrace mutationGuard = "fencing-no-upkeep-in-grace"
+	// guardHostPositionHold: a log position a host proved beyond the head
+	// holds the Provider.
+	guardHostPositionHold mutationGuard = "fencing-host-position-hold"
+	// guardLogGenerationIsIncarnation: while generations never advance, a
+	// record's generation is its incarnation.
+	guardLogGenerationIsIncarnation mutationGuard = "fencing-log-generation-is-incarnation"
+	// guardLogGenerationMonotone: no record is of an older generation than
+	// the records (and the checkpoint summary) before it.
+	guardLogGenerationMonotone mutationGuard = "fencing-log-generation-monotone"
+	// guardLogCheckpointContent: a checkpoint summarises the records before
+	// it (counter, generation, revocations, retirement).
+	guardLogCheckpointContent mutationGuard = "fencing-log-checkpoint-content"
+	// guardLogCheckpointHead: a checkpoint names the position and digest of
+	// the record before it.
+	guardLogCheckpointHead mutationGuard = "fencing-log-checkpoint-head"
+	// guardRevokedHeadCaughtUp: the revocation check says "not revoked"
+	// only from a log whose head is at or after the floor record's applied
+	// position.
+	guardRevokedHeadCaughtUp mutationGuard = "fencing-revoked-head-caught-up"
+	// guardPositionAheadBound: a proved host position in another
+	// incarnation than the head's, or more than MaxProvenPositionAhead
+	// beyond it, quarantines the host instead of holding the Provider.
+	guardPositionAheadBound mutationGuard = "fencing-position-ahead-bound"
+	// guardLogNoInstanceRole: the store client's workload identity needs a
+	// web identity token; the node's instance role is never used.
+	guardLogNoInstanceRole mutationGuard = "fencing-log-no-instance-role"
+	// guardQualifyBackoff: a store that fails qualification is probed again
+	// only after a doubling back-off.
+	guardQualifyBackoff mutationGuard = "fencing-qualify-backoff"
+	// guardUnverifiedCheckpoint: a checkpoint whose content cannot be
+	// verified is trusted only as one this authority applied, and never
+	// absorbed.
+	guardUnverifiedCheckpoint mutationGuard = "fencing-unverified-checkpoint"
 )
 
 // mutationGuards lists every fencing mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardLeaseRenewTests, guardFloorFirst, guardInitMarkerExclusive, guardUninitialisedHold,
 		guardLogHeadCompare, guardAbsorbOnlyOne, guardRegionGuard, guardTermLocal, guardEpochTests, guardFloorTests, guardEpochPlaceholder, guardLeaseLostHold, guardFloorCoversLog,
-		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV, guardLogGraceBound, guardLogGraceApplied, guardFloorDrawCommitted,
-		guardNoAcquireInGrace}
+		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV, guardLogGraceBound, guardLogGraceApplied,
+		guardFloorDrawCommitted, guardNoAcquireInGrace, guardLogExtendOnly, guardQualifyObjectLock, guardQualifyNoGovernance,
+		guardQualifyVersioning, guardQualifyLifecycle, guardQualifyCreateIfAbsent, guardQualifyReadAfterWrite,
+		guardQualifyCompliance, guardQualifyVersionListing, guardQualifyExtendOnly, guardQualifyExtension,
+		guardLogRecordAnchor, guardLogRecordSignature, guardLogRecordGeneration, guardLogRecordPosition,
+		guardLogDeleteMarker, guardLogSecondVersion, guardLogRetentionAtWrite, guardLogGap, guardLogChain,
+		guardLogRetentionExtend, guardJamExitVersionAware, guardLogConfigRecheck, guardLogQualifiedOnly,
+		guardRevokeEffectBeforeApplied, guardRevokeQueueFirst, guardRevocationQueuedEvent, guardNoRepinRevoked,
+		guardCheckpointDue, guardSignedPositionOnly, guardLogRecordIssuerProfile, guardLogRecordProvider, guardRevokeFailSafe,
+		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace,
+		guardHostPositionHold, guardLogGenerationIsIncarnation, guardLogGenerationMonotone, guardLogCheckpointContent,
+		guardLogCheckpointHead, guardRevokedHeadCaughtUp, guardPositionAheadBound,
+		guardLogNoInstanceRole, guardQualifyBackoff, guardUnverifiedCheckpoint}
 }

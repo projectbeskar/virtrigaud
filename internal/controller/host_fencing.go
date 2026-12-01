@@ -269,6 +269,11 @@ type hostFencingState struct {
 	// Provider refused, and adoptRetryAt is when the next may go.
 	refusals     map[string]int
 	adoptRetryAt map[string]time.Time
+	// positionQuarantined: the host reported an authority log position
+	// beyond the head without a grant this manager's authority signed
+	// naming it; nothing is sent to it at grant version 3 under this
+	// enrolment.
+	positionQuarantined bool
 }
 
 // fencingOf returns a copy of the fencing state of a host.
@@ -282,7 +287,8 @@ func (h *HostAnswers) fencingOf(provider *infravirtrigaudiov1beta1.Provider, hos
 	return hostFencingState{enrolment: bytes.Clone(st.enrolment), activated: st.activated, complete: st.complete,
 		cursor: bytes.Clone(st.cursor), orphans: maps.Clone(st.orphans), adopt: maps.Clone(st.adopt), sent: maps.Clone(st.sent),
 		incompleteSince: st.incompleteSince, incompleteLoggedAt: st.incompleteLoggedAt, retryAt: st.retryAt, backoff: st.backoff,
-		providerUID: st.providerUID, refusals: maps.Clone(st.refusals), adoptRetryAt: maps.Clone(st.adoptRetryAt)}
+		providerUID: st.providerUID, refusals: maps.Clone(st.refusals), adoptRetryAt: maps.Clone(st.adoptRetryAt),
+		positionQuarantined: st.positionQuarantined}
 }
 
 // updateFencing applies f to the fencing state of a host.
@@ -368,7 +374,11 @@ func (h *HostAnswers) readyAtTerm(provider *infravirtrigaudiov1beta1.Provider, h
 	if !h.activatedAtTerm(provider, hostID, enrolment) {
 		return false
 	}
-	return h.fencingOf(provider, hostID).complete || mutationOff(guardActivationComplete)
+	st := h.fencingOf(provider, hostID)
+	if st.positionQuarantined && !mutationOff(guardPositionQuarantine) {
+		return false
+	}
+	return st.complete || mutationOff(guardActivationComplete)
 }
 
 // attestFencing is the authority half of a version 3 attestation of the host
@@ -432,6 +442,9 @@ func (h *HostAnswers) activationAnswer(ctx context.Context, provider *infravirtr
 	hw := operation.Epoch{Counter: a.GetHw().GetCounter(), Holder: bytes.Clone(a.GetHw().GetHolder())}
 	if compareEpoch(hw, e) != 0 {
 		return nil, 0, fmt.Errorf("the host reports activated epoch %d, not the term's %d", hw.Counter, e.Counter)
+	}
+	if err := h.judgeHostPosition(provider, hostID, enrol, a); err != nil {
+		return nil, 0, err
 	}
 	if h.Ledger != nil {
 		if _, err := h.Ledger.AckActivation(ctx, provider, hostID, store, session, enrol, hw); err != nil {
@@ -954,3 +967,49 @@ func (h *HostAnswers) prepareFencingSend(provider *infravirtrigaudiov1beta1.Prov
 	}
 	return nil
 }
+
+// FencingHostPositions judges host-reported authority log positions
+// (fencing.Authority).
+type FencingHostPositions interface {
+	// ReportHostPosition judges a host's position claimed and the grant
+	// that set it against the log head head; a verified grant beyond the
+	// head holds the Provider from then on.
+	ReportHostPosition(providerUID, hostID string, head, claimed fencing.LogPosition, grant []byte) fencing.HostPositionVerdict
+}
+
+// judgeHostPosition judges the authority log position a host reported in an
+// activation (or version 3 attestation) answer a, with the grant that set it,
+// against the log head the term last verified: beyond the head with a grant
+// this manager's authority signed naming it, the Provider is held (the log
+// was taken back); beyond it without one, only this host is quarantined
+// under enrolment (nothing more is sent to it at grant version 3). Either is
+// an error that stops recording the answer.
+func (h *HostAnswers) judgeHostPosition(provider *infravirtrigaudiov1beta1.Provider, hostID string, enrolment []byte,
+	a *providerv1.AuthorityAnswer) error {
+	pos := a.GetEalPosition()
+	hp, ok := h.Fencing.(FencingHostPositions)
+	if pos == nil || !ok {
+		return nil
+	}
+	_, head, ok := h.Fencing.TermEpoch(string(provider.UID))
+	if !ok {
+		return nil
+	}
+	claimed := fencing.LogPosition{Incarnation: pos.GetGeneration(), Seq: pos.GetSeq()}
+	switch hp.ReportHostPosition(string(provider.UID), hostID, head, claimed, a.GetEalGrant()) {
+	case fencing.HostPositionHoldProvider:
+		return fmt.Errorf("the host proved authority log position %d/%d beyond the log head %d/%d; the Provider is held",
+			claimed.Incarnation, claimed.Seq, head.Incarnation, head.Seq)
+	case fencing.HostPositionQuarantineHost:
+		h.updateFencing(provider, hostID, func(st *hostFencingState) {
+			st.scopeTo(enrolment)
+			st.positionQuarantined = true
+		})
+		return fmt.Errorf("the host reports authority log position %d/%d beyond the log head %d/%d without a grant naming it; "+
+			"the host is quarantined", claimed.Incarnation, claimed.Seq, head.Incarnation, head.Seq)
+	}
+	return nil
+}
+
+// Compile-time assertion that the fencing authority judges host positions.
+var _ FencingHostPositions = (*fencing.Authority)(nil)

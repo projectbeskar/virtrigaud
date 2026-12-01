@@ -54,8 +54,28 @@ issuer names, and refuses a grant-key leaf valid for longer than one hour and fi
   write (`0400` and `0440` are fine); any other file.
 
 The sidecar's calls are internal to the pod (JSON over HTTP on the socket:
-`POST /v1/grant-keys`, `GET /v1/generations`, `GET /v1/chain?generation=<g>`). They are
-not a public contract.
+`POST /v1/grant-keys`, `GET /v1/generations`, `GET /v1/chain?generation=<g>`,
+`POST /v1/authority-records`). They are not a public contract.
+
+**Authority log records** (development builds only, see
+[fencing-authority-log.md](fencing-authority-log.md)): `POST /v1/authority-records`
+signs an external authority log record with generation g's issuer key in its record
+role. The sidecar signs only an input that is the frame of a well-formed
+`provider.v1.EALRecord` of its install at g (the authority domain separator, the record
+body type, a body that decodes strictly with record version 1 and the fields every
+record carries), so the issuer key signs nothing else through this path. It has its own
+rate limit (a burst of 200, one more every half second) and logs one line per record
+with the generation and a digest of the input only. The manager checks the answer
+before it uses it: the issuer verifies to the pinned anchor and names the manager's
+generation, and the signature verifies under it.
+
+The sidecar signs records **only for its highest certified generation** (`403` for any
+other): a retired generation's issuer key, which may still sit in the Secret, signs no
+record. The manager also takes the highest generation at start. So do not pre-stage the
+next generation's issuer in the custody Secret before the manager is meant to move to
+it: a sidecar restarted with it signs only for the new generation, the running manager's
+appends for its own generation are refused, and every fencing Provider is held until the
+manager restarts on the new generation. That fails closed; it is not a way to rotate.
 
 ## What the manager does
 
@@ -216,4 +236,3 @@ Role in a third namespace is not seen. What remains:
 - Raising the agents' minimum generation: agents bind the generation to the chain but still
   verify with the minimum generation 1.
 - Comparing the trust domain of a grant chain with the agent's own.
-- Signing records of an external authority log.

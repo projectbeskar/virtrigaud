@@ -64,6 +64,10 @@ const (
 	// HeldRegionExhausted: the next counter would reach the next
 	// generation's region.
 	HeldRegionExhausted HeldReason = "region_exhausted"
+	// HeldLogBehindHostPosition: a host reported, with a grant this
+	// manager's authority signed, an authority log position beyond the
+	// log's head: the log (with etcd) was taken back.
+	HeldLogBehindHostPosition HeldReason = "eal_behind_host_position"
 )
 
 // State is the outcome of evaluating a fencing Provider.
@@ -94,6 +98,17 @@ type State struct {
 	// evaluation used the head this term last verified, within the
 	// configured outage grace.
 	LogGrace bool
+	// LogObjectLock is the retention mode the authority log's store
+	// applied when it last qualified ("" when not qualified, or when the
+	// log does not report one).
+	LogObjectLock string
+	// LogStaticCredentials reports that the authority log's store is
+	// reached with static credentials (a development convenience).
+	LogStaticCredentials bool
+	// RevocationsUnlogged counts the host revocations whose effect was
+	// applied during an authority log outage and whose record is still
+	// queued in the floor record (as the evaluation read it).
+	RevocationsUnlogged int
 }
 
 // held returns a held State.

@@ -55,6 +55,8 @@ const (
 	floorKeyAppliedInc      = "ealAppliedIncarnation"
 	floorKeyAppliedSeq      = "ealAppliedSeq"
 	floorKeyWriteCounter    = "writeCounter"
+	floorKeyPending         = "pendingRevocations"
+	floorKeyCheckpoint      = "ealCheckpointDigest"
 	markerKeyProviderUID    = "providerUID"
 	markerKeyInstallID      = "installID"
 	markerKeyCreatedGen     = "createdGeneration"

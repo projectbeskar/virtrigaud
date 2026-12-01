@@ -457,3 +457,33 @@ func devSubject(role string, key *ecdsa.PrivateKey) pkix.Name {
 		CommonName:   "virtrigaud-dev-" + role + "-" + fp,
 	}
 }
+
+var _ AuthorityRecordSigner = (*DevSigner)(nil)
+
+// SignAuthorityRecord implements AuthorityRecordSigner with the development
+// generation issuer's key (re-minted with the issuer certificate when it
+// would expire). input must be CheckAuthorityRecordInput-valid for this
+// signer's install and generation.
+func (s *DevSigner) SignAuthorityRecord(ctx context.Context, input []byte) ([]byte, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, fmt.Errorf("development signer: %w", err)
+	}
+	if err := CheckAuthorityRecordInput(input, s.installID, devAuthorityGeneration); err != nil {
+		return nil, nil, fmt.Errorf("development signer: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if err := s.ensureChain(now, now); err != nil {
+		return nil, nil, err
+	}
+	digest := sha256.Sum256(input)
+	sig, err := ecdsa.SignASN1(rand.Reader, s.issuerKey, digest[:])
+	if err != nil {
+		return nil, nil, fmt.Errorf("development signer: sign a record: %w", err)
+	}
+	if sig, err = grantverify.NormalizeLowS(sig, s.issuerKey.Curve); err != nil {
+		return nil, nil, fmt.Errorf("development signer: sign a record: %w", err)
+	}
+	return sig, append([]byte(nil), s.issuerCert.Raw...), nil
+}

@@ -92,20 +92,48 @@ func TestProviderReconcile_FencingStatus(t *testing.T) {
 	assert.Equal(t, "EALUnconfigured", cond.Reason)
 	assert.Equal(t, got.Generation, cond.ObservedGeneration)
 
-	f.state = fencing.State{Epoch: operation.Epoch{Counter: 7, Holder: make([]byte, 16)}, Generation: 1, LogConfigured: true}
+	f.state = fencing.State{Epoch: operation.Epoch{Counter: 7, Holder: make([]byte, 16)}, Generation: 1, LogConfigured: true,
+		LogObjectLock: fencing.LogRetentionCompliance}
 	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "p"}})
 	require.NoError(t, err)
 	require.NoError(t, r.Get(ctx, types.NamespacedName{Namespace: "ns", Name: "p"}, got))
 	assert.Empty(t, got.Status.Fencing.HeldReason)
 	assert.Equal(t, int64(7), got.Status.Fencing.Epoch)
 	assert.True(t, *got.Status.Fencing.EALConfigured)
+	assert.Equal(t, "COMPLIANCE", got.Status.Fencing.EALObjectLock)
 	cond = k8s.GetCondition(got.Status.Conditions, ProviderConditionFencingAuthorityHeld)
 	require.NotNil(t, cond)
 	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	rev := k8s.GetCondition(got.Status.Conditions, ProviderConditionRevocationNotLogged)
+	require.NotNil(t, rev)
+	assert.Equal(t, metav1.ConditionFalse, rev.Status)
+
+	// Revocations queued during a log outage: an alarm, not a hold.
+	f.state.RevocationsUnlogged = 2
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "p"}})
+	require.NoError(t, err)
+	require.NoError(t, r.Get(ctx, types.NamespacedName{Namespace: "ns", Name: "p"}, got))
+	assert.Equal(t, int32(2), got.Status.Fencing.RevocationsUnlogged)
+	rev = k8s.GetCondition(got.Status.Conditions, ProviderConditionRevocationNotLogged)
+	require.NotNil(t, rev)
+	assert.Equal(t, metav1.ConditionTrue, rev.Status)
+	assert.Equal(t, "RevocationsQueued", rev.Reason)
+	assert.Empty(t, got.Status.Fencing.HeldReason)
+	f.state.RevocationsUnlogged = 0
+
+	// Static credentials are shown, not only logged at startup.
+	f.state.LogStaticCredentials = true
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "p"}})
+	require.NoError(t, err)
+	require.NoError(t, r.Get(ctx, types.NamespacedName{Namespace: "ns", Name: "p"}, got))
+	sc := k8s.GetCondition(got.Status.Conditions, ProviderConditionAuthorityLogStaticCredentials)
+	require.NotNil(t, sc)
+	assert.Equal(t, metav1.ConditionTrue, sc.Status)
+	f.state.LogStaticCredentials = false
 
 	// (It has no runtime, so its reconcile fails after the status write.)
 	_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "other"}})
-	assert.Equal(t, []string{"uid-ch", "uid-ch"}, f.uids)
+	assert.Equal(t, []string{"uid-ch", "uid-ch", "uid-ch", "uid-ch"}, f.uids)
 	require.NoError(t, r.Get(ctx, types.NamespacedName{Namespace: "ns", Name: "other"}, got))
 	assert.Nil(t, got.Status.Fencing, "not a fencing Provider type")
 	assert.Nil(t, k8s.GetCondition(got.Status.Conditions, ProviderConditionFencingAuthorityHeld))

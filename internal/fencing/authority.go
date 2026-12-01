@@ -19,6 +19,7 @@ package fencing
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -61,6 +62,9 @@ const (
 	hookAfterFloor
 	hookAfterCommit
 	hookDrawFloorRead
+	hookAfterRevokeRecord
+	hookAfterRevokeEffect
+	hookAfterFailSafeEffect
 )
 
 // errHookAbort is returned by a test hook to stop acquisition at a point, as
@@ -86,6 +90,27 @@ type Config struct {
 	// authority objects and its binding are installed as expected; a
 	// non-nil error holds every fencing Provider.
 	PolicyCheck func(context.Context) error
+	// RevocationEffect applies a host revocation's effect: retire the
+	// enrolment by id, drop its pins, close its connections. It must be
+	// idempotent: it runs again when a revocation record is absorbed or a
+	// queued one is appended. Nil: Revoke refuses, and a revocation record
+	// one position ahead of the floor record is not absorbed (held).
+	RevocationEffect func(ctx context.Context, providerUID string, r Revocation) error
+	// OnRevocationQueued, when set, is told of every revocation queued
+	// during an authority log outage (the manager records a Warning Event,
+	// which leaves a copy outside etcd). It must not block.
+	OnRevocationQueued func(providerUID string, r Revocation)
+	// GrantAnchors are the operation-grant anchors a host's kept log
+	// position grant must verify to (ReportHostPosition); without them no
+	// host position is ever taken as evidence against the log.
+	GrantAnchors []*x509.Certificate
+	// CheckpointEvery is how many records after the newest checkpoint make
+	// a checkpoint due (default DefaultCheckpointEvery).
+	CheckpointEvery int
+	// CheckpointAge makes a checkpoint due once a record is stored that
+	// long after the newest checkpoint (or genesis), on the store's clock
+	// (default DefaultCheckpointAge).
+	CheckpointAge time.Duration
 	// LogOutageGrace is how long, on the boot clock, an evaluation may use
 	// the authority log head this term last verified while the log cannot
 	// be read, as long as the floor record's applied position still
@@ -137,6 +162,15 @@ type Authority struct {
 	serial sync.Map
 	// now reads the boot clock (tests replace it).
 	now func() (time.Duration, bool)
+	// unlogged is the number of queued revocations each Provider's floor
+	// record held at its last read (under mu).
+	unlogged map[string]int
+	// hostAhead is, per Provider, the highest log position a host proved
+	// with a grant this manager's authority signed (under mu).
+	hostAhead map[string]LogPosition
+	// revokedSeen is, per Provider, the enrolments its last verified log
+	// read revokes (under mu).
+	revokedSeen map[string]map[string]bool
 
 	// hook, when set (tests), is called at each hookPoint; an error stops
 	// acquisition there.
@@ -158,18 +192,28 @@ func NewAuthority(cfg Config) (*Authority, error) {
 		return nil, fmt.Errorf("fencing authority: the authority log outage grace %s is outside 0..%s", cfg.LogOutageGrace,
 			MaxLogOutageGrace)
 	}
+	if cfg.CheckpointEvery <= 0 {
+		cfg.CheckpointEvery = DefaultCheckpointEvery
+	}
+	if cfg.CheckpointAge <= 0 {
+		cfg.CheckpointAge = DefaultCheckpointAge
+	}
+
 	gen := cfg.Lock.Generation()
 	if gen == 0 || gen >= maxGeneration {
 		return nil, fmt.Errorf("fencing authority: generation %d is outside 1..%d", gen, maxGeneration-1)
 	}
 	return &Authority{
-		cfg:        cfg,
-		obj:        objects{client: cfg.Client, namespace: cfg.Lock.Namespace(), leaseName: cfg.Lock.Name()},
-		generation: gen,
-		installHex: hex.EncodeToString(cfg.InstallID),
-		terms:      map[string]termEpoch{},
-		last:       map[string]lastRead{},
-		now:        bootNow,
+		cfg:         cfg,
+		obj:         objects{client: cfg.Client, namespace: cfg.Lock.Namespace(), leaseName: cfg.Lock.Name()},
+		generation:  gen,
+		installHex:  hex.EncodeToString(cfg.InstallID),
+		terms:       map[string]termEpoch{},
+		last:        map[string]lastRead{},
+		now:         bootNow,
+		unlogged:    map[string]int{},
+		hostAhead:   map[string]LogPosition{},
+		revokedSeen: map[string]map[string]bool{},
 	}, nil
 }
 
@@ -203,6 +247,7 @@ func (a *Authority) Evaluate(ctx context.Context, providerUID string) State {
 	}
 	a.last[providerUID] = lr
 	a.mu.Unlock()
+	a.annotateLog(&st, providerUID)
 	return st
 }
 
@@ -337,6 +382,7 @@ func (a *Authority) read(ctx context.Context, providerUID string) (view, *State)
 		}
 		return v, &st
 	}
+	a.noteUnlogged(providerUID, len(v.floor.pending))
 	if v.marker, err = a.obj.readMarker(ctx, providerUID); err != nil {
 		st := held(HeldAuthorityUnreadable, err.Error())
 		return v, &st
@@ -359,6 +405,10 @@ func (a *Authority) read(ctx context.Context, providerUID string) (view, *State)
 		a.recordVerified(providerUID, nonce, v.recs)
 	}
 	if err := checkRecords(v.recs, providerUID); err != nil {
+		st := held(HeldLogJammed, err.Error())
+		return v, &st
+	}
+	if err := checkUnverifiedCheckpoint(v.recs, v.floor); err != nil {
 		st := held(HeldLogJammed, err.Error())
 		return v, &st
 	}
@@ -467,6 +517,26 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	if st, retry, done := a.compareHead(ctx, providerUID, v, head); done {
 		return st, retry
 	}
+	// The log is at the floor record's position (not behind it, not ahead
+	// of it): what it revokes is known now.
+	if !v.grace {
+		a.noteRevoked(providerUID, v.recs)
+	}
+	// A host proved, with a grant this authority signed, a log position
+	// beyond the head: the log (with etcd) was taken back.
+	if ahead, ok := a.provenHostPosition(providerUID); ok && head.Position.Less(ahead) && !mutationOff(guardHostPositionHold) {
+		return held(HeldLogBehindHostPosition, fmt.Sprintf("a host proved log position %d/%d, beyond the log head %d/%d",
+			ahead.Incarnation, ahead.Seq, head.Position.Incarnation, head.Position.Seq)), false
+	}
+	// The log is at the floor record's position: queued revocations are
+	// appended first, then a due checkpoint, before anything else.
+	// Not while the outage grace stands in for an unreadable log: both
+	// are appends, which would fail and hold the Provider the grace keeps.
+	if !v.grace || mutationOff(guardNoUpkeepInGrace) {
+		if st, retry, done := a.logUpkeep(ctx, providerUID, nonce, v, head); done {
+			return st, retry
+		}
+	}
 
 	// This term's epoch, while the Lease still carries it.
 	a.mu.Lock()
@@ -570,7 +640,7 @@ func genesisOnly(recs []LogRecord, providerUID, installHex string) bool {
 // anyReservation reports whether recs hold a reservation.
 func anyReservation(recs []LogRecord) bool {
 	for _, r := range recs {
-		if r.Kind == LogRecordReserve {
+		if r.Kind == LogRecordReserve || (r.Kind == LogRecordCheckpoint && r.Checkpoint != nil && r.Checkpoint.HighestCounter > 0) {
 			return true
 		}
 	}
@@ -581,8 +651,14 @@ func anyReservation(recs []LogRecord) bool {
 func highestReserved(recs []LogRecord, applied LogPosition) uint64 {
 	var hi uint64
 	for _, r := range recs {
-		if r.Kind == LogRecordReserve && !applied.Less(r.Position) {
+		if applied.Less(r.Position) {
+			continue
+		}
+		switch {
+		case r.Kind == LogRecordReserve:
 			hi = max(hi, r.Counter)
+		case r.Kind == LogRecordCheckpoint && r.Checkpoint != nil:
+			hi = max(hi, r.Checkpoint.HighestCounter)
 		}
 	}
 	return hi
@@ -599,7 +675,9 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 	sameInstall := head.InstallID == a.installHex || mutationOff(guardAbsorbForeign)
 	sameGeneration := head.Generation == a.generation || mutationOff(guardAbsorbForeign)
 	absorbable := head.Position == applied.Next() && sameInstall &&
-		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider)
+		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider ||
+			head.Kind == LogRecordCheckpoint && sameGeneration && !head.Unverified ||
+			head.Kind == LogRecordRevokeHost && sameGeneration && (a.revocationEffect() != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))
 	if !absorbable && mutationOff(guardAbsorbOnlyOne) && applied.Less(head.Position) {
 		absorbable = true
 	}
@@ -627,11 +705,49 @@ func (a *Authority) absorb(ctx context.Context, providerUID string, v view, head
 			return held(HeldAuthorityUnreadable, err.Error()), false, true
 		}
 	}
+	var pending *[]pendingRevocation
+	if head.Kind == LogRecordRevokeHost {
+		// The record was appended and the writer stopped before its effect
+		// or before the floor record: apply the effect (again) first, then
+		// raise the floor record, dropping the revocation from the queue
+		// if it was a queued one.
+		r := Revocation{HostID: head.HostID, EnrolmentID: head.EnrolmentID}
+		if !mutationOff(guardRevokeEffectBeforeApplied) && a.revocationEffect() != nil {
+			if err := a.revocationEffect()(ctx, providerUID, r); err != nil {
+				return held(HeldAuthorityUnreadable, fmt.Sprintf("re-apply the revocation of %s: %v", head.HostID, err)), false, true
+			}
+		}
+		rest := withoutPending(v.floor.pending, head.EnrolmentID)
+		pending = &rest
+	}
 	issued := max(v.floor.issued, head.Counter)
-	if st, retry, failed := a.patchFloor(ctx, providerUID, v.floor, issued, head.Position); failed {
+	cpDigest := ""
+	if head.Kind == LogRecordCheckpoint {
+		cpDigest = head.Digest
+	}
+	if st, retry, failed := a.patchFloorFull(ctx, providerUID, v.floor, issued, head.Position, pending, cpDigest); failed {
 		return st, retry, true
 	}
 	return State{}, true, true
+}
+
+// checkUnverifiedCheckpoint refuses a newest checkpoint whose content the
+// log could not verify (the records before it expired) unless this
+// authority applied it: its digest is the one the floor record keeps, or,
+// for a floor record written before that was kept, it lies at or before the
+// floor record's applied position. A forged checkpoint therefore stays a
+// jam after the records it misrepresents expire.
+func checkUnverifiedCheckpoint(recs []LogRecord, floor floorRecord) error {
+	if len(recs) == 0 || recs[0].Kind != LogRecordCheckpoint || !recs[0].Unverified || mutationOff(guardUnverifiedCheckpoint) {
+		return nil
+	}
+	cp := recs[0]
+	if floor.exists && (cp.Digest == floor.checkpointDigest ||
+		(floor.checkpointDigest == "" && !floor.applied.Less(cp.Position))) {
+		return nil
+	}
+	return fmt.Errorf("the checkpoint at %d/%d cannot be verified (the records before it expired) and this authority never applied it",
+		cp.Position.Incarnation, cp.Position.Seq)
 }
 
 // initialise handles a Provider without an initialised marker: an empty log
@@ -819,6 +935,20 @@ func (a *Authority) raiseFloor(ctx context.Context, providerUID, nonce string, f
 // re-read (a failed test).
 func (a *Authority) patchFloor(ctx context.Context, providerUID string, floor floorRecord, issued uint64,
 	at LogPosition) (State, bool, bool) {
+	return a.patchFloorWith(ctx, providerUID, floor, issued, at, nil)
+}
+
+// patchFloorWith is patchFloor that also replaces the queue of pending
+// revocations when pending is not nil.
+func (a *Authority) patchFloorWith(ctx context.Context, providerUID string, floor floorRecord, issued uint64,
+	at LogPosition, pending *[]pendingRevocation) (State, bool, bool) {
+	return a.patchFloorFull(ctx, providerUID, floor, issued, at, pending, "")
+}
+
+// patchFloorFull is patchFloorWith that also records cpDigest, when not
+// empty, as the digest of the last verified checkpoint applied.
+func (a *Authority) patchFloorFull(ctx context.Context, providerUID string, floor floorRecord, issued uint64,
+	at LogPosition, pending *[]pendingRevocation, cpDigest string) (State, bool, bool) {
 	if _, ok := a.cfg.Lock.Term(); !ok {
 		return held(HeldNotLeader, "the term may have ended"), false, true
 	}
@@ -832,6 +962,18 @@ func (a *Authority) patchFloor(ctx context.Context, providerUID string, floor fl
 	p.str(opReplace, dataPath(floorKeyAppliedInc), strconv.FormatUint(at.Incarnation, 10))
 	p.str(opReplace, dataPath(floorKeyAppliedSeq), strconv.FormatUint(at.Seq, 10))
 	p.str(opReplace, dataPath(floorKeyWriteCounter), strconv.FormatUint(floor.writeCounter+1, 10))
+	if pending != nil {
+		raw, err := encodePending(*pending)
+		if err != nil {
+			return held(HeldAuthorityUnreadable, err.Error()), false, true
+		}
+		// "add" replaces the key when present; the writeCounter test above
+		// makes the write conditional on the queue as read.
+		p.str(opAdd, dataPath(floorKeyPending), raw)
+	}
+	if cpDigest != "" {
+		p.str(opAdd, dataPath(floorKeyCheckpoint), cpDigest)
+	}
 	body, err := p.bytes()
 	if err != nil {
 		return held(HeldAuthorityUnreadable, err.Error()), false, true
@@ -932,6 +1074,9 @@ func (a *Authority) Retire(ctx context.Context, providerUID string) error {
 	head := v.recs[len(v.recs)-1]
 	if head.Position != v.floor.applied {
 		return errors.New("retire Provider: the authority log is not at the floor record's position; evaluate the Provider first")
+	}
+	if len(v.floor.pending) > 0 {
+		return errors.New("retire Provider: queued revocations must be written to the authority log first; evaluate the Provider first")
 	}
 	at := head.Position.Next()
 	if _, err := a.cfg.Log.Append(ctx, LogRecord{

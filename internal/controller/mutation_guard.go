@@ -101,6 +101,23 @@ const (
 	// guardAdoptionRefusalBound: an adoption request whose re-sends are
 	// refused adoptionMaxRefusals times holds its VM as an orphan.
 	guardAdoptionRefusalBound mutationGuard = "adoption-refusal-bound"
+	// guardPositionQuarantine: a host that reported an authority log
+	// position beyond the head without a grant naming it gets nothing at
+	// grant version 3.
+	guardPositionQuarantine mutationGuard = "host-position-quarantine"
+	// guardRevocationThroughLog: the revocation of a fencing Provider's
+	// host enrolment goes through the external authority log, and an
+	// enrolment the log revokes is retired whatever the Host's spec says.
+	guardRevocationThroughLog mutationGuard = "revocation-through-log"
+	// guardNoRepinRevokedEnrolment: a fencing-mode record the external
+	// authority log revokes is never pinned.
+	guardNoRepinRevokedEnrolment mutationGuard = "no-repin-revoked-enrolment"
+	// guardUnloggedRevocationKept: a revocation's effect keeps the retired
+	// enrolment on the Host's unlogged list until the log holds it.
+	guardUnloggedRevocationKept mutationGuard = "unlogged-revocation-kept"
+	// guardRevocationRecordedOnly: an enrolment leaves the unlogged list
+	// only on an outcome that means the log holds or queues its record.
+	guardRevocationRecordedOnly mutationGuard = "revocation-recorded-only"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -109,5 +126,7 @@ func mutationGuards() []mutationGuard {
 		guardMintEpochIsStartEpoch, guardGrantEpochIsTermEpoch, guardIntentMintEpoch, guardHWAckedReset, guardOrphanHold,
 		guardOperationSession, guardActivationComplete, guardFencingStateScope, guardMarkerListFailClosed, guardInheritedIdentity,
 		guardAdoptionVerified, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
-		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound}
+		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound,
+		guardPositionQuarantine, guardRevocationThroughLog, guardNoRepinRevokedEnrolment,
+		guardUnloggedRevocationKept, guardRevocationRecordedOnly}
 }

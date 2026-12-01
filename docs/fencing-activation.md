@@ -13,8 +13,9 @@ and how operation grants are signed for them. The agent's half is in
 [Per-host agent (development)](per-host-agent-development.md); the epochs themselves,
 their acquisition and held mode are in [Fencing authority](fencing-authority.md).
 
-**Today, every fencing Provider is held** (`eal_unconfigured`): the external authority
-log has no backend yet, and nothing below runs outside tests until it does. Held mode
+**A fencing Provider is held** (`eal_unconfigured`) until the manager is configured with
+an external authority log whose store qualifies ([fencing-authority-log.md](fencing-authority-log.md)),
+and nothing below runs before that. Held mode
 is the safe default: a held Provider has no term epoch, so nothing is signed for its
 hosts; reads and heartbeats continue.
 
@@ -172,6 +173,13 @@ and dropped when the Host is deleted. Until a resolution workflow exists, an orp
 is lifted by resolving the operation at the host and restarting the manager (every new
 term activates every host again and rebuilds the set).
 
+**The host's log position.** An activation (or version 3 attestation) answer carries the
+highest external authority log position the host accepted and the manager-signed grant
+that set it. A position beyond the head the term verified holds the Provider when that
+grant authenticates as this manager's (the log was taken back), and only quarantines
+the host otherwise (no grant at version 3 under its enrolment); see
+[fencing-authority-log.md](fencing-authority-log.md#host-reported-log-positions).
+
 ## Operation grants
 
 An operation grant to a host in fencing mode is signed at grant version 3 only when:
@@ -303,9 +311,6 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
 
 ## Not implemented yet
 
-- **The external authority log backend** (object store with object lock): every fencing
-  Provider is held `eal_unconfigured`, so no host is activated outside tests. With it
-  come the checks of host-reported log positions against the log head.
 - **Recovery and restore ceremonies, and their request and approval resources**: a
   Provider held for an authority-history reason stays held; an activation beyond the
   agent's jump bound needs a re-enrolment.
