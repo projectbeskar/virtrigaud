@@ -2030,8 +2030,10 @@ binding lock file `locks/bindings.lock` in the state directory is created
 once and never unlinked. The Create step deadline defaults to the cache's
 download timeout plus a copy of the size cap at 50 MiB/s plus 5 minutes; the
 Delete step deadline to 15 minutes. `fakestorage` reads the image (`URL`,
-`Checksum` as SHA-256, `Format` raw), the class's default disk size (else
-the image's) and the disks from the Create request; meta-data defaults to the
+`Checksum` as SHA-256, `Format`, raw when empty), the class's default disk
+size (else the image's) and the disks from the Create request; the manager
+fills the image from the VMImage's `spec.source.http` (see
+[Cloud Hypervisor: `source.http`](image-preparation.md#cloud-hypervisor-sourcehttp)); meta-data defaults to the
 instance id. A store that holds a storage record is refused to every
 executor other than `fakestorage`. With the development fence a fake VM has
 no process: the evidence is "absent" and the kill does nothing.

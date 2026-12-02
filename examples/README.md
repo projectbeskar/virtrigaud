@@ -25,6 +25,7 @@ For full documentation see the [documentation index](../docs/README.md).
 | [vmclass-small.yaml](vmclass-small.yaml) | VMClass resource profile |
 | [vmimage-ubuntu.yaml](vmimage-ubuntu.yaml) | VMImage configuration |
 | [vmimage-prepare-on-create.yaml](vmimage-prepare-on-create.yaml) | VMImage (libvirt URL source) + VirtualMachine showing the prepare-on-create flow (ADR-0005) |
+| [vmimage-cloudhypervisor-http.yaml](vmimage-cloudhypervisor-http.yaml) | VMImage with an `http` source (`url`, `format`, SHA-256 `checksum`) for the development-only Cloud Hypervisor Provider, the only provider that acts on `source.http` (see [docs/image-preparation.md](../docs/image-preparation.md#cloud-hypervisor-sourcehttp)) |
 | [vmclone-basic.yaml](vmclone-basic.yaml) | `VMClone` of an existing VirtualMachine on the same provider |
 | [vmnetwork-app.yaml](vmnetwork-app.yaml) | VMNetworkAttachment configuration |
 
@@ -127,6 +128,7 @@ examples/
 ├── vmmigration-into-clustered.yaml # Into a topology: cluster Provider (Addendum B)
 ├── vmclone-basic.yaml
 ├── vmimage-prepare-on-create.yaml
+├── vmimage-cloudhypervisor-http.yaml
 ├── provider-libvirt-clustered.yaml, hostpool-clustered.yaml, host-libvirt-clustered-first-vm.yaml
 ├── shared-provider-consumer-namespaces.yaml
 ├── disk-sizing-examples.yaml
