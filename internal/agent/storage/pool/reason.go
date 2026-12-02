@@ -73,6 +73,18 @@ const (
 	// ReasonRefused: an administration command was refused for a reason that
 	// is not a pool state (a missing confirmation flag, for one).
 	ReasonRefused Reason = "REFUSED"
+	// ReasonGrowHardHold: resume-grow named a grow held for a reason that is
+	// not retryable; only a fenced Delete of the binding resolves it.
+	ReasonGrowHardHold Reason = "GROW_HARD_HOLD"
+	// ReasonGrowNotHeld: resume-grow named a binding with no held grow.
+	ReasonGrowNotHeld Reason = "GROW_NOT_HELD"
+	// ReasonGrowEnrolmentFrozen: resume-grow named a grow of a frozen or
+	// retired enrolment; the re-enrolment discard folds it into its binding,
+	// and only a fenced Delete of the binding resolves it.
+	ReasonGrowEnrolmentFrozen Reason = "GROW_ENROLMENT_FROZEN"
+	// ReasonGrowBindingBusy: resume-grow could not take the binding's lock
+	// in time (a boot or another storage operation holds it); try again.
+	ReasonGrowBindingBusy Reason = "GROW_BINDING_BUSY"
 )
 
 // Details used with more than one reason.

@@ -79,6 +79,8 @@ func TestPoolCommandSendsTheRequest(t *testing.T) {
 			pool.AdminRequest{Command: "reregister", Name: "pool-a", ConfirmOpsLost: true, NoMarker: true, ConfirmHostDown: true, ReplacedDevice: true}},
 		{[]string{"adopt", "--name=pool-a", "--purge"}, pool.AdminRequest{Command: "adopt", Name: "pool-a", Purge: true}},
 		{[]string{"ack-fault", "--name=pool-a"}, pool.AdminRequest{Command: "ack-fault", Name: "pool-a"}},
+		{[]string{"resume-grow", "--vm-uid=vm-a", "--binding=0123456789abcdef0123456789abcdef"},
+			pool.AdminRequest{Command: "resume-grow", VMUID: "vm-a", BindingID: "0123456789abcdef0123456789abcdef"}},
 		{[]string{"status"}, pool.AdminRequest{Command: "status"}},
 	}
 	for i, c := range cases {
@@ -108,6 +110,7 @@ func TestPoolCommandFailures(t *testing.T) {
 	for _, args := range [][]string{
 		{"pool"}, {"pool", "format"}, {"pool", "register", "--socket=" + sock, "--name=pool-a"}, {"pool", "ack-fault", "--socket=" + sock},
 		{"pool", "adopt", "--socket=" + sock, "--name=pool-a", "--confirm-host-down"}, {"pool", "status", "--socket=" + sock, "extra"},
+		{"pool", "resume-grow", "--socket=" + sock, "--vm-uid=vm-a"}, {"pool", "resume-grow", "--socket=" + sock, "--binding=00"},
 	} {
 		stdout.Reset()
 		stderr.Reset()

@@ -20,6 +20,7 @@ package pool
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -369,4 +370,97 @@ func TestListenAdminRemovesLeftoverBindDirs(t *testing.T) {
 	}
 	_, err = os.Stat(filepath.Join(target, "keep"))
 	assert.NoError(t, err, "a symbolic link is never followed")
+}
+
+// resume-grow is served through the resumer the bindings install: it is
+// refused before the bindings see it unless it names a well-formed VM uid
+// and binding id (guard pool-admin-resume-input), refused with no resumer,
+// passes the bindings' refusal (a hard hold) through, and is audited with
+// the peer, the binding's pool and the binding it named, like ack-fault. A
+// peer that is not root is refused before any command runs (guard
+// pool-admin-root-only).
+func TestResumeGrowCommand(t *testing.T) {
+	h := newHx(t)
+	ctx := context.Background()
+	peer := &Peer{UID: 0, PID: 1, AdvisoryLoginUID: "1000", AdvisorySessionID: "42"}
+	const bid = "0123456789abcdef0123456789abcdef"
+
+	resp := h.m.Exec(ctx, peer, AdminRequest{Command: CmdResumeGrow, VMUID: "vm-a", BindingID: bid})
+	assert.False(t, resp.OK)
+	assert.Equal(t, ReasonRefused, resp.Reason)
+	assert.Contains(t, resp.Error, "not available")
+
+	type call struct {
+		vm string
+		b  []byte
+	}
+	var calls []call
+	answer := func(string, []byte) (string, string, error) { return testPool, "the grow is done", nil }
+	h.m.SetGrowResumer(func(_ context.Context, vm string, b []byte) (string, string, error) {
+		calls = append(calls, call{vm, b})
+		return answer(vm, b)
+	})
+	for _, bad := range []AdminRequest{
+		{Command: CmdResumeGrow, VMUID: "vm-a", BindingID: "0123"},
+		{Command: CmdResumeGrow, VMUID: "vm-a", BindingID: strings.ToUpper(bid)},
+		{Command: CmdResumeGrow, VMUID: "VM\nforged=1", BindingID: bid},
+		{Command: CmdResumeGrow, VMUID: strings.Repeat("a", 129), BindingID: bid},
+		{Command: CmdResumeGrow, BindingID: bid},
+	} {
+		resp := h.m.Exec(ctx, peer, bad)
+		assert.False(t, resp.OK, "%+v", bad)
+		assert.Equal(t, ReasonRefused, resp.Reason)
+	}
+	assert.Empty(t, calls, "a malformed request never reaches the bindings")
+
+	h.mu.Lock()
+	h.audits = nil
+	h.mu.Unlock()
+	resp = h.m.Exec(ctx, peer, AdminRequest{Command: CmdResumeGrow, VMUID: "vm-a", BindingID: bid})
+	require.True(t, resp.OK, resp.Error)
+	require.Len(t, calls, 1)
+	assert.Equal(t, "vm-a", calls[0].vm)
+	assert.Equal(t, bid, hex.EncodeToString(calls[0].b))
+	evs := h.auditEvents()
+	require.Len(t, evs, 1)
+	assert.Equal(t, CmdResumeGrow, evs[0].Event)
+	assert.Equal(t, resultOK, evs[0].Result)
+	assert.Equal(t, testPool, evs[0].Pool)
+	assert.Equal(t, peer, evs[0].Peer, "audited with the human behind it")
+	assert.Equal(t, "vm vm-a binding "+bid+": the grow is done", evs[0].Detail)
+
+	answer = func(string, []byte) (string, string, error) {
+		return testPool, "", &RefusedError{Pool: testPool, Reason: ReasonGrowHardHold, Detail: "only a fenced Delete of the binding resolves it"}
+	}
+	resp = h.m.Exec(ctx, peer, AdminRequest{Command: CmdResumeGrow, VMUID: "vm-a", BindingID: bid})
+	assert.False(t, resp.OK)
+	assert.Equal(t, ReasonGrowHardHold, resp.Reason)
+	assert.Contains(t, resp.Error, "fenced Delete")
+	evs = h.auditEvents()
+	last := evs[len(evs)-1]
+	assert.Equal(t, resultRefused, last.Result)
+	assert.Equal(t, ReasonGrowHardHold, last.Reason)
+	assert.Contains(t, last.Detail, "vm vm-a binding "+bid)
+
+	answer = func(string, []byte) (string, string, error) {
+		return testPool, "", errors.New("the grow is held again: fsync_error")
+	}
+	resp = h.m.Exec(ctx, peer, AdminRequest{Command: CmdResumeGrow, VMUID: "vm-a", BindingID: bid})
+	assert.False(t, resp.OK)
+	evs = h.auditEvents()
+	last = evs[len(evs)-1]
+	assert.Equal(t, resultError, last.Result)
+	assert.Contains(t, last.Detail, "vm vm-a binding "+bid)
+
+	if os.Geteuid() == 0 {
+		return
+	}
+	procFixture(t, h)
+	sock := serve(t, h, 0)
+	n := len(calls)
+	resp, err := CallAdmin(ctx, sock, AdminRequest{Command: CmdResumeGrow, VMUID: "vm-a", BindingID: bid}, selfUID())
+	require.NoError(t, err)
+	assert.False(t, resp.OK)
+	assert.Contains(t, resp.Error, "root only")
+	assert.Len(t, calls, n, "a peer that is not root never reaches the bindings")
 }

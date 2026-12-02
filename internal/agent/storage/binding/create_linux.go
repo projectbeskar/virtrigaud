@@ -984,9 +984,22 @@ func (p *publish) terminal(ctx context.Context) error {
 // operation (written by the pool layer) and is in doubt; a pool that refuses
 // the bump leaves the operation at its durable sub-step for recovery.
 func (m *Manager) finishDone(ctx context.Context, poolName string, ref StepRef, rec *pb.StorageOp, recovery bool, extra func(tx *journal.Tx) error) error {
+	return m.finishDoneChecked(ctx, poolName, ref, rec, recovery, nil, extra)
+}
+
+// finishDoneChecked is finishDone with check, when set, run first in the
+// terminal's transaction (its error aborts it) and before the hold a failed
+// bump writes (its error writes no hold; the fault is still recorded).
+func (m *Manager) finishDoneChecked(ctx context.Context, poolName string, ref StepRef, rec *pb.StorageOp, recovery bool,
+	check, extra func(tx *journal.Tx) error) error {
 	op, _ := proto.Clone(rec).(*pb.StorageOp)
 	op.SubStep, op.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_DONE, ""
 	terminal := func(tx *journal.Tx) error {
+		if check != nil {
+			if err := check(tx); err != nil {
+				return err
+			}
+		}
 		if err := putOpTx(tx, ref, op); err != nil {
 			return err
 		}
@@ -1002,6 +1015,9 @@ func (m *Manager) finishDone(ctx context.Context, poolName string, ref StepRef, 
 	}
 	var held string
 	hold := func(tx *journal.Tx, reason string) error {
+		if check != nil && check(tx) != nil {
+			return nil
+		}
 		h, _ := proto.Clone(rec).(*pb.StorageOp)
 		h.SubStep, h.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, reason
 		held = reason
@@ -1011,6 +1027,7 @@ func (m *Manager) finishDone(ctx context.Context, poolName string, ref StepRef, 
 		Recovery: recovery})
 	if err != nil {
 		if held != "" {
+			m.noteHold(poolName)
 			return &settled{err: inDoubt(held, err)}
 		}
 		return &settled{err: inDoubt("terminal", err)}

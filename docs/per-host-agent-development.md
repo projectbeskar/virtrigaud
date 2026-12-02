@@ -46,7 +46,7 @@ VM. Neither build links Kubernetes or the VirtRigaud API packages.
 | `vrtg-agent shutdown-vms` | Stops every VM of the executor, only while the host is shutting down (see [Units](#systemd-units)). |
 | `vrtg-agent boot-start` | Development builds only (a release build prints that it is not available and exits 1). Starts the agent at most once per boot (a soft reboot counts as a boot), while `vrtg-agent.service` is enabled: the action of `vrtg-agent-boot-start.service` (see [Units](#systemd-units)). `--runtime-dir` (default `$RUNTIME_DIRECTORY`, then `/run/vrtg-agent-boot-start`) holds the once-per-boot markers. |
 | `vrtg-agent enroll csr` / `enroll install` | Development builds only (a release build prints that it is not available and exits 1). The two steps of host enrolment: `csr`, run as the signer's user, creates the host key and writes the certificate signing request; `install`, run as the agent's user, checks and installs the issued certificate (see [Enrolment](#enrolment)). |
-| `vrtg-agent pool register` / `reregister` / `adopt` / `ack-fault` / `status` | Development builds only (a release build prints that it is not available and exits 1). Local storage pool administration, run as root, through the running agent's root-only admin socket (see [Storage pools](#storage-pools-development-builds)). |
+| `vrtg-agent pool register` / `reregister` / `adopt` / `ack-fault` / `resume-grow` / `status` | Development builds only (a release build prints that it is not available and exits 1). Local storage pool administration, run as root, through the running agent's root-only admin socket (see [Storage pools](#storage-pools-development-builds)). |
 | `vrtg-agent version` | Prints the version. |
 
 `run` and `shutdown-vms` take the same flags:
@@ -1344,6 +1344,7 @@ control plane could otherwise clear a durability fault.
 | `reregister` | `--name`, `--i-understand-ops-become-lost`; optional `--take-over-from-host` with `--confirm-host-down`; `--no-marker` with `--confirm-host-down` for a missing or invalid marker; `--replaced-device` for a new filesystem UUID |
 | `adopt` | `--name`, `--purge`, optional `--take-over-from-host` with `--confirm-host-down` |
 | `ack-fault` | `--name` |
+| `resume-grow` | `--vm-uid`, `--binding` (32 lower-case hex digits): runs a disk grow held for a retryable reason again now (see *Held grows* under [Disk bindings](#disk-bindings-development-builds)); a hard hold is refused (`GROW_HARD_HOLD`), a grow of a frozen or retired enrolment too (`GROW_ENROLMENT_FROZEN`), a binding with no held grow (`GROW_NOT_HELD`), a binding whose lock is not free within 30 seconds (`GROW_BINDING_BUSY`: try again), and a pool that is not ready with the pool's reason. A run may end held again, also for a hard reason when it finds new evidence |
 | `status` | none: prints every configured pool's status (ready, reason, detail, pool UUID, filesystem, epoch, reflink, quota, SELinux) |
 
 Every command also takes `--socket` and `--agent-user`. The command prints the
@@ -1784,29 +1785,68 @@ from the binding record they already read, not the operation records. A grow
 that failed after its extension without recording a hold, or that is held,
 keeps the mark. Recovery keeps the mark in step with the resize records, which
 win: a binding with an unfinished or held resize record is marked with it, a
-mark for a finished or missing record is cleared.
+mark for a finished or missing record is cleared. The repair derives each
+mark again from the resize records under the binding lock, in the
+transaction that writes it, so a record that changed after the scan (a grow
+finished by a retry, say) never leaves a stale mark.
 
-*Held grows.* Recovery (start-up, and every later run of the pool's recovery)
-reopens a held grow whose reason is retryable and resumes it: `fsync_error`,
-`pool_not_ready`, `unverifiable` and `binding_missing`. Resuming decides from
-`READY` and the store's generation and never extends a disk, so it is safe:
-the grow ends done (READY and the store agree, the mark is cleared and the VM
-boots) or is held again. Two limits apply in this build:
+*Held grows.* A grow held for a retryable reason (`fsync_error`,
+`pool_not_ready`, `unverifiable` and `binding_missing`) is run again:
 
-- The pool's recovery runs at agent start and, at runtime, only for a pool
-  whose recovery failed or that owes a verification pass. A retryable hold written while the pool stays ready
-  (`unverifiable`, `pool_not_ready`, `binding_missing`) is therefore retried
-  at the next agent start, and the VM cannot boot until then.
-- An fsync fault latches the pool until `ack-fault`. A grow held with
-  `fsync_error` is retried by the verification pass that the acknowledgement
-  starts.
+- by recovery (start-up, and every later run of the pool's recovery,
+  including the verification pass that `ack-fault` or `reregister` starts).
+  An fsync fault latches the pool until `ack-fault`, so a grow held with
+  `fsync_error` is resolved by the verification pass the acknowledgement
+  starts, even on a pool that holds bindings;
+- by the maintenance loop while the agent runs, on each ready pool: a batch of
+  at most eight held grows per pass, the least recently tried first, so every
+  held grow gets a turn (a binding whose lock stays busy for 30 seconds, a
+  boot holding it say, is left for a later pass). A pass is bounded to five
+  minutes over all pools. The first pass runs a minute after start; the wait
+  doubles up to 30 minutes while a grow is held again or a retry fails, and
+  goes back to a minute otherwise. A pool where the last pass found no
+  retryable held grow is not scanned again until a grow hold is written on it;
+- by a boot of the binding, under the binding lock the boot holds, after the
+  boot's cheap checks (the pool is ready, else the boot is refused with
+  `pool_not_ready`; READY names the boot's VM unix uid) and before it refuses
+  the boot: when the cause has cleared, the grow finishes and the boot goes
+  on; otherwise the boot is refused (`GROW_IN_DOUBT`) as before. After a
+  retry the boot checks the pool again (a fault the retry met latches it) and
+  refuses with `pool_not_ready` unless it is still ready. The grow's outcome
+  is recorded even when the boot is refused;
+- by the operator, with `vrtg-agent pool resume-grow --vm-uid <uid> --binding
+  <id>` (root only, audited like `ack-fault`, with the binding it named, its
+  pool and the outcome). It runs the grow the binding's open-resize mark
+  names (else a grow held for a retryable reason), and answers done, not
+  performed, or an error with what held it again. A held grow whose binding
+  record is gone ends not performed (`NO_BINDING`).
 
-Every other reason is *hard* and stays held through every recovery, among
-them `ready_gen_mismatch`, `inconsistent_store`, `frozen_resize`,
+None of these runs a grow whose enrolment is frozen or retired (the
+maintenance pass leaves such grows out before it fills its batch): the
+re-enrolment discard folds such a grow into its binding (which it holds),
+and only a fenced Delete resolves it; start-up recovery keeps its own rule
+for them (no new pool effect). Every commit of a retry checks, in its
+transaction, that the grow's record still exists and is held and that its
+enrolment is still current, so a discard that folds the grow while a retry
+runs it wins and nothing is written back.
+
+Each run reads the grow's record again under the binding lock and goes on
+only while it is still held for a retryable reason, on a ready pool. Resuming
+decides from `READY` and the store's generation and never extends a disk, so
+it is safe: the grow ends done (READY and the store agree, the mark is
+cleared and the VM boots), not performed when the disk is below the target
+(`GROW_REVERTED`, the mark is cleared), or held again, possibly for a hard
+reason when the run finds new evidence (a generation that fits no case, for
+one). Every run is audited (`binding_grow_retried`, with who ran it, the
+outcome and, when it is held again, the error it ended with).
+
+Every other reason is *hard* and stays held through every recovery, retry and
+boot, among them `ready_gen_mismatch`, `inconsistent_store`, `frozen_resize`,
 `grow_size_below_target`, `pool_reregistered` (a grow that was open during a
-reregister) and `marker_changed`. Hard holds need operator action, and today
-the only resolver of a hard hold is a fenced Delete, which destroys the
-binding's data. A held binding refuses another grow and a boot until then.
+reregister) and `marker_changed`. `resume-grow` refuses a hard hold
+(`GROW_HARD_HOLD`) and has no force: the only resolver of a hard hold is a
+fenced Delete, which destroys the binding's data. A held binding refuses
+another grow and a boot until then.
 
 Recovery of a grow refuses a tombstoned binding (`BINDING_TOMBSTONED`, not
 performed, since the disk is going away) and holds one that is not live

@@ -910,6 +910,24 @@ func (x *bx) bootRefusedByGrow(s *BindingSpec) bool {
 	return ReasonOf(err) == ReasonGrowInDoubt
 }
 
+// bootRefusal returns the reason a boot of the binding is refused with, ""
+// when it is not.
+func (x *bx) bootRefusal(s *BindingSpec) string {
+	x.t.Helper()
+	return x.bootRefusalAs(s, testUID)
+}
+
+// bootRefusalAs is bootRefusal for a boot naming the VM unix uid uid.
+func (x *bx) bootRefusalAs(s *BindingSpec, uid uint32) string {
+	x.t.Helper()
+	h, err := x.m.Boot(context.Background(), s.VMUID, s.BindingID, uid)
+	if err == nil {
+		h.Abort()
+		return ""
+	}
+	return ReasonOf(err)
+}
+
 // A grow held for a fault (an EIO on the disk's fsync, the READY.part fsync
 // or the directory fsync after the rename) blocks the binding until recovery
 // reopens it: after the pool is acknowledged and the agent restarts, the grow
@@ -928,7 +946,7 @@ func TestGrowRetryableHoldIsReopenedByRecovery(t *testing.T) {
 			assert.Equal(t, string(HoldFsyncError), ReasonOf(err))
 			assert.NotNil(t, x.mustBinding(s).GetOpenResize())
 			x.pools.SetState(true, false)
-			assert.True(t, x.bootRefusedByGrow(s), "a held grow blocks the boot")
+			assert.Equal(t, string(HoldPoolNotReady), x.bootRefusal(s), "the latched pool refuses the boot")
 			_, err = x.grow(s, 2*growTarget)
 			assert.Equal(t, ReasonGrowInDoubt, ReasonOf(err))
 

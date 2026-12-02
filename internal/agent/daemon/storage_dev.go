@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
@@ -231,6 +232,7 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		return fmt.Errorf("open the disk bindings: %w", err)
 	}
 	s.exec.Attach(s.bindings, j)
+	pm.SetGrowResumer(s.bindings.ResumeGrow)
 	for _, ps := range pm.Status() {
 		if ps.Reason != pool.ReasonRecovering {
 			log.Info("storage pool not ready; its bindings are held", "pool", ps.Name, "reason", string(ps.Reason), "detail", ps.Detail)
@@ -344,13 +346,17 @@ func recoverPool(ctx context.Context, pm poolRecovery, cache recoverer, scrub pa
 	return nil
 }
 
-// Retry bounds of a failed pool recovery: it runs again after
-// storageRetryFirst, doubling up to storageRetryMax between attempts, for
-// as long as the agent runs. An operator's pool command (ack-fault,
-// reregister) re-checks the pool on its own.
+// Retry bounds of a failed pool recovery, and of the grows held for a
+// retryable reason: each runs again after storageRetryFirst, doubling up to
+// storageRetryMax between attempts while it keeps failing, for as long as
+// the agent runs. An operator's pool command (ack-fault, reregister,
+// resume-grow) acts at once on its own.
 const (
 	storageRetryFirst = time.Minute
 	storageRetryMax   = 30 * time.Minute
+	// storageGrowRetryPass bounds one retry pass of held grows over every
+	// pool.
+	storageGrowRetryPass = 5 * time.Minute
 )
 
 // owesRecovery reports a pool whose recovery must run (again): it failed,
@@ -376,9 +382,58 @@ func readyNote(pm *pool.Manager, name, done string) string {
 	return done + "; the pool is not ready yet"
 }
 
+// growRetrier is the bindings' retry of held grows; *binding.Manager
+// satisfies it.
+type growRetrier interface {
+	RetryHeldGrows(ctx context.Context, pool string, limit int) (binding.GrowRetryResult, error)
+}
+
+// retryHeldGrows runs again, on each ready pool, at most
+// binding.DefaultGrowRetryBatch grows held for a retryable reason. It
+// reports whether to back off: a grow was held again, or a retry failed.
+// A pass that left grows for later (the batch bound) with none held again
+// does not back off.
+func retryHeldGrows(ctx context.Context, pools []pool.Status, r growRetrier, log logr.Logger) bool {
+	// One pass is bounded as a whole, so that the loop's eviction, trash
+	// collection, scrub and recovery retries keep running.
+	ctx, cancel := context.WithTimeout(ctx, storageGrowRetryPass)
+	defer cancel()
+	backoff := false
+	for _, ps := range pools {
+		if !ps.Ready || ctx.Err() != nil {
+			continue
+		}
+		res, err := r.RetryHeldGrows(ctx, ps.Name, binding.DefaultGrowRetryBatch)
+		if ctx.Err() != nil {
+			log.Info("a retry pass of held grows reached its deadline; the rest waits for the next pass", "pool", ps.Name, "deadline", storageGrowRetryPass)
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Error(err, "a retry of held grows failed", "pool", ps.Name)
+			backoff = true
+		}
+		if res.Tried > 0 {
+			log.Info("held grows run again", "pool", ps.Name, "tried", res.Tried, "resolved", res.Resolved, "more", res.More)
+		}
+		if res.Tried > res.Resolved {
+			backoff = true
+		}
+	}
+	return backoff
+}
+
+// nextRetryWait is the wait before the next retry: doubled up to
+// storageRetryMax after a pass that backs off, storageRetryFirst otherwise.
+func nextRetryWait(cur time.Duration, backoff bool) time.Duration {
+	if backoff {
+		return min(2*cur, storageRetryMax)
+	}
+	return storageRetryFirst
+}
+
 // maintain evicts, collects trash and scrubs each ready pool every period,
-// runs a verification pass as soon as one is requested, and runs a failed
-// pool recovery (or pass) again on its backoff, until ctx ends.
+// runs a verification pass as soon as one is requested, runs a failed pool
+// recovery (or pass) again on its backoff, and runs grows held for a
+// retryable reason again on their own backoff, until ctx ends.
 func (s *agentStorage) maintain(ctx context.Context) {
 	log := s.d.log.WithName("storage")
 	t := time.NewTicker(storageMaintEvery)
@@ -386,6 +441,9 @@ func (s *agentStorage) maintain(ctx context.Context) {
 	retryWait := storageRetryFirst
 	retry := time.NewTimer(retryWait)
 	defer retry.Stop()
+	growWait := storageRetryFirst
+	growRetry := time.NewTimer(growWait)
+	defer growRetry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -401,6 +459,9 @@ func (s *agentStorage) maintain(ctx context.Context) {
 					log.Info(readyNote(s.pools, ps.Name, "the verification pass ended"), "pool", ps.Name)
 				}
 			}
+		case <-growRetry.C:
+			growWait = nextRetryWait(growWait, retryHeldGrows(ctx, s.pools.Status(), s.bindings, log))
+			growRetry.Reset(growWait)
 			continue
 		case <-retry.C:
 			failed := false
@@ -415,11 +476,7 @@ func (s *agentStorage) maintain(ctx context.Context) {
 					log.Info(readyNote(s.pools, ps.Name, "storage recovery succeeded"), "pool", ps.Name)
 				}
 			}
-			if failed {
-				retryWait = min(2*retryWait, storageRetryMax)
-			} else {
-				retryWait = storageRetryFirst
-			}
+			retryWait = nextRetryWait(retryWait, failed)
 			retry.Reset(retryWait)
 			continue
 		case <-t.C:

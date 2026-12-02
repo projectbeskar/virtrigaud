@@ -374,7 +374,12 @@ type BootHandle struct {
 // its READY names vmUnixUID), checks that no VMM of the VM runs (it never
 // kills), and returns a handle that keeps the binding lock and the verified
 // files open. Every failure is definite (wraps executor.ErrNotPerformed):
-// nothing was changed.
+// the boot step did nothing. One thing may be committed on the way: when the
+// binding's open-resize mark names a grow held for a retryable reason, Boot
+// runs that grow again under its lock first (after the cheap checks: the
+// binding is live, its pool ready, its READY names vmUnixUID). That grow's
+// roll-forward (done, not performed, or held again) is a step of another
+// operation and is recorded as such, even when the boot is then refused.
 func (m *Manager) Boot(ctx context.Context, vm string, b []byte, vmUnixUID uint32) (*BootHandle, error) {
 	if (!vmUIDRE.MatchString(vm) || len(b) != 16) && !guard.Off(guard.StorageBootInputCheck) {
 		return nil, notPerformed(ReasonInvalidRequest, nil)
@@ -396,9 +401,6 @@ func (m *Manager) Boot(ctx context.Context, vm string, b []byte, vmUnixUID uint3
 	case br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE && !guard.Off(guard.StorageBootLiveOnly):
 		return fail(string(HoldInconsistentStore), errors.New("binding "+br.GetState().String()))
 	}
-	if openResize(br, StepRef{}) && !guard.Off(guard.StorageBootGrowOpen) {
-		return fail(ReasonGrowInDoubt, nil)
-	}
 	st, ok := m.o.Pools.PoolStatus(br.GetPool())
 	if !ok || !st.Ready {
 		return fail(string(HoldPoolNotReady), nil)
@@ -406,6 +408,31 @@ func (m *Manager) Boot(ctx context.Context, vm string, b []byte, vmUnixUID uint3
 	root, err := m.o.Pools.Root(br.GetPool(), false)
 	if err != nil {
 		return fail(string(HoldPoolNotReady), err)
+	}
+	if openResize(br, StepRef{}) && !guard.Off(guard.StorageBootGrowOpen) {
+		// The cheap identity check first: a boot for another VM uid runs
+		// nothing. READY's uid does not change with a grow.
+		if uid, ok := m.readyUID(root, vm, b); ok && uid != vmUnixUID && !guard.Off(guard.StorageBootUIDMatch) {
+			return fail(string(HoldUnverifiable), errors.New("the binding belongs to another VM uid"))
+		}
+		// A grow held for a retryable reason is run again first, under this
+		// lock: a cause that has cleared does not refuse the boot. Any other
+		// grow, or one held again, does.
+		var ran bool
+		if br, ran = m.retryForBoot(ctx, vm, b, br); openResize(br, StepRef{}) ||
+			br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE {
+			return fail(ReasonGrowInDoubt, nil)
+		}
+		if ran && !guard.Off(guard.StorageBootRetryPoolRecheck) {
+			// The retry may have latched the pool (a fault after its
+			// commit): the pool is checked, and its root taken, again.
+			if st, ok = m.o.Pools.PoolStatus(br.GetPool()); !ok || !st.Ready {
+				return fail(string(HoldPoolNotReady), nil)
+			}
+			if root, err = m.o.Pools.Root(br.GetPool(), false); err != nil {
+				return fail(string(HoldPoolNotReady), err)
+			}
+		}
 	}
 	in, v := m.inspect(root, bindingRel(vm, b), st.PoolUUID, vm, b, br, true, unix.O_RDONLY)
 	if !v.Verified {
@@ -437,6 +464,21 @@ func (m *Manager) Boot(ctx context.Context, vm string, b []byte, vmUnixUID uint3
 		h.Disks = append(h.Disks, Attachment{ID: id, Path: filepath.Join(base, f.name), ReadOnly: f.role == ready.RoleSeed, Size: f.size})
 	}
 	return h, nil
+}
+
+// readyUID reads the VM unix uid the binding's READY names, without
+// verifying anything else; ok is false when READY cannot be read.
+func (m *Manager) readyUID(root *fsx.Root, vm string, b []byte) (uint32, bool) {
+	dir, err := root.OpenDir(bindingRel(vm, b))
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = dir.Close() }()
+	rd, err := m.readReady(dir)
+	if err != nil {
+		return 0, false
+	}
+	return rd.VMUnixUID, true
 }
 
 // ConfirmLocked waits, probing with F_OFD_GETLK on the agent's verified

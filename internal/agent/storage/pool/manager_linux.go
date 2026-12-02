@@ -74,6 +74,8 @@ type Manager struct {
 	// wake is signalled (never blocking) when a verification pass is
 	// requested; the agent's storage loop runs it.
 	wake chan struct{}
+	// resumer serves resume-grow; nil until the disk bindings are open.
+	resumer GrowResumer
 
 	hooks hooks
 }

@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-01 23:00] - Agent retries held disk grows and the resume-grow command (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/storage/binding`: `RetryHeldGrows` runs grows held for a retryable reason (`fsync_error`, `pool_not_ready`, `unverifiable`, `binding_missing`) again while the agent runs, on a ready pool, at most a batch per pass, the least recently tried first; a binding whose lock stays busy for 30 seconds is left for a later pass. Each run reads the grow's record again under the binding lock and goes on only while it is still held for a retryable reason; like recovery it never extends the disk (done, not performed with `GROW_REVERTED`, or held again). Every run is audited (`binding_grow_retried`).
+- `internal/agent/storage/binding`: `Boot` runs the held grow the binding's open-resize mark names again, under the lock the boot holds, before refusing the boot: a grow held for a cause that has cleared no longer keeps the VM from booting until the next agent start.
+- `internal/agent/storage/binding`, `internal/agent/storage/pool`, `cmd/vrtg-agent`: `vrtg-agent pool resume-grow --vm-uid <uid> --binding <id>` on the local, root-only admin socket, audited with the peer, the binding's pool, the binding it named and the outcome, like `ack-fault`. It runs a grow held for a retryable reason again now (which may end held again, also for a hard reason on new evidence); a hard hold is refused (`GROW_HARD_HOLD`, only a fenced Delete resolves it; there is no force), a binding with no held grow too (`GROW_NOT_HELD`), and a pool that is not ready with the pool's reason. A malformed VM uid or binding id is refused before the bindings see it.
+- `internal/agent/daemon`: The storage maintenance loop runs the retry of held grows on each ready pool, a minute after start and then on a backoff doubling up to 30 minutes while a grow is held again or a retry fails.
+- `internal/agent/storage/binding` (security review): Runtime retries (maintenance, boot, resume-grow) skip a grow whose enrolment is frozen or retired and leave it to the re-enrolment discard and a fenced Delete (`GROW_ENROLMENT_FROZEN`); every commit of a retry checks in its transaction that the record still exists, is held and its enrolment is current, so a discard that folds the grow while it runs wins. `resume-grow` waits for the binding lock for at most 30 seconds (`GROW_BINDING_BUSY`), prefers the grow the open-resize mark names, resolves a held grow whose binding record is gone, and reports the error the attempt ended with. Retries are ordered by their last attempt so every held grow gets a turn, a pass is bounded to five minutes, and a pool with no retryable held grow is not scanned again until a grow hold is written on it. A boot reports `pool_not_ready` for a pool that is not ready and checks READY's VM unix uid before it runs a held grow again.
+- `internal/agent/storage/binding` (confirmation review): A boot that ran a held grow again checks the pool's readiness and takes its root again before it verifies and hands out the binding, so a pool the retry latched refuses the boot (`pool_not_ready`). A retry's read-back and audit run on a detached context, so a pass that reaches its deadline after a committed roll-forward still records who ran it. Grows of an enrolment that is not current are left out of a pass before ordering and batching.
+- `internal/agent/internal/guard`: Eight new guards (`storage-grow-retry-recheck`, `storage-grow-retry-hard-refused`, `storage-grow-retry-no-extend`, `storage-grow-retry-current-enrolment`, `storage-grow-retry-commit-recheck`, `storage-boot-retry-pool-recheck`, `storage-grow-marker-rederive`, `pool-admin-resume-input`), each killed by a behavioural test.
+- `docs/per-host-agent-development.md`: Held grows retried while the agent runs, by a boot and by `resume-grow`; the `resume-grow` command.
+
+### Fixed
+- `internal/agent/storage/binding`: The open-resize mark repair derived each binding's mark from records read before it took the binding lock, and could write a stale mark (for a grow finished in between) that kept the VM from booting. It now derives the mark again from the resize records under the binding lock, in the transaction that writes it.
+
+### Why
+A grow held for a transient cause kept its VM unbootable until the next agent start, and the mark repair could write a mark from stale records. Operators also need a local, audited way to run such a grow again at once, without any path that reopens a hard hold.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only (`virtrigaud_dev`, Linux); release builds are unchanged. No CRD, provider contract or journal schema change.
+
 ## [2026-12-01 21:02] - Agent storage verification pass after ack-fault and re-registration (development builds only)
 **Author:** @wrkode (William Rizzo)
 

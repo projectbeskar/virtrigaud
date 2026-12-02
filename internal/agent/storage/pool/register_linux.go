@@ -40,6 +40,12 @@ import (
 // peer, whatever it is.
 func (m *Manager) admin(event, name string, peer *Peer, fn func() (string, error)) error {
 	detail, err := fn()
+	return m.auditCommand(event, name, peer, detail, err)
+}
+
+// auditCommand audits one administration command's outcome with its peer
+// and returns err.
+func (m *Manager) auditCommand(event, name string, peer *Peer, detail string, err error) error {
 	ev := AuditEvent{Event: event, Pool: name, Peer: peer, Result: resultOK, Detail: detail}
 	var re *RefusedError
 	switch {

@@ -1137,6 +1137,22 @@ const (
 	StorageGrowMarkerCleared Name = "storage-grow-marker-cleared"
 	// StorageGrowMarkerReconcile: recovery repairs a binding's open-resize mark from the resize records, which win.
 	StorageGrowMarkerReconcile Name = "storage-grow-marker-reconcile"
+	// StorageGrowRetryRecheck: a retry of a held grow while the agent runs (maintenance, boot, resume-grow) reads the grow's record again under the binding lock and reopens it only while it is still held for a retryable reason.
+	StorageGrowRetryRecheck Name = "storage-grow-retry-recheck"
+	// StorageGrowRetryHardRefused: a retry of a held grow while the agent runs, and the resume-grow command, never reopen a hard hold (only a fenced Delete resolves one).
+	StorageGrowRetryHardRefused Name = "storage-grow-retry-hard-refused"
+	// StorageGrowRetryNoExtend: a retry of a held grow while the agent runs never extends the disk; it only finishes a grow whose disk already reached the target.
+	StorageGrowRetryNoExtend Name = "storage-grow-retry-no-extend"
+	// StorageGrowRetryCurrentEnrolment: a retry of a held grow while the agent runs (maintenance, boot, resume-grow) skips a grow whose enrolment is frozen or retired, leaving it to the re-enrolment discard and a fenced Delete.
+	StorageGrowRetryCurrentEnrolment Name = "storage-grow-retry-current-enrolment"
+	// StorageGrowRetryCommitRecheck: every commit of a retry of a held grow while the agent runs checks, in its transaction, that the grow's record still exists, is still held and that its enrolment is still current, so that a record the discard folded away is never written back.
+	StorageGrowRetryCommitRecheck Name = "storage-grow-retry-commit-recheck"
+	// StorageBootRetryPoolRecheck: a boot that ran a held grow again checks the pool's readiness, and takes its root, again before it verifies the binding and hands it out.
+	StorageBootRetryPoolRecheck Name = "storage-boot-retry-pool-recheck"
+	// PoolAdminResumeInput: the resume-grow command is refused unless it names a well-formed VM uid and binding id, before the bindings see it or the audit records it.
+	PoolAdminResumeInput Name = "pool-admin-resume-input"
+	// StorageGrowMarkerRederive: the open-resize mark repair derives the mark again from the resize records under the binding's lock, in the transaction that writes it.
+	StorageGrowMarkerRederive Name = "storage-grow-marker-rederive"
 )
 
 // All lists every guard, in a fixed order.
@@ -1305,5 +1321,7 @@ func All() []Name {
 		StorageGrowShrinkRefused, StorageGrowNoTruncateDown, StorageGrowBindingLive, StorageGrowOwnerCheck, StorageGrowSizeBelowTarget, StorageSyncGrow, StorageSyncReadyRewritePart, StorageSyncReadyRewriteDir, StorageReadyRewriteGen, StorageReadyRewriteStalePart, StorageGrowRecoverGen, StorageGrowRecoverSize, StorageGrowPendingRecorded, StorageGrowPendingCompletes, StorageGrowPendingFirst, StorageGrowFrozenHold,
 		StorageGrowFaultNotPending, StorageGrowPendingHoldDefinite, StorageGrowPendingSize, StorageGrowOpenResize, StorageGrowRecoverBindingState, StorageGrowGoalShrink, StorageGrowModeStrict, StorageBootGrowOpen,
 		StorageGrowHoldRetryable, StorageGrowHoldHard, StorageGrowMarkerSet, StorageGrowMarkerCleared, StorageGrowMarkerReconcile,
+		StorageGrowRetryRecheck, StorageGrowRetryHardRefused, StorageGrowRetryNoExtend, StorageGrowMarkerRederive, PoolAdminResumeInput,
+		StorageGrowRetryCurrentEnrolment, StorageGrowRetryCommitRecheck, StorageBootRetryPoolRecheck,
 	}
 }

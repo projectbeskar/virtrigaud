@@ -367,7 +367,8 @@ type Images interface {
 type AuditEvent struct {
 	// Event is binding_published, binding_deleted, binding_held,
 	// binding_not_performed, binding_verified, binding_unverified,
-	// unexplained_entry or binding_recovered.
+	// unexplained_entry, binding_recovered, binding_resized,
+	// binding_grow_retried or binding_resize_marker_repaired, among others.
 	Event string
 	// Pool is the pool name.
 	Pool string

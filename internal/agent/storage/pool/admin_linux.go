@@ -20,6 +20,7 @@ package pool
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -313,6 +314,8 @@ func (m *Manager) Exec(ctx context.Context, peer *Peer, req AdminRequest) AdminR
 		rep = &r
 	case CmdAckFault:
 		err = m.AckFault(ctx, peer, req.Name)
+	case CmdResumeGrow:
+		err = m.ResumeGrow(ctx, peer, req.VMUID, req.BindingID)
 	case CmdStatus:
 		m.audit(AuditEvent{Event: CmdStatus, Peer: peer, Result: resultOK})
 	default:
@@ -324,4 +327,76 @@ func (m *Manager) Exec(ctx context.Context, peer *Peer, req AdminRequest) AdminR
 		resp.Error, resp.Reason = err.Error(), ReasonOf(err)
 	}
 	return resp
+}
+
+// SetGrowResumer installs the disk bindings' resume-grow; nil removes it.
+func (m *Manager) SetGrowResumer(fn GrowResumer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.resumer = fn
+}
+
+// maxVMUIDLen bounds a VM uid named in an administration command.
+const maxVMUIDLen = 128
+
+// validVMUID reports whether s has the form of a VM uid: lower-case letters,
+// digits and dashes, at most maxVMUIDLen of them. A command naming anything
+// else is refused before it is audited with it.
+func validVMUID(s string) bool {
+	if s == "" || len(s) > maxVMUIDLen {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'z') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// ResumeGrow reopens the held grow of one binding: a local, root-only,
+// audited command (the socket checks the peer before any command runs). The
+// disk bindings decide: a grow held for a retryable reason, on a ready pool,
+// is run again under the binding lock; a hard hold is refused, since only a
+// fenced Delete of the binding resolves it. There is no force.
+func (m *Manager) ResumeGrow(ctx context.Context, peer *Peer, vmUID, bindingID string) error {
+	m.mu.Lock()
+	fn := m.resumer
+	m.mu.Unlock()
+	var poolName string
+	target := "malformed binding"
+	detail, err := func() (string, error) {
+		b, err := hex.DecodeString(bindingID)
+		if (err != nil || len(b) != 16 || hex.EncodeToString(b) != bindingID || !validVMUID(vmUID)) && !guard.Off(guard.PoolAdminResumeInput) {
+			return "", refused("", ReasonRefused, "a VM uid and a binding id (32 lower-case hex digits) are required")
+		}
+		target = "vm " + vmUID + " binding " + bindingID
+		if fn == nil {
+			return "", refused("", ReasonRefused, "the disk bindings are not available")
+		}
+		var d string
+		poolName, d, err = fn(ctx, vmUID, b)
+		return d, err
+	}()
+	var re *RefusedError
+	switch {
+	case errors.As(err, &re):
+		re.Detail = joinDetail(target, re.Detail)
+		if re.Pool == "" {
+			re.Pool = poolName
+		}
+	case err != nil:
+		err = fmt.Errorf("%s: %w", target, err)
+	default:
+		detail = joinDetail(target, detail)
+	}
+	return m.auditCommand(CmdResumeGrow, poolName, peer, detail, err)
+}
+
+// joinDetail prefixes an audit detail with the command's target.
+func joinDetail(target, detail string) string {
+	if detail == "" {
+		return target
+	}
+	return target + ": " + detail
 }
