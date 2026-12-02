@@ -47,6 +47,7 @@ var digestCoveredFields = []string{
 	"http.url", // userinfo stripped
 	"http.checksum",
 	"http.checksumType",
+	"http.format",
 	"registry.image",
 	"registry.format",
 	"dataVolume.name",
