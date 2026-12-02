@@ -452,14 +452,17 @@ spec:
                     type: object
                   http:
                     description: |-
-                      HTTP contains HTTP/HTTPS download configuration. Accepted but not acted
-                      on in this release: no provider downloads from an http source. (The
-                      Proxmox provider reads http.url only to refuse it.)
+                      HTTP contains HTTP/HTTPS download configuration. It is acted on only by
+                      the cloudhypervisor provider (development builds only); see
+                      HTTPImageSource for what it requires. The vSphere, libvirt and Proxmox
+                      providers do not download from an http source. (The Proxmox provider
+                      reads http.url only to refuse it.)
                     properties:
                       authentication:
                         description: |-
-                          Authentication contains authentication configuration. Accepted but not
-                          acted on in this release: no credentials are read or sent.
+                          Authentication contains authentication configuration. Not acted on: no
+                          credentials are read or sent, and the cloudhypervisor provider refuses
+                          an image that sets it.
                         properties:
                           basicAuth:
                             description: |-
@@ -557,38 +560,62 @@ spec:
                         type: object
                       checksum:
                         description: |-
-                          Checksum provides expected checksum for verification. Accepted but not
-                          acted on in this release.
+                          Checksum is the expected checksum of the image. The cloudhypervisor
+                          provider requires it: the hex SHA-256 digest of the bytes at url, 64
+                          hex digits without an algorithm prefix, compared case-insensitively. Not
+                          read by the other providers.
                         type: string
                       checksumType:
                         default: sha256
                         description: |-
-                          ChecksumType specifies the checksum algorithm. Accepted but not acted on
-                          in this release.
+                          ChecksumType specifies the checksum algorithm. The cloudhypervisor
+                          provider requires sha256. Not read by the other providers.
                         enum:
                         - md5
                         - sha1
                         - sha256
                         - sha512
                         type: string
+                      format:
+                        allOf:
+                        - enum:
+                          - qcow2
+                          - raw
+                          - vmdk
+                          - vhd
+                          - vhdx
+                          - iso
+                          - ova
+                          - ovf
+                        - enum:
+                          - raw
+                          - qcow2
+                        description: |-
+                          Format is the format of the image at url: raw or qcow2. Acted on by the
+                          cloudhypervisor provider only, which reads an unset format as raw. The
+                          agent may refuse a format it does not support yet (reason
+                          IMAGE_FORMAT_UNSUPPORTED). Not read by the other providers.
+                        type: string
                       headers:
                         additionalProperties:
                           type: string
                         description: |-
-                          Headers contains HTTP headers to include in the request. Accepted but not
-                          acted on in this release.
+                          Headers contains HTTP headers to include in the request. Not acted on:
+                          the cloudhypervisor provider refuses an image that sets it, and no other
+                          provider reads it.
                         maxProperties: 20
                         type: object
                       timeout:
                         default: 30m
                         description: |-
                           Timeout specifies the download timeout. Accepted but not acted on in this
-                          release.
+                          release (the agent applies its own configured limits).
                         type: string
                       url:
                         description: |-
-                          URL is the HTTP/HTTPS URL to download the image. Accepted but not acted on
-                          in this release.
+                          URL is the HTTP/HTTPS URL to download the image from. Acted on by the
+                          cloudhypervisor provider only; it must not carry credentials (userinfo)
+                          for that provider.
                         pattern: ^https?://.*
                         type: string
                     required:

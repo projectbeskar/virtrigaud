@@ -72,12 +72,14 @@ type VMImageSpec struct {
 }
 
 // ImageSource defines the source of the VM image. The vsphere, libvirt and
-// proxmox sources are acted on by the provider of that kind. The http, registry
-// and dataVolume sources are accepted but not acted on in this release: no
-// provider downloads from them, so the vSphere, libvirt and Proxmox providers
-// refuse to prepare an image that has only such a source (the VMImage reports
-// reason InvalidSource and VMs that use it are not created). To import from a
-// URL, use vsphere.ovaURL or libvirt.url.
+// proxmox sources are acted on by the provider of that kind. The http source
+// is acted on only by the cloudhypervisor provider (development builds only),
+// which reads no other source. The registry and dataVolume sources are
+// accepted but not acted on in this release. The vSphere, libvirt and Proxmox
+// providers do not download from an http source, so they refuse to prepare an
+// image that has only an http, registry or dataVolume source (the VMImage
+// reports reason InvalidSource and VMs that use it are not created). To import
+// from a URL on those providers, use vsphere.ovaURL or libvirt.url.
 type ImageSource struct {
 	// VSphere contains vSphere-specific image configuration. It is acted on by
 	// the vSphere provider.
@@ -89,9 +91,11 @@ type ImageSource struct {
 	// +optional
 	Libvirt *LibvirtImageSource `json:"libvirt,omitempty"`
 
-	// HTTP contains HTTP/HTTPS download configuration. Accepted but not acted
-	// on in this release: no provider downloads from an http source. (The
-	// Proxmox provider reads http.url only to refuse it.)
+	// HTTP contains HTTP/HTTPS download configuration. It is acted on only by
+	// the cloudhypervisor provider (development builds only); see
+	// HTTPImageSource for what it requires. The vSphere, libvirt and Proxmox
+	// providers do not download from an http source. (The Proxmox provider
+	// reads http.url only to refuse it.)
 	// +optional
 	HTTP *HTTPImageSource `json:"http,omitempty"`
 
@@ -271,39 +275,63 @@ type LibvirtImageSource struct {
 	StoragePool string `json:"storagePool,omitempty"`
 }
 
-// HTTPImageSource defines HTTP/HTTPS download configuration. Accepted but not
-// acted on in this release: no provider downloads from an http source, and none
-// of its fields is read (the Proxmox provider reads url only to refuse it).
+// HTTPImageSource defines HTTP/HTTPS download configuration.
+//
+// The cloudhypervisor provider (development builds only) acts on it: the
+// per-host agent downloads the image from url into its image cache, verifies
+// it against checksum and creates the VM's disk from it. For that provider the
+// source must name the image's SHA-256 digest (checksumType sha256 and
+// checksum), and must not carry headers, authentication or credentials in the
+// URL (userinfo): only public sources are supported, and a VM whose image does
+// not meet these rules is refused (reason ValidationError) before any call to
+// the provider. The URL's host must also be on the agent's image source
+// allow-list, which the agent enforces.
+//
+// The vSphere, libvirt and Proxmox providers do not act on it: none of its
+// fields is read by them (the Proxmox provider reads url only to refuse it).
 type HTTPImageSource struct {
-	// URL is the HTTP/HTTPS URL to download the image. Accepted but not acted on
-	// in this release.
+	// URL is the HTTP/HTTPS URL to download the image from. Acted on by the
+	// cloudhypervisor provider only; it must not carry credentials (userinfo)
+	// for that provider.
 	// +kubebuilder:validation:Pattern="^https?://.*"
 	URL string `json:"url"`
 
-	// Headers contains HTTP headers to include in the request. Accepted but not
-	// acted on in this release.
+	// Format is the format of the image at url: raw or qcow2. Acted on by the
+	// cloudhypervisor provider only, which reads an unset format as raw. The
+	// agent may refuse a format it does not support yet (reason
+	// IMAGE_FORMAT_UNSUPPORTED). Not read by the other providers.
+	// +optional
+	// +kubebuilder:validation:Enum=raw;qcow2
+	Format ImageFormat `json:"format,omitempty"`
+
+	// Headers contains HTTP headers to include in the request. Not acted on:
+	// the cloudhypervisor provider refuses an image that sets it, and no other
+	// provider reads it.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=20
 	Headers map[string]string `json:"headers,omitempty"`
 
-	// Checksum provides expected checksum for verification. Accepted but not
-	// acted on in this release.
+	// Checksum is the expected checksum of the image. The cloudhypervisor
+	// provider requires it: the hex SHA-256 digest of the bytes at url, 64
+	// hex digits without an algorithm prefix, compared case-insensitively. Not
+	// read by the other providers.
 	// +optional
 	Checksum string `json:"checksum,omitempty"`
 
-	// ChecksumType specifies the checksum algorithm. Accepted but not acted on
-	// in this release.
+	// ChecksumType specifies the checksum algorithm. The cloudhypervisor
+	// provider requires sha256. Not read by the other providers.
 	// +optional
 	// +kubebuilder:default="sha256"
 	ChecksumType ChecksumType `json:"checksumType,omitempty"`
 
-	// Authentication contains authentication configuration. Accepted but not
-	// acted on in this release: no credentials are read or sent.
+	// Authentication contains authentication configuration. Not acted on: no
+	// credentials are read or sent, and the cloudhypervisor provider refuses
+	// an image that sets it.
 	// +optional
 	Authentication *HTTPAuthentication `json:"authentication,omitempty"`
 
 	// Timeout specifies the download timeout. Accepted but not acted on in this
-	// release.
+	// release (the agent applies its own configured limits).
 	// +optional
 	// +kubebuilder:default="30m"
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
@@ -469,7 +497,8 @@ type ProxmoxImageSource struct {
 }
 
 // ImageFormat represents the format of a VM image. The values are descriptive
-// in this release: no provider acts on an image format declared in a VMImage.
+// in this release, except source.http.format, which the cloudhypervisor
+// provider acts on (raw or qcow2 only).
 // +kubebuilder:validation:Enum=qcow2;raw;vmdk;vhd;vhdx;iso;ova;ovf
 type ImageFormat string
 
