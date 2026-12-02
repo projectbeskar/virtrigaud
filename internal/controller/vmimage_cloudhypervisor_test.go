@@ -111,7 +111,16 @@ func TestCloudHypervisorImage_PassesHTTPSourceThrough(t *testing.T) {
 	require.NoError(t, json.Unmarshal(b, &got))
 	assert.Equal(t, agentImageJSON{URL: chTestURL, Format: "qcow2", Checksum: chTestDigest, ChecksumType: "sha256"}, got)
 	assert.NotContains(t, string(b), "libvirt-only")
+	// The exact bytes the agent is tested against
+	// (fakestorage.TestSpecFromManagerImageJSON): change both together.
+	assert.JSONEq(t, chManagerImageJSON, string(b))
 }
+
+// chManagerImageJSON is the image JSON of a cloudhypervisor Create built from
+// chTestImage. The agent's executor test decodes the same bytes.
+const chManagerImageJSON = `{"TemplateName":"","Path":"","URL":"https://images.example.com/noble.raw?token=canary-q",` +
+	`"Format":"qcow2","Checksum":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",` +
+	`"ChecksumType":"sha256","ImportedDisk":false}`
 
 // An unset format is sent as raw, and the digest is sent in lowercase.
 func TestCloudHypervisorImage_DefaultsRawAndLowercasesDigest(t *testing.T) {

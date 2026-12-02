@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -286,6 +287,64 @@ func TestCreateAndDeleteEndToEnd(t *testing.T) {
 	assert.False(t, st.Exists)
 }
 
+// managerPayload is a Create request whose image JSON has the shape the
+// manager writes for a cloudhypervisor Create (managerImageJSON), with the
+// given URL, format and hex digest.
+func (x *hx) managerPayload(u, format, digest string) []byte {
+	img := strings.NewReplacer(
+		"https://images.example.com/noble.raw?token=canary-q", u,
+		`"qcow2"`, `"`+format+`"`,
+		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digest,
+	).Replace(managerImageJSON)
+	b, err := proto.Marshal(&providerv1.CreateRequest{Name: "vm", ImageJson: img, UserData: []byte("#cloud-config\n")})
+	require.NoError(x.t, err)
+	return b
+}
+
+// A Create from a VMImage http source completes through the image cache.
+// Each refusal of the cache for such a source is its closed reason, with no
+// URL in it (a digest that does not match, a format the cache does not
+// support, userinfo in the URL, a host not on the allow-list), and the
+// operation fails without completing. (The operation store records such a
+// failure as not_performed; the closed reason is the binding step's.)
+func TestManagerImageSourceThroughCache(t *testing.T) {
+	x := newHx(t)
+	sum := sha256.Sum256(image())
+	good := hex.EncodeToString(sum[:])
+	wrong := sha256.Sum256([]byte("other"))
+	u, err := url.Parse(x.srv.URL)
+	require.NoError(t, err)
+
+	_, v := x.run("vm-ok", rid(), kCreate, x.managerPayload(x.srv.URL+"/img/base.raw?token=canary-q", "raw", good))
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+
+	for name, tc := range map[string]struct {
+		url, format, digest string
+		reason              cache.Reason
+	}{
+		"digest mismatch":    {x.srv.URL + "/img/other.raw?token=canary-q", "raw", hex.EncodeToString(wrong[:]), cache.ReasonDigestMismatch},
+		"format unsupported": {x.srv.URL + "/img/base.qcow2?token=canary-q", "qcow2", good, cache.ReasonFormatUnsupported},
+		"userinfo":           {"http://canary-u:canary-p@" + u.Host + "/img/base.raw", "raw", good, cache.ReasonSourceNotAllowed},
+		"host not allowed":   {"http://canary-host.example.com:" + u.Port() + "/img/base.raw", "raw", good, cache.ReasonSourceNotAllowed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := x.managerPayload(tc.url, tc.format, tc.digest)
+			vm, b := "vm-"+strings.ReplaceAll(name, " ", "-"), rid()
+			spec, err := x.exec.Spec(executor.Operation{VMUID: vm, BindingID: b, Payload: p})
+			require.NoError(t, err)
+			_, err = x.c.Acquire(context.Background(), cache.Request{Pool: spec.Pool, URL: spec.Image.URL, Digest: spec.Image.Digest, Format: spec.Image.Format}, nil)
+			require.Error(t, err)
+			r, _ := cache.ReasonOf(err)
+			assert.Equal(t, tc.reason, r, "%v", err)
+			assert.NotContains(t, err.Error(), "canary")
+			assert.NotContains(t, err.Error(), u.Host)
+
+			_, v := x.run(vm, b, kCreate, p)
+			assert.Equal(t, opstore.StateFailedClean, v.State, "reason %s", v.Reason)
+		})
+	}
+}
+
 // A Create whose storage step holds (a binding directory without a record)
 // ends OutcomeUnknown on the live path, never FailedClean or FailedDirty.
 func TestHoldIsOutcomeUnknownLive(t *testing.T) {
@@ -415,6 +474,36 @@ func TestSpecFromRequest(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.Spec(executor.Operation{VMUID: "vm-a", BindingID: rid(), Payload: p})
 	assert.Error(t, err)
+}
+
+// managerImageJSON is the image JSON the manager writes for a
+// cloudhypervisor Create from a VMImage http source (pinned on the manager
+// side by controller.TestCloudHypervisorImage_PassesHTTPSourceThrough):
+// change both together.
+const managerImageJSON = `{"TemplateName":"","Path":"","URL":"https://images.example.com/noble.raw?token=canary-q",` +
+	`"Format":"qcow2","Checksum":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",` +
+	`"ChecksumType":"sha256","ImportedDisk":false}`
+
+// The image of a Create the manager built from a VMImage http source reaches
+// the binding spec: the URL, the format and the SHA-256 digest, which the
+// image cache then fetches, verifies and refuses with its closed reasons.
+func TestSpecFromManagerImageJSON(t *testing.T) {
+	e, err := fakestorage.New(fakestorage.Options{Dir: t.TempDir(), Pool: "pool-a", UIDBase: 200000, UIDCount: 1000})
+	require.NoError(t, err)
+	want, err := hex.DecodeString("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	require.NoError(t, err)
+	for format, img := range map[cache.Format]string{
+		cache.FormatQCOW2: managerImageJSON,
+		cache.FormatRaw:   strings.Replace(managerImageJSON, `"qcow2"`, `"raw"`, 1),
+	} {
+		p, err := proto.Marshal(&providerv1.CreateRequest{Name: "vm", ImageJson: img})
+		require.NoError(t, err)
+		spec, err := e.Spec(executor.Operation{VMUID: "vm-a", BindingID: rid(), Payload: p})
+		require.NoError(t, err)
+		assert.Equal(t, "https://images.example.com/noble.raw?token=canary-q", spec.Image.URL)
+		assert.Equal(t, format, spec.Image.Format)
+		assert.Equal(t, want, spec.Image.Digest[:])
+	}
 }
 
 // reconfigurePayload is a Reconfigure request whose class names a default
