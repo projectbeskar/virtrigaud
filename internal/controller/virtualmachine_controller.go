@@ -2795,6 +2795,14 @@ func (r *VirtualMachineReconciler) buildCreateRequest(
 	// Check if using imported disk or template
 	usingImportedDisk := vm.Spec.ImportedDisk != nil
 
+	// A cloudhypervisor Provider (development-only) creates VMs from a
+	// VMImage http source only (cloudHypervisorImage): an imported disk is
+	// refused until migration into it is designed.
+	if usingImportedDisk && providerType(providerCR) == infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor &&
+		!mutationOff(guardCHNoImportedDisk) {
+		return contracts.CreateRequest{}, contracts.NewInvalidSpecError(chImportedDiskRefused, nil)
+	}
+
 	if usingImportedDisk {
 		log.V(1).Info("buildCreateRequest called with imported disk",
 			"vm", vm.Name,

@@ -296,3 +296,51 @@ func TestCloudHypervisorImage_URLShapeAccepted(t *testing.T) {
 		assert.Equal(t, u, req.Image.URL)
 	}
 }
+
+// A cloudhypervisor Create is never built from spec.importedDisk, with or
+// without a VMImage beside it (the check runs before any imported-disk
+// branch); the other provider types still are.
+func TestCloudHypervisorImage_ImportedDiskRefused(t *testing.T) {
+	s := cloudInitScheme(t)
+	r := &VirtualMachineReconciler{Client: fake.NewClientBuilder().WithScheme(s).Build(), Scheme: s}
+	vmClass := &infravirtrigaudiov1beta1.VMClass{
+		Spec: infravirtrigaudiov1beta1.VMClassSpec{CPU: 2, Memory: resource.MustParse("2Gi")},
+	}
+	vm := func(withImage bool) *infravirtrigaudiov1beta1.VirtualMachine {
+		v := &infravirtrigaudiov1beta1.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "default"},
+			Spec: infravirtrigaudiov1beta1.VirtualMachineSpec{
+				ProviderRef: infravirtrigaudiov1beta1.ObjectRef{Name: "p"},
+				ClassRef:    infravirtrigaudiov1beta1.ObjectRef{Name: "c"},
+				ImportedDisk: &infravirtrigaudiov1beta1.ImportedDiskRef{
+					DiskID: "disk-1", Format: "qcow2", Source: "manual", Path: "/var/lib/libvirt/images/canary-i.qcow2"},
+			},
+		}
+		if withImage {
+			v.Spec.ImportedDisk = nil
+			v.Spec.ImageRef = &infravirtrigaudiov1beta1.ObjectRef{Name: "noble"}
+		}
+		return v
+	}
+	for _, withImage := range []bool{false, true} {
+		v := vm(false)
+		var img *infravirtrigaudiov1beta1.VMImage
+		if withImage {
+			img = chTestImage()
+		}
+		_, err := r.buildCreateRequest(context.Background(), v, chTestProvider(infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor), vmClass, img, nil)
+		require.Error(t, err)
+		assert.True(t, contracts.IsInvalidSpec(err), "%v", err)
+		assert.Equal(t, chImportedDiskRefused, providerErrorMessage(err))
+		assert.NotContains(t, err.Error(), "canary")
+	}
+
+	// The same VM on a libvirt Provider builds its request from the disk.
+	req, err := r.buildCreateRequest(context.Background(), vm(false), chTestProvider(infravirtrigaudiov1beta1.ProviderTypeLibvirt), vmClass, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "/var/lib/libvirt/images/canary-i.qcow2", req.Image.Path)
+
+	// A cloudhypervisor VM from a VMImage is not affected.
+	_, err = r.buildCreateRequest(context.Background(), vm(true), chTestProvider(infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor), vmClass, chTestImage(), nil)
+	require.NoError(t, err)
+}

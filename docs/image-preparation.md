@@ -348,8 +348,10 @@ spec:
       checksum: "<64 hex digits: the SHA-256 of the file at url>"
 ```
 
-**What the manager requires.** When it builds a Create for a `cloudhypervisor` Provider,
-the manager refuses the image, and sends nothing, unless:
+**What the manager requires.** A `cloudhypervisor` VM must use `spec.imageRef`: a
+`VirtualMachine` with `spec.importedDisk` is refused (`ValidationError`) for this Provider,
+since migration into it is not designed yet. When it builds a request for a
+`cloudhypervisor` Provider, the manager refuses the image, and sends nothing, unless:
 
 - `spec.source.http` is set (another block, such as a `libvirt.url`, is never used for
   this Provider);

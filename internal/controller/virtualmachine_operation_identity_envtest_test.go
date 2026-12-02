@@ -180,7 +180,7 @@ func testTLS() (server *tls.Config, clientCfg *tls.Config) {
 }
 
 // newIdentityEnv makes the namespace, a clustered cloudhypervisor Provider
-// with one Ready host (host-a), a class, the fake in identity mode (requiring
+// with one Ready host (host-a), a class, an image, the fake in identity mode (requiring
 // it) enrolled with the Provider's uid behind a TLS gRPC server, and an
 // operation-identity client signed by a development signer. opts configure
 // the fake.
@@ -216,6 +216,9 @@ func newIdentityEnv(ctx context.Context, opts ...fake.Option) *identityEnv {
 		LastHeartbeatTime: &heartbeat}
 	Expect(k8sClient.Status().Update(ctx, host)).To(Succeed())
 	Expect(k8sClient.Create(ctx, envtestClass(ns.Name, "small", nil))).To(Succeed())
+	// A cloudhypervisor Provider creates VMs from a VMImage http source only.
+	img := minimalVMImage(ns.Name)
+	Expect(k8sClient.Create(ctx, img)).To(Succeed())
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	Expect(err).NotTo(HaveOccurred())
@@ -353,10 +356,10 @@ func (e *identityEnv) createVM(ctx context.Context, name string) client.ObjectKe
 	vm := &infravirtrigaudiov1beta1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: e.ns},
 		Spec: infravirtrigaudiov1beta1.VirtualMachineSpec{
-			ProviderRef:  infravirtrigaudiov1beta1.ObjectRef{Name: e.provider.Name},
-			ClassRef:     infravirtrigaudiov1beta1.ObjectRef{Name: "small"},
-			ImportedDisk: &infravirtrigaudiov1beta1.ImportedDiskRef{DiskID: "disk-" + name, Format: "qcow2", Source: "manual"},
-			PowerState:   infravirtrigaudiov1beta1.PowerStateOff,
+			ProviderRef: infravirtrigaudiov1beta1.ObjectRef{Name: e.provider.Name},
+			ClassRef:    infravirtrigaudiov1beta1.ObjectRef{Name: "small"},
+			ImageRef:    &infravirtrigaudiov1beta1.ObjectRef{Name: "test-image"},
+			PowerState:  infravirtrigaudiov1beta1.PowerStateOff,
 		},
 	}
 	Expect(k8sClient.Create(ctx, vm)).To(Succeed())

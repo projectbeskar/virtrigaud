@@ -136,6 +136,9 @@ const (
 	// guardCHImageURLShape: a cloudhypervisor Create's image URL has no
 	// fragment, encoded slash or backslash, raw backslash or dot segment.
 	guardCHImageURLShape mutationGuard = "ch-image-url-shape"
+	// guardCHNoImportedDisk: a cloudhypervisor Create is never built from
+	// spec.importedDisk.
+	guardCHNoImportedDisk mutationGuard = "ch-no-imported-disk"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -148,5 +151,5 @@ func mutationGuards() []mutationGuard {
 		guardPositionQuarantine, guardRevocationThroughLog, guardNoRepinRevokedEnrolment,
 		guardUnloggedRevocationKept, guardRevocationRecordedOnly,
 		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo,
-		guardCHImageNoQuery, guardCHImageURLShape}
+		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk}
 }

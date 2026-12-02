@@ -37,6 +37,7 @@ const (
 	chImageUserinfoRefused    = "a cloudhypervisor Provider refuses credentials in VMImage spec.source.http.url (only public sources are supported)"
 	chImageURLInvalid         = "VMImage spec.source.http.url is not an absolute http or https URL with a host"
 	chImageURLShapeRefused    = "a cloudhypervisor Provider refuses VMImage spec.source.http.url with a fragment, an encoded or raw backslash, an encoded slash, or a dot segment in its path (the agent's image source allow-list refuses them)"
+	chImportedDiskRefused     = "a cloudhypervisor Provider does not support VirtualMachine spec.importedDisk; use spec.imageRef with a VMImage http source"
 	chImageQueryRefused       = "a cloudhypervisor Provider refuses a query string in VMImage spec.source.http.url (only public sources are supported; presigned or token URLs are not)"
 	chImageFormatUnsupported  = "a cloudhypervisor Provider supports VMImage spec.source.http.format raw or qcow2 only"
 	chImageSHA256DigestHexLen = 64
