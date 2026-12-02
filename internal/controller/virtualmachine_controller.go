@@ -2968,6 +2968,17 @@ func (r *VirtualMachineReconciler) buildCreateRequest(
 			"path", image.Path,
 			"format", image.Format,
 			"source", disk.Source)
+	} else if vmImage != nil && providerType(providerCR) == infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor {
+		// A cloudhypervisor Provider (development-only) acts on
+		// spec.source.http only, and nothing is prepared for it: its agent
+		// fetches the image into its cache. The other source blocks and the
+		// prepared-image override are not read (cloudHypervisorImage).
+		image, err = cloudHypervisorImage(vmImage)
+		if err != nil {
+			return contracts.CreateRequest{}, err
+		}
+		log.V(1).Info("Built image reference from the http source for a cloudhypervisor Provider",
+			"vmImage", vmImage.Name, "format", image.Format)
 	} else if vmImage != nil {
 		// VM uses a template image
 		image = contracts.VMImage{

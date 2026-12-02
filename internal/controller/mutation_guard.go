@@ -118,6 +118,18 @@ const (
 	// guardRevocationRecordedOnly: an enrolment leaves the unlogged list
 	// only on an outcome that means the log holds or queues its record.
 	guardRevocationRecordedOnly mutationGuard = "revocation-recorded-only"
+	// guardCHImageSHA256: a cloudhypervisor Create's image names a SHA-256
+	// digest (checksumType sha256 and a 64-hex-digit checksum).
+	guardCHImageSHA256 mutationGuard = "ch-image-sha256-required"
+	// guardCHImageNoHeaders: a cloudhypervisor Create's image source sets no
+	// HTTP headers.
+	guardCHImageNoHeaders mutationGuard = "ch-image-no-headers"
+	// guardCHImageNoAuthentication: a cloudhypervisor Create's image source
+	// sets no authentication.
+	guardCHImageNoAuthentication mutationGuard = "ch-image-no-authentication"
+	// guardCHImageNoUserinfo: a cloudhypervisor Create's image URL carries no
+	// userinfo.
+	guardCHImageNoUserinfo mutationGuard = "ch-image-no-userinfo"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -128,5 +140,6 @@ func mutationGuards() []mutationGuard {
 		guardAdoptionVerified, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
 		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound,
 		guardPositionQuarantine, guardRevocationThroughLog, guardNoRepinRevokedEnrolment,
-		guardUnloggedRevocationKept, guardRevocationRecordedOnly}
+		guardUnloggedRevocationKept, guardRevocationRecordedOnly,
+		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo}
 }
