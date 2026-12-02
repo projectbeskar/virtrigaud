@@ -36,6 +36,7 @@ const (
 	chImageAuthRefused        = "a cloudhypervisor Provider does not support VMImage spec.source.http.authentication (only public sources are supported)"
 	chImageUserinfoRefused    = "a cloudhypervisor Provider refuses credentials in VMImage spec.source.http.url (only public sources are supported)"
 	chImageURLInvalid         = "VMImage spec.source.http.url is not an absolute http or https URL with a host"
+	chImageURLShapeRefused    = "a cloudhypervisor Provider refuses VMImage spec.source.http.url with a fragment, an encoded or raw backslash, an encoded slash, or a dot segment in its path (the agent's image source allow-list refuses them)"
 	chImageQueryRefused       = "a cloudhypervisor Provider refuses a query string in VMImage spec.source.http.url (only public sources are supported; presigned or token URLs are not)"
 	chImageFormatUnsupported  = "a cloudhypervisor Provider supports VMImage spec.source.http.format raw or qcow2 only"
 	chImageSHA256DigestHexLen = 64
@@ -89,6 +90,9 @@ func cloudHypervisorImage(vmImage *infravirtrigaudiov1beta1.VMImage) (contracts.
 	if (u.RawQuery != "" || u.ForceQuery) && !mutationOff(guardCHImageNoQuery) {
 		return contracts.VMImage{}, contracts.NewInvalidSpecError(chImageQueryRefused, nil)
 	}
+	if hasRefusedURLShape(src.URL, u) && !mutationOff(guardCHImageURLShape) {
+		return contracts.VMImage{}, contracts.NewInvalidSpecError(chImageURLShapeRefused, nil)
+	}
 	if src.ChecksumType != infravirtrigaudiov1beta1.ChecksumTypeSHA256 && !mutationOff(guardCHImageSHA256) {
 		return contracts.VMImage{}, contracts.NewInvalidSpecError(chImageNoSHA256, nil)
 	}
@@ -121,4 +125,28 @@ func isSHA256Hex(s string) bool {
 	}
 	_, err := hex.DecodeString(s)
 	return err == nil && strings.ToLower(s) == s
+}
+
+// hasRefusedURLShape mirrors the cheap pre-checks of the agent's image source
+// allow-list (internal/agent/storage/cache), so that a URL the agent would
+// refuse is refused here with a ValidationError the user can read: a fragment,
+// a percent-encoded '/' or '\' in the path (any case), a raw backslash, or a
+// "." or ".." segment in the decoded path (so "%2e%2e" counts).
+func hasRefusedURLShape(raw string, u *url.URL) bool {
+	if u.Fragment != "" || strings.Contains(raw, "#") {
+		return true
+	}
+	if strings.Contains(raw, "\\") {
+		return true
+	}
+	esc := strings.ToLower(u.EscapedPath())
+	if strings.Contains(esc, "%2f") || strings.Contains(esc, "%5c") || strings.Contains(u.Path, "\\") {
+		return true
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
 }

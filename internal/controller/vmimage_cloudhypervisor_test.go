@@ -185,6 +185,36 @@ func TestCloudHypervisorImage_Refusals(t *testing.T) {
 		"empty query": {func(i *infravirtrigaudiov1beta1.VMImage) {
 			i.Spec.Source.HTTP.URL = "https://images.example.com/canary-e.raw?"
 		}, chImageQueryRefused},
+		"fragment": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/canary-f.raw#part"
+		}, chImageURLShapeRefused},
+		"empty fragment": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/canary-f.raw#"
+		}, chImageURLShapeRefused},
+		"encoded slash": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/img%2Fcanary-s.raw"
+		}, chImageURLShapeRefused},
+		"encoded slash lowercase": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/img%2fcanary-s.raw"
+		}, chImageURLShapeRefused},
+		"encoded backslash": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/img%5Ccanary-b.raw"
+		}, chImageURLShapeRefused},
+		"raw backslash": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/img\\canary-b.raw"
+		}, chImageURLShapeRefused},
+		"dot-dot segment": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/img/../canary-d.raw"
+		}, chImageURLShapeRefused},
+		"dot segment": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/img/./canary-d.raw"
+		}, chImageURLShapeRefused},
+		"encoded dot-dot segment": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/img/%2e%2E/canary-d.raw"
+		}, chImageURLShapeRefused},
+		"trailing dot-dot": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/canary-d/.."
+		}, chImageURLShapeRefused},
 		"no host": {func(i *infravirtrigaudiov1beta1.VMImage) { i.Spec.Source.HTTP.URL = "https:///canary-x" },
 			chImageURLInvalid},
 		"unparseable": {func(i *infravirtrigaudiov1beta1.VMImage) { i.Spec.Source.HTTP.URL = "https://canary-x\x7f/" },
@@ -247,5 +277,22 @@ func TestCloudHypervisorImage_OtherProvidersUnaffected(t *testing.T) {
 			assert.Empty(t, req.Image.Checksum)
 			assert.Equal(t, "template", req.Image.Format)
 		})
+	}
+}
+
+// URLs the allow-list pre-checks accept are not refused by the mirror: a dot
+// inside a segment, an encoded character other than a slash or backslash.
+func TestCloudHypervisorImage_URLShapeAccepted(t *testing.T) {
+	for _, u := range []string{
+		"https://images.example.com/img/noble.v1..raw",
+		"https://images.example.com/img/.hidden/noble.raw",
+		"https://images.example.com/img/no%20ble.raw",
+		"http://images.example.com:8080/img/noble.raw",
+	} {
+		img := chTestImage()
+		img.Spec.Source.HTTP.URL = u
+		req, err := chBuild(t, chTestProvider(infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor), img)
+		require.NoError(t, err, u)
+		assert.Equal(t, u, req.Image.URL)
 	}
 }

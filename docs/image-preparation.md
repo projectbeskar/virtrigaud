@@ -361,7 +361,10 @@ the manager refuses the image, and sends nothing, unless:
   across tenants by digest, so an image fetched with a credential could be used by
   anyone who knows its digest; and anything in the URL is readable by whoever can read
   the `VMImage`;
-- `url` is an absolute `http` or `https` URL with a host.
+- `url` is an absolute `http` or `https` URL with a host, and has no fragment (`#...`),
+  no backslash (raw or encoded as `%5C`), no encoded slash (`%2F`) and no `.` or `..`
+  path segment (raw or encoded). The agent's allow-list refuses these too; the manager
+  checks them first so that the VM reports a readable `ValidationError`.
 
 A refused image sets the VM's `Ready=False` with reason `ValidationError` and a message
 that names the field at fault (never the URL). When the request is built for a
