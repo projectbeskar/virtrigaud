@@ -41,8 +41,9 @@ import (
 
 // Re-registration after an identity change keeps the pool UUID, records the
 // new identity, holds every unfinished storage operation of the pool and
-// every binding on it, and writes the next epoch (guards
-// pool-reregister-holds-ops, pool-reregister-reverify).
+// every binding on it, records the verification pass the pool then owes,
+// and writes the next epoch (guards pool-reregister-holds-ops,
+// pool-reregister-reverify, pool-reregister-requests-pass).
 func TestReregisterAfterIdentityChange(t *testing.T) {
 	h := newHx(t)
 	h.register()
@@ -72,8 +73,12 @@ func TestReregisterAfterIdentityChange(t *testing.T) {
 	assert.Equal(t, ReasonIdentityMismatch, ReasonOf(err), "another filesystem UUID needs the replaced-device acknowledgement")
 	require.NoError(t, h.m.Reregister(context.Background(), testPeer, testPool, ReregisterOptions{ConfirmOpsLost: true, ReplacedDevice: true}))
 	h.m.RecoveryDone()
-	assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
+	requireOwesPass(t, h, "the re-registered pool owes its verification pass")
+	assert.True(t, h.woken())
 	rec := h.rec()
+	require.NotNil(t, rec.GetVerifyPass())
+	evs := h.auditEvents()
+	assert.Contains(t, evs[len(evs)-1].Detail, "reverify_bindings=1 scrub_entries=0 verify_pass=true")
 	assert.Equal(t, uuid, rec.GetPoolUuid(), "the pool UUID is kept")
 	assert.Equal(t, "ffffffff-0000-4000-8000-000000000000", rec.GetFsUuid())
 	assert.Equal(t, pb.StoragePoolState_STORAGE_POOL_STATE_REREGISTERED, rec.GetState())
@@ -97,7 +102,9 @@ func TestReregisterAfterIdentityChange(t *testing.T) {
 
 	h.open()
 	h.m.RecoveryDone()
-	assert.Equal(t, ReasonReady, h.status().Reason, "the re-registered pool passes every start-up check")
+	requireOwesPass(t, h, "the re-registered pool passes every other start-up check")
+	require.NoError(t, h.m.FinishVerifyPass(context.Background(), testPool, rec.GetVerifyPass().GetRequestedSeq()))
+	assert.Equal(t, ReasonReady, h.status().Reason, h.status().Detail)
 }
 
 // A marker of another host is taken over only when the operator names that

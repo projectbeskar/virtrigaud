@@ -567,8 +567,21 @@ type ScrubResult struct {
 // check identity and size; this is what catches bit rot. It never runs on a
 // pool that is not ready.
 func (c *Cache) Scrub(ctx context.Context, pool string) (ScrubResult, error) {
+	return c.scrub(ctx, pool, false)
+}
+
+// PassScrub is the deep scrub of a pool's verification pass (an
+// acknowledged fsync fault, a re-registration): the same scrub as Scrub, on
+// a pool whose recovery runs (it is not ready until the pass ends). Every
+// published entry is re-hashed; one that differs is quarantined, and an
+// error (a read error records the pool's fault) fails the pass.
+func (c *Cache) PassScrub(ctx context.Context, pool string) (ScrubResult, error) {
+	return c.scrub(ctx, pool, true)
+}
+
+func (c *Cache) scrub(ctx context.Context, pool string, recovery bool) (ScrubResult, error) {
 	var res ScrubResult
-	root, err := c.o.Pools.Root(pool, false)
+	root, err := c.o.Pools.Root(pool, recovery)
 	if err != nil {
 		return res, fail(ReasonStorageNotReady, "")
 	}

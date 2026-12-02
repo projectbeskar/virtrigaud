@@ -611,6 +611,28 @@ const (
 	PoolReregisterHoldsOps Name = "pool-reregister-holds-ops"
 	// PoolReregisterReverify: re-registration holds every binding of the pool until it is verified again.
 	PoolReregisterReverify Name = "pool-reregister-reverify"
+	// PoolAckReverify: acknowledging an fsync fault holds every binding of the pool until a verification pass verifies it again.
+	PoolAckReverify Name = "pool-ack-reverify"
+	// PoolAckRequestsPass: acknowledging an fsync fault of a pool with bindings or cache entries records the verification pass it owes, in the commit that clears the fault.
+	PoolAckRequestsPass Name = "pool-ack-requests-pass"
+	// PoolReregisterRequestsPass: re-registering a pool with bindings or cache entries records the verification pass it owes.
+	PoolReregisterRequestsPass Name = "pool-reregister-requests-pass"
+	// PoolReverifyKeepsDeleting: holding a pool's bindings for reverification leaves a binding whose Delete began deleting.
+	PoolReverifyKeepsDeleting Name = "pool-reverify-keeps-deleting"
+	// PoolVerifyPassNotReady: a pool that owes a verification pass is not ready (RECOVERING) when checked.
+	PoolVerifyPassNotReady Name = "pool-verify-pass-not-ready"
+	// PoolVerifyPassKeepsRecovering: the end of storage recovery does not make ready a pool that owes a verification pass.
+	PoolVerifyPassKeepsRecovering Name = "pool-verify-pass-keeps-recovering"
+	// PoolVerifyPassFaultKept: a verification pass is not ended while a fault is latched on the pool.
+	PoolVerifyPassFaultKept Name = "pool-verify-pass-fault-kept"
+	// PoolVerifyPassSameRequest: a verification pass ends only the request it started under, never a newer one.
+	PoolVerifyPassSameRequest Name = "pool-verify-pass-same-request"
+	// PoolReverifyHoldRenewed: a new verification pass request renews a binding's reverify hold with its request, so a pass under an older request sees the record change.
+	PoolReverifyHoldRenewed Name = "pool-reverify-hold-renewed"
+	// PoolVerifyPassLatchKept: a verification pass is not ended while the pool's open root has a fault latched.
+	PoolVerifyPassLatchKept Name = "pool-verify-pass-latch-kept"
+	// PoolRepairKeepsVerifyPass: the forward repair's commit does not make ready a pool that owes a verification pass.
+	PoolRepairKeepsVerifyPass Name = "pool-repair-keeps-verify-pass"
 	// PoolAdoptUnknownOnly: adoption runs only for a pool the store has no record of.
 	PoolAdoptUnknownOnly Name = "pool-adopt-unknown-only"
 	// PoolAdoptPopulatedRefused: adoption refuses while the VM scope is unverified or any VM leaf is populated.
@@ -691,6 +713,28 @@ const (
 	PoolRecoveryNeededSticky Name = "pool-recovery-needed-sticky"
 	// StorageRecoveryFailureHoldsPool: a pool whose cache or binding recovery fails is marked RECOVERY_FAILED (not ready).
 	StorageRecoveryFailureHoldsPool Name = "storage-recovery-failure-holds-pool"
+	// StorageReverifySameRequest: the verification pass releases a binding only while the pool's pass request is the one read before the binding was verified.
+	StorageReverifySameRequest Name = "storage-reverify-same-request"
+	// StorageGrowReverifyOnly: grow recovery proceeds on a held binding only when every hold it carries is a reverify hold.
+	StorageGrowReverifyOnly Name = "storage-grow-reverify-only"
+	// StorageReverifyVerified: the verification pass releases a binding's reverify hold only when the binding verifies.
+	StorageReverifyVerified Name = "storage-reverify-verified"
+	// StorageReverifyOnlyReverify: the verification pass removes only the reverify hold; a binding with another hold stays held.
+	StorageReverifyOnlyReverify Name = "storage-reverify-only-reverify"
+	// StorageReverifyTombstoneKept: the verification pass never makes live a binding whose Delete began.
+	StorageReverifyTombstoneKept Name = "storage-reverify-tombstone-kept"
+	// StorageReverifyLock: the verification pass verifies and releases a binding under its binding lock.
+	StorageReverifyLock Name = "storage-reverify-lock"
+	// StorageReverifyReread: the verification pass releases a binding only when its record is still the one it verified.
+	StorageReverifyReread Name = "storage-reverify-reread"
+	// StorageReverifyFailureRecorded: a binding the verification pass finds unverified stays held with the reason recorded.
+	StorageReverifyFailureRecorded Name = "storage-reverify-failure-recorded"
+	// StorageReverifyCompletesPending: a binding the verification pass releases has its pending completion-marker rewrite completed.
+	StorageReverifyCompletesPending Name = "storage-reverify-completes-pending"
+	// StorageVerifyPassScrubs: a verification pass deep-scrubs the pool's cache entries before it ends.
+	StorageVerifyPassScrubs Name = "storage-verify-pass-scrubs"
+	// StorageVerifyPassEnds: a verification pass that succeeded ends its request, so the pool becomes ready.
+	StorageVerifyPassEnds Name = "storage-verify-pass-ends"
 	// StorageLiveRootReadyOnly: a live storage operation uses only a ready pool, never the recovery-mode root of a recovering or failed pool.
 	StorageLiveRootReadyOnly Name = "storage-live-root-ready-only"
 	// StorageRecoverReread: recovery resumes an operation only when its record, read again under the binding lock, is still open.
@@ -1141,6 +1185,11 @@ func All() []Name {
 		PoolPurgeIntentFirst, PoolSyncRegisterSubdirs, PoolSyncRegisterRoot, PoolSyncMarker, PoolSyncMarkerRoot,
 		PoolSyncMarkerPrealloc, PoolSyncPurgeSource, PoolSyncPurgeTrash, PoolSyncPurgeTrashMkdir, PoolSyncPurgeVMs,
 		PoolSyncAckRoot,
+		PoolAckReverify, PoolAckRequestsPass, PoolReregisterRequestsPass, PoolReverifyKeepsDeleting, PoolVerifyPassNotReady,
+		PoolVerifyPassKeepsRecovering, PoolVerifyPassFaultKept, PoolVerifyPassSameRequest, PoolReverifyHoldRenewed, PoolVerifyPassLatchKept, PoolRepairKeepsVerifyPass,
+		StorageReverifySameRequest, StorageGrowReverifyOnly,
+		StorageReverifyVerified, StorageReverifyOnlyReverify, StorageReverifyTombstoneKept, StorageReverifyLock, StorageReverifyReread,
+		StorageReverifyFailureRecorded, StorageReverifyCompletesPending, StorageVerifyPassScrubs, StorageVerifyPassEnds,
 		PoolQuotaEnforced,
 		PoolAdoptResumeIdentity,
 		PoolScopeRootPopulated,

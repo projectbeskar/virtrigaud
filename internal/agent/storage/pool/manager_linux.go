@@ -71,6 +71,9 @@ type Manager struct {
 	pools     map[string]*pool
 	order     []string
 	recovered bool
+	// wake is signalled (never blocking) when a verification pass is
+	// requested; the agent's storage loop runs it.
+	wake chan struct{}
 
 	hooks hooks
 }
@@ -120,6 +123,11 @@ type pool struct {
 	// not) then reports RECOVERY_FAILED, never READY. Guarded by mu.
 	needRecovery bool
 	failDetail   string
+	// verifyPass is the requested_seq of the verification pass the pool
+	// record says the pool owes, 0 when none: the pool stays RECOVERING
+	// (detail verify_pass) until FinishVerifyPass ends it. Guarded by mu,
+	// and read under m.mu by RecoveryDone.
+	verifyPass uint64
 }
 
 // Open opens the configured pools and runs the start-up checks on each one,
@@ -142,7 +150,7 @@ func openWith(ctx context.Context, o Options, h hooks, agentUID int) (*Manager, 
 		return nil, fmt.Errorf("pool: unknown profile %q", o.Profile)
 	}
 	o.Paths = o.Paths.withDefaults()
-	m := &Manager{o: o, agentUID: os.Geteuid(), pools: map[string]*pool{}, hooks: h}
+	m := &Manager{o: o, agentUID: os.Geteuid(), pools: map[string]*pool{}, hooks: h, wake: make(chan struct{}, 1)}
 	if agentUID >= 0 {
 		m.agentUID = agentUID
 	}
@@ -223,7 +231,7 @@ func (m *Manager) RecoveryDone() {
 		p := m.pools[name]
 		p.mu.Lock()
 		m.mu.Lock()
-		if p.st.Reason == ReasonRecovering && p.repair == nil {
+		if p.st.Reason == ReasonRecovering && p.repair == nil && !p.owesPass() {
 			p.st.Ready, p.st.Reason, p.st.Detail = true, ReasonReady, ""
 		}
 		m.mu.Unlock()
@@ -273,6 +281,10 @@ func (m *Manager) MarkRecovered(name string) {
 		return
 	}
 	p.st.Reason, p.st.Detail = ReasonRecovering, ""
+	if p.owesPass() {
+		p.st.Detail = detailVerifyPass
+		return
+	}
 	if m.recovered && p.repair == nil {
 		p.st.Ready, p.st.Reason = true, ReasonReady
 	}
@@ -305,6 +317,7 @@ func (m *Manager) pool(name string) (*pool, error) {
 func (m *Manager) setStatus(p *pool, st Status) {
 	st.Name, st.Path = p.cfg.Name, p.cfg.Path
 	st.Ready = st.Reason == ReasonReady
+	st.VerifyPass = p.verifyPass != 0
 	m.mu.Lock()
 	p.st = st
 	m.mu.Unlock()
@@ -590,6 +603,9 @@ func latchFor(rec *pb.StoragePool) *fsx.Latch {
 func (m *Manager) refreshLocked(ctx context.Context, p *pool) error {
 	p.closeLocked()
 	p.repair, p.pending = nil, nil
+	// evaluate sets verifyPass as soon as it has read the pool record and
+	// keeps it when a later check fails; when the record cannot be read,
+	// verifyPass keeps the last value read.
 	st, err := m.evaluate(ctx, p)
 	if err != nil {
 		return err
@@ -606,6 +622,7 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 		return Status{}, err
 	}
 	if !ok {
+		p.verifyPass = 0
 		st := Status{Reason: ReasonNotRegistered}
 		if s, _, _, err := m.openSite(p, nil); err == nil && s != nil {
 			if s.marker != nil {
@@ -616,6 +633,7 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 		return st, nil
 	}
 	st := statusFromRecord(rec)
+	p.verifyPass = rec.GetVerifyPass().GetRequestedSeq()
 	notReady := func(r Reason, d string) (Status, error) {
 		st.Reason, st.Detail = r, d
 		return st, nil
@@ -675,7 +693,7 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 		return Status{}, err
 	}
 	if dec.Reconcile {
-		if err := m.reconcile(ctx, p, rec, nil, false); err != nil {
+		if err := m.reconcile(ctx, p, rec, nil, nil); err != nil {
 			return Status{}, err
 		}
 		if rec, _, err = m.readRecord(ctx, name); err != nil {
@@ -718,6 +736,11 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 	if p.needRecovery && !guard.Off(guard.PoolRecoveryNeededSticky) {
 		return notReady(ReasonRecoveryFailed, p.failDetail)
 	}
+	if p.verifyPass != 0 && !guard.Off(guard.PoolVerifyPassNotReady) {
+		// Storage work waits for the verification pass; recovery (which
+		// runs it) may use the root.
+		return notReady(ReasonRecovering, detailVerifyPass)
+	}
 	m.mu.Lock()
 	rec2 := m.recovered
 	m.mu.Unlock()
@@ -756,18 +779,21 @@ func (m *Manager) decide(ctx context.Context, name string, mk *Marker, rec *pb.S
 
 // reconcile sets the store's last marker back to the previous one after a
 // marker rename that was not durable (the marker on the pool is the
-// previous one), clears the unconfirmed flag and, when clearFault is set,
-// the fault. The epoch high-water mark is unchanged, so the next bump skips an
+// previous one), clears the unconfirmed flag and, when clearFault is not
+// nil, commits through it instead (it clears the fault and writes the
+// record). The epoch high-water mark is unchanged, so the next bump skips an
 // epoch and never repeats one.
-func (m *Manager) reconcile(ctx context.Context, p *pool, rec *pb.StoragePool, peer *Peer, clearFault bool) error {
+func (m *Manager) reconcile(ctx context.Context, p *pool, rec *pb.StoragePool, peer *Peer, clearFault func(*journal.Tx, *pb.StoragePool) error) error {
 	next := clonePool(rec)
 	if !guard.Off(guard.PoolAckReconcile) {
 		next.LastMarker = cloneMarker(rec.GetLastMarker().GetPrevious())
 	}
-	if clearFault {
-		next.Fault = nil
-	}
-	if _, err := m.update(ctx, "reconcile", func(tx *journal.Tx) error { return storage.PutPool(tx, p.cfg.Name, next) }); err != nil {
+	if _, err := m.update(ctx, "reconcile", func(tx *journal.Tx) error {
+		if clearFault != nil {
+			return clearFault(tx, next)
+		}
+		return storage.PutPool(tx, p.cfg.Name, next)
+	}); err != nil {
 		return err
 	}
 	m.audit(AuditEvent{Event: "reconcile", Pool: p.cfg.Name, Peer: peer, Result: resultOK,

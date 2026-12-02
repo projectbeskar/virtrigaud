@@ -459,7 +459,11 @@ func (r *resizeRun) steps(ctx context.Context) error {
 		case tomb:
 			// The binding is being deleted: its disk goes with it.
 			return notPerformed(ReasonBindingTombstoned, nil)
-		case br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE:
+		case br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE && (!r.recovery || !onlyReverifyHeld(br)):
+			// A binding held only for reverification (its pool's fault was
+			// acknowledged) is not in doubt: recovery resolves the grow from
+			// READY and the store and never extends the disk; the
+			// verification pass then releases the binding.
 			return inDoubt(string(HoldInconsistentStore), errors.New("binding "+br.GetState().String()))
 		}
 	}

@@ -565,8 +565,15 @@ func (m *Manager) reportUnexplained(ctx context.Context, root *fsx.Root, poolNam
 	return nil
 }
 
-// verifyAll verifies every live binding of the pool (read-only) and audits
-// those that do not verify.
+// verifyAll is the verification pass of the pool: every live binding is
+// verified (read-only) and audited when it does not verify, and every
+// binding held for reverification (an acknowledged fsync fault, a
+// re-registration) is verified again and released when it verifies
+// (reverifyLocked). Each binding is handled under its binding lock. A
+// pending completion-marker rewrite of a live binding (or of one the pass
+// just released) is completed first. An error (the store, a lock) does not
+// stop the others; the errors are returned joined, and the pool's recovery
+// is then run again.
 func (m *Manager) verifyAll(ctx context.Context, poolName string) error {
 	type key struct {
 		vm string
@@ -580,7 +587,7 @@ func (m *Manager) verifyAll(ctx context.Context, poolName string) error {
 			if err := proto.Unmarshal(v, br); err != nil {
 				return fmt.Errorf("%w: %w", storage.ErrCorruptRecord, err)
 			}
-			if br.GetPool() != poolName || br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE {
+			if br.GetPool() != poolName || (br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE && !reverifyHeld(br)) {
 				return nil
 			}
 			vm, b, err := storage.ParseBindingKey(k)
@@ -595,12 +602,27 @@ func (m *Manager) verifyAll(ctx context.Context, poolName string) error {
 	if err != nil {
 		return fmt.Errorf("read the bindings of pool %q: %w", poolName, err)
 	}
+	var errs []error
 	for i, k := range live {
-		held, err := m.lockBinding(ctx, k.vm, k.b)
-		if err != nil {
-			return err
-		}
 		br := brs[i]
+		held := &fsx.Held{}
+		if br.GetState() == pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE || !guard.Off(guard.StorageReverifyLock) {
+			if held, err = m.lockBinding(ctx, k.vm, k.b); err != nil {
+				return errors.Join(append(errs, err)...)
+			}
+		}
+		if reverifyHeld(br) {
+			nb, err := m.reverifyLocked(ctx, poolName, k.vm, k.b)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("verification pass of binding %s/%s: %w", k.vm, hexID(k.b), err))
+			}
+			if err != nil || nb == nil || nb.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE ||
+				guard.Off(guard.StorageReverifyCompletesPending) {
+				held.Release()
+				continue
+			}
+			br = nb
+		}
 		if br.GetPendingReadyRewrite() != nil && !guard.Off(guard.StorageGrowPendingCompletes) {
 			// A grow whose READY rewrite did not fit is completed now, so
 			// that the verification below sees the rewritten record.
@@ -620,7 +642,7 @@ func (m *Manager) verifyAll(ctx context.Context, poolName string) error {
 			m.audit(AuditEvent{Event: "binding_unverified", Pool: poolName, VM: k.vm, Binding: hexID(k.b), Reason: string(v.Hold), Detail: v.Detail})
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // Referenced reports whether a staging or trash entry on the pool still

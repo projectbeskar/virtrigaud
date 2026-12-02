@@ -1134,6 +1134,7 @@ failure gives its reason and the pool is not ready:
 | The epoch rule (below) | `MARKER_INVALID`, `POOL_ROLLED_BACK`, `JOURNAL_LOST`, `FSYNC_FAULT` |
 | No latched fault | `FSYNC_FAULT`, `MARKER_CHANGED` |
 | The next marker could be reserved | `LOW_SPACE` |
+| No verification pass is owed (after `ack-fault` or `reregister` of a pool with bindings or cache entries) | `RECOVERING` (detail `verify_pass`) |
 | Storage recovery has finished | `RECOVERING` |
 
 The epoch rule compares the marker with the store's high-water mark and last
@@ -1163,12 +1164,65 @@ vrtg-agent pool ack-fault --name pool-a
 ```
 
 The acknowledgement checks the pool's identity again, fsyncs the root, and
-compares the marker with the store's (reconciling after a lost rename). It
-cannot vouch for guest data: after a writeback error, data a guest wrote may
-be lost, so check the guest's filesystems or restore its application data
-before the VM is used again. In this build it refuses a pool that holds
-bindings or cache entries, whose verification pass comes with them. A
+compares the marker with the store's (reconciling after a lost rename). A
 `MARKER_CHANGED` fault is not acknowledged; it is cleared by re-registration.
+
+**The verification pass.** When bindings or cache entries live on the pool,
+the commit that clears the fault also holds every binding of the pool for
+reverification (hold reason `reverify`; a binding whose Delete began stays
+deleting) and records that the pool owes a verification pass. From then on,
+and across restarts, the pool is `RECOVERING` with detail `verify_pass`
+(`pool status` also reports `verifyPass: true`): it accepts no storage
+operation, only its own recovery, which is the pass. The agent runs it at
+once, and again at every start until it ends:
+
+1. The pool's recovery runs as at start: unfinished storage operations are
+   resolved (a disk grow held by the fault is retried), staging and trash are
+   collected.
+2. Every binding held for reverification is verified again under its binding
+   lock, read-only and in full: `READY` (its seal, pool, VM, binding and
+   generation against the store) and every file's identity (inode, birth
+   time, stamp), size, type, link count, owner, exact ACL and label. A binding
+   that verifies loses its `reverify` hold, and only that hold; it is live
+   again when it has no other hold and no Delete began on it. A disk grow whose
+   `READY` rewrite was left pending is completed for it. A binding that does
+   not verify stays held, the reason found (`unverifiable`, `binding_missing`,
+   `journal_behind`, `pool_behind`) is recorded on its hold, shown by its
+   verification, and audited (`binding_reverify_failed`); the next pass tries
+   it again.
+3. Every cache entry is deep-scrubbed (re-hashed at the scrub rate); an entry
+   whose content no longer has its digest is quarantined and fetched again on
+   demand.
+4. The pass ends the request it started under (a newer acknowledgement or
+   re-registration means another full pass), and the pool becomes ready.
+
+A pass that fails anywhere (a store error, a read error, a new fault) keeps
+the pool not ready (`RECOVERY_FAILED`) and runs again on the recovery
+backoff, or at once when a new pass is requested; a fault latched during the
+pass must be acknowledged again, which requests a new pass. A newer request
+(a second acknowledgement or a re-registration) renews every binding's
+`reverify` hold, and a binding verified before it is not released: the newer
+pass verifies it again. The pass is idempotent: every release is one commit
+made under the binding lock and only when the binding's record and the
+pool's pass request are still the ones read before the verification, so a
+crash at any point leaves bindings either held or released, never
+half-released. The deep scrub keeps the pool down for as long
+as re-hashing the cache takes at the configured scrub rate.
+
+A disk grow that the fault held (`fsync_error`, recorded on the grow's
+operation) is resolved by the pass's recovery from `READY` and the store; it
+never extends the disk. A binding that carries any other hold (for example
+one folded in from a held operation of a retired enrolment) stays held after
+the pass, which removes only the `reverify` hold; in this build only a
+fenced Delete resolves such a binding.
+
+**Do not downgrade the agent while a pass is owed.** An older agent ignores
+the owed pass: it would serve the pool, and its cache, without the pass.
+
+**The pass cannot vouch for guest data.** It proves identity and size only.
+After a writeback error, data a guest wrote before the fault may be lost
+even on a binding the pass released, so check the guest's filesystems (or
+restore its application data) before the VM is used again.
 
 An fsync error during `register`, `reregister` or `adopt` latches a fault the
 same way (on a placeholder record when the pool has none yet): the command is
@@ -1184,6 +1238,9 @@ vrtg-agent pool reregister --name pool-a --i-understand-ops-become-lost
 It keeps the pool UUID, records the current identity, holds every unfinished
 storage operation of the pool (`pool_reregistered`) and every binding on it
 until a verification pass releases it (`reverify`), and writes the next epoch.
+When bindings or cache entries live on the pool, it owes the same
+verification pass as after an acknowledged fsync fault (see above) and is not
+ready until the pass ends.
 An fsync fault must be acknowledged first. A marker that names another host is
 refused unless `--take-over-from-host <host>` names exactly that host and the
 host is known to be revoked or `--confirm-host-down` is given (audited).
@@ -1737,12 +1794,12 @@ the grow ends done (READY and the store agree, the mark is cleared and the VM
 boots) or is held again. Two limits apply in this build:
 
 - The pool's recovery runs at agent start and, at runtime, only for a pool
-  whose recovery failed. A retryable hold written while the pool stays ready
+  whose recovery failed or that owes a verification pass. A retryable hold written while the pool stays ready
   (`unverifiable`, `pool_not_ready`, `binding_missing`) is therefore retried
   at the next agent start, and the VM cannot boot until then.
-- An fsync fault latches the pool, and `ack-fault` refuses a pool that holds
-  bindings. A grow held with `fsync_error` on such a pool stays held until
-  acknowledging a pool with bindings is supported.
+- An fsync fault latches the pool until `ack-fault`. A grow held with
+  `fsync_error` is retried by the verification pass that the acknowledgement
+  starts.
 
 Every other reason is *hard* and stays held through every recovery, among
 them `ready_gen_mismatch`, `inconsistent_store`, `frozen_resize`,

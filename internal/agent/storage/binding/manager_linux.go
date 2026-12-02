@@ -109,6 +109,9 @@ type hooks struct {
 	// readyWriteErr, when it returns an error, replaces the write of
 	// READY.part (a pool without space, for one).
 	readyWriteErr func() error
+	// beforeReverifyCommit is called by the verification pass after a
+	// binding was verified, before the commit that releases it.
+	beforeReverifyCommit func()
 }
 
 // Manager is the disk bindings of the agent's pools.

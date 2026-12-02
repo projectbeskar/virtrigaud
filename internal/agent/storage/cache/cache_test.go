@@ -639,6 +639,33 @@ func TestScrubQuarantinesCorruptEntry(t *testing.T) {
 	assert.True(t, x.hasAudit(evCorrupt))
 }
 
+// The deep scrub of a verification pass runs on a pool whose recovery runs
+// (not ready), where the maintenance scrub refuses, and quarantines a corrupt
+// entry the same way.
+func TestPassScrubRunsWhileRecovering(t *testing.T) {
+	x := newCx(t)
+	img := testImage()
+	x.serve("/img/a.raw", img)
+	r := x.req("/img/a.raw", img)
+	require.NoError(t, x.mustAcquire(r).Close())
+	file := x.path(dirSha256, entryName(r.Digest[:], FormatRaw), imageName)
+	require.NoError(t, os.Chmod(file, 0o600))
+	f, err := os.OpenFile(file, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteAt([]byte("rot"), 5)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.NoError(t, os.Chmod(file, 0o400))
+	x.pools.setState(false, true)
+	_, err = x.c.Scrub(context.Background(), testPool)
+	require.Error(t, err, "the maintenance scrub needs a ready pool")
+	res, err := x.c.PassScrub(context.Background(), testPool)
+	require.NoError(t, err)
+	assert.Equal(t, ScrubResult{Checked: 1, Corrupt: 1}, res)
+	_, ok := x.cacheEntry(r)
+	assert.False(t, ok)
+}
+
 // The scrub keeps to its rate.
 func TestScrubPacing(t *testing.T) {
 	x := newCx(t)

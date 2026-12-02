@@ -167,6 +167,10 @@ type Status struct {
 	Quota bool `json:"quota"`
 	// SELinux reports whether the filesystem carries security labels.
 	SELinux bool `json:"selinux"`
+	// VerifyPass reports that the pool owes a verification pass (its
+	// bindings are verified again and its cache entries deep-scrubbed
+	// before it serves storage work).
+	VerifyPass bool `json:"verifyPass,omitempty"`
 }
 
 // AdoptReport is the outcome of an adoption.

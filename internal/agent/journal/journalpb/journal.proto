@@ -531,6 +531,19 @@ message StoragePool {
   uint64 registered_seq = 13;
   // cache_quota_bytes is the cache's quota.
   uint64 cache_quota_bytes = 14;
+  // verify_pass is the verification pass the pool owes before it serves
+  // storage work again: set in the commit that acknowledges an fsync fault
+  // (or re-registers the pool) while bindings or cache entries live on it,
+  // cleared by the commit that ends the pass. Absent when none is owed.
+  StorageVerifyPass verify_pass = 15;
+}
+
+// StorageVerifyPass is a verification pass a pool owes: every binding held
+// for reverification is verified again and every cache entry deep-scrubbed.
+message StorageVerifyPass {
+  // requested_seq is the chain position of the commit that requested the
+  // pass. A pass ends only the request it started under.
+  uint64 requested_seq = 1;
 }
 
 // StorageFileIdentity is the identity of one file on the pool.
@@ -603,6 +616,15 @@ message StorageHold {
   StorageOpRef op_ref = 1;
   // reason is the closed reason.
   string reason = 2;
+  // verify_failure is, on a reverify hold, the closed reason the last
+  // verification pass found the binding not verified with; empty before
+  // the first pass.
+  string verify_failure = 3;
+  // pass_seq is, on a reverify hold, the requested_seq of the
+  // verification pass request that set (or last renewed) the hold. A newer
+  // request renews it, so a pass that started under an older request sees
+  // the binding's record change and does not release it.
+  uint64 pass_seq = 4;
 }
 
 // StorageBindingFile is one file of a binding.

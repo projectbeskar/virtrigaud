@@ -348,14 +348,6 @@ func TestAckFaultRefusals(t *testing.T) {
 	err := h.m.AckFault(context.Background(), testPeer, testPool)
 	assert.Equal(t, ReasonRefused, ReasonOf(err), "no fault")
 
-	require.NoError(t, h.m.RecordFault(context.Background(), testPool, opstore.OpRef{}, errors.New("EIO")))
-	h.update(func(tx *journal.Tx) error {
-		return storage.PutBinding(tx, "vm-a", rid(), &pb.StorageBinding{Pool: testPool, State: pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE})
-	})
-	err = h.m.AckFault(context.Background(), testPeer, testPool)
-	assert.Equal(t, ReasonRefused, ReasonOf(err), "bindings need their verification pass")
-	assert.NotNil(t, h.rec().GetFault())
-
 	h2 := newHx(t)
 	h2.register()
 	require.NoError(t, h2.m.RecordFault(context.Background(), testPool, opstore.OpRef{}, errors.New("EIO")))

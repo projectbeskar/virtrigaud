@@ -236,7 +236,7 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 			log.Info("storage pool not ready; its bindings are held", "pool", ps.Name, "reason", string(ps.Reason), "detail", ps.Detail)
 			continue
 		}
-		if err := recoverPool(ctx, pm, s.cache, s.bindings, ps.Name); err != nil {
+		if err := recoverPool(ctx, pm, s.cache, s.cache, s.bindings, ps.Name); err != nil {
 			log.Error(err, "storage recovery failed; the pool stays not ready and recovery is retried", "pool", ps.Name)
 		}
 	}
@@ -270,6 +270,14 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 type poolRecovery interface {
 	MarkRecoveryFailed(name, detail string)
 	MarkRecovered(name string)
+	VerifyPass(name string) (uint64, bool)
+	FinishVerifyPass(ctx context.Context, name string, request uint64) error
+}
+
+// passScrubber is the image cache's deep scrub of a verification pass;
+// *cache.Cache satisfies it.
+type passScrubber interface {
+	PassScrub(ctx context.Context, pool string) (cache.ScrubResult, error)
 }
 
 // recoverer is a storage layer's start-up recovery of one pool.
@@ -289,6 +297,8 @@ func (r recoverAgain) Recover(ctx context.Context, pool string) error {
 const (
 	recoveryFailedCache    = "image_cache"
 	recoveryFailedBindings = "bindings"
+	recoveryFailedScrub    = "verify_pass_scrub"
+	recoveryFailedPass     = "verify_pass"
 )
 
 // recoverPool runs the image cache's recovery of the pool, then the
@@ -297,18 +307,38 @@ const (
 // ready (RECOVERY_FAILED) and the error returned; nothing runs on it until a
 // later recovery succeeds. A recovery that succeeds on a pool that had
 // failed makes it ready again.
-func recoverPool(ctx context.Context, pm poolRecovery, cache, bindings recoverer, name string) error {
+//
+// When the pool owes a verification pass (an acknowledged fsync fault, a
+// re-registration), the recovery is the pass: the bindings' recovery
+// verifies every binding held for reverification again (releasing those
+// that verify), then every cache entry is deep-scrubbed, and only then is
+// the request the pass started under ended, so that the pool may become
+// ready. A pass that fails anywhere keeps the pool not ready and runs again.
+func recoverPool(ctx context.Context, pm poolRecovery, cache recoverer, scrub passScrubber, bindings recoverer, name string) error {
 	fail := func(detail string, err error) error {
 		if !guard.Off(guard.StorageRecoveryFailureHoldsPool) {
 			pm.MarkRecoveryFailed(name, detail)
 		}
 		return err
 	}
+	request, owes := pm.VerifyPass(name)
 	if err := cache.Recover(ctx, name); err != nil {
 		return fail(recoveryFailedCache, fmt.Errorf("image cache recovery: %w", err))
 	}
 	if err := bindings.Recover(ctx, name); err != nil {
 		return fail(recoveryFailedBindings, fmt.Errorf("binding recovery: %w", err))
+	}
+	if owes {
+		if !guard.Off(guard.StorageVerifyPassScrubs) {
+			if _, err := scrub.PassScrub(ctx, name); err != nil {
+				return fail(recoveryFailedScrub, fmt.Errorf("verification pass scrub: %w", err))
+			}
+		}
+		if !guard.Off(guard.StorageVerifyPassEnds) {
+			if err := pm.FinishVerifyPass(ctx, name, request); err != nil {
+				return fail(recoveryFailedPass, fmt.Errorf("end the verification pass: %w", err))
+			}
+		}
 	}
 	pm.MarkRecovered(name)
 	return nil
@@ -323,8 +353,32 @@ const (
 	storageRetryMax   = 30 * time.Minute
 )
 
+// owesRecovery reports a pool whose recovery must run (again): it failed,
+// or the pool owes a verification pass.
+func owesRecovery(ps pool.Status) bool {
+	return ps.Reason == pool.ReasonRecoveryFailed || (ps.VerifyPass && ps.Reason == pool.ReasonRecovering)
+}
+
+// passDue reports a pool whose verification pass runs as soon as one is
+// requested: it owes a pass and its checks passed, including a pool whose
+// previous pass failed or was superseded by the newer request (it does not
+// wait for the recovery backoff).
+func passDue(ps pool.Status) bool {
+	return ps.VerifyPass && (ps.Reason == pool.ReasonRecovering || ps.Reason == pool.ReasonRecoveryFailed)
+}
+
+// readyNote is the log message after a recovery or a pass that succeeded:
+// the pool may still not be ready (another pass is owed, a repair pending).
+func readyNote(pm *pool.Manager, name, done string) string {
+	if st, ok := pm.PoolStatus(name); ok && st.Ready {
+		return done + "; the pool is ready"
+	}
+	return done + "; the pool is not ready yet"
+}
+
 // maintain evicts, collects trash and scrubs each ready pool every period,
-// and runs a failed pool recovery again on its backoff, until ctx ends.
+// runs a verification pass as soon as one is requested, and runs a failed
+// pool recovery (or pass) again on its backoff, until ctx ends.
 func (s *agentStorage) maintain(ctx context.Context) {
 	log := s.d.log.WithName("storage")
 	t := time.NewTicker(storageMaintEvery)
@@ -336,17 +390,29 @@ func (s *agentStorage) maintain(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.pools.VerifyWake():
+			for _, ps := range s.pools.Status() {
+				if !passDue(ps) || ctx.Err() != nil {
+					continue
+				}
+				if err := recoverPool(ctx, s.pools, s.cache, s.cache, recoverAgain{s.bindings}, ps.Name); err != nil {
+					log.Error(err, "the verification pass failed; retried later", "pool", ps.Name, "after", retryWait)
+				} else {
+					log.Info(readyNote(s.pools, ps.Name, "the verification pass ended"), "pool", ps.Name)
+				}
+			}
+			continue
 		case <-retry.C:
 			failed := false
 			for _, ps := range s.pools.Status() {
-				if ps.Reason != pool.ReasonRecoveryFailed || ctx.Err() != nil {
+				if !owesRecovery(ps) || ctx.Err() != nil {
 					continue
 				}
-				if err := recoverPool(ctx, s.pools, s.cache, recoverAgain{s.bindings}, ps.Name); err != nil {
+				if err := recoverPool(ctx, s.pools, s.cache, s.cache, recoverAgain{s.bindings}, ps.Name); err != nil {
 					failed = true
 					log.Error(err, "storage recovery failed again; retried later", "pool", ps.Name, "after", retryWait)
 				} else {
-					log.Info("storage recovery succeeded; the pool is ready", "pool", ps.Name)
+					log.Info(readyNote(s.pools, ps.Name, "storage recovery succeeded"), "pool", ps.Name)
 				}
 			}
 			if failed {

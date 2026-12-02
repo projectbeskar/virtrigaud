@@ -330,7 +330,11 @@ func (m *Manager) Verify(ctx context.Context, vm string, b []byte) (Verification
 		if reason == "" {
 			reason = HoldUnverifiable
 		}
-		return Verification{Exists: true, Pool: br.GetPool(), Hold: reason, Detail: "binding " + br.GetState().String(), Gen: br.GetReadyGen()}, nil
+		detail := "binding " + br.GetState().String()
+		if f := br.GetHold().GetVerifyFailure(); f != "" {
+			detail += ": the last verification pass found " + f
+		}
+		return Verification{Exists: true, Pool: br.GetPool(), Hold: reason, Detail: detail, Gen: br.GetReadyGen()}, nil
 	}
 	held, err := m.lockBinding(ctx, vm, b)
 	if err != nil {
