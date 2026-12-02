@@ -90,7 +90,9 @@ type sourceDigestEnvelope struct {
 // select the content. A presigned or token-bearing query string is therefore
 // part of the digest: rotating it gets a new artifact (one re-import). Put
 // credentials in source.http.authentication (a Secret reference) or in
-// headers instead of the URL.
+// headers instead of the URL. The cloudhypervisor provider accepts public
+// sources only: it refuses source.http.authentication and headers as well as
+// userinfo and a query string in the URL.
 //
 // Nothing outside spec.source is covered:
 // not spec.metadata, spec.distribution or spec.consumerNamespaceSelector, and
