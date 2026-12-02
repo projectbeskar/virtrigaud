@@ -130,6 +130,9 @@ const (
 	// guardCHImageNoUserinfo: a cloudhypervisor Create's image URL carries no
 	// userinfo.
 	guardCHImageNoUserinfo mutationGuard = "ch-image-no-userinfo"
+	// guardCHImageNoQuery: a cloudhypervisor Create's image URL carries no
+	// query string (no presigned or token URL).
+	guardCHImageNoQuery mutationGuard = "ch-image-no-query"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -141,5 +144,6 @@ func mutationGuards() []mutationGuard {
 		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound,
 		guardPositionQuarantine, guardRevocationThroughLog, guardNoRepinRevokedEnrolment,
 		guardUnloggedRevocationKept, guardRevocationRecordedOnly,
-		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo}
+		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo,
+		guardCHImageNoQuery}
 }

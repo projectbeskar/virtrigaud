@@ -614,8 +614,8 @@ spec:
                       url:
                         description: |-
                           URL is the HTTP/HTTPS URL to download the image from. Acted on by the
-                          cloudhypervisor provider only; it must not carry credentials (userinfo)
-                          for that provider.
+                          cloudhypervisor provider only; for that provider it must be a public URL
+                          without credentials (userinfo) and without a query string.
                         pattern: ^https?://.*
                         type: string
                     required:

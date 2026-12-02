@@ -8,8 +8,11 @@
 # Ready=False, reason ValidationError, and nothing is sent) unless:
 #   - checksumType is sha256 and checksum is the 64-hex-digit SHA-256 of the
 #     file at url (no "sha256:" prefix);
-#   - headers and authentication are unset and the url has no user:password@
-#     part (only public sources are supported).
+#   - headers and authentication are unset, and the url has no user:password@
+#     part and no query string: only public sources are supported, and
+#     presigned or token URLs are not. The agent's image cache is shared
+#     across tenants by digest, and anything in the url is readable by
+#     whoever can read this VMImage.
 # The url's host and path must also be on the agent's image source allow-list.
 #
 # format is raw or qcow2 (unset reads as raw); the agent's image cache accepts

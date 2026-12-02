@@ -292,7 +292,7 @@ func TestCreateAndDeleteEndToEnd(t *testing.T) {
 // given URL, format and hex digest.
 func (x *hx) managerPayload(u, format, digest string) []byte {
 	img := strings.NewReplacer(
-		"https://images.example.com/noble.raw?token=canary-q", u,
+		"https://images.example.com/noble.raw", u,
 		`"qcow2"`, `"`+format+`"`,
 		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digest,
 	).Replace(managerImageJSON)
@@ -315,15 +315,15 @@ func TestManagerImageSourceThroughCache(t *testing.T) {
 	u, err := url.Parse(x.srv.URL)
 	require.NoError(t, err)
 
-	_, v := x.run("vm-ok", rid(), kCreate, x.managerPayload(x.srv.URL+"/img/base.raw?token=canary-q", "raw", good))
+	_, v := x.run("vm-ok", rid(), kCreate, x.managerPayload(x.srv.URL+"/img/base.raw", "raw", good))
 	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
 
 	for name, tc := range map[string]struct {
 		url, format, digest string
 		reason              cache.Reason
 	}{
-		"digest mismatch":    {x.srv.URL + "/img/other.raw?token=canary-q", "raw", hex.EncodeToString(wrong[:]), cache.ReasonDigestMismatch},
-		"format unsupported": {x.srv.URL + "/img/base.qcow2?token=canary-q", "qcow2", good, cache.ReasonFormatUnsupported},
+		"digest mismatch":    {x.srv.URL + "/img/other.raw", "raw", hex.EncodeToString(wrong[:]), cache.ReasonDigestMismatch},
+		"format unsupported": {x.srv.URL + "/img/base.qcow2", "qcow2", good, cache.ReasonFormatUnsupported},
 		"userinfo":           {"http://canary-u:canary-p@" + u.Host + "/img/base.raw", "raw", good, cache.ReasonSourceNotAllowed},
 		"host not allowed":   {"http://canary-host.example.com:" + u.Port() + "/img/base.raw", "raw", good, cache.ReasonSourceNotAllowed},
 	} {
@@ -480,7 +480,7 @@ func TestSpecFromRequest(t *testing.T) {
 // cloudhypervisor Create from a VMImage http source (pinned on the manager
 // side by controller.TestCloudHypervisorImage_PassesHTTPSourceThrough):
 // change both together.
-const managerImageJSON = `{"TemplateName":"","Path":"","URL":"https://images.example.com/noble.raw?token=canary-q",` +
+const managerImageJSON = `{"TemplateName":"","Path":"","URL":"https://images.example.com/noble.raw",` +
 	`"Format":"qcow2","Checksum":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",` +
 	`"ChecksumType":"sha256","ImportedDisk":false}`
 
@@ -500,7 +500,7 @@ func TestSpecFromManagerImageJSON(t *testing.T) {
 		require.NoError(t, err)
 		spec, err := e.Spec(executor.Operation{VMUID: "vm-a", BindingID: rid(), Payload: p})
 		require.NoError(t, err)
-		assert.Equal(t, "https://images.example.com/noble.raw?token=canary-q", spec.Image.URL)
+		assert.Equal(t, "https://images.example.com/noble.raw", spec.Image.URL)
 		assert.Equal(t, format, spec.Image.Format)
 		assert.Equal(t, want, spec.Image.Digest[:])
 	}

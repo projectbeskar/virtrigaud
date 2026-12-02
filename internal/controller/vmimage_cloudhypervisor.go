@@ -36,6 +36,7 @@ const (
 	chImageAuthRefused        = "a cloudhypervisor Provider does not support VMImage spec.source.http.authentication (only public sources are supported)"
 	chImageUserinfoRefused    = "a cloudhypervisor Provider refuses credentials in VMImage spec.source.http.url (only public sources are supported)"
 	chImageURLInvalid         = "VMImage spec.source.http.url is not an absolute http or https URL with a host"
+	chImageQueryRefused       = "a cloudhypervisor Provider refuses a query string in VMImage spec.source.http.url (only public sources are supported; presigned or token URLs are not)"
 	chImageFormatUnsupported  = "a cloudhypervisor Provider supports VMImage spec.source.http.format raw or qcow2 only"
 	chImageSHA256DigestHexLen = 64
 )
@@ -46,8 +47,10 @@ const (
 // template must not become a cloudhypervisor VM's image.
 //
 // The source must name the image's SHA-256 digest (checksumType sha256 and a
-// 64-hex-digit checksum) and must be public: headers, authentication and
-// userinfo in the URL are refused. A refusal is an InvalidSpec error, so the
+// 64-hex-digit checksum) and must be public: headers, authentication,
+// userinfo and a query string in the URL are refused (the agent's image cache
+// is shared across tenants by digest, so a credential-gated image must never
+// enter it). A refusal is an InvalidSpec error, so the
 // VM reports ValidationError and nothing is sent to the Provider.
 //
 // This is checked here, where the request for that Provider is built, rather
@@ -78,6 +81,13 @@ func cloudHypervisorImage(vmImage *infravirtrigaudiov1beta1.VMImage) (contracts.
 	}
 	if u.User != nil && !mutationOff(guardCHImageNoUserinfo) {
 		return contracts.VMImage{}, contracts.NewInvalidSpecError(chImageUserinfoRefused, nil)
+	}
+	// A query string may carry a credential (a presigned or token URL). The
+	// agent's image cache is shared by digest across tenants, so a private
+	// image fetched once could be booted by anyone who knows its digest:
+	// only public sources are accepted, and a query is refused.
+	if (u.RawQuery != "" || u.ForceQuery) && !mutationOff(guardCHImageNoQuery) {
+		return contracts.VMImage{}, contracts.NewInvalidSpecError(chImageQueryRefused, nil)
 	}
 	if src.ChecksumType != infravirtrigaudiov1beta1.ChecksumTypeSHA256 && !mutationOff(guardCHImageSHA256) {
 		return contracts.VMImage{}, contracts.NewInvalidSpecError(chImageNoSHA256, nil)

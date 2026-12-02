@@ -281,18 +281,21 @@ type LibvirtImageSource struct {
 // per-host agent downloads the image from url into its image cache, verifies
 // it against checksum and creates the VM's disk from it. For that provider the
 // source must name the image's SHA-256 digest (checksumType sha256 and
-// checksum), and must not carry headers, authentication or credentials in the
-// URL (userinfo): only public sources are supported, and a VM whose image does
-// not meet these rules is refused (reason ValidationError) before any call to
-// the provider. The URL's host must also be on the agent's image source
+// checksum), and must not carry headers, authentication, credentials in the
+// URL (userinfo) or a query string: only public sources are supported, and
+// presigned or token URLs are not. The agent's image cache is shared across
+// tenants by digest, so a private image must never enter it. Anything in the
+// URL is readable by whoever can read the VMImage. A VM whose image does not
+// meet these rules is refused (reason ValidationError) before any call to the
+// provider. The URL's host must also be on the agent's image source
 // allow-list, which the agent enforces.
 //
 // The vSphere, libvirt and Proxmox providers do not act on it: none of its
 // fields is read by them (the Proxmox provider reads url only to refuse it).
 type HTTPImageSource struct {
 	// URL is the HTTP/HTTPS URL to download the image from. Acted on by the
-	// cloudhypervisor provider only; it must not carry credentials (userinfo)
-	// for that provider.
+	// cloudhypervisor provider only; for that provider it must be a public URL
+	// without credentials (userinfo) and without a query string.
 	// +kubebuilder:validation:Pattern="^https?://.*"
 	URL string `json:"url"`
 

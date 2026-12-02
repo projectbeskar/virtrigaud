@@ -355,14 +355,19 @@ the manager refuses the image, and sends nothing, unless:
   this Provider);
 - `checksumType` is `sha256` (the default) and `checksum` is the 64-hex-digit SHA-256
   digest of the image's bytes, without an algorithm prefix (case does not matter);
-- `headers` and `authentication` are unset, and `url` has no `user:password@` part:
-  only public sources are supported, so no credential is ever sent to an agent or kept
-  in its cache;
+- `headers` and `authentication` are unset, and `url` has no `user:password@` part and
+  no query string: only public sources are supported. Presigned URLs and URLs that
+  carry a token in the query are not supported. The agent's image cache is shared
+  across tenants by digest, so an image fetched with a credential could be used by
+  anyone who knows its digest; and anything in the URL is readable by whoever can read
+  the `VMImage`;
 - `url` is an absolute `http` or `https` URL with a host.
 
 A refused image sets the VM's `Ready=False` with reason `ValidationError` and a message
-that names the field at fault (never the URL, which may carry a token in its query). The
-VM is checked again on the slower spec cadence, so a corrected `VMImage` is picked up.
+that names the field at fault (never the URL). When the request is built for a
+Reconfigure of an existing VM, the refusal shows on the `Reconfiguring` condition
+instead (`Reconfiguring=False`, reason `ValidationError`), not on `Ready`. The VM is
+checked again on the slower spec cadence, so a corrected `VMImage` is picked up.
 
 **`format`.** `spec.source.http.format` admits `raw` and `qcow2` only (the API server
 refuses any other value) and has no default; the `cloudhypervisor` Provider reads an

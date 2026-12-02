@@ -35,9 +35,8 @@ import (
 const (
 	// chTestDigest is a placeholder SHA-256 digest (64 hex digits).
 	chTestDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	// chTestURL is a placeholder public image URL. Its query stands in for
-	// a token that must never be quoted in a refusal.
-	chTestURL = "https://images.example.com/noble.raw?token=canary-q"
+	// chTestURL is a placeholder public image URL.
+	chTestURL = "https://images.example.com/noble.raw"
 )
 
 // chTestImage is a VMImage whose http source meets the cloudhypervisor rules,
@@ -118,7 +117,7 @@ func TestCloudHypervisorImage_PassesHTTPSourceThrough(t *testing.T) {
 
 // chManagerImageJSON is the image JSON of a cloudhypervisor Create built from
 // chTestImage. The agent's executor test decodes the same bytes.
-const chManagerImageJSON = `{"TemplateName":"","Path":"","URL":"https://images.example.com/noble.raw?token=canary-q",` +
+const chManagerImageJSON = `{"TemplateName":"","Path":"","URL":"https://images.example.com/noble.raw",` +
 	`"Format":"qcow2","Checksum":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",` +
 	`"ChecksumType":"sha256","ImportedDisk":false}`
 
@@ -177,6 +176,15 @@ func TestCloudHypervisorImage_Refusals(t *testing.T) {
 		"userinfo without password": {func(i *infravirtrigaudiov1beta1.VMImage) {
 			i.Spec.Source.HTTP.URL = "https://canary-u@images.example.com/noble.raw"
 		}, chImageUserinfoRefused},
+		"query token": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/noble.raw?token=canary-q"
+		}, chImageQueryRefused},
+		"presigned query": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/noble.raw?X-Amz-Signature=canary-s&X-Amz-Credential=canary-c"
+		}, chImageQueryRefused},
+		"empty query": {func(i *infravirtrigaudiov1beta1.VMImage) {
+			i.Spec.Source.HTTP.URL = "https://images.example.com/canary-e.raw?"
+		}, chImageQueryRefused},
 		"no host": {func(i *infravirtrigaudiov1beta1.VMImage) { i.Spec.Source.HTTP.URL = "https:///canary-x" },
 			chImageURLInvalid},
 		"unparseable": {func(i *infravirtrigaudiov1beta1.VMImage) { i.Spec.Source.HTTP.URL = "https://canary-x\x7f/" },
