@@ -40,6 +40,8 @@ const (
 	CmdAdopt      = "adopt"
 	CmdAckFault   = "ack-fault"
 	CmdStatus     = "status"
+	// CmdResumeGrow reopens a disk grow held for a retryable reason.
+	CmdResumeGrow = "resume-grow"
 )
 
 // maxAdminMessage bounds one request or response.
@@ -47,10 +49,17 @@ const maxAdminMessage = 1 << 20
 
 // AdminRequest is one pool administration command.
 type AdminRequest struct {
-	// Command is register, reregister, adopt, ack-fault or status.
+	// Command is register, reregister, adopt, ack-fault, resume-grow or
+	// status.
 	Command string `json:"command"`
-	// Name is the pool name (all commands but status).
+	// Name is the pool name (all commands but status and resume-grow).
 	Name string `json:"name,omitempty"`
+	// VMUID is the VM uid of the binding whose held grow is reopened
+	// (resume-grow).
+	VMUID string `json:"vmUid,omitempty"`
+	// BindingID is that binding's id, 32 lower-case hex digits
+	// (resume-grow).
+	BindingID string `json:"bindingId,omitempty"`
 	// Path is the pool path (register).
 	Path string `json:"path,omitempty"`
 	// ConfirmOpsLost acknowledges that open operations become lost
@@ -85,6 +94,14 @@ type AdminResponse struct {
 	// Adopt is the adoption report.
 	Adopt *AdoptReport `json:"adopt,omitempty"`
 }
+
+// GrowResumer reopens the held grow of one binding for the resume-grow
+// command: only a grow held for a retryable reason, only on a ready pool. It
+// returns the binding's pool (for the audit), a detail of the outcome, and a
+// *RefusedError for a refusal (a hard hold, no held grow, a pool that is not
+// ready). The disk bindings provide it; the pool layer only serves and
+// audits the command.
+type GrowResumer func(ctx context.Context, vmUID string, bindingID []byte) (pool, detail string, err error)
 
 // ErrNotAgent reports an admin socket served by another user than the
 // agent's.

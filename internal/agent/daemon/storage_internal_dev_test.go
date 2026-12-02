@@ -22,7 +22,11 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/go-logr/logr"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
 )
@@ -197,5 +201,62 @@ func TestPassDue(t *testing.T) {
 		if got := passDue(c.st); got != c.want {
 			t.Errorf("%+v: pass due %t, want %t", c.st, got, c.want)
 		}
+	}
+}
+
+type fakeGrowRetrier struct {
+	res   map[string]binding.GrowRetryResult
+	err   error
+	pools []string
+	limit int
+}
+
+func (f *fakeGrowRetrier) RetryHeldGrows(ctx context.Context, p string, limit int) (binding.GrowRetryResult, error) {
+	f.pools = append(f.pools, p)
+	f.limit = limit
+	if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > storageGrowRetryPass {
+		f.err = errors.New("no pass deadline")
+	}
+	return f.res[p], f.err
+}
+
+// The maintenance retry of held grows runs only on ready pools, a bounded
+// batch each, within a deadline for the whole pass, and backs off (doubling up to the cap) only while a grow is
+// held again or a retry fails.
+func TestRetryHeldGrowsBacksOff(t *testing.T) {
+	ctx := context.Background()
+	pools := []pool.Status{{Name: "a", Ready: true}, {Name: "b", Reason: pool.ReasonFsyncFault}, {Name: "c", Ready: true}}
+	for _, c := range []struct {
+		name    string
+		res     map[string]binding.GrowRetryResult
+		err     error
+		backoff bool
+	}{
+		{"nothing held", nil, nil, false},
+		{"all resolved", map[string]binding.GrowRetryResult{"a": {Tried: 2, Resolved: 2}}, nil, false},
+		{"more left, none held again", map[string]binding.GrowRetryResult{"c": {Tried: 8, Resolved: 8, More: true}}, nil, false},
+		{"held again", map[string]binding.GrowRetryResult{"c": {Tried: 2, Resolved: 1}}, nil, true},
+		{"failed", nil, errors.New("journal"), true},
+	} {
+		r := &fakeGrowRetrier{res: c.res, err: c.err}
+		if got := retryHeldGrows(ctx, pools, r, logr.Discard()); got != c.backoff {
+			t.Errorf("%s: backoff %t", c.name, got)
+		}
+		if c.err == nil && r.err != nil {
+			t.Errorf("%s: %v", c.name, r.err)
+		}
+		if len(r.pools) != 2 || r.pools[0] != "a" || r.pools[1] != "c" || r.limit != binding.DefaultGrowRetryBatch {
+			t.Errorf("%s: ran on %v with limit %d", c.name, r.pools, r.limit)
+		}
+	}
+	w := storageRetryFirst
+	for range 10 {
+		w = nextRetryWait(w, true)
+	}
+	if w != storageRetryMax {
+		t.Errorf("backoff reached %v, want the cap %v", w, storageRetryMax)
+	}
+	if nextRetryWait(w, false) != storageRetryFirst || nextRetryWait(storageRetryFirst, true) != 2*time.Minute {
+		t.Error("the wait is not reset or doubled")
 	}
 }

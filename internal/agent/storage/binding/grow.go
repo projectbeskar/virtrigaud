@@ -150,6 +150,10 @@ type resizeRun struct {
 	recovery bool
 	// pending is set when the READY rewrite did not fit on the pool.
 	pending bool
+	// retry is set when a held grow is run again while the agent runs (the
+	// maintenance loop, a boot, the resume-grow command): like recovery it
+	// never extends the disk, on a ready pool.
+	retry bool
 }
 
 func (m *Manager) grow(ctx context.Context, ref StepRef, vm string, b []byte, target uint64, online bool) error {
@@ -362,6 +366,44 @@ func (r *resizeRun) commitNoop(ctx context.Context, in *inspected, op *pb.Storag
 	return nil
 }
 
+// errRetrySuperseded is the error of a retry's commit whose grow record was
+// removed (folded into its binding by the re-enrolment discard), is no
+// longer held, or whose enrolment is no longer current: nothing is written.
+var errRetrySuperseded = errors.New("binding: the held grow changed under the retry; nothing is written")
+
+// stillHeldTx is the check every commit of a retry runs in its transaction
+// (a no-op outside a retry): the grow's record must still exist and be held,
+// and its enrolment must still be current. The discard of a frozen
+// enrolment removes the record without the binding lock, so a retry must
+// never write it back nor change the binding the discard held.
+func (r *resizeRun) stillHeldTx(tx *journal.Tx) error {
+	if !r.retry || guard.Off(guard.StorageGrowRetryCommitRecheck) {
+		return nil
+	}
+	cur, ok, err := storage.GetOp(tx, r.ref.opRef(), r.ref.Step)
+	if err != nil {
+		return err
+	}
+	if !ok || cur.GetSubStep() != pb.StorageSubStep_STORAGE_SUB_STEP_HOLD {
+		return errRetrySuperseded
+	}
+	act, _, ok, err := opstore.ActiveEnrolmentTx(tx)
+	if err != nil {
+		return err
+	}
+	if !ok || !bytes.Equal(act, r.ref.EnrolmentID) {
+		return errRetrySuperseded
+	}
+	retired, err := opstore.EnrolmentRetiredTx(tx, r.ref.EnrolmentID)
+	if err != nil {
+		return err
+	}
+	if retired {
+		return errRetrySuperseded
+	}
+	return nil
+}
+
 func (r *resizeRun) event(name, reason string) AuditEvent {
 	return AuditEvent{Event: name, Pool: r.pool, VM: r.vm, Binding: hexID(r.b), Op: hexID(r.ref.OpID), Reason: reason}
 }
@@ -372,10 +414,16 @@ func (r *resizeRun) hold(ctx context.Context, reason HoldReason, cause error) er
 	defer cancel()
 	op, _ := proto.Clone(r.rec).(*pb.StorageOp)
 	op.SubStep, op.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_HOLD, string(reason)
-	if err := r.m.opCommit(dctx, r.pool, r.ref, "hold", func(tx *journal.Tx) error { return putOpTx(tx, r.ref, op) }); err != nil {
+	if err := r.m.opCommit(dctx, r.pool, r.ref, "hold", func(tx *journal.Tx) error {
+		if err := r.stillHeldTx(tx); err != nil {
+			return err
+		}
+		return putOpTx(tx, r.ref, op)
+	}); err != nil {
 		return inDoubt(string(reason), errors.Join(cause, err))
 	}
 	r.rec = op
+	r.m.noteHold(r.pool)
 	r.m.audit(r.event("binding_held", string(reason)))
 	return inDoubt(string(reason), cause)
 }
@@ -389,6 +437,9 @@ func (r *resizeRun) refuse(ctx context.Context, reason string, cause error) erro
 	op, _ := proto.Clone(r.rec).(*pb.StorageOp)
 	op.SubStep, op.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_NOT_PERFORMED, reason
 	if err := r.m.opCommit(dctx, r.pool, r.ref, "grow-not-performed", func(tx *journal.Tx) error {
+		if err := r.stillHeldTx(tx); err != nil {
+			return err
+		}
 		if err := putOpTx(tx, r.ref, op); err != nil {
 			return err
 		}
@@ -430,6 +481,19 @@ func (r *resizeRun) resume(ctx context.Context) error {
 		return r.fail(ctx, err)
 	}
 	return nil
+}
+
+// resumeMode resumes a grow (in recovery or a retry) in the mode its record
+// names: offline or online; a record that names neither holds.
+func (r *resizeRun) resumeMode(ctx context.Context) error {
+	switch mode := r.rec.GetTarget().GetFormat(); {
+	case mode == growOnline:
+		r.online = true
+		return r.resume(ctx)
+	case mode == growOffline || guard.Off(guard.StorageGrowModeStrict):
+		return r.resume(ctx)
+	}
+	return r.hold(ctx, HoldInconsistentStore, errors.New("the grow record names no known mode"))
 }
 
 // steps is the grow after its intent, live or in recovery. It decides from
@@ -500,8 +564,11 @@ func (r *resizeRun) steps(ctx context.Context) error {
 	case !guard.Off(guard.StorageGrowRecoverGen):
 		return inDoubt(string(HoldReadyGenMismatch), fmt.Errorf("READY generation %d, store %d, grow from %d", rd.Gen, br.GetReadyGen(), before))
 	}
+	// Recovery and a retry only finish a grow whose disk reached the target:
+	// they never extend it.
+	noExtend := r.recovery || (r.retry && !guard.Off(guard.StorageGrowRetryNoExtend))
 	flags := unix.O_RDONLY
-	if !r.online && !r.recovery && !rewritten {
+	if !r.online && !noExtend && !rewritten {
 		flags = unix.O_RDWR
 	}
 	in, v := m.inspect(r.root, rel, st.PoolUUID, r.vm, r.b, check, false, flags)
@@ -516,7 +583,7 @@ func (r *resizeRun) steps(ctx context.Context) error {
 	if rewritten {
 		return r.finish(ctx)
 	}
-	truncate := !r.online && !r.recovery && (disk.size < r.target || guard.Off(guard.StorageGrowNoTruncateDown))
+	truncate := !r.online && !noExtend && (disk.size < r.target || guard.Off(guard.StorageGrowNoTruncateDown))
 	if disk.size < r.target && !truncate && !guard.Off(guard.StorageGrowRecoverSize) {
 		if r.online {
 			if !guard.Off(guard.StorageGrowSizeBelowTarget) {
@@ -639,7 +706,7 @@ func (r *resizeRun) finish(ctx context.Context) error {
 		gen = r.rec.GetReadyGenBefore()
 	}
 	target, ref, pending := r.target, r.ref, r.pending
-	err := m.finishDone(ctx, r.pool, ref, r.rec, r.recovery, func(tx *journal.Tx) error {
+	err := m.finishDoneChecked(ctx, r.pool, ref, r.rec, r.recovery, r.stillHeldTx, func(tx *journal.Tx) error {
 		cur, ok, err := storage.GetBinding(tx, r.vm, r.b)
 		if err != nil {
 			return err
@@ -748,6 +815,11 @@ func retryableHold(reason string) bool {
 // from its resize records, which win: a binding with an unfinished or held
 // resize record is marked with it, one marked for a record that is finished
 // or missing is cleared. It runs after recovery resolved the open records.
+//
+// The scan only finds the bindings whose mark disagrees; the mark each one
+// gets is derived again from the resize records under its binding lock, in
+// the transaction that writes it, since a grow, a retry or a delete may have
+// changed the records since the scan.
 func (m *Manager) reconcileResizeMarkers(ctx context.Context, poolName string) error {
 	if guard.Off(guard.StorageGrowMarkerReconcile) {
 		return nil
@@ -787,6 +859,9 @@ func (m *Manager) reconcileResizeMarkers(ctx context.Context, poolName string) e
 	if err != nil {
 		return fmt.Errorf("read the bindings of pool %q: %w", poolName, err)
 	}
+	if m.h.beforeMarkerFix != nil {
+		m.h.beforeMarkerFix()
+	}
 	var errs []error
 	for _, f := range fixes {
 		held, err := m.lockBinding(ctx, f.vm, f.b)
@@ -794,17 +869,27 @@ func (m *Manager) reconcileResizeMarkers(ctx context.Context, poolName string) e
 			errs = append(errs, err)
 			continue
 		}
-		w, ok := want[key{f.vm, string(f.b)}]
+		changed := false
 		err = m.update(ctx, "resize-marker", func(tx *journal.Tx) error {
 			cur, has, err := storage.GetBinding(tx, f.vm, f.b)
 			if err != nil || !has {
 				return err
+			}
+			w, ok := want[key{f.vm, string(f.b)}]
+			if !guard.Off(guard.StorageGrowMarkerRederive) {
+				if w, ok, err = openResizeTx(tx, poolName, f.vm, f.b, cur.GetOpenResize()); err != nil {
+					return err
+				}
+			}
+			if ok == (cur.GetOpenResize() != nil) && (!ok || sameOpRef(cur.GetOpenResize(), w)) {
+				return nil // already in step with the records
 			}
 			next, _ := proto.Clone(cur).(*pb.StorageBinding)
 			next.OpenResize = nil
 			if ok {
 				next.OpenResize = &pb.StorageOpRef{EnrolmentId: w.EnrolmentID, OpId: w.OpID}
 			}
+			changed = true
 			return storage.PutBinding(tx, f.vm, f.b, next)
 		})
 		held.Release()
@@ -812,9 +897,40 @@ func (m *Manager) reconcileResizeMarkers(ctx context.Context, poolName string) e
 			errs = append(errs, err)
 			continue
 		}
-		m.audit(AuditEvent{Event: "binding_resize_marker_repaired", Pool: poolName, VM: f.vm, Binding: hexID(f.b)})
+		if changed {
+			m.audit(AuditEvent{Event: "binding_resize_marker_repaired", Pool: poolName, VM: f.vm, Binding: hexID(f.b)})
+		}
 	}
 	return errors.Join(errs...)
+}
+
+// openResizeTx returns, in tx, the unfinished or held resize record of the
+// binding on the pool: the one the binding's mark names when it is one of
+// them, else the last found.
+func openResizeTx(tx *journal.Tx, poolName, vm string, b []byte, mark *pb.StorageOpRef) (StepRef, bool, error) {
+	var out StepRef
+	found := false
+	err := tx.ForEach(storage.BucketOps, nil, func(k, v []byte) error {
+		op := &pb.StorageOp{}
+		if err := proto.Unmarshal(v, op); err != nil {
+			return fmt.Errorf("%w: %w", storage.ErrCorruptRecord, err)
+		}
+		if op.GetKind() != pb.StorageOpKind_STORAGE_OP_KIND_RESIZE || storage.Terminal(op.GetSubStep()) ||
+			op.GetPool() != poolName || op.GetVmUid() != vm || !bytes.Equal(op.GetBindingId(), b) {
+			return nil
+		}
+		ref, sub, err := storage.ParseOpKey(k)
+		if err != nil {
+			return nil //nolint:nilerr // a malformed key is skipped; compaction reports it
+		}
+		r := StepRef{EnrolmentID: ref.EnrolmentID, OpID: ref.OpID, Step: sub}
+		if found && sameOpRef(mark, out) {
+			return nil
+		}
+		out, found = r, true
+		return nil
+	})
+	return out, found, err
 }
 
 // removeStaleReady removes a READY.part a crashed rewrite left in the

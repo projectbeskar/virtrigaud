@@ -53,6 +53,14 @@ commands:
               the trash, binding by binding, only where no VM can be running
   ack-fault   --name <n>
               acknowledge a latched fsync fault after checking the pool
+  resume-grow --vm-uid <uid> --binding <id>
+              run a disk grow held for a retryable reason (an fsync fault, a
+              pool that was not ready, a read that failed, a missing binding
+              directory) again now, on a ready pool. It may end done, not
+              performed, or held again, possibly for a hard reason when it finds
+              new evidence. A grow held for any other reason, or of a frozen or
+              retired enrolment, is refused: only a fenced Delete of the binding
+              resolves it. A busy binding is refused too: try again
   status      show every configured pool's status
 
 common flags:
@@ -98,6 +106,9 @@ func poolCommand(args []string, stdout, stderr io.Writer) int {
 		fs.BoolVar(&req.ConfirmHostDown, "confirm-host-down", false, "confirm that the other host is down")
 	case pool.CmdAckFault:
 		fs.StringVar(&req.Name, "name", "", "pool name")
+	case pool.CmdResumeGrow:
+		fs.StringVar(&req.VMUID, "vm-uid", "", "the VM uid of the binding")
+		fs.StringVar(&req.BindingID, "binding", "", "the binding id (32 lower-case hex digits)")
 	case pool.CmdStatus:
 	case "help", "-h", "--help":
 		_, _ = fmt.Fprint(stdout, poolUsage)
@@ -113,7 +124,11 @@ func poolCommand(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "unexpected arguments: %v\n", fs.Args())
 		return 2
 	}
-	if cmd != pool.CmdStatus && req.Name == "" {
+	switch {
+	case cmd == pool.CmdResumeGrow && (req.VMUID == "" || req.BindingID == ""):
+		_, _ = fmt.Fprintln(stderr, "--vm-uid and --binding are required")
+		return 2
+	case cmd != pool.CmdStatus && cmd != pool.CmdResumeGrow && req.Name == "":
 		_, _ = fmt.Fprintln(stderr, "--name is required")
 		return 2
 	}

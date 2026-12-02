@@ -27,6 +27,7 @@ import (
 	"os"
 	"regexp"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -112,6 +113,20 @@ type hooks struct {
 	// beforeReverifyCommit is called by the verification pass after a
 	// binding was verified, before the commit that releases it.
 	beforeReverifyCommit func()
+	// beforeMarkerFix is called after the open-resize mark repair scanned
+	// the bindings, before it takes the first binding lock.
+	beforeMarkerFix func()
+	// beforeRetryLock is called after a retry of held grows listed them,
+	// before it takes a binding's lock to run one.
+	beforeRetryLock func(ref StepRef)
+	// retryLockWait, when positive, replaces growRetryLockWait.
+	retryLockWait time.Duration
+	// afterRetryChecks is called once a retry of a held grow passed its
+	// checks under the binding lock, before it runs the grow.
+	afterRetryChecks func(ref StepRef)
+	// afterBootRetry is called after a boot ran a held grow again, before
+	// it reads the binding back.
+	afterBootRetry func()
 }
 
 // Manager is the disk bindings of the agent's pools.
@@ -123,6 +138,19 @@ type Manager struct {
 	mu       sync.Mutex
 	closed   bool
 	inflight sync.WaitGroup
+
+	// retryMu guards the in-memory state of the retry of held grows.
+	retryMu sync.Mutex
+	// tick orders the attempts; lastTry maps a held grow (pool and record
+	// key) to the tick of its last attempt, so that every held grow gets a
+	// turn even when attempts leave its record unchanged.
+	tick    uint64
+	lastTry map[string]uint64
+	// holdGen counts, per pool, the grow holds written; quietAt is the
+	// count at the last pass that found no retryable held grow on the pool.
+	// While they agree, a pass skips the scan.
+	holdGen map[string]uint64
+	quietAt map[string]uint64
 }
 
 // Open returns a Manager. It starts nothing; Recover runs at start, the

@@ -52,6 +52,11 @@ limitations under the License.
 //   - Recover, at agent start: every unfinished storage operation is
 //     finished or discarded, from records only (a grow is completed when the
 //     disk reached its target and is not performed when it did not).
+//   - RetryHeldGrows (the maintenance loop), Boot and ResumeGrow (the
+//     operator's resume-grow command) run a grow held for a retryable reason
+//     again while the agent runs, on a ready pool, under the binding lock
+//     after reading its record again there, never extending the disk. A
+//     hard hold is never reopened: only a fenced Delete resolves it.
 //
 // # Files
 //
@@ -75,7 +80,8 @@ limitations under the License.
 // A hold is durable: a re-run of the step with the same StepRef answers from
 // it and never retries, even when the hold came from a transient failure (a
 // deadline during the kill or the no-VMM evidence, for one). Resolving it
-// takes a new operation (a fenced Delete) or an operator.
+// takes a new operation (a fenced Delete) or an operator; a grow held for a
+// retryable reason is also run again by the agent itself (above).
 //
 // # Secrets
 //
