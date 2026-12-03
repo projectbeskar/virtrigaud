@@ -518,6 +518,16 @@ func (c *Cache) Available(pool string) (uint64, error) {
 	return sat(free, c.outstandingLocked(pool)), nil
 }
 
+// Reserved returns the unwritten part of the running downloads'
+// reservations on pool. It takes only the cache's own mutex (never the pool's
+// and no file system access), so a storage report can read it without
+// blocking on storage work.
+func (c *Cache) Reserved(pool string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.outstandingLocked(pool)
+}
+
 // outstandingLocked sums the unwritten part of the pool's reservations.
 func (c *Cache) outstandingLocked(pool string) uint64 {
 	var n uint64

@@ -188,6 +188,11 @@ type AnswerExpectation struct {
 	// it: a store capacity is allowed only when it is at least 1, and must
 	// pass VerifyStoreCapacity.
 	StoreCapacityVersion uint32
+	// StorageVersion is the storage version the manager sent in a GetHostInfo
+	// request (0: it asked for none). Only a HostAnswer uses it: a storage
+	// state is allowed only when it is at least 1, and must pass
+	// VerifyStorage.
+	StorageVersion uint32
 	// LedgerVersion is the host ledger version the manager sent in the
 	// request (0: it asked for none). With 0, an operation, VM or host answer
 	// that sets any host ledger field is refused; with 1 or more, the answer
@@ -310,7 +315,8 @@ func refuse(format string, args ...any) error {
 // allowed only when exp.RenewalVersion is at least 1, passes VerifyRenewal
 // with the answer's own signer certificate, and its store capacity, allowed
 // only when exp.StoreCapacityVersion is at least 1, passes
-// VerifyStoreCapacity. Nothing is decoded before the
+// VerifyStoreCapacity, and its storage state, allowed only when
+// exp.StorageVersion is at least 1, passes VerifyStorage. Nothing is decoded before the
 // signature verifies, and no inventory is judged before everything else
 // passed.
 func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedAnswer, error) {
@@ -454,6 +460,12 @@ func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedA
 			return VerifiedAnswer{}, refuse("the request asked for store capacity version %d, above %d", exp.StoreCapacityVersion, StoreCapacityVersion)
 		}
 		if err := VerifyStoreCapacity(out.Host.GetStoreCapacity(), exp.StoreCapacityVersion, out.Host.GetAgentApiVersion()); err != nil {
+			return VerifiedAnswer{}, err
+		}
+		if exp.StorageVersion > StorageVersion {
+			return VerifiedAnswer{}, refuse("the request asked for storage version %d, above %d", exp.StorageVersion, StorageVersion)
+		}
+		if err := VerifyStorage(out.Host.GetStorage(), exp.StorageVersion, out.Host.GetAgentApiVersion()); err != nil {
 			return VerifiedAnswer{}, err
 		}
 		if pr := out.Host.GetPendingRenewal(); pr != nil {

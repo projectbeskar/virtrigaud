@@ -887,7 +887,11 @@ For a Provider whose type runs a per-host agent (development builds only),
 `Host.status` also carries `agentInventory` (the last verified host inventory, an
 output only) and the `AgentInventoryVerified` and `ComponentsReady` conditions; the
 health is `Ready` only while both are True. See
-[`host-inventory-manager.md`](host-inventory-manager.md).
+[`host-inventory-manager.md`](host-inventory-manager.md). When the host's agent
+reports its local storage, `Host.status` also carries `agentStorage` (the last
+verified state of its storage pools) and the `StorageReady` condition, which keeps
+the host out of placement while it is `False`; see
+[`per-host-agent-development.md`](per-host-agent-development.md#storage-state-on-the-host-development-builds).
 
 Security: `Host.status` carries capacity/health only, **never** connection secrets
 (ADR-0007 Security). The controller writes the status subresource (`hosts/status`)
@@ -950,6 +954,7 @@ constraint that must hold:
 |--------|------|
 | Health + cordon | `status.health == Ready` **and** `spec.schedulable == true` (a cordoned or NotReady host is never a target for a new VM). |
 | Recent sync (per-host agent Providers only; development builds) | `status.lastHeartbeatTime` present and no older than the maximum host inventory age (default 5 minutes); otherwise rejected as `host heartbeat stale`. Other Providers' hosts are not checked. See [`host-inventory-manager.md`](host-inventory-manager.md). |
+| Storage ready (per-host agent Providers only; development builds) | the Host's `StorageReady` condition is not `False` (its default storage pool is ready, from the last verified answer); otherwise rejected as `host storage not ready`. An absent or `Unknown` condition rejects nothing. When the VM needs disk space on the host (a migration target), the figure is the default pool's `freeBytes` in `status.agentStorage` less the 1 GiB the agent leaves free, when that report is current (`StorageReady` is `True` and `observedAt` is within the maximum host inventory age); otherwise the space cannot be proven and the host is rejected as `insufficient storage for the VM's disk` (the unsigned `allocatableStorageBytes` sums every pool, so it is not used for these hosts). Other Providers' hosts are not checked. See [`per-host-agent-development.md`](per-host-agent-development.md#storage-state-on-the-host-development-builds). |
 | Capacity fit | the request fits in what is **free**: `allocatableCPU` / `allocatableMemoryMiB` times the pool's overcommit ratio, **minus** what the VMs bound to, pending on or assumed on the host already hold (see *Committed capacity* below). |
 | Hard host list | `VMPlacementPolicy.Hard.Hosts` allow-list / `Hard.ExcludedHosts` deny-list (a host id is its `Host` CR name). |
 | Hard node-selector | `Hard.NodeSelector` matched against `Host.spec.labels`. |

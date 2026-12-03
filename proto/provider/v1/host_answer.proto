@@ -372,6 +372,81 @@ message HostAnswer {
   // implemented: an agent never sets it, and a verifier refuses an answer
   // that sets it. Additive.
   HostFencingState fencing = 13;
+
+  // storage is the state of the host's local storage pools: set only in the
+  // answer to a GetHostInfoRequest whose storage_version is at least 1, never
+  // in another answer. An agent whose agent_api_version is at least 7 sets it
+  // in every answer to such a request (with no pools when it runs no local
+  // storage), so a verifier that asked refuses an answer of such an agent
+  // without it: the request lost its storage_version in transit. Like the
+  // rest of the answer it is covered by the answer's signature. It is a
+  // statement by the host, not a proof. Additive.
+  HostStorage storage = 14;
+}
+
+// HostStorage is a host's statement of the state of its local storage pools.
+// It names pools by their configured names only: it carries no path, device
+// identifier or filesystem or pool UUID.
+message HostStorage {
+  // requested_version is the request's storage_version, echoed. A verifier
+  // refuses a storage state whose echo is not the version it sent.
+  uint32 requested_version = 1;
+  // version is the version of this message's content the agent used: the
+  // lower of requested_version and the highest version the agent implements,
+  // at least 1. A verifier refuses a version above requested_version or above
+  // the highest version it implements.
+  uint32 version = 2;
+  // pools are the host's configured pools, each name at most once. The first
+  // is the host's default pool, the one new disks are placed on; the others
+  // follow in the agent's configuration order. Empty when the agent runs no
+  // local storage.
+  repeated StoragePoolState pools = 3;
+}
+
+// StoragePoolState is the state of one local storage pool of a host.
+message StoragePoolState {
+  // name is the pool's configured name: a DNS label (lower-case letters,
+  // digits and hyphens, at most 63 characters).
+  string name = 1;
+  // state says whether storage operations may run on the pool.
+  StoragePoolReadiness state = 2;
+  // reason is empty when state is READY. Otherwise it is one value of a
+  // closed set: NOT_REGISTERED, NOT_MOUNTED, MARKER_INVALID, FOREIGN_HOST,
+  // IDENTITY_MISMATCH, DUPLICATE_POOL, UNSUPPORTED_FS, POOL_ROLLED_BACK,
+  // JOURNAL_LOST, FSYNC_FAULT, MARKER_CHANGED, LOW_SPACE, RECOVERING or
+  // REREGISTERED_VERIFYING. Never a path. A verifier refuses any other value.
+  string reason = 3;
+  // fs_type is the pool's registered filesystem type (for example xfs or
+  // ext4); empty until the pool is registered.
+  string fs_type = 4;
+  // reflink reports that the filesystem clones files; false is the copying
+  // mode.
+  bool reflink = 5;
+  // capacity_bytes is the size of the pool's filesystem; 0 when it cannot be
+  // read (the pool is not ready).
+  uint64 capacity_bytes = 6;
+  // free_bytes is the free space available to the agent on the pool, less
+  // the space reserved by image downloads in progress; at most
+  // capacity_bytes.
+  uint64 free_bytes = 7;
+  // cache_bytes is the size of the images published in the pool's image
+  // cache.
+  uint64 cache_bytes = 8;
+  // bindings is the number of VM disk placements on the pool.
+  uint32 bindings = 9;
+  // held_bindings is the number of those placements held because an
+  // operation on them is in doubt; at most bindings.
+  uint32 held_bindings = 10;
+}
+
+// StoragePoolReadiness says whether storage operations may run on a pool.
+enum StoragePoolReadiness {
+  // STORAGE_POOL_READINESS_UNSPECIFIED is never valid in an answer.
+  STORAGE_POOL_READINESS_UNSPECIFIED = 0;
+  // STORAGE_POOL_READINESS_READY: the pool serves storage operations.
+  STORAGE_POOL_READINESS_READY = 1;
+  // STORAGE_POOL_READINESS_NOT_READY: the pool serves none; reason says why.
+  STORAGE_POOL_READINESS_NOT_READY = 2;
 }
 
 // StoreCapacity is how full a host's operation store is, against the size

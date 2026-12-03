@@ -1364,6 +1364,90 @@ root inside a disposable guest only: it refuses to run unless it is root in a
 virtual machine with `POOL_ACCEPT_DISPOSABLE_GUEST=yes` set and a new, empty
 work directory under `/srv` or `/var/tmp`.
 
+### Storage state on the Host (development builds)
+
+An agent that runs local storage (the `fakestorage` executor today) reports the
+state of its configured pools in the signed answer to each heartbeat of the
+manager (`HostAnswer.storage`, see
+[Storage state](operation-grants-wire-shape.md#storage-state)). Each pool is
+named by its configured name only, the default pool first; a pool that is not
+ready carries one reason of a closed set. The agent's own reasons map onto it:
+a pool that waits for, or retries, its storage recovery is `RECOVERING`, and a
+pool that owes a verification pass (after `pool reregister` or `pool ack-fault`)
+is `REREGISTERED_VERIFYING`. The reason's detail (a probe or field name) stays in
+the agent log and audit; it never leaves the host. Before the storage has
+started (or when it failed to start: the cause is in the agent log), every
+configured pool is reported `RECOVERING`. The free space is the pool's free
+space less what image downloads in progress have reserved.
+
+The report is a snapshot the agent refreshes in the background every 5
+seconds (and at once after a pool's recovery or verification pass); the
+binding and cache counts are taken again at most once a minute. A
+`GetHostInfo` only reads the snapshot, so a pool busy with a slow commit or a
+wedged filesystem never delays the host's signed answers. A pool whose space
+cannot be read because its lock stays busy keeps its last figures for 30
+seconds, then is reported `RECOVERING`; a snapshot older than 30 seconds (its
+refresh is stuck) is not served, and every pool is reported `RECOVERING`
+until a refresh completes. The storage configuration accepts at most 32
+pools, the most a signed answer carries. `cache_bytes` is not bounded by
+`capacity_bytes`: a pool that is not ready reports a capacity of 0 while its
+cache records still count.
+
+The manager renders the last verified report in `Host.status.agentStorage`
+(`observedAt` and `pools[]`: `name`, `ready`, `reason`, `fsType`, `reflink`,
+`capacityBytes`, `freeBytes`, `cacheBytes`, `bindings`, `heldBindings`) and sets
+the Host condition `StorageReady` from it:
+
+| Report | Condition |
+|--------|-----------|
+| the default pool is ready | `True`, reason `StoragePoolsReady`; the message names any other pool that is not ready |
+| the default pool is not ready | `False`, the reason of the first pool that is not ready (the default pool's), for example `NOT_MOUNTED` or `FSYNC_FAULT` |
+| no pools (the agent runs no local storage) | absent; `agentStorage` lists no pools |
+| no storage state (an agent older than API version 7) on a Host that never reported one | absent |
+| no storage state after the Host reported one (the agent was downgraded) | a `True` becomes `Unknown` (reason `StorageStateStale`); a `False` is kept; `agentStorage` removed; one `Warning` event, reason `StorageReportWithdrawn` |
+| a heartbeat without a verified answer, a `GetHostInfo` the Provider answers `Unimplemented`, or no current enrolment for the Host | a `True` becomes `Unknown` (reason `StorageStateStale`); a `False` is kept |
+
+The condition carries `observedGeneration`. The manager emits an event each
+time its status changes: `Warning` with the pool reason when it becomes `False`,
+`Normal` with `StoragePoolsReady` when it becomes `True` (but not when it
+returns to `True` from a stale `Unknown`). Only a verified report or the Host's
+own spec (its Provider gone, not clustered or no longer running per-host
+agents, the Host revoked or not polled) lifts a `False`. A store regression
+keeps it too, until the re-enrolled host reports again.
+
+**After a deliberate agent downgrade.** An agent older than API version 7 never
+reports its storage, so a `False` it leaves behind stays until one of:
+
+- the agent is upgraded again (API version 7 or later): its next verified
+  report sets the condition from the pools' actual state;
+- the Host is revoked (`spec.revoked: true`), which removes the condition and
+  `agentStorage` and takes the host out of placement for good, and the machine
+  is enrolled again as a new Host (a revocation cannot be cleared; see
+  [`host-agent-enrolment.md`](host-agent-enrolment.md)). The new Host has no
+  condition until its agent's first verified report.
+
+A re-key of the same Host does not lift the `False`: only a report from an
+agent of API version 7 or later does.
+
+Do not edit the Host status by hand: the next heartbeat writes the stale
+verdict back. A Host whose
+`StorageReady` is `False` is not a placement candidate for new VMs of its
+Provider (`host storage not ready`); an absent or `Unknown` condition never
+excludes a host by itself, so upgrading the manager before its agents strands
+no host. Existing VMs are not affected. The condition and the mirror are
+removed when the Host is no longer polled for signed answers, as
+`AgentStorePressure` is.
+
+```sh
+# Hosts whose default storage pool is not ready.
+kubectl get hosts -A -o json | jq -r '.items[] | .metadata as $m
+  | .status.conditions[]? | select(.type == "StorageReady" and .status == "False")
+  | "\($m.namespace)/\($m.name)\t\(.reason)\t\(.message)"'
+
+# The pools of one Host.
+kubectl get host <name> -n <namespace> -o jsonpath='{.status.agentStorage.pools}'
+```
+
 ### Binding codecs (development builds)
 
 Two pure packages hold the formats a pool's per-VM binding directory will be

@@ -247,6 +247,13 @@ type signedHostStub struct {
 	// capacityUnasked puts storeCapacity, echoing the version the host saw,
 	// in every host answer, asked for or not (an agent that breaks the rule).
 	capacityUnasked bool
+	// storage, when set, is the storage state of a signed GetHostInfo that
+	// asks for one (an agent that reports it); unset, the host ignores the
+	// request's storage version, as an older agent does.
+	storage func() *providerv1.HostStorage
+	// stripStorageRequest makes the host see every request without its
+	// storage_version (a relay that strips it).
+	stripStorageRequest bool
 	// apiVersion overrides the host answers' agent API version (2).
 	apiVersion uint32
 	// rawSign signs host answers without the agent's own inventory checks,
@@ -430,6 +437,16 @@ func (s *signedHostStub) hostAnswer(q contracts.HostAnswerQuery) (contracts.Host
 		a.StoreCapacity = s.storeCapacity()
 		if a.StoreCapacity != nil {
 			a.StoreCapacity.RequestedVersion, a.StoreCapacity.Version = seen, max(min(seen, hostidentity.StoreCapacityVersion), 1)
+		}
+	}
+	storageSeen := q.StorageVersion
+	if s.stripStorageRequest {
+		storageSeen = 0
+	}
+	if s.storage != nil && storageSeen > 0 {
+		a.Storage = s.storage()
+		if a.Storage != nil {
+			a.Storage.RequestedVersion, a.Storage.Version = storageSeen, max(min(storageSeen, hostidentity.StorageVersion), 1)
 		}
 	}
 	switch {

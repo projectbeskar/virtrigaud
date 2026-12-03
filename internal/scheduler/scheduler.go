@@ -286,6 +286,17 @@ type Request struct {
 	// inventory age; zero (every other Provider) checks nothing.
 	HeartbeatMaxAge time.Duration
 
+	// RequireStorageReady, set by the caller for the hosts of a Provider
+	// whose type runs a per-host agent, rejects every candidate whose
+	// StorageReady condition is False (its default storage pool is not ready),
+	// and makes the RequiredStorageBytes check use the free space of the
+	// host's default pool (status.agentStorage.pools[0]) less the headroom
+	// the agent leaves, when the host's report is current (StorageReady True
+	// and observed within HeartbeatMaxAge); a host without a current report
+	// is rejected for a disk-space need (the space cannot be proven). An absent or Unknown condition rejects nothing. False
+	// (every other Provider) checks nothing.
+	RequireStorageReady bool
+
 	// Now is the clock HeartbeatMaxAge is measured on (zero: time.Now()).
 	Now time.Time
 }

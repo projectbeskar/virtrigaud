@@ -121,14 +121,17 @@ description of every field.
 | `AnswerContext` | message | What binds an answer to one request and to the host's state: `nonce` (1), `provider_uid`, `host_id`, `install_id`, `enrolment_id` (2–5), `chain_position` (6, store identifier, sequence number and chain head, 56 bytes), `agent_state` and `state_reason` (7, 8), `agent_time` (9, informational), and the continuity fields `continuity_head`, `checkpoint_seq`, `checkpoint_head` (10–12). Every answer body carries one. |
 | `OperationAnswer` | message | The answer about one operation: `context` (1), the `op_id` and `op_enrolment_id` asked about (2, 3), `state` (4), `tombstoned` (5), the recorded identity `kind`, `attempt`, `vm_uid`, `binding_id`, `intent_digest` (6–10) and `outcome_reason` (11). `kind` is the number of the recorded `OperationKind`, carried as an `int32` because `provider.proto` imports this file. |
 | `VMAnswer` | message | The answer about one VM placement: `context` (1), the `vm_uid` and `binding_id` asked about (2, 3), `presence` (4), and for a completed Delete `delete_op_id`, `delete_enrolment_id`, `delete_seq` (5–7). |
-| `HostAnswer` | message | The answer about the host itself: `context` (1), `agent_version` (2, informational), `agent_api_version` (3), `grant_versions` (4, ascending), `mode` (5), `journal_schema_version` (6), `clock_floor` (7, informational), `staged_certificate_sha256` (8), `inventory` (9, see [Host inventory](#host-inventory)), `pending_renewal` (10, see [Certificate renewal](#certificate-renewal)), `store_capacity` (11, see [Store capacity](#store-capacity)). |
+| `HostAnswer` | message | The answer about the host itself: `context` (1), `agent_version` (2, informational), `agent_api_version` (3), `grant_versions` (4, ascending), `mode` (5), `journal_schema_version` (6), `clock_floor` (7, informational), `staged_certificate_sha256` (8), `inventory` (9, see [Host inventory](#host-inventory)), `pending_renewal` (10, see [Certificate renewal](#certificate-renewal)), `store_capacity` (11, see [Store capacity](#store-capacity)), `storage` (14, see [Storage state](#storage-state)). |
 | `RenewalRequest` | message | A host's request to renew its identity certificate for a new key, carried as a host-signed `SignedBlob` in `HostAnswer.pending_renewal`: `renewal_version` (1), `provider_uid`, `host_id`, `install_id`, `enrolment_id` (2–5), `current_certificate_sha256` (6), `certificate_request` (7, DER PKCS #10 for the new key). |
 | `StoreCapacity` | message | How full the host's operation store is, in `HostAnswer.store_capacity`: `live_bytes` (1), `threshold_bytes` (2), `level` (3), `requested_version` (4, the request's `store_capacity_version`, echoed), `version` (5, the content version the agent used). |
+| `HostStorage` | message | The state of the host's local storage pools, in `HostAnswer.storage`: `requested_version` (1, the request's `storage_version`, echoed), `version` (2, the content version the agent used), `pools` (3, the default pool first). |
+| `StoragePoolState` | message | One pool: `name` (1, the configured name), `state` (2), `reason` (3, empty when ready, otherwise one of a closed set), `fs_type` (4), `reflink` (5), `capacity_bytes` (6), `free_bytes` (7), `cache_bytes` (8), `bindings` (9), `held_bindings` (10). |
 | `AgentState` | enum | `UNATTESTED`, `READY`, `QUARANTINED` (values 0–3, 0 is `UNSPECIFIED`). `READY` means the store's continuity is established and the recovery of interrupted operations has run. |
 | `OperationRecordState` | enum | `ACCEPTED`, `EXECUTING`, `COMPLETED`, `FAILED_CLEAN`, `FAILED_DIRTY`, `OUTCOME_UNKNOWN`, `RETIRED` (1–7: what the store records for an operation it holds a record or tombstone of), `NO_RECORD` and `UNKNOWN_TO_AGENT` (8, 9: it holds neither; neither proves anything about the operation). |
 | `VMPresence` | enum | `CREATING`, `PRESENT`, `DELETED`, `OTHER_BINDING`, `NO_RECORD` (values 0–5, 0 is `UNSPECIFIED`). `NO_RECORD` never means that the VM was deleted. |
 | `AgentMode` | enum | `IDENTITY` (values 0–1, 0 is `UNSPECIFIED`). |
 | `StoreLevel` | enum | `OK`, `WARNING`, `FULL`, `NOT_MEASURED` (values 0–4, 0 is `UNSPECIFIED`): the level of a `StoreCapacity`. |
+| `StoragePoolReadiness` | enum | `READY`, `NOT_READY` (values 0–2, 0 is `UNSPECIFIED`): whether storage operations may run on a pool. |
 
 ### Where each answer travels
 
@@ -149,7 +152,7 @@ status detail of type `type.googleapis.com/provider.v1.SignedBlob`, beside the
 
 ### Request and response fields
 
-Sixteen additive fields on six existing messages:
+Seventeen additive fields on six existing messages:
 
 | Message | Field | No. | Type |
 |---|---|---|---|
@@ -168,6 +171,7 @@ Sixteen additive fields on six existing messages:
 | | `inventory_version` | 4 | uint32 |
 | | `renewal_version` | 5 | uint32 |
 | | `store_capacity_version` | 6 | uint32 |
+| | `storage_version` | 9 | uint32 |
 | `HostInfo` | `host_answer` | 12 | `SignedBlob` |
 
 - `answer_nonce` is exactly 16 random bytes, fresh for each request. An agent signs an
@@ -192,6 +196,9 @@ Sixteen additive fields on six existing messages:
 - `store_capacity_version` asks the agent to put how full its operation store is in
   the signed answer; see [Store capacity](#store-capacity). It is set only together
   with `answer_nonce`.
+- `storage_version` asks the agent to put the state of its local storage pools in the
+  signed answer; see [Storage state](#storage-state). It is set only together with
+  `answer_nonce`.
 - The request fields are set only for a Provider whose type requires operation
   identity. They carry no meaning for other Providers: a `Describe` or `GetHostInfo`
   is answered as without them, and a `TaskStatus` is answered from `task` alone, so
@@ -461,6 +468,55 @@ that asks for it, so a manager can warn before that happens:
   signature covers it like every other field: altering, adding or stripping it after
   signing fails verification. It adds no `body_type` and changes no framing.
 
+### Storage state
+
+A per-host agent that runs local storage (development builds) keeps VM disks and its
+image cache on configured storage pools. It reports their state in the signed answer of
+a `GetHostInfo` that asks for it, so a manager can keep new VMs off a host whose
+storage is not usable:
+
+- **Asking.** `GetHostInfoRequest.storage_version` is the highest version of
+  `HostStorage` the caller implements (1), or 0 for none, set only together with
+  `answer_nonce`. `HostAnswer.storage` is set only in the answer to such a request; a
+  verifier refuses an answer that carries one the request did not ask for. A per-host
+  agent refuses a request that sets `storage_version` without `answer_nonce`
+  (`InvalidArgument`); release builds included.
+- **Echo, version and presence.** As for the store capacity: `requested_version` echoes
+  the request's `storage_version`, `version` is the lower of the request's and the
+  highest the agent implements (at least 1), and a verifier refuses an echo that differs,
+  a version of 0, above the request or above what it implements. An agent whose
+  `agent_api_version` is 7 or later answers a storage state in every answer to a request
+  that asks for one, with no pools when it runs no local storage (and in a release
+  build), so a verifier that asked refuses such an agent's answer without one: the
+  request lost its `storage_version` in transit. An older agent answers without it, and
+  the manager treats that as "not reported".
+- **Pools.** At most 32, each named once by its configured name (a DNS label). The
+  first pool is the host's default pool, the one new disks are placed on; the others
+  follow in the agent's configuration order. No path, device identifier or UUID leaves
+  the host.
+- **Readiness and reason.** A `READY` pool carries no reason. A `NOT_READY` pool carries
+  exactly one reason from a closed set: `NOT_REGISTERED`, `NOT_MOUNTED`,
+  `MARKER_INVALID`, `FOREIGN_HOST`, `IDENTITY_MISMATCH`, `DUPLICATE_POOL`,
+  `UNSUPPORTED_FS`, `POOL_ROLLED_BACK`, `JOURNAL_LOST`, `FSYNC_FAULT`,
+  `MARKER_CHANGED`, `LOW_SPACE`, `RECOVERING` or `REREGISTERED_VERIFYING`. A verifier
+  refuses `UNSPECIFIED`, any other reason (a qualifier or detail included) and a reason
+  on a ready pool.
+- **Sizes and counts.** `capacity_bytes` is the size of the pool's filesystem (0 when
+  it cannot be read). `free_bytes` is the free space available to the agent less what
+  image downloads in progress have reserved; a verifier refuses more free bytes than
+  capacity. `cache_bytes` is the size of the images published in the pool's cache.
+  `bindings` counts the VM disk placements on the pool and `held_bindings` those held
+  because an operation on them is in doubt; a verifier refuses more held placements
+  than placements. `fs_type` is a short lower-case word (`xfs`, `ext4`) or empty.
+- **Allocatable storage.** The unsigned `HostInfo.allocatable_storage` of a per-host
+  agent is the sum of `free_bytes` over its ready pools, each less the free space a new
+  disk must leave (1 GiB); 0 without local storage. It is informational: placement
+  decisions use the signed state.
+- **Signature.** `storage` is a field of the `HostAnswer` body, covered by the answer's
+  signature like every other field: altering, adding or stripping it after signing fails
+  verification. It is a statement by the host, not a proof. It adds no `body_type` and
+  changes no framing.
+
 ### The per-host agent service
 
 [`proto/agent/v1/agent.proto`](../proto/agent/v1/agent.proto) (package `agent.v1`, Go
@@ -562,10 +618,11 @@ The manager's durable ledger state is described in
 
 ### Agent attestation (development builds)
 
-A development-build agent reports agent API version 6, grant versions `[2]` and host
-ledger version 2 (version 2 adds the store's attestation record to `HostLedgerState`;
-the agent API version is unchanged because the field is additive and versioned by
-`HostLedgerState.version`). Only a development-build manager with host ledger keys
+A development-build agent reports agent API version 7 (version 7 adds the storage
+state, see [Storage state](#storage-state); the ledger behaviour is that of version 6),
+grant versions `[2]` and host ledger version 2 (version 2 adds the store's attestation
+record to `HostLedgerState`; the agent API version was unchanged by it because the field
+is additive and versioned by `HostLedgerState.version`). Only a development-build manager with host ledger keys
 signs for it (see [Manager driver](#manager-driver-development-builds)); any other
 manager signs only grant version 1, so it signs nothing for such an agent. The agent
 refuses every operation until it is attested and runs none until a ledger mark covers
@@ -1113,6 +1170,13 @@ without renumbering anything above.
   `HostAnswer.store_capacity`, `StoreCapacity`, `StoreLevel`) is additive in the same
   way. It adds no `body_type` and changes no framing or existing field. Agent API
   version 4 marks an agent that always answers it when asked.
+- The storage state (`GetHostInfoRequest.storage_version`, `HostAnswer.storage`,
+  `HostStorage`, `StoragePoolState`, `StoragePoolReadiness`) is additive in the same
+  way, at field numbers above those the host-scoped fencing reservation uses. It adds no
+  `body_type` and changes no framing or existing field; a body without it encodes byte
+  for byte as before. Agent API version 7 marks an agent that always answers it when
+  asked. The Cloud Hypervisor Provider speaks agent API version 7 and routes agents of
+  versions 7 and 6; update Providers before agents.
 - The host ledger reservation is additive in the same way: new messages, enums and a
   new file and service, and fields at unused numbers only. `GrantBody` 19 stays
   unassigned and 27 reserved. Because generated code now knows the reserved fields,

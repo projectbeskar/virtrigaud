@@ -346,7 +346,7 @@ func (r *HostReconciler) syncHostStatus(ctx context.Context, host *infravirtriga
 	provider, err := r.resolveProvider(ctx, host)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			clearStorePressure(host) // nothing polls the host for signed answers
+			clearAgentAnswerStatus(host) // nothing polls the host for signed answers
 			r.setHostUnavailable(ctx, host, reasonProviderUnavailable,
 				fmt.Sprintf("Provider %s not found", host.Spec.ProviderRef.Name))
 			return r.persist(ctx, host, base, hostSyncBackoffInterval)
@@ -361,7 +361,7 @@ func (r *HostReconciler) syncHostStatus(ctx context.Context, host *infravirtriga
 	//    single-host Provider cannot answer GetHostInfo — short-circuit before the
 	//    RPC and flag the misconfiguration rather than probing a doomed endpoint.
 	if !isClusterTopology(provider) {
-		clearStorePressure(host)
+		clearAgentAnswerStatus(host)
 		r.setHostUnavailable(ctx, host, reasonProviderNotClustered,
 			fmt.Sprintf("Provider %s is not clustered (spec.topology != cluster); a Host requires a clustered Provider", provider.Name))
 		return r.persist(ctx, host, base, hostHeartbeatInterval)
@@ -456,7 +456,7 @@ func (r *HostReconciler) setHostNotPolled(ctx context.Context, host *infravirtri
 	setHostReady(host, metav1.ConditionFalse, reason, msg)
 	why := "the host is not polled (" + reason + "), so no signed host answer is asked for: " + msg
 	r.withdrawHostInventory(ctx, host, true, why)
-	clearStorePressure(host)
+	clearAgentAnswerStatus(host)
 	if meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentAnswer) != nil {
 		setHostCondition(host, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing, why)
 	}
@@ -562,7 +562,13 @@ func (r *HostReconciler) handleGetHostInfoError(ctx context.Context, host, base 
 		// The Provider claims clustered topology but does not implement the
 		// inventory RPC (gRPC Unimplemented). Treat it like a non-clustered
 		// reference: a config error, requeued at heartbeat cadence, not a crash.
+		// For a Provider that runs per-host agents the answer is the
+		// Provider's own (untrusted) claim, so it only makes the storage
+		// verdict stale (setHostUnavailable): a False StorageReady is kept.
 		clearStorePressure(host)
+		if !hostInventoryInScope(provider) || mutationOff(guardStorageWireSignalStale) {
+			clearAgentStorage(host)
+		}
 		r.setHostUnavailable(ctx, host, reasonProviderNotClustered,
 			fmt.Sprintf("Provider %s does not implement GetHostInfo (not a clustered provider)", provider.Name))
 		return r.persist(ctx, host, base, hostHeartbeatInterval)
@@ -642,7 +648,7 @@ func (r *HostReconciler) setHostUnavailable(ctx context.Context, host *infravirt
 	host.Status.Health = infravirtrigaudiov1beta1.HostHealthUnknown
 	setHostReady(host, metav1.ConditionFalse, reason, msg)
 	r.withdrawHostInventory(ctx, host, false, "the heartbeat did not reach the host, so there is no signed host answer")
-	markStorePressureStale(host)
+	markAgentAnswerStale(host)
 }
 
 // keepTransitionTimes gives every condition whose status is the same as when

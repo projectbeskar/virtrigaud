@@ -556,7 +556,7 @@ func (r *HostReconciler) withdrawHostInventory(ctx context.Context, host *infrav
 // Provider), with its metric series and audit state, and its store pressure
 // condition (clearStorePressure).
 func (r *HostReconciler) clearHostInventory(host *infravirtrigaudiov1beta1.Host) {
-	clearStorePressure(host)
+	clearAgentAnswerStatus(host)
 	host.Status.AgentInventory = nil
 	meta.RemoveStatusCondition(&host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionAgentInventoryVerified)
 	meta.RemoveStatusCondition(&host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionComponentsReady)

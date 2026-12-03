@@ -87,6 +87,11 @@ type HostAnswerQuery struct {
 	// LedgerVersion asks for the host's ledger state in the signed answer
 	// (development builds), as in OperationAnswerQuery.
 	LedgerVersion uint32
+	// StorageVersion asks for the state of the host's local storage pools in
+	// the signed answer: the highest storage version the caller implements,
+	// or 0 for none. An agent older than the field ignores it and answers
+	// without one.
+	StorageVersion uint32
 }
 
 // VMAnswerQuery names one VM placement for a Describe that asks for a signed
@@ -117,7 +122,8 @@ type HostAnswerReader interface {
 	// VMAnswer asks the host about one VM placement (Describe).
 	VMAnswer(ctx context.Context, q VMAnswerQuery) (DescribeResponse, SignedRead, error)
 	// HostAnswer asks the host about itself (GetHostInfo), with its host
-	// inventory when q.InventoryVersion is at least 1 and its store capacity
-	// when q.StoreCapacityVersion is.
+	// inventory when q.InventoryVersion is at least 1, its store capacity
+	// when q.StoreCapacityVersion is and its storage state when
+	// q.StorageVersion is.
 	HostAnswer(ctx context.Context, q HostAnswerQuery) (HostInfo, SignedRead, error)
 }

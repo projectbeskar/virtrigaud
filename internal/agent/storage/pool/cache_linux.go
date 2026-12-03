@@ -93,3 +93,31 @@ func (m *Manager) Space(name string) (free, total uint64, err error) {
 	defer func() { _ = dir.Close() }()
 	return dir.Space()
 }
+
+// SpaceNoWait is Space without waiting for the pool's mutex: ok is false,
+// with nothing read, while another holder has it (a commit, a marker bump or
+// an administration command in progress). The storage report uses it so that
+// a busy or wedged pool never stalls the agent's answers.
+func (m *Manager) SpaceNoWait(name string) (free, total uint64, ok bool, err error) {
+	p, err := m.pool(name)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if !p.mu.TryLock() {
+		return 0, 0, false, nil
+	}
+	defer p.mu.Unlock()
+	if p.root == nil {
+		m.mu.Lock()
+		st := p.st
+		m.mu.Unlock()
+		return 0, 0, true, refused(name, st.Reason, st.Detail)
+	}
+	dir, err := p.root.Dir()
+	if err != nil {
+		return 0, 0, true, fmt.Errorf("open pool root: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+	free, total, err = dir.Space()
+	return free, total, true, err
+}

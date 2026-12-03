@@ -1023,7 +1023,7 @@ message HostInfo {
   string address = 2;                  // Address of the host (the libvirt provider reports its SSH endpoint).
   int32 allocatable_cpu = 3;           // Schedulable vCPUs: the host's total logical CPUs, before overcommit and before subtracting VMs.
   int64 allocatable_mem_mib = 4;       // Schedulable memory in MiB: the host's total memory, before overcommit and before subtracting VMs.
-  int64 allocatable_storage = 5;       // Storage available for VM disks, in bytes (libvirt: free space of the default pool's directory).
+  int64 allocatable_storage = 5;       // Storage available for VM disks, in bytes (libvirt: free space of the default pool's directory; a per-host agent: the free space of its ready local storage pools, each less the space a new disk must leave free).
   HostHealth health = 6;               // Result of the health probe.
   map<string, string> labels = 7;      // Scheduling constraints from the host's inventory (storage-pool and network visibility, zone, rack).
   string cpu_model = 8;                // Baseline CPU model.
@@ -1096,6 +1096,12 @@ message GetHostInfoRequest {
   // it, and an agent answers a request that sets it exactly as one that does
   // not (no fencing state, no echo). Additive.
   uint32 fencing_version = 8;
+  // storage_version asks the host's per-host agent to put the state of its
+  // local storage pools in the signed answer (HostAnswer.storage): the
+  // highest version of HostStorage the caller implements (1), or 0 for none.
+  // Set only together with answer_nonce. No built-in provider reads it.
+  // Additive and backward-compatible.
+  uint32 storage_version = 9;
 }
 
 // Capability check - what features does this provider support

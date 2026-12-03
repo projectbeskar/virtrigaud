@@ -2365,7 +2365,10 @@ func (r *VirtualMachineReconciler) resolveClusterPlacement(
 		// maximum host inventory age (a stalled Host controller cannot keep
 		// a Ready health alive).
 		HeartbeatMaxAge: placementHeartbeatMaxAge(providerCR, r.HostAnswers),
-		Now:             r.now(),
+		// The same hosts are rejected while their default storage pool is
+		// not ready (StorageReady=False from a verified answer).
+		RequireStorageReady: hostInventoryInScope(providerCR),
+		Now:                 r.now(),
 		// TODO(ADR-0007 D6): wire RequiredStoragePools and RequiredMachineType once
 		// there is an unambiguous mapping. A VM's disks carry no storage-pool name
 		// (DiskSpec.StorageClass is a k8s StorageClass, not a libvirt/NFS pool) and

@@ -392,11 +392,12 @@ func fullAnswerContextNoFencing() *AnswerContext {
 	return c
 }
 
-// fullHostAnswerNoFencing is fullHostAnswer without its fencing fields.
+// fullHostAnswerNoFencing is fullHostAnswer without its fencing fields and
+// without the storage state, the one field numbered above them.
 func fullHostAnswerNoFencing() *HostAnswer {
 	a := fullHostAnswer()
 	a.Context = fullAnswerContextNoFencing()
-	a.Fencing = nil
+	a.Fencing, a.Storage = nil, nil
 	return a
 }
 

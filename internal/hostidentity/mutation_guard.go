@@ -42,10 +42,17 @@ const (
 	// in fencing mode carries its fencing state exactly when it echoes a
 	// fencing version.
 	guardAnswerFencingStatePresence mutationGuard = "answer-fencing-state-presence"
+	// guardAnswerStorageStrip: an answer of an agent that reports its
+	// storage state, to a request that asked for it, carries it (a missing
+	// one is a request stripped in transit, never "not reported").
+	guardAnswerStorageStrip mutationGuard = "answer-storage-strip-detection"
+	// guardAnswerStorageReasons: a not-ready storage pool's reason is one of
+	// the closed set, never a free string (which could carry a path).
+	guardAnswerStorageReasons mutationGuard = "answer-storage-reason-closed"
 )
 
 // mutationGuards lists every host answer verifier mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardAnswerFencingMode, guardAnswerFencingEcho, guardAnswerCursorEcho, guardAnswerFencingReasons,
-		guardAnswerFencingStatePresence}
+		guardAnswerFencingStatePresence, guardAnswerStorageStrip, guardAnswerStorageReasons}
 }

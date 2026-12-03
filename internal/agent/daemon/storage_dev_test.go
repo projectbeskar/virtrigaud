@@ -19,12 +19,15 @@ limitations under the License.
 package daemon_test
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
@@ -34,6 +37,8 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // useFakeStorage runs the host with the fakestorage executor over one
@@ -85,6 +90,17 @@ func TestFakeStorageAgentStartsItsStorage(t *testing.T) {
 	}
 	if !strings.Contains(h.logs.text(), "NOT_REGISTERED") {
 		t.Fatalf("the unregistered pool is not reported\n%s", h.logs.text())
+	}
+	// The signed storage state names the pool, not ready for the contract's
+	// reason, with no path.
+	ss, alloc := r.storageOf(1)
+	if len(ss.GetPools()) != 1 || ss.GetPools()[0].GetName() != "pool-a" ||
+		ss.GetPools()[0].GetState() != providerv1.StoragePoolReadiness_STORAGE_POOL_READINESS_NOT_READY ||
+		ss.GetPools()[0].GetReason() != hostidentity.StoragePoolNotRegistered || alloc != 0 {
+		t.Fatalf("storage state %v, allocatable %d; want pool-a NOT_REGISTERED", ss, alloc)
+	}
+	if raw, _ := proto.Marshal(ss); bytes.Contains(raw, []byte(h.stateDir)) || bytes.Contains(raw, []byte("/")) {
+		t.Fatalf("the storage state carries a path: %v", ss)
 	}
 	if err := r.stop(); err != nil {
 		t.Fatal(err)

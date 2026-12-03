@@ -27,6 +27,7 @@ import (
 	"regexp"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/safefile"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 )
 
 // StoragePool is one configured local storage pool.
@@ -77,6 +78,10 @@ type StorageConfig struct {
 	AdminSocket string `json:"adminSocket,omitempty"`
 }
 
+// maxStoragePools bounds the configured pools: the pools a signed host
+// answer can carry (hostidentity.MaxStoragePools).
+const maxStoragePools = hostidentity.MaxStoragePools
+
 // maxStorageConfigBytes bounds the storage configuration file.
 const maxStorageConfigBytes = 64 << 10
 
@@ -106,6 +111,9 @@ func ParseStorageConfig(data []byte) (*StorageConfig, error) {
 	}
 	if dec.More() {
 		return nil, errors.New("storage configuration: trailing data")
+	}
+	if len(sc.Pools) > maxStoragePools {
+		return nil, fmt.Errorf("storage configuration: %d pools, above %d", len(sc.Pools), maxStoragePools)
 	}
 	seen := map[string]bool{}
 	for _, p := range sc.Pools {
