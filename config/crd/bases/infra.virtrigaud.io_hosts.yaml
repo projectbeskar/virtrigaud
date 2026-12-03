@@ -631,6 +631,117 @@ spec:
                     format: date-time
                     type: string
                 type: object
+              agentStorage:
+                description: |-
+                  AgentStorage is the state of the host's local storage pools the
+                  manager last verified in a signed answer of the host's agent, for
+                  operators; the StorageReady condition is computed from the verified
+                  answer. Set only for hosts of a Provider that runs a per-host agent
+                  whose agent reports its storage. Used only by development builds.
+                properties:
+                  observedAt:
+                    description: |-
+                      ObservedAt is when the manager last verified a storage report of the
+                      host.
+                    format: date-time
+                    type: string
+                  pools:
+                    description: |-
+                      Pools are the host's configured pools, in the order the agent reported
+                      them: the first is the host's default pool, the one new disks are
+                      placed on, and the others follow in the agent's configuration order.
+                      The list is replaced as a whole on each report, so its order is kept.
+                      Empty when the agent runs no local storage.
+                    items:
+                      description: |-
+                        HostAgentStoragePool is the state of one local storage pool of a host, as
+                        its per-host agent reported it in a verified signed answer. It carries the
+                        pool's configured name only: never a path, device identifier or UUID.
+                      properties:
+                        bindings:
+                          description: Bindings is the number of VM disk placements
+                            on the pool.
+                          format: int64
+                          maximum: 4294967295
+                          minimum: 0
+                          type: integer
+                        cacheBytes:
+                          description: CacheBytes is the size of the images in the
+                            pool's image cache.
+                          format: int64
+                          minimum: 0
+                          type: integer
+                        capacityBytes:
+                          description: |-
+                            CapacityBytes is the size of the pool's filesystem; 0 when the agent
+                            cannot read it.
+                          format: int64
+                          minimum: 0
+                          type: integer
+                        freeBytes:
+                          description: |-
+                            FreeBytes is the free space available to the agent on the pool, less
+                            the space reserved by image downloads in progress.
+                          format: int64
+                          minimum: 0
+                          type: integer
+                        fsType:
+                          description: |-
+                            FSType is the pool's registered filesystem type; empty until the
+                            pool is registered.
+                          maxLength: 16
+                          pattern: ^[a-z0-9]{0,16}$
+                          type: string
+                        heldBindings:
+                          description: |-
+                            HeldBindings is the number of those placements held because an
+                            operation on them is in doubt.
+                          format: int64
+                          maximum: 4294967295
+                          minimum: 0
+                          type: integer
+                        name:
+                          description: Name is the pool's configured name.
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                          type: string
+                        ready:
+                          description: Ready reports whether storage operations may
+                            run on the pool.
+                          type: boolean
+                        reason:
+                          description: |-
+                            Reason says why the pool is not ready, from a closed set; empty when
+                            it is ready.
+                          enum:
+                          - NOT_REGISTERED
+                          - NOT_MOUNTED
+                          - MARKER_INVALID
+                          - FOREIGN_HOST
+                          - IDENTITY_MISMATCH
+                          - DUPLICATE_POOL
+                          - UNSUPPORTED_FS
+                          - POOL_ROLLED_BACK
+                          - JOURNAL_LOST
+                          - FSYNC_FAULT
+                          - MARKER_CHANGED
+                          - LOW_SPACE
+                          - RECOVERING
+                          - REREGISTERED_VERIFYING
+                          type: string
+                        reflink:
+                          description: |-
+                            Reflink reports whether the filesystem clones files; false is the
+                            copying mode.
+                          type: boolean
+                      required:
+                      - name
+                      - ready
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               allocatableCPU:
                 description: AllocatableCPU is the schedulable vCPU capacity the provider
                   reports live.

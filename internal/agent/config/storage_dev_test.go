@@ -19,6 +19,7 @@ limitations under the License.
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,18 @@ import (
 const goodStorage = `{"pools":[{"name":"pool-a","path":"/srv/pool-a"}],"defaultPool":"pool-a","vmUIDBase":200000,"vmUIDCount":1000,
 "imageSources":[{"id":"mirror","host":"mirror.example.org","pathPrefix":"/images/"}]}`
 
+// manyPools is n pool entries other than pool-a.
+func manyPools(n int) string {
+	var b strings.Builder
+	for i := range n {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"name":"p%d","path":"/srv/p%d"}`, i, i)
+	}
+	return b.String()
+}
+
 func TestParseStorageConfig(t *testing.T) {
 	sc, err := config.ParseStorageConfig([]byte(goodStorage))
 	if err != nil {
@@ -37,6 +50,9 @@ func TestParseStorageConfig(t *testing.T) {
 	}
 	if sc.DefaultPool != "pool-a" || len(sc.ImageSources) != 1 {
 		t.Fatalf("parsed %+v", sc)
+	}
+	if _, err := config.ParseStorageConfig([]byte(strings.Replace(goodStorage, `"pools":[`, `"pools":[`+manyPools(31)+`,`, 1))); err != nil {
+		t.Fatalf("32 pools refused: %v", err)
 	}
 	for name, bad := range map[string]string{
 		"unknown member":   strings.Replace(goodStorage, `"defaultPool"`, `"extra":1,"defaultPool"`, 1),
@@ -47,6 +63,7 @@ func TestParseStorageConfig(t *testing.T) {
 		"low uid base":     strings.Replace(goodStorage, `"vmUIDBase":200000`, `"vmUIDBase":10`, 1),
 		"unknown profile":  strings.Replace(goodStorage, `"defaultPool"`, `"profile":"other","defaultPool"`, 1),
 		"trailing content": goodStorage + `{}`,
+		"too many pools":   strings.Replace(goodStorage, `"pools":[`, `"pools":[`+manyPools(32)+`,`, 1),
 	} {
 		if _, err := config.ParseStorageConfig([]byte(bad)); err == nil {
 			t.Errorf("%s: accepted", name)

@@ -53,12 +53,12 @@ func authorityMethods(host string) map[string]proto.Message {
 	}
 }
 
-// newAuthorityAgent is a fake agent of the first API version that serves
-// the host authority service.
+// newAuthorityAgent is a fake agent of the oldest API version that serves
+// the host authority service and that this Provider routes.
 func newAuthorityAgent(t *testing.T, p *pki, name string) *fakeAgent {
 	t.Helper()
 	a := newFakeAgent(t, p, name, fakeAgentOptions{})
-	a.apiVersion.Store(HostAuthorityAgentAPIVersion)
+	a.apiVersion.Store(max(HostAuthorityAgentAPIVersion, APIVersion-1))
 	return a
 }
 

@@ -74,6 +74,9 @@ type Manager struct {
 	// wake is signalled (never blocking) when a verification pass is
 	// requested; the agent's storage loop runs it.
 	wake chan struct{}
+	// changed is signalled (never blocking) whenever a pool's status may
+	// have changed; the storage report refreshes on it.
+	changed chan struct{}
 	// resumer serves resume-grow; nil until the disk bindings are open.
 	resumer GrowResumer
 
@@ -152,7 +155,7 @@ func openWith(ctx context.Context, o Options, h hooks, agentUID int) (*Manager, 
 		return nil, fmt.Errorf("pool: unknown profile %q", o.Profile)
 	}
 	o.Paths = o.Paths.withDefaults()
-	m := &Manager{o: o, agentUID: os.Geteuid(), pools: map[string]*pool{}, hooks: h, wake: make(chan struct{}, 1)}
+	m := &Manager{o: o, agentUID: os.Geteuid(), pools: map[string]*pool{}, hooks: h, wake: make(chan struct{}, 1), changed: make(chan struct{}, 1)}
 	if agentUID >= 0 {
 		m.agentUID = agentUID
 	}
@@ -239,6 +242,7 @@ func (m *Manager) RecoveryDone() {
 		m.mu.Unlock()
 		p.mu.Unlock()
 	}
+	m.statusChanged()
 }
 
 // recoveryReason reports a pool whose storage recovery runs or must run
@@ -264,6 +268,7 @@ func (m *Manager) MarkRecoveryFailed(name, detail string) {
 		p.st.Ready, p.st.Reason, p.st.Detail = false, ReasonRecoveryFailed, detail
 		p.needRecovery, p.failDetail = true, detail
 	}
+	m.statusChanged()
 }
 
 // MarkRecovered ends a failed recovery that ran again successfully: the pool
@@ -279,6 +284,7 @@ func (m *Manager) MarkRecovered(name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p.needRecovery, p.failDetail = false, ""
+	defer m.statusChanged()
 	if p.st.Reason != ReasonRecoveryFailed {
 		return
 	}
@@ -323,6 +329,24 @@ func (m *Manager) setStatus(p *pool, st Status) {
 	m.mu.Lock()
 	p.st = st
 	m.mu.Unlock()
+	m.statusChanged()
+}
+
+// StatusChanges is signalled whenever a pool's status may have changed (a
+// fault latched, a marker change, low space, a start-up check, the end of a
+// recovery or verification pass). Several changes may be signalled once.
+func (m *Manager) StatusChanges() <-chan struct{} { return m.changed }
+
+// statusChanged signals StatusChanges without ever waiting: pool code never
+// waits on a reader of the status.
+func (m *Manager) statusChanged() {
+	if guard.Off(guard.PoolStatusChangeSignalled) {
+		return
+	}
+	select {
+	case m.changed <- struct{}{}:
+	default:
+	}
 }
 
 func (m *Manager) trace(ev string) {

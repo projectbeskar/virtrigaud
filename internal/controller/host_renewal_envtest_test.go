@@ -98,6 +98,11 @@ func (h *renewingHost) answer(q contracts.HostAnswerQuery, nonce []byte) *contra
 		ha.StoreCapacity = &providerv1.StoreCapacity{Level: providerv1.StoreLevel_STORE_LEVEL_NOT_MEASURED,
 			RequestedVersion: q.StoreCapacityVersion, Version: min(q.StoreCapacityVersion, hostidentity.StoreCapacityVersion)}
 	}
+	if q.StorageVersion > 0 && h.apiVersion >= hostidentity.StorageAgentAPIVersion {
+		// A current agent always answers the storage state it is asked for
+		// (no pools: it runs no local storage).
+		ha.Storage = &providerv1.HostStorage{RequestedVersion: q.StorageVersion, Version: min(q.StorageVersion, hostidentity.StorageVersion)}
+	}
 	if len(h.staged) > 0 {
 		sum := sha256.Sum256(h.staged)
 		ha.StagedCertificateSha256 = sum[:]

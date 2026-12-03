@@ -146,6 +146,30 @@ const (
 	HostReasonInventoryUnreadable = "InventoryUnreadable"
 )
 
+// HostConditionStorageReady is the Host condition type the Host controller
+// sets on a host whose per-host agent reports the state of its local storage
+// pools in a verified signed answer: True when at least one configured pool
+// is ready and the host's default pool (the one new disks are placed on) is
+// ready; False otherwise, with the reason of the first pool that is not
+// ready, one of the closed set of pool reasons (for example NOT_MOUNTED,
+// FSYNC_FAULT or LOW_SPACE). A host whose condition is False is not a
+// placement candidate for new VMs of its Provider; an absent or Unknown
+// condition (an older agent, an agent that runs no local storage, a Provider
+// without per-host agents) leaves placement to the other conditions. Used
+// only by development builds.
+const HostConditionStorageReady = "StorageReady"
+
+// Reasons of the StorageReady Host condition besides the pool reasons of a
+// False condition. Used only by development builds.
+const (
+	// HostReasonStoragePoolsReady: the default pool is ready (True).
+	HostReasonStoragePoolsReady = "StoragePoolsReady"
+	// HostReasonStorageStale: the last heartbeat got no verified answer
+	// while the condition was True, so the last report is not current
+	// (Unknown). A False condition is kept until a verified answer lifts it.
+	HostReasonStorageStale = "StorageStateStale"
+)
+
 // Reasons of the ComponentsReady Host condition, in the order the manager
 // checks them (the first that applies is reported). Used only by development
 // builds.
@@ -655,6 +679,90 @@ type HostAgentInventoryStatus struct {
 	UnexpectedExtensions []HostInventoryExtension `json:"unexpectedExtensions,omitempty"`
 }
 
+// HostAgentStoragePool is the state of one local storage pool of a host, as
+// its per-host agent reported it in a verified signed answer. It carries the
+// pool's configured name only: never a path, device identifier or UUID.
+type HostAgentStoragePool struct {
+	// Name is the pool's configured name.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+
+	// Ready reports whether storage operations may run on the pool.
+	Ready bool `json:"ready"`
+
+	// Reason says why the pool is not ready, from a closed set; empty when
+	// it is ready.
+	// +optional
+	// +kubebuilder:validation:Enum=NOT_REGISTERED;NOT_MOUNTED;MARKER_INVALID;FOREIGN_HOST;IDENTITY_MISMATCH;DUPLICATE_POOL;UNSUPPORTED_FS;POOL_ROLLED_BACK;JOURNAL_LOST;FSYNC_FAULT;MARKER_CHANGED;LOW_SPACE;RECOVERING;REREGISTERED_VERIFYING
+	Reason string `json:"reason,omitempty"`
+
+	// FSType is the pool's registered filesystem type; empty until the
+	// pool is registered.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]{0,16}$`
+	// +kubebuilder:validation:MaxLength=16
+	FSType string `json:"fsType,omitempty"`
+
+	// Reflink reports whether the filesystem clones files; false is the
+	// copying mode.
+	// +optional
+	Reflink bool `json:"reflink,omitempty"`
+
+	// CapacityBytes is the size of the pool's filesystem; 0 when the agent
+	// cannot read it.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	CapacityBytes int64 `json:"capacityBytes,omitempty"`
+
+	// FreeBytes is the free space available to the agent on the pool, less
+	// the space reserved by image downloads in progress.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	FreeBytes int64 `json:"freeBytes,omitempty"`
+
+	// CacheBytes is the size of the images in the pool's image cache.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	CacheBytes int64 `json:"cacheBytes,omitempty"`
+
+	// Bindings is the number of VM disk placements on the pool.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=4294967295
+	Bindings int64 `json:"bindings,omitempty"`
+
+	// HeldBindings is the number of those placements held because an
+	// operation on them is in doubt.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=4294967295
+	HeldBindings int64 `json:"heldBindings,omitempty"`
+}
+
+// HostAgentStorageStatus is the state of a host's local storage pools that
+// the manager last verified in a signed answer of the host's agent. It is a
+// statement by the host's agent, signed so the Provider cannot alter it, not
+// a proof. It is removed when the host's agent no longer reports it or the
+// host is no longer polled for signed answers. Used only by development
+// builds.
+type HostAgentStorageStatus struct {
+	// ObservedAt is when the manager last verified a storage report of the
+	// host.
+	// +optional
+	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
+
+	// Pools are the host's configured pools, in the order the agent reported
+	// them: the first is the host's default pool, the one new disks are
+	// placed on, and the others follow in the agent's configuration order.
+	// The list is replaced as a whole on each report, so its order is kept.
+	// Empty when the agent runs no local storage.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=atomic
+	Pools []HostAgentStoragePool `json:"pools,omitempty"`
+}
+
 // HostAgentLedgerAttestationState is whether the manager adopted the current
 // attestation session of a host's agent.
 // +kubebuilder:validation:Enum=Pending;Attested
@@ -808,6 +916,14 @@ type HostStatus struct {
 	// that runs a per-host agent. Used only by development builds.
 	// +optional
 	AgentInventory *HostAgentInventoryStatus `json:"agentInventory,omitempty"`
+
+	// AgentStorage is the state of the host's local storage pools the
+	// manager last verified in a signed answer of the host's agent, for
+	// operators; the StorageReady condition is computed from the verified
+	// answer. Set only for hosts of a Provider that runs a per-host agent
+	// whose agent reports its storage. Used only by development builds.
+	// +optional
+	AgentStorage *HostAgentStorageStatus `json:"agentStorage,omitempty"`
 
 	// AgentLedger is a display mirror of the manager's ledger of the host's
 	// agent operation store, for operators. An output only: nothing reads it

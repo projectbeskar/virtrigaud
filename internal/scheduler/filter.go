@@ -17,7 +17,11 @@ limitations under the License.
 package scheduler
 
 import (
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	v1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 )
 
 // Coarse rejection categories, used both as the per-host trace reason and as the
@@ -39,10 +43,13 @@ const (
 	// rejInsufficientStorage: the host's reported allocatable storage cannot
 	// hold Request.RequiredStorageBytes (or it reports none).
 	rejInsufficientStorage = "insufficient storage for the VM's disk"
-	rejHostAffinity        = "host not in the strict host-affinity set"
-	rejHostAntiAffinity    = "host at the strict host-anti-affinity VM cap"
-	rejReqVMAffinity       = "host does not satisfy a required VM-affinity term"
-	rejReqVMAntiAffinity   = "host runs a strict anti-affine VM"
+	// rejStorageNotReady: the host's StorageReady condition is False (its
+	// default storage pool is not ready); the detail is the pool reason.
+	rejStorageNotReady   = "host storage not ready"
+	rejHostAffinity      = "host not in the strict host-affinity set"
+	rejHostAntiAffinity  = "host at the strict host-anti-affinity VM cap"
+	rejReqVMAffinity     = "host does not satisfy a required VM-affinity term"
+	rejReqVMAntiAffinity = "host runs a strict anti-affine VM"
 )
 
 // RejectionExcludedForVM is the rejection category of a host the caller listed
@@ -103,6 +110,18 @@ func (ec *evalContext) filterHost(h *v1beta1.Host) (reason, detail string, err e
 	if !h.Spec.Schedulable {
 		return rejCordoned, "", nil
 	}
+	// 1c. For the hosts of a Provider whose type runs a per-host agent, a
+	//     host whose StorageReady condition is False (its default storage
+	//     pool is not ready, from its last verified answer) is not a
+	//     candidate for a new VM. An absent or Unknown condition is not
+	//     False: an older agent, an agent without local storage or a host
+	//     whose report is stale is left to the checks above.
+	if ec.req.RequireStorageReady {
+		if c := meta.FindStatusCondition(h.Status.Conditions, v1beta1.HostConditionStorageReady); c != nil &&
+			c.Status == metav1.ConditionFalse {
+			return rejStorageNotReady, c.Reason, nil
+		}
+	}
 
 	// 2-3. Hard host allow/deny lists (VMPlacementPolicy.Hard.Hosts / ExcludedHosts).
 	if ec.hard != nil {
@@ -157,8 +176,18 @@ func (ec *evalContext) filterHost(h *v1beta1.Host) (reason, detail string, err e
 	// 9b. Disk space for the VM's disk (ADR-0007 Addendum B, B7.4): a host
 	//     whose inventory reports less allocatable storage than the request
 	//     needs — or none at all, which cannot prove the space — is out.
+	//     For the hosts of a Provider whose type runs a per-host agent, new
+	//     disks go on the host's default storage pool only, so the default
+	//     pool's verified free space, less the headroom the agent leaves, is
+	//     the figure; without a current report (defaultPoolFreeBytes) the
+	//     space cannot be proven and the host is out (the unsigned
+	//     allocatable figure sums every pool, so it is never used for them).
 	if need := ec.req.RequiredStorageBytes; need > 0 {
-		if have := h.Status.AllocatableStorageBytes; have == nil || *have < need {
+		have := h.Status.AllocatableStorageBytes
+		if ec.req.RequireStorageReady {
+			have = ec.defaultPoolFreeBytes(h)
+		}
+		if have == nil || *have < need {
 			return rejInsufficientStorage, "", nil
 		}
 	}
@@ -183,6 +212,26 @@ func (ec *evalContext) filterHost(h *v1beta1.Host) (reason, detail string, err e
 
 	// 13-14. Required VM (anti-)affinity against the already-placed set.
 	return ec.filterVMAffinity(h)
+}
+
+// defaultPoolFreeBytes is the free space a new disk may use on h's default
+// storage pool (the first pool of status.agentStorage): its free bytes less
+// hostidentity.StorageHeadroomBytes, at least 0. It is nil (the space cannot
+// be proven) unless the report is current: StorageReady is True and the
+// mirror was observed no longer than HeartbeatMaxAge ago (when that is set).
+func (ec *evalContext) defaultPoolFreeBytes(h *v1beta1.Host) *int64 {
+	s := h.Status.AgentStorage
+	if s == nil || len(s.Pools) == 0 {
+		return nil
+	}
+	if c := meta.FindStatusCondition(h.Status.Conditions, v1beta1.HostConditionStorageReady); c == nil || c.Status != metav1.ConditionTrue {
+		return nil
+	}
+	if ec.req.HeartbeatMaxAge > 0 && (s.ObservedAt == nil || ec.now.Sub(s.ObservedAt.Time) > ec.req.HeartbeatMaxAge) {
+		return nil
+	}
+	free := max(s.Pools[0].FreeBytes-int64(hostidentity.StorageHeadroomBytes), 0) // #nosec G115 -- 1 GiB
+	return &free
 }
 
 // capacityShortfall returns the arithmetic behind a capacity rejection of h

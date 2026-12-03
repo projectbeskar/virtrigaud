@@ -34,6 +34,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 )
 
 // StepRef names the operation-store step a storage sub-journal belongs to:
@@ -389,8 +390,10 @@ const (
 	// DefaultMaxConcurrent bounds concurrent storage operations (and the
 	// threads parked in binding-lock waits).
 	DefaultMaxConcurrent = 32
-	// DefaultHeadroomBytes is the free space a create must leave.
-	DefaultHeadroomBytes uint64 = 1 << 30
+	// DefaultHeadroomBytes is the free space a create must leave: the
+	// contract's hostidentity.StorageHeadroomBytes, which the manager's
+	// placement check subtracts too.
+	DefaultHeadroomBytes = hostidentity.StorageHeadroomBytes
 	// DefaultHeadroomPercent is the share of the binding's virtual size a
 	// create must leave free in addition.
 	DefaultHeadroomPercent = 2

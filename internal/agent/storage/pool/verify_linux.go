@@ -114,6 +114,7 @@ func (m *Manager) FinishVerifyPass(ctx context.Context, name string, request uin
 	}
 	m.audit(AuditEvent{Event: "verify_pass", Pool: name, Result: resultOK, Detail: fmt.Sprintf("request=%d", vp.GetRequestedSeq())})
 	p.verifyPass = 0
+	defer m.statusChanged()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p.st.VerifyPass = false

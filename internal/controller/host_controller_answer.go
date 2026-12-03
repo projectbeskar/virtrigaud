@@ -67,14 +67,14 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 	}
 	obs := inventoryObservation{inScope: true}
 	if r.HostAnswers == nil {
-		clearStorePressure(host)
+		clearAgentAnswerStatus(host)
 		obs.noAnswer = "per-host agent enrolment is not configured on this manager, so the host's answers cannot be verified"
 		info, err := instance.GetHostInfo(ctx, host.Name)
 		return info, obs, err
 	}
 	reader, ok := instance.(contracts.HostAnswerReader)
 	if !ok {
-		clearStorePressure(host)
+		clearAgentAnswerStatus(host)
 		setHostCondition(host, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing,
 			"the Provider's client cannot ask for signed host answers")
 		obs.noAnswer = "the Provider's client cannot ask for signed host answers"
@@ -87,12 +87,21 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 		log.FromContext(ctx).Info("No signed host answer can be verified for the host", "host", host.Name, "error", err.Error())
 		if errors.Is(err, operation.ErrNoEnrolment) {
 			// The trust state is absent (no Host, no current enrolment):
-			// nothing can check the host.
+			// nothing can check the host. The store pressure is removed; the
+			// storage verdict is only made stale (a False one is kept), since
+			// the enrolment state also moves with what the Provider relays
+			// (a re-enrolment in progress), and a False must never be lifted
+			// by anything but a verified answer or the Host's own spec.
 			clearStorePressure(host)
+			if host.Spec.Revoked || mutationOff(guardStorageWireSignalStale) {
+				clearAgentStorage(host)
+			} else {
+				markStorageStale(host)
+			}
 		} else {
 			// The trust state could not be read (a Secret read failed, say):
 			// the host is still checked once it can be.
-			markStorePressureStale(host)
+			markAgentAnswerStale(host)
 		}
 		setHostCondition(host, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerNoTrust,
 			"the manager holds no enrolment, pins or CA for this host, so its answers cannot be verified; nothing new is signed for it")
@@ -100,14 +109,18 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 		info, gerr := instance.GetHostInfo(ctx, host.Name)
 		return info, obs, gerr
 	case err != nil:
-		markStorePressureStale(host)
+		markAgentAnswerStale(host)
 		return refresh.info, obs, err
 	}
 	obs.refresh = &refresh
 	v := refresh.answer
 	switch refresh.verdict {
 	case answerRegressed:
+		// The host is held: its store pressure is removed, its storage
+		// verdict made stale (a False is kept until a verified report of the
+		// re-enrolled host lifts it).
 		clearStorePressure(host)
+		markStorageStale(host)
 		setHostCondition(host, HostConditionAgentStoreRegressed, metav1.ConditionTrue, reasonHostStoreRegressed,
 			"the host's operation store was replaced, rolled back or forked since the manager last verified it; "+
 				"its VMs are held and nothing new is signed for it until it is re-enrolled")
@@ -119,6 +132,7 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 			setHostCondition(host, HostConditionAgentStoreRegressed, metav1.ConditionFalse, reasonHostStoreNotRegressed, "")
 		}
 		r.applyStoreCapacity(host, v.Host.GetStoreCapacity())
+		r.applyStorage(host, v.Host.GetStorage())
 		// Display mirrors of the store position and the host ledger,
 		// refreshed at most every 30 s; nothing reads them back.
 		r.HostAnswers.mirrorLedger(ctx, provider, host)
@@ -138,7 +152,7 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 			}
 		}
 	default:
-		markStorePressureStale(host)
+		markAgentAnswerStale(host)
 		setHostCondition(host, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing,
 			"the host's answer was missing or failed verification; nothing new is signed for it")
 	}

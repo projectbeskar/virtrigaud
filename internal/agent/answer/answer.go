@@ -117,8 +117,12 @@ const (
 	// TaskResponse), puts the acceptance position in the operation answers
 	// of a request that asks for the ledger fields, honours expect_known,
 	// and runs no accepted operation before the ledger mark covers its
-	// acceptance (refusing new ones LEDGER_BEHIND while too many wait).
-	AgentAPIVersion uint32 = 6
+	// acceptance (refusing new ones LEDGER_BEHIND while too many wait);
+	// version 7 puts the state of its local storage pools in every answer
+	// to a GetHostInfo that asks for it (with no pools when it runs no local
+	// storage), so a manager that asked can tell a request stripped in
+	// transit from an older agent (hostidentity.StorageAgentAPIVersion).
+	AgentAPIVersion uint32 = 7
 	// GrantVersion is the one operation grant version the agent implements:
 	// the host ledger protocol's.
 	GrantVersion = grantverify.LedgerGrantVersion
@@ -143,6 +147,12 @@ var ErrSign = errors.New("sign host answer")
 // answer is not made with it, and nothing that breaks a rule is signed. The
 // error also wraps inventory.ErrTooLarge when the cause is the size bound.
 var ErrInvalidInventory = errors.New("host inventory breaks a field rule")
+
+// ErrInvalidStorage is wrapped when a storage state breaks a field rule of
+// the contract (hostidentity.VerifyStorage): no answer is made with it, so a
+// manager never sees a pool state it would refuse, and the host is not
+// presented as answering while its storage report is broken.
+var ErrInvalidStorage = errors.New("host storage state breaks a field rule")
 
 // SignatureInput returns the exact bytes a host signs for body of bodyType:
 // hostidentity.AnswerSignatureInput, the framing the manager verifies.
@@ -322,6 +332,14 @@ type Host struct {
 	// whatever the caller passed, as NOT_MEASURED when it was not measured
 	// (MaxBytes 0).
 	StoreCapacity opstore.Capacity
+	// StorageRequested is the request's storage_version; 0 when it asked for
+	// none.
+	StorageRequested uint32
+	// StoragePools are the states of the host's local storage pools, the
+	// default pool first (StorageSource); they are put in the answer only
+	// when StorageRequested is at least 1, and then always, as an empty list
+	// when the agent runs no local storage.
+	StoragePools []*providerv1.StoragePoolState
 	// LedgerRequested is the request's ledger_version; 0 when it asked for
 	// none. The context echoes it; at 1 or more it carries the attestation
 	// id, a host answer carries the ledger state, and a quarantine an
@@ -396,7 +414,39 @@ func HostAnswer(h Host) (*providerv1.HostAnswer, error) {
 		a.PendingRenewal = proto.CloneOf(h.PendingRenewal)
 	}
 	a.StoreCapacity = storeCapacity(h.StoreCapacityRequested, h.StoreCapacity)
+	st, err := hostStorage(h.StorageRequested, h.StoragePools)
+	if err != nil {
+		return nil, err
+	}
+	a.Storage = st
 	return a, nil
+}
+
+// hostStorage is the HostStorage of an answer to a request that asked for
+// storage version requested, which it echoes, in content version
+// min(requested, hostidentity.StorageVersion): nil when it asked for none (a
+// manager that does not know the field refuses an answer that carries it);
+// otherwise the pools, an empty list included, so that a manager that asked
+// can tell a request stripped in transit from an older agent. The state is
+// checked against the contract's rules (hostidentity.VerifyStorage) before it
+// is signed: one that breaks them gives no answer (ErrInvalidStorage).
+func hostStorage(requested uint32, pools []*providerv1.StoragePoolState) (*providerv1.HostStorage, error) {
+	if requested == 0 && !guard.Off(guard.StorageOnlyWhenAsked) {
+		return nil, nil
+	}
+	if len(pools) == 0 && guard.Off(guard.StorageAnsweredWhenAsked) {
+		return nil, nil
+	}
+	st := &providerv1.HostStorage{RequestedVersion: requested, Version: max(min(requested, hostidentity.StorageVersion), 1)}
+	for _, p := range pools {
+		st.Pools = append(st.Pools, proto.CloneOf(p))
+	}
+	if requested != 0 {
+		if err := hostidentity.VerifyStorage(st, requested, AgentAPIVersion); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidStorage, err)
+		}
+	}
+	return st, nil
 }
 
 // storeCapacity is the StoreCapacity of an answer to a request that asked for

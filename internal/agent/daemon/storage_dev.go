@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -76,6 +77,11 @@ type agentStorage struct {
 	adminDone chan struct{}
 	maintDone chan struct{}
 	admin     *pool.AdminServer
+
+	// reporter keeps the storage report's snapshot, set once the storage
+	// is started and cleared when it is closed.
+	reporter   atomic.Pointer[storageReporter]
+	reportDone chan struct{}
 }
 
 // newStorage returns the agent's storage when its executor is fakestorage,
@@ -245,6 +251,15 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	pm.RecoveryDone()
 	sctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	s.stop = stop
+	rep := newStorageReporter(s.sc, pm, s.cache, j, time.Now, log.WithName("report"))
+	rep.changes = pm.StatusChanges()
+	rep.refresh(sctx)
+	s.reporter.Store(rep)
+	s.reportDone = make(chan struct{})
+	go func() {
+		defer close(s.reportDone)
+		rep.run(sctx)
+	}()
 	socket := s.sc.AdminSocket
 	if socket == "" {
 		socket = pool.DefaultAdminSocket
@@ -459,6 +474,7 @@ func (s *agentStorage) maintain(ctx context.Context) {
 					log.Info(readyNote(s.pools, ps.Name, "the verification pass ended"), "pool", ps.Name)
 				}
 			}
+			s.kickReport()
 		case <-growRetry.C:
 			growWait = nextRetryWait(growWait, retryHeldGrows(ctx, s.pools.Status(), s.bindings, log))
 			growRetry.Reset(growWait)
@@ -478,6 +494,7 @@ func (s *agentStorage) maintain(ctx context.Context) {
 			}
 			retryWait = nextRetryWait(retryWait, failed)
 			retry.Reset(retryWait)
+			s.kickReport()
 			continue
 		case <-t.C:
 		}
@@ -535,13 +552,14 @@ func (s *agentStorage) close(ctx context.Context) {
 		return
 	}
 	log := s.d.log.WithName("storage")
+	s.reporter.Store(nil)
 	if s.stop != nil {
 		s.stop()
 	}
 	if s.admin != nil {
 		_ = s.admin.Close()
 	}
-	for _, ch := range []chan struct{}{s.adminDone, s.maintDone} {
+	for _, ch := range []chan struct{}{s.adminDone, s.maintDone, s.reportDone} {
 		if ch == nil {
 			continue
 		}

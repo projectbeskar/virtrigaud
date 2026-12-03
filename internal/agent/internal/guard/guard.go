@@ -244,6 +244,34 @@ const (
 	// answer of a GetHostInfo that asked for it (an older manager refuses an
 	// answer that carries a field it does not know).
 	StoreCapacityOnlyWhenAsked Name = "store-capacity-only-when-asked"
+	// StorageOnlyWhenAsked: the storage state is put only in the answer of a
+	// GetHostInfo that asked for it (an older manager refuses an answer that
+	// carries a field it does not know).
+	StorageOnlyWhenAsked Name = "storage-only-when-asked"
+	// StorageAnsweredWhenAsked: the storage state is put in every answer of
+	// a GetHostInfo that asked for it, with no pools when the agent runs no
+	// local storage, so a manager can tell a stripped request from an older
+	// agent.
+	StorageAnsweredWhenAsked Name = "storage-answered-when-asked"
+	// StorageReasonClosed: a pool's not-ready reason in a host answer is one
+	// of the contract's closed set, never the agent's own reason or detail
+	// (an agent-internal reason maps to the closest contract reason).
+	StorageReasonClosed Name = "storage-reason-closed"
+	// StorageDefaultFirst: the host's default pool is the first pool of the
+	// storage state (the manager judges StorageReady by it).
+	StorageDefaultFirst Name = "storage-default-first"
+	// StorageReportNonBlocking: a GetHostInfo reads the storage report's
+	// snapshot only; it never refreshes it itself (which reads the pools and
+	// the store, and can wait on a wedged file system).
+	StorageReportNonBlocking Name = "storage-report-non-blocking"
+	// StorageReportStaleNotReady: a storage snapshot older than its maximum
+	// age (its refresh is stuck) is never served; every pool is reported not
+	// ready instead.
+	StorageReportStaleNotReady Name = "storage-report-stale-not-ready"
+	// PoolStatusChangeSignalled: every change of a pool's status signals
+	// the storage report, so a pool that becomes not ready is reported at
+	// once, not at the next periodic refresh.
+	PoolStatusChangeSignalled Name = "pool-status-change-signalled"
 	// OperationLedgerFields: an operation answer's ledger fields (the
 	// acceptance position and awaiting_request) are signed only in the
 	// answer to a request that asked for the ledger protocol, the head and
@@ -1171,7 +1199,9 @@ func All() []Name {
 		RenewMinLifetime, RenewChain, RenewProfile, RenewSameIdentity, RenewPendingKey, RenewActivateStaged,
 		RenewalOnlyWhenAsked, SignerRenewalURIs, SignerActivatePin,
 		EnrolStatePersistent, SignerKeyDirPersistent, BootStartMarker, BootStartMarkerExcl,
-		BootStartStartedSince, StoreCapacityOnlyWhenAsked, OperationLedgerFields,
+		BootStartStartedSince, StoreCapacityOnlyWhenAsked, StorageOnlyWhenAsked, StorageAnsweredWhenAsked,
+		StorageReasonClosed, StorageDefaultFirst, StorageReportNonBlocking, StorageReportStaleNotReady, PoolStatusChangeSignalled,
+		OperationLedgerFields,
 		LedgerFieldsOnlyWhenAsked, LedgerReasonsGated, OriginOnlyFirstEnrolment, OriginNeverRewritten,
 		LedgerRetentionFloor, AttestStoreMatch, AttestNotAhead, AttestHeadCompare, AttestMarkMax,
 		ChallengeSingleUse, ChallengePurpose, ChallengeExpiry, MutationsAfterAttestation, NoCommitBeforeAttest,

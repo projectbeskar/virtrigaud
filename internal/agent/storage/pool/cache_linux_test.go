@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -108,4 +109,64 @@ func fmtHex(d [sha256.Size]byte) string {
 		b = append(b, hexdigits[x>>4], hexdigits[x&15])
 	}
 	return string(b)
+}
+
+// TestSpaceNoWait: while the pool's mutex is held (a commit or an
+// administration command in progress), SpaceNoWait returns at once with
+// nothing read; once it is released it reads the space like Space.
+func TestSpaceNoWait(t *testing.T) {
+	h := newHx(t)
+	_, _, ok, err := h.m.SpaceNoWait(testPool)
+	assert.True(t, ok)
+	assert.Error(t, err, "an unregistered pool has no space to read")
+	h.register()
+	held, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = h.m.Locked(testPool, func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	done := make(chan bool, 1)
+	go func() {
+		_, _, ok, _ := h.m.SpaceNoWait(testPool)
+		done <- ok
+	}()
+	select {
+	case ok := <-done:
+		assert.False(t, ok, "nothing is read while the mutex is held")
+	case <-time.After(5 * time.Second):
+		t.Fatal("SpaceNoWait waited for the pool's mutex")
+	}
+	close(release)
+	require.Eventually(t, func() bool {
+		free, total, ok, err := h.m.SpaceNoWait(testPool)
+		return ok && err == nil && total > 0 && free <= total
+	}, 5*time.Second, 10*time.Millisecond)
+	_, _, _, err = h.m.SpaceNoWait("other")
+	assert.Error(t, err, "a pool that is not configured")
+}
+
+// TestStatusChangesSignalled: a fault latched on a ready pool signals
+// StatusChanges at once (without waiting on anyone), so the storage report
+// shows the pool not ready without waiting for its next periodic refresh.
+func TestStatusChangesSignalled(t *testing.T) {
+	h := newHx(t)
+	h.register()
+	h.m.RecoveryDone()
+	require.True(t, h.status().Ready)
+	select {
+	case <-h.m.StatusChanges():
+	default:
+	}
+	require.NoError(t, h.m.RecordFault(context.Background(), testPool, opstore.OpRef{}, syscall.EIO))
+	select {
+	case <-h.m.StatusChanges():
+	case <-time.After(time.Second):
+		t.Fatal("a latched fault did not signal a status change")
+	}
+	assert.False(t, h.status().Ready)
+	assert.Equal(t, ReasonFsyncFault, h.status().Reason)
 }

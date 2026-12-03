@@ -139,6 +139,22 @@ const (
 	// guardCHNoImportedDisk: a cloudhypervisor Create is never built from
 	// spec.importedDisk.
 	guardCHNoImportedDisk mutationGuard = "ch-no-imported-disk"
+	// guardStorageDefaultPoolReady: StorageReady is True only while the
+	// host's default storage pool is ready (off: any ready pool will do).
+	guardStorageDefaultPoolReady mutationGuard = "storage-ready-default-pool"
+	// guardStorageStaleKeepsFalse: a heartbeat without a verified answer
+	// never lifts a False StorageReady (off: it becomes Unknown, which the
+	// scheduler does not filter).
+	guardStorageStaleKeepsFalse mutationGuard = "storage-stale-keeps-false"
+	// guardStorageWireSignalStale: a signal the Provider controls (an
+	// Unimplemented GetHostInfo, a missing enrolment) only makes the
+	// storage verdict stale; it never removes a False StorageReady (off: it
+	// clears it, as a Host spec change does).
+	guardStorageWireSignalStale mutationGuard = "storage-wire-signal-stale"
+	// guardStorageDowngradeStale: a host whose agent stops reporting its
+	// storage (a downgrade) keeps a False StorageReady (off: the condition
+	// is removed, which the scheduler does not filter).
+	guardStorageDowngradeStale mutationGuard = "storage-downgrade-stale"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -151,5 +167,6 @@ func mutationGuards() []mutationGuard {
 		guardPositionQuarantine, guardRevocationThroughLog, guardNoRepinRevokedEnrolment,
 		guardUnloggedRevocationKept, guardRevocationRecordedOnly,
 		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo,
-		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk}
+		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk, guardStorageDefaultPoolReady,
+		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale}
 }

@@ -24,6 +24,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -50,3 +51,6 @@ func (s *agentStorage) start(context.Context, *opstore.Store) error { return nil
 func (s *agentStorage) compact(context.Context, *journal.Store) (int, error) { return 0, nil }
 
 func (s *agentStorage) close(context.Context) {}
+
+// source is nil: the server answers with no pools.
+func (s *agentStorage) source() server.StorageSource { return nil }

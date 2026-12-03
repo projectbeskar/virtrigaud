@@ -285,6 +285,11 @@ type Options struct {
 	// InventoryMaxBytes lowers the encoded size bound of an inventory in an
 	// answer; zero uses the standard bound. Only tests set it.
 	InventoryMaxBytes int
+	// Storage supplies the state of the host's local storage pools for a
+	// GetHostInfo that asks for it, and the host's allocatable storage; nil
+	// (an agent that runs no local storage, a release build) answers with no
+	// pools and no allocatable storage.
+	Storage StorageSource
 	// Throttle sets the pre-handshake limits (see Throttle); zero fields
 	// take their defaults.
 	Throttle Throttle
@@ -394,6 +399,27 @@ type InventorySource interface {
 	// version requested (at least 1), from the latest snapshot; it does no
 	// file system access.
 	Inventory(requested uint32) *providerv1.HostInventory
+}
+
+// StorageState is what a StorageSource reports of the host's local storage.
+type StorageState struct {
+	// Pools are the pool states, the host's default pool first, then the
+	// others in configuration order; reasons from the contract's closed
+	// set, never a path.
+	Pools []*providerv1.StoragePoolState
+	// AllocatableBytes is the storage available for new disks: the free
+	// bytes of the ready pools, each less the space a new disk must leave
+	// free (HostInfo.allocatable_storage).
+	AllocatableBytes int64
+}
+
+// StorageSource gives the state of the host's local storage pools.
+type StorageSource interface {
+	// StorageState returns the pools' state from a snapshot refreshed off the
+	// request path. It is called on the request path of GetHostInfo, so it
+	// must never wait: no lock a storage operation holds, no file system
+	// access and no read of the store.
+	StorageState(ctx context.Context) StorageState
 }
 
 // Defaults of the per-identity answer limit, below the signer's answer budget
@@ -690,7 +716,7 @@ func (s *Server) streamGate(srv any, ss grpc.ServerStream, info *grpc.StreamServ
 // made (no nonce, no matching enrolment, a store that cannot be read). It
 // carries no inventory and no renewal request.
 func (s *Server) hostAnswer(ctx context.Context, nonce []byte, continuitySeq uint64) *providerv1.SignedBlob {
-	return s.hostAnswerWithInventory(ctx, nonce, continuitySeq, 0, 0, 0, 0, 0)
+	return s.hostAnswerWithInventory(ctx, nonce, continuitySeq, hostAnswerAsks{})
 }
 
 // attested reports whether the agent is attested; true when the server has
@@ -715,27 +741,46 @@ func (s *Server) helloAnswer(ctx context.Context, nonce []byte) *providerv1.Sign
 	})
 }
 
+// hostAnswerAsks are the versions a GetHostInfo asked for (0: none).
+type hostAnswerAsks struct {
+	inventory, renewal, storeCapacity, ledger, fencing, storage uint32
+}
+
 // hostAnswerWithInventory is hostAnswer for a request that asked for the host
-// inventory in version inventoryVersion, for the pending renewal request in
-// version renewalVersion, for the store's capacity in version
-// storeCapacityVersion and for the host ledger state in version
-// ledgerVersion (0: it asked for none). See signWith for what happens
+// inventory in version a.inventory, for the pending renewal request in
+// version a.renewal, for the store's capacity in version a.storeCapacity,
+// for the host ledger state in version a.ledger and for the storage state in
+// version a.storage (0: it asked for none). See signWith for what happens
 // when the inventory cannot be signed. The capacity is read just after the
 // store's view (Agent.StoreCapacity: two counters, not a scan); the answer
-// carries it only when the request asked for it (answer.HostAnswer).
-func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, continuitySeq uint64,
-	inventoryVersion, renewalVersion, storeCapacityVersion, ledgerVersion, fencingVersion uint32) *providerv1.SignedBlob {
-	return s.signAnswerUnder(ctx, s.answers, nonce, inventoryVersion, renewalVersion, func(h answer.Host) (proto.Message, error) {
+// carries it only when the request asked for it (answer.HostAnswer). The
+// storage state is read only for a request that asks for it, once the
+// answer rate allows an answer (StorageSource: a snapshot, never a wait).
+func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, continuitySeq uint64, a hostAnswerAsks) *providerv1.SignedBlob {
+	return s.signAnswerUnder(ctx, s.answers, nonce, a.inventory, a.renewal, func(h answer.Host) (proto.Message, error) {
 		view, err := s.opts.Agent.HostView(ctx, continuitySeq)
 		if err != nil {
 			return nil, fmt.Errorf("the store cannot be read: %w", err)
 		}
 		h.View = view
-		h.StoreCapacityRequested, h.StoreCapacity = storeCapacityVersion, s.opts.Agent.StoreCapacity()
-		h.LedgerRequested = ledgerVersion
-		h.FencingRequested = fencingVersion
+		h.StoreCapacityRequested, h.StoreCapacity = a.storeCapacity, s.opts.Agent.StoreCapacity()
+		h.LedgerRequested = a.ledger
+		h.FencingRequested = a.fencing
+		h.StorageRequested = a.storage
+		if a.storage != 0 {
+			h.StoragePools = s.storageState(ctx).Pools
+		}
 		return answer.HostAnswer(h)
 	})
+}
+
+// storageState reads the storage state from Options.Storage; the zero state
+// when there is none.
+func (s *Server) storageState(ctx context.Context) StorageState {
+	if s.opts.Storage == nil {
+		return StorageState{}
+	}
+	return s.opts.Storage.StorageState(ctx)
 }
 
 // signAnswer makes a signed answer for nonce with build, or returns nil when

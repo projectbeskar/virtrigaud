@@ -39,8 +39,11 @@ type providerService struct {
 // GetHostInfo answers for this host only, with a signed HostAnswer when the
 // request carries answer_nonce. When the request also carries an
 // inventory_version of at least 1, the signed answer carries the host
-// inventory, and when it carries a store_capacity_version of at least 1, how
-// full the store is; the other RPCs of the agent never do.
+// inventory, when it carries a store_capacity_version of at least 1, how
+// full the store is, and when it carries a storage_version of at least 1, the
+// state of its local storage pools; the other RPCs of the agent never do. The
+// unsigned allocatable_storage is the free space of the ready pools, each
+// less the space a new disk must leave free (0 without local storage).
 func (p *providerService) GetHostInfo(ctx context.Context, req *providerv1.GetHostInfoRequest) (*providerv1.HostInfo, error) {
 	if err := checkNonce(req.GetAnswerNonce(), false); err != nil {
 		return nil, err
@@ -60,6 +63,9 @@ func (p *providerService) GetHostInfo(ctx context.Context, req *providerv1.GetHo
 	if req.GetLedgerVersion() != 0 && len(req.GetAnswerNonce()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "ledger_version is set without answer_nonce")
 	}
+	if req.GetStorageVersion() != 0 && len(req.GetAnswerNonce()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "storage_version is set without answer_nonce")
+	}
 	if req.GetFencingVersion() != 0 && len(req.GetAnswerNonce()) == 0 && p.s.fencingMode() {
 		return nil, status.Error(codes.InvalidArgument, "fencing_version is set without answer_nonce")
 	}
@@ -71,12 +77,16 @@ func (p *providerService) GetHostInfo(ctx context.Context, req *providerv1.GetHo
 	if state, _ := p.s.opts.Agent.TrustState(); state == providerv1.AgentState_AGENT_STATE_READY {
 		health = providerv1.HostHealth_HOST_HEALTH_READY
 	}
-	blob := p.s.hostAnswerWithInventory(ctx, req.GetAnswerNonce(), req.GetContinuitySeq(), req.GetInventoryVersion(),
-		req.GetRenewalVersion(), req.GetStoreCapacityVersion(), req.GetLedgerVersion(), req.GetFencingVersion())
+	asks := hostAnswerAsks{inventory: req.GetInventoryVersion(), renewal: req.GetRenewalVersion(),
+		storeCapacity: req.GetStoreCapacityVersion(), ledger: req.GetLedgerVersion(), fencing: req.GetFencingVersion(),
+		storage: req.GetStorageVersion()}
+	blob := p.s.hostAnswerWithInventory(ctx, req.GetAnswerNonce(), req.GetContinuitySeq(), asks)
 	return &providerv1.HostInfo{
-		Id:         hostID,
-		Health:     health,
-		HostAnswer: blob,
+		Id:     hostID,
+		Health: health,
+		// From the storage snapshot: a load, never a wait.
+		AllocatableStorage: p.s.storageState(ctx).AllocatableBytes,
+		HostAnswer:         blob,
 	}, nil
 }
 
