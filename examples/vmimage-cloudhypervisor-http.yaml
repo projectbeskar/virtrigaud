@@ -1,0 +1,42 @@
+# A VMImage for the Cloud Hypervisor Provider (spec.type: cloudhypervisor,
+# development builds only). That Provider creates VMs from spec.source.http
+# and from no other source block: the per-host agent downloads the image into
+# its image cache, checks the SHA-256 digest and creates the VM's disk from it.
+# Nothing is prepared ahead of time.
+#
+# For a cloudhypervisor Provider the manager refuses the image (the VM reports
+# Ready=False, reason ValidationError, and nothing is sent) unless:
+#   - checksumType is sha256 and checksum is the 64-hex-digit SHA-256 of the
+#     file at url (no "sha256:" prefix);
+#   - headers and authentication are unset, and the url has no user:password@
+#     part and no query string: only public sources are supported, and
+#     presigned or token URLs are not. The agent's image cache is shared
+#     across tenants by digest, and anything in the url is readable by
+#     whoever can read this VMImage.
+# The url's host and path must also be on the agent's image source allow-list.
+#
+# format is raw or qcow2 (unset reads as raw); the agent's image cache accepts
+# raw images only for now and refuses qcow2 with IMAGE_FORMAT_UNSUPPORTED.
+#
+# The vSphere, libvirt and Proxmox providers do not download from source.http.
+# See docs/image-preparation.md ("Cloud Hypervisor: source.http").
+#
+# Replace the placeholder URL (a generic example host, never an internal
+# hostname) and the placeholder digest before use.
+---
+apiVersion: infra.virtrigaud.io/v1beta1
+kind: VMImage
+metadata:
+  name: noble-raw
+  namespace: default
+spec:
+  source:
+    http:
+      url: "https://images.example.com/ubuntu/noble-server-cloudimg-amd64.raw"
+      format: raw
+      checksumType: sha256
+      # Placeholder: replace with the SHA-256 of the image at url.
+      checksum: "0000000000000000000000000000000000000000000000000000000000000000"
+  metadata:
+    displayName: "Ubuntu 24.04 LTS (raw, Cloud Hypervisor)"
+    architecture: amd64

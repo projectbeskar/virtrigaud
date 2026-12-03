@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-02 12:00] - VMImage source.http.format; the Cloud Hypervisor Provider acts on source.http
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1beta1/vmimage_types.go`: `VMImage.spec.source.http.format`, optional, `raw` or `qcow2` only (the API server refuses any other value), with no default, so the source digest of an existing `VMImage` does not change. Additive.
+- `internal/controller/vmimage_cloudhypervisor.go`: For a `cloudhypervisor` Provider (development builds only) the manager builds a Create's image from `spec.source.http` and from no other source block: the URL, the format (`raw` when unset), the lowercase SHA-256 digest and the checksum type, in the field names the per-host agent reads, so the agent's image cache fetches and verifies it. The source is refused as `InvalidSpec` (the VM reports `ValidationError`, or `Reconfiguring=False` on a Reconfigure; nothing is sent) without an http source, unless `checksumType` is `sha256` and `checksum` is a 64-hex-digit digest, when `headers` or `authentication` is set, when the URL carries userinfo or a query string (presigned and token URLs are not supported: the agent's image cache is shared across tenants by digest), when it has a fragment, a raw or encoded backslash, an encoded slash or a dot segment (as the agent's allow-list refuses), and when it is not an absolute http(s) URL with a host. A `VirtualMachine` with `spec.importedDisk` is refused for a `cloudhypervisor` Provider. Refusals name the field, never the URL.
+- `internal/controller/mutation_guard.go`, `hack/agent-mutation.sh`: Seven manager mutation guards (`ch-image-sha256-required`, `ch-image-no-headers`, `ch-image-no-authentication`, `ch-image-no-userinfo`, `ch-image-no-query`, `ch-image-url-shape`, `ch-no-imported-disk`), each killed by a behavioural test.
+- `examples/vmimage-cloudhypervisor-http.yaml`: A `VMImage` with an http source for the Cloud Hypervisor Provider (placeholder URL and digest).
+- `docs/image-preparation.md`: Which provider acts on which `spec.source` block, and the Cloud Hypervisor `source.http` rules (what the manager and the agent refuse, and why the check runs when the request is built, not at admission).
+
+### Changed
+- `api/infra.virtrigaud.io/v1beta1/vmimage_types.go`, `config/crd/bases/infra.virtrigaud.io_vmimages.yaml`: The `http` source and its fields are documented as acted on by the Cloud Hypervisor Provider only; the vSphere, libvirt and Proxmox providers still do not read it.
+- `docs/per-host-agent-development.md`, `docs/README.md`, `examples/README.md`: Point at the new rules and example.
+- `internal/imageartifact/digest.go`: The source digest's documentation says the `cloudhypervisor` Provider accepts public sources only.
+
+### Why
+The Cloud Hypervisor Provider needs a way for a `VMImage` to name an image its agents can fetch and verify. The existing `http` source is extended additively instead of adding a new block; only public sources with a SHA-256 digest and no query string are accepted, so no credential reaches an agent or its shared image cache. A `VMImage` does not name a Provider, so the rules are enforced where the request for that Provider is built (and again by the agent), which no edit of the `VMImage` after admission can bypass.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- The CRD gains an optional field (apply the updated CRDs). Behaviour for the vSphere, libvirt and Proxmox providers is unchanged; the Cloud Hypervisor Provider exists in development builds only.
+
 ## [2026-12-01 23:00] - Agent retries held disk grows and the resume-grow command (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -139,9 +139,20 @@ func smallVMClass(ns string) *infravirtrigaudiov1beta1.VMClass {
 	}
 }
 
+// minimalVMImage is a VMImage in ns. Its http source meets the cloudhypervisor
+// rules (a SHA-256 digest, no headers, authentication or userinfo), so a
+// fixture whose Provider is of that type builds its Create; the other
+// provider types do not read it.
 func minimalVMImage(ns string) *infravirtrigaudiov1beta1.VMImage {
 	return &infravirtrigaudiov1beta1.VMImage{
 		ObjectMeta: metav1.ObjectMeta{Name: "test-image", Namespace: ns},
+		Spec: infravirtrigaudiov1beta1.VMImageSpec{Source: infravirtrigaudiov1beta1.ImageSource{
+			HTTP: &infravirtrigaudiov1beta1.HTTPImageSource{
+				URL:          "https://images.example.com/test.raw",
+				Checksum:     chTestDigest,
+				ChecksumType: infravirtrigaudiov1beta1.ChecksumTypeSHA256,
+			},
+		}},
 	}
 }
 

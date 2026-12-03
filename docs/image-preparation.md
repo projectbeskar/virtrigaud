@@ -304,6 +304,104 @@ unchanged (no regression). The `ImagePrepare` RPC change is wire-compatible (the
 stays at proto field 1), so manager and providers must roll together but no CRD spec field
 changed. See ADR-0005 "Out of scope" for the original PR-6 framing.
 
+## Which provider acts on which source
+
+A `VMImage` can carry several source blocks. This table shows which provider acts on
+each one.
+
+| `spec.source` block | vSphere | libvirt | Proxmox | Cloud Hypervisor (development builds only) |
+|---|---|---|---|---|
+| `vsphere` (`templateName`, `ovaURL`) | Acted on | — | — | Never read |
+| `libvirt` (`path`, `url`) | — | Acted on | — | Never read |
+| `proxmox` (`templateID`, `templateName`) | — | — | Acted on | Never read |
+| `http` (`url`, `format`, `checksum`, `checksumType`) | Not acted on | Not acted on | `url` read only to refuse it | **Acted on**: the only block it reads; see below |
+| `registry`, `dataVolume` | Not acted on | Not acted on | Not acted on | Never read |
+
+"—" means the block belongs to another provider. For the vSphere, libvirt and Proxmox
+providers the manager builds the Create request from the `vsphere`, `libvirt` and
+`proxmox` blocks as in earlier releases, so set only the block of the provider that uses
+the image. For a Cloud Hypervisor Provider the manager reads `http` alone.
+
+The vSphere, libvirt and Proxmox providers do not download from an `http` source: an
+image that has only an `http` (or `registry`, `dataVolume`) source is refused when it is
+prepared on them (reason `InvalidSource`), as before.
+
+## Cloud Hypervisor: `source.http`
+
+The `cloudhypervisor` Provider type exists in development builds only. It creates VMs
+from a `VMImage`'s `spec.source.http` and from nothing else: the per-host agent downloads
+the image into its image cache, checks its SHA-256 digest and creates the VM's disk from
+it. Nothing is prepared ahead of time (the Provider does not serve `ImagePrepare`), so
+the `VMImage` gets no `status.providerStatus` entry for it.
+
+```yaml
+apiVersion: infra.virtrigaud.io/v1beta1
+kind: VMImage
+metadata:
+  name: noble-raw
+spec:
+  source:
+    http:
+      url: https://images.example.com/noble/noble-server-amd64.raw
+      format: raw          # raw or qcow2; unset reads as raw
+      checksumType: sha256
+      checksum: "<64 hex digits: the SHA-256 of the file at url>"
+```
+
+**What the manager requires.** A `cloudhypervisor` VM must use `spec.imageRef`: a
+`VirtualMachine` with `spec.importedDisk` is refused (`ValidationError`) for this Provider,
+since migration into it is not designed yet. When it builds a request for a
+`cloudhypervisor` Provider, the manager refuses the image, and sends nothing, unless:
+
+- `spec.source.http` is set (another block, such as a `libvirt.url`, is never used for
+  this Provider);
+- `checksumType` is `sha256` (the default) and `checksum` is the 64-hex-digit SHA-256
+  digest of the image's bytes, without an algorithm prefix (case does not matter);
+- `headers` and `authentication` are unset, and `url` has no `user:password@` part and
+  no query string: only public sources are supported. Presigned URLs and URLs that
+  carry a token in the query are not supported. The agent's image cache is shared
+  across tenants by digest, so an image fetched with a credential could be used by
+  anyone who knows its digest; and anything in the URL is readable by whoever can read
+  the `VMImage`;
+- `url` is an absolute `http` or `https` URL with a host, and has no fragment (`#...`),
+  no backslash (raw or encoded as `%5C`), no encoded slash (`%2F`) and no `.` or `..`
+  path segment (raw or encoded). The agent's allow-list refuses these too; the manager
+  checks them first so that the VM reports a readable `ValidationError`.
+
+A refused image sets the VM's `Ready=False` with reason `ValidationError` and a message
+that names the field at fault (never the URL). When the request is built for a
+Reconfigure of an existing VM, the refusal shows on the `Reconfiguring` condition
+instead (`Reconfiguring=False`, reason `ValidationError`), not on `Ready`. The VM is
+checked again on the slower spec cadence, so a corrected `VMImage` is picked up.
+
+**`format`.** `spec.source.http.format` admits `raw` and `qcow2` only (the API server
+refuses any other value) and has no default; the `cloudhypervisor` Provider reads an
+unset format as `raw`. The other providers do not read it. The agent's image cache
+accepts `raw` images only for now: a `qcow2` image is refused by the agent with
+`IMAGE_FORMAT_UNSUPPORTED`.
+
+**What the agent checks.** The agent checks the request again and fetches only URLs on
+its image source allow-list (default deny; see the image cache section of
+[the per-host agent development guide](per-host-agent-development.md#image-cache-development-builds)).
+Its refusals are closed reasons without the URL: `IMAGE_SOURCE_NOT_ALLOWED` (a host or
+path not on the allow-list, userinfo, a refused address or redirect),
+`IMAGE_FETCH_FAILED`, `IMAGE_DIGEST_MISMATCH` (the bytes received do not have the digest),
+`IMAGE_TOO_LARGE` and `IMAGE_FORMAT_UNSUPPORTED`. The Create then fails without creating
+anything on the host. (For now the agent's operation record reports such a failure as
+`not_performed`, without the closed reason.)
+
+**Why the manager, not admission.** A `VMImage` does not name a Provider, so neither a
+CEL rule on the `VMImage` nor its admission can tell a Cloud Hypervisor use from any
+other, and the rules above must not change how the other providers treat `http`. A check
+at `VirtualMachine` admission would miss a `VMImage` edited after the VM was admitted.
+The check therefore runs every time the request for a `cloudhypervisor` Provider is built,
+and the agent checks again on its side.
+
+**Digest of the source.** `format` has no default, so adding the field does not change
+the source digest of any existing `VMImage` (see
+[Prepared-image artifact identity](#prepared-image-artifact-identity)). Setting or
+changing `format` changes the digest, like any other non-transport field.
+
 ## Proxmox image sources
 
 **Proxmox URL image import is not supported in v0.4.2.** Use a template that already

@@ -2795,6 +2795,14 @@ func (r *VirtualMachineReconciler) buildCreateRequest(
 	// Check if using imported disk or template
 	usingImportedDisk := vm.Spec.ImportedDisk != nil
 
+	// A cloudhypervisor Provider (development-only) creates VMs from a
+	// VMImage http source only (cloudHypervisorImage): an imported disk is
+	// refused until migration into it is designed.
+	if usingImportedDisk && providerType(providerCR) == infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor &&
+		!mutationOff(guardCHNoImportedDisk) {
+		return contracts.CreateRequest{}, contracts.NewInvalidSpecError(chImportedDiskRefused, nil)
+	}
+
 	if usingImportedDisk {
 		log.V(1).Info("buildCreateRequest called with imported disk",
 			"vm", vm.Name,
@@ -2968,6 +2976,17 @@ func (r *VirtualMachineReconciler) buildCreateRequest(
 			"path", image.Path,
 			"format", image.Format,
 			"source", disk.Source)
+	} else if vmImage != nil && providerType(providerCR) == infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor {
+		// A cloudhypervisor Provider (development-only) acts on
+		// spec.source.http only, and nothing is prepared for it: its agent
+		// fetches the image into its cache. The other source blocks and the
+		// prepared-image override are not read (cloudHypervisorImage).
+		image, err = cloudHypervisorImage(vmImage)
+		if err != nil {
+			return contracts.CreateRequest{}, err
+		}
+		log.V(1).Info("Built image reference from the http source for a cloudhypervisor Provider",
+			"vmImage", vmImage.Name, "format", image.Format)
 	} else if vmImage != nil {
 		// VM uses a template image
 		image = contracts.VMImage{
