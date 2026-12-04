@@ -65,6 +65,9 @@ type Event struct {
 	Position *Position `json:"position,omitempty"`
 	// Error is the failure, when there is one.
 	Error string `json:"error,omitempty"`
+	// Addr is the agent's listen address (events of an agent the harness
+	// started).
+	Addr string `json:"addr,omitempty"`
 }
 
 // same reports whether e and o say the same thing.
@@ -108,16 +111,18 @@ var ErrStartTimeout = errors.New("the agent's start-up did not end in time")
 // not be started, the harness could not reach it, or the start-up did not
 // end within the timeout (ErrStartTimeout).
 func RunToStart(ctx context.Context, p *Provider, ao AgentOptions, ro RunOptions) (*Agent, Event, error) {
-	emit := ro.Emit
-	if emit == nil {
-		emit = func(Event) {}
-	}
 	if ro.Timeout <= 0 {
 		ro.Timeout = DefaultStartTimeout
 	}
 	a, err := StartAgent(ctx, p.f, ao)
 	if err != nil {
 		return nil, Event{}, err
+	}
+	emit := func(ev Event) {
+		if ro.Emit != nil {
+			ev.Addr = a.Addr()
+			ro.Emit(ev)
+		}
 	}
 	fail := func(ev Event, err error) (*Agent, Event, error) {
 		_ = a.Stop()
@@ -139,7 +144,7 @@ func RunToStart(ctx context.Context, p *Provider, ao AgentOptions, ro RunOptions
 			awaiting = nil
 			emit(Event{Event: EventAwaiting})
 			if ro.NoAttest {
-				return a, Event{Event: EventAwaiting}, nil
+				return a, Event{Event: EventAwaiting, Addr: a.Addr()}, nil
 			}
 			res, err := p.Attest(wait, cc, ro.Attest)
 			if err != nil {
@@ -149,6 +154,7 @@ func RunToStart(ctx context.Context, p *Provider, ao AgentOptions, ro RunOptions
 			emit(ev)
 			if res.Outcome != OutcomeApplied && res.Outcome != OutcomeQuarantined {
 				// Not applied: the agent keeps awaiting an attestation.
+				ev.Addr = a.Addr()
 				return a, ev, nil
 			}
 		case <-a.Started():
@@ -158,6 +164,7 @@ func RunToStart(ctx context.Context, p *Provider, ao AgentOptions, ro RunOptions
 			}
 			ev := obs.event(EventStarted)
 			emit(ev)
+			ev.Addr = a.Addr()
 			return a, ev, nil
 		case <-a.Done():
 			ev := Event{Event: EventRefused}
@@ -165,6 +172,7 @@ func RunToStart(ctx context.Context, p *Provider, ao AgentOptions, ro RunOptions
 				ev.Error = err.Error()
 			}
 			emit(ev)
+			ev.Addr = a.Addr()
 			return a, ev, nil
 		case <-wait.Done():
 			return fail(Event{Event: EventTimeout, Error: ErrStartTimeout.Error()}, ErrStartTimeout)

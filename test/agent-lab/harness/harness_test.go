@@ -501,4 +501,3 @@ func TestForeignProviderIsRefused(t *testing.T) {
 	default:
 	}
 }
-
