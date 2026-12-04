@@ -23,11 +23,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
 	"io/fs"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,12 +39,18 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/attest/attesttest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity/hostidentitytest"
+	agentv1 "github.com/projectbeskar/virtrigaud/proto/rpc/agent/v1"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 	"github.com/projectbeskar/virtrigaud/test/agent-lab/harness"
 	"github.com/projectbeskar/virtrigaud/test/agent-lab/internal/labpki"
@@ -463,10 +471,63 @@ func TestServeReportsAForgedAttestation(t *testing.T) {
 	}
 }
 
-// TestForeignProviderIsRefused: a Provider identity issued under another
-// Provider issuer is refused at the TLS handshake: it reads nothing and
-// attests nothing, and the agent keeps awaiting its attestation.
-func TestForeignProviderIsRefused(t *testing.T) {
+// h2Preface is the HTTP/2 client connection preface: a gRPC server that
+// accepted the TLS handshake answers it with its SETTINGS frame.
+const h2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+// clientTLS trusts the fixture's real host identity issuer (so the client
+// side of the handshake succeeds) and presents cert.
+func clientTLS(t *testing.T, f *harness.Fixture, cert tls.Certificate) *tls.Config {
+	t.Helper()
+	roots, err := labpki.LoadHostCAPool(f.IdentityDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"}, Certificates: []tls.Certificate{cert},
+		InsecureSkipVerify: true, // #nosec G402 -- verified in VerifyConnection against the real host identity issuer
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("no agent certificate")
+			}
+			_, err := cs.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: roots})
+			return err
+		},
+	}
+}
+
+// handshake connects to addr with cfg, sends the HTTP/2 preface and reads
+// the first bytes: nil when the agent accepted the client, otherwise the
+// error the read returned.
+func handshake(t *testing.T, addr string, cfg *tls.Config) error {
+	t.Helper()
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, cfg)
+	if err != nil {
+		// The client side verifies the agent first; with the real issuer
+		// trusted it must pass, so a dial error is the test's own failure.
+		t.Fatalf("client-side handshake: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte(h2Preface)); err != nil {
+		return err
+	}
+	buf := make([]byte, 9)
+	_, err = conn.Read(buf)
+	return err
+}
+
+// TestForeignProviderIsRefusedByTheAgent: with the client trusting the real
+// host identity issuer, so that the client side of the TLS 1.3 handshake
+// succeeds, the agent itself refuses a client certificate issued under
+// another Provider issuer, and one from the right issuer whose Provider name
+// is not in its allowed Provider list: the client reads the agent's TLS
+// alert. A client of an allowed name but another Provider UID passes the
+// handshake and is refused on every call. The lab Provider's own certificate
+// is accepted, and the agent keeps awaiting its attestation throughout.
+func TestForeignProviderIsRefusedByTheAgent(t *testing.T) {
 	f := image(t)
 	p, err := harness.NewProvider(f, harness.ProviderOptions{})
 	if err != nil {
@@ -477,30 +538,74 @@ func TestForeignProviderIsRefused(t *testing.T) {
 		t.Fatalf("run: %+v %v", ev, err)
 	}
 	t.Cleanup(func() { _ = a.Stop() })
-	other := &harness.Fixture{Dir: t.TempDir(), Manifest: f.Manifest, Record: f.Record}
-	if _, err := labpki.Generate(other.IdentityDir(), labpki.Options{Host: f.Manifest.Host}); err != nil {
-		t.Fatal(err)
-	}
-	foreign, err := harness.NewProvider(other, harness.ProviderOptions{})
+
+	own, err := tls.LoadX509KeyPair(filepath.Join(f.IdentityDir(), labpki.DirProvider, labpki.FileClient),
+		filepath.Join(f.IdentityDir(), labpki.DirProvider, labpki.FileKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cc, err := foreign.Dial(a.Addr())
+	if err := handshake(t, a.Addr(), clientTLS(t, f, own)); err != nil {
+		t.Fatalf("the lab Provider was refused: %v", err)
+	}
+
+	allowed := labpki.ProviderURI(labpki.DefaultTrustDomain, labpki.ProviderName, labpki.ProviderUID)
+	foreignCA := hostidentitytest.NewCA(t)
+	foreignIssuer, err := labpki.IssueClient(foreignCA, allowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notAllowed, err := labpki.IssueProviderClient(f.IdentityDir(), labpki.ProviderURI(labpki.DefaultTrustDomain, "other", labpki.ProviderUID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "remote error" is an alert the agent sent: the client side accepted
+	// the agent before it.
+	for _, c := range []struct {
+		name  string
+		cert  tls.Certificate
+		alert string
+	}{
+		{"foreign issuer", foreignIssuer, "remote error: tls: unknown certificate authority"},
+		{"name not allowed", notAllowed, "remote error: tls: bad certificate"},
+	} {
+		err := handshake(t, a.Addr(), clientTLS(t, f, c.cert))
+		if err == nil || !strings.Contains(err.Error(), c.alert) {
+			t.Errorf("%s: want the agent's alert %q, got %v", c.name, c.alert, err)
+		}
+	}
+
+	otherUID, err := labpki.IssueProviderClient(f.IdentityDir(),
+		labpki.ProviderURI(labpki.DefaultTrustDomain, labpki.ProviderName, "11111111-2222-4333-8444-555555555555"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc, err := grpc.NewClient(a.Addr(), grpc.WithTransportCredentials(credentials.NewTLS(clientTLS(t, f, otherUID))))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cc.Close() })
 	ctx, cancel := context.WithTimeout(testCtx(t), 5*time.Second)
 	defer cancel()
-	if _, err := foreign.Hello(ctx, cc); err == nil {
-		t.Fatal("a foreign Provider read a signed answer")
+	_, err = agentv1.NewAgentServiceClient(cc).Hello(ctx, &agentv1.HelloRequest{AnswerNonce: make([]byte, 16), CallerApiVersion: 1})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("Hello from another Provider UID: %v", err)
 	}
-	if res, err := foreign.Attest(ctx, cc, harness.AttestOptions{}); err == nil {
-		t.Fatalf("a foreign Provider attested: %+v", res)
+	if _, err := providerv1.NewHostAuthorityClient(cc).Challenge(ctx, &providerv1.ChallengeRequest{TargetHostId: f.Record.Host,
+		AnswerNonce: make([]byte, 16), Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("Challenge from another Provider UID: %v", err)
 	}
+
 	select {
 	case s := <-a.Started():
 		t.Fatalf("the start-up ended (%v)", s)
 	default:
+	}
+	cco, err := p.Dial(a.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cco.Close() })
+	if obs, err := p.Hello(ctx, cco); err != nil || obs.State != harness.StateUnattested {
+		t.Fatalf("after the refusals: %+v %v", obs, err)
 	}
 }
