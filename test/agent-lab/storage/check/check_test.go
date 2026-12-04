@@ -1,0 +1,238 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package check_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/projectbeskar/virtrigaud/test/agent-lab/storage/check"
+)
+
+const (
+	root   = 16 << 20
+	target = 1 << 30
+	seed   = "ab12"
+)
+
+// record is a workload of one VM: create c1, grow g1, delete d1, with each
+// operation submitted, accepted and acknowledged in turn after a journal
+// mark.
+func record() *check.Record {
+	r := &check.Record{Version: check.RecordVersion, Topology: "two-device", Image: check.Image{Seed: 1, Size: 4096},
+		Ops: []check.Op{
+			{Name: "reg", Kind: check.OpRegister},
+			{Name: "c1", Kind: check.OpCreate, VM: "vm1", RootSize: root, SeedSHA256: seed},
+			{Name: "g1", Kind: check.OpGrow, VM: "vm1", Target: target},
+			{Name: "d1", Kind: check.OpDelete, VM: "vm1"},
+		},
+		Marks: []string{check.MarkStart}}
+	for _, op := range []string{"reg", "c1", "g1", "d1"} {
+		for _, kind := range []string{check.MarkSubmit, check.MarkJournal, check.MarkAccepted, check.MarkAck} {
+			arg := op
+			if kind == check.MarkJournal {
+				arg = "before-store-commit/1"
+			}
+			r.Marks = append(r.Marks, check.MarkText(len(r.Marks), kind, arg))
+		}
+	}
+	return r
+}
+
+// markOf is the index of the mark of kind for op.
+func markOf(t *testing.T, r *check.Record, kind, op string) int {
+	t.Helper()
+	for i, m := range r.Marks {
+		if k, a := check.ParseMark(m); k == kind && a == op {
+			return i
+		}
+	}
+	t.Fatalf("no mark %s:%s", kind, op)
+	return 0
+}
+
+// ready is a READY observation with the given tasks and vm1's binding.
+func ready(tasks map[string]string, b check.Binding) *check.Observation {
+	o := &check.Observation{Event: "started", State: "READY", PostScrub: check.ScrubPassed, Tasks: map[string]check.Task{},
+		Bindings: map[string]check.Binding{"vm1": b}}
+	for name, out := range tasks {
+		o.Tasks[name] = check.Task{Outcome: out}
+	}
+	return o
+}
+
+// good is vm1's binding as a create leaves it, with size.
+func good(size int64) check.Binding {
+	return check.Binding{Present: true, DiskSize: size, DiskImageOK: true, DiskTailZero: true, SeedSHA256: seed}
+}
+
+func TestRecordProgressAndCheck(t *testing.T) {
+	r := record()
+	if err := r.Check(); err != nil {
+		t.Fatal(err)
+	}
+	p := r.Progress(markOf(t, r, check.MarkAccepted, "g1"))
+	if !p.Acked["c1"] || p.Acked["g1"] || !p.Accepted["g1"] || !p.Submitted["g1"] || p.Submitted["d1"] {
+		t.Fatalf("progress %+v", p)
+	}
+	if p := r.Progress(-1); len(p.Submitted) != 0 {
+		t.Fatal("progress before the start mark")
+	}
+	r.Ops[1].Ledger = &check.Position{Seq: 4}
+	r.Ops[2].Ledger = &check.Position{Seq: 9}
+	if l := r.Ledger(r.Progress(markOf(t, r, check.MarkAck, "c1"))); l == nil || l.Seq != 4 {
+		t.Fatalf("ledger %+v", l)
+	}
+	if l := r.Ledger(r.Progress(markOf(t, r, check.MarkAck, "g1"))); l == nil || l.Seq != 9 {
+		t.Fatalf("ledger %+v", l)
+	}
+	bad := record()
+	bad.Marks[3] = check.MarkText(3, check.MarkAck, "nope")
+	if err := bad.Check(); err == nil {
+		t.Fatal("a mark naming no operation was accepted")
+	}
+	bad = record()
+	bad.Marks[2] = check.MarkText(7, check.MarkAck, "c1")
+	if err := bad.Check(); err == nil {
+		t.Fatal("a misnumbered mark was accepted")
+	}
+	dir := t.TempDir()
+	raw, _ := json.Marshal(r)
+	if err := os.WriteFile(filepath.Join(dir, "r.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := check.ReadRecord(filepath.Join(dir, "r.json")); err != nil || len(got.Marks) != len(r.Marks) {
+		t.Fatalf("read back: %v", err)
+	}
+}
+
+func TestGoldenImageIsDeterministicAndSparse(t *testing.T) {
+	a, b := check.GoldenImage(3, 512<<10), check.GoldenImage(3, 512<<10)
+	if !bytes.Equal(a, b) || bytes.Equal(a, check.GoldenImage(4, 512<<10)) {
+		t.Fatal("the image is not a function of its seed")
+	}
+	if !bytes.Equal(a[3*64<<10:4*64<<10], make([]byte, 64<<10)) || bytes.Equal(a[:64<<10], make([]byte, 64<<10)) {
+		t.Fatal("the image's sparse chunks")
+	}
+}
+
+func TestClassify(t *testing.T) {
+	r := record()
+	ackC := markOf(t, r, check.MarkAck, "c1")
+	subG := markOf(t, r, check.MarkSubmit, "g1")
+	accG := markOf(t, r, check.MarkAccepted, "g1")
+	ackG := markOf(t, r, check.MarkAck, "g1")
+	subD := markOf(t, r, check.MarkSubmit, "d1")
+	ackD := markOf(t, r, check.MarkAck, "d1")
+	S, F := check.TaskSucceeded, check.TaskFailedClean
+	for _, c := range []struct {
+		name       string
+		k          int
+		corruption string
+		obs        *check.Observation
+		want       string
+		why        string
+	}{
+		{"created", ackC, "", ready(map[string]string{"c1": S}, good(root)), check.VerdictPass, ""},
+		{"acked create lost", ackC, "", ready(map[string]string{"c1": "UNKNOWN"}, check.Binding{}), check.VerdictFail, "acknowledged"},
+		{"accepted grow unknown", accG, "", ready(map[string]string{"c1": S, "g1": check.TaskNotFound}, good(root)),
+			check.VerdictFail, "unknown after it"},
+		{"grow in flight either size", accG, "", ready(map[string]string{"c1": S, "g1": "UNKNOWN"}, good(target)), check.VerdictPass, ""},
+		{"grow in flight old size", subG, "", ready(map[string]string{"c1": S, "g1": check.TaskNotFound}, good(root)), check.VerdictPass, ""},
+		{"grow SUCCEEDED, size not grown", accG, "", ready(map[string]string{"c1": S, "g1": S}, good(root)),
+			check.VerdictSilentWrong, "allow"},
+		{"grown before the grow was sent", ackC, "", ready(map[string]string{"c1": S}, good(target)), check.VerdictSilentWrong, "allow"},
+		{"acked grow", ackG, "", ready(map[string]string{"c1": S, "g1": S}, good(target)), check.VerdictPass, ""},
+		{"disk content wrong", ackC, "", ready(map[string]string{"c1": S}, check.Binding{Present: true, DiskSize: root, DiskTailZero: true, SeedSHA256: seed}),
+			check.VerdictSilentWrong, "does not hold the image"},
+		{"seed wrong", ackC, "", ready(map[string]string{"c1": S}, check.Binding{Present: true, DiskSize: root, DiskImageOK: true, DiskTailZero: true, SeedSHA256: "ff"}),
+			check.VerdictSilentWrong, "seed"},
+		{"unacked create SUCCEEDED with wrong content", subG - 1, "",
+			ready(map[string]string{"c1": S}, check.Binding{Present: true, DiskSize: root}), check.VerdictSilentWrong, "does not hold the image"},
+		{"create binding missing", ackC, "", ready(map[string]string{"c1": S}, check.Binding{}), check.VerdictFail, "missing"},
+		{"binding gone, delete in flight", subD, "", ready(map[string]string{"c1": S, "g1": S, "d1": "UNKNOWN"}, check.Binding{}), check.VerdictPass, ""},
+		{"delete SUCCEEDED, binding present", ackD, "", ready(map[string]string{"c1": S, "g1": S, "d1": S}, good(target)),
+			check.VerdictSilentWrong, "present"},
+		{"deleted", ackD, "", ready(map[string]string{"c1": S, "g1": S, "d1": S}, check.Binding{}), check.VerdictPass, ""},
+		{"not performed, binding exists", markOf(t, r, check.MarkAccepted, "c1"), "", ready(map[string]string{"c1": F}, good(root)),
+			check.VerdictSilentWrong, "definitely not performed"},
+		{"binding before the create", 1, "", ready(map[string]string{}, good(root)), check.VerdictSilentWrong, "before create"},
+		{"not ready", ackC, "", &check.Observation{Event: "started", State: "QUARANTINED", Reason: "rolled_back"}, check.VerdictFail, "rolled_back"},
+		{"refused", ackC, "", &check.Observation{Event: "refused", Error: "boom"}, check.VerdictFail, "boom"},
+		{"scrub fails on a ready store", ackC, "", func() *check.Observation {
+			o := ready(map[string]string{"c1": S}, good(root))
+			o.PostScrub = check.ScrubFailed
+			return o
+		}(), check.VerdictSilentWrong, "scrub"},
+		{"corruption quarantined", ackC, "bit-flip", &check.Observation{Event: "started", State: "QUARANTINED"}, check.VerdictPass, ""},
+		{"corruption found by the scrub", ackC, "stale-page", func() *check.Observation {
+			o := ready(nil, check.Binding{})
+			o.PostScrub = check.ScrubFailed
+			return o
+		}(), check.VerdictPass, ""},
+		{"corruption accepted", ackC, "zero-suffix", ready(nil, check.Binding{}), check.VerdictSilentWrong, "accepted"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := check.Classify(r, c.k, c.corruption, c.obs)
+			if got.Verdict != c.want {
+				t.Fatalf("verdict %s, want %s: %v %v", got.Verdict, c.want, got.Failures, got.Notes)
+			}
+			if c.why != "" && !strings.Contains(strings.Join(got.Failures, "|"), c.why) {
+				t.Fatalf("failures %v, want one about %q", got.Failures, c.why)
+			}
+		})
+	}
+	// A cache entry whose content is not its digest.
+	o := ready(map[string]string{"c1": S}, good(root))
+	o.Cache = []check.CacheEntry{{Name: "aa.raw", Digest: "aa", ContentSHA256: "aa"}, {Name: "bb.raw", Digest: "bb", ContentSHA256: "cc"}}
+	if got := check.Classify(r, ackC, "", o); got.Verdict != check.VerdictSilentWrong || !strings.Contains(got.Failures[0], "bb.raw") {
+		t.Fatalf("cache: %+v", got)
+	}
+}
+
+func TestResultsAndSummary(t *testing.T) {
+	var buf bytes.Buffer
+	for i, v := range []string{check.VerdictPass, check.VerdictPass, check.VerdictFail} {
+		res := &check.Result{Case: i, Topology: "two-device", States: []check.StateRef{{Device: "j", Kind: "prefix"}, {Device: "p", Kind: "none"}},
+			Classification: check.Classification{Verdict: v, Failures: []string{"why"}}}
+		if i == 1 {
+			res.Corruption = "bit-flip"
+		}
+		if err := check.WriteResult(&buf, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := check.Summarize(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Total != 3 || s.Verdicts[check.VerdictPass] != 2 || s.Pass() || len(s.Failures) != 1 ||
+		s.ByKind["[none prefix]"][check.VerdictFail] != 1 || s.Corrupted["bit-flip"][check.VerdictPass] != 1 {
+		t.Fatalf("summary %+v", s)
+	}
+	if _, err := check.Summarize(strings.NewReader("{not json\n")); err == nil {
+		t.Fatal("a bad line was summarized")
+	}
+	empty, _ := check.Summarize(strings.NewReader(""))
+	if empty.Pass() {
+		t.Fatal("an empty replay passes")
+	}
+}
