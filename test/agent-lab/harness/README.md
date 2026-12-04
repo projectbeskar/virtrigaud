@@ -10,7 +10,7 @@ directory and storage pool and check what each start reports.
 It is test tooling. Everything is compiled only with the `virtrigaud_dev`
 build tag, every key it writes is a throw-away lab key, and no shipped
 binary links it: `release_absent_test.go` checks, in both builds, that no
-binary under `cmd/` links any package under `test/`, any internal package
+binary under `cmd/` links any package under `test/`, any package under `internal/` or `cmd/internal/`
 whose name ends in `test` (a test helper; the production
 `internal/agent/attest` aside) or the `testing` package, and that a release
 `vrtg-agent` carries no symbol of them. Its `go` commands run with an empty

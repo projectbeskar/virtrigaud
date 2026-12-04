@@ -44,6 +44,8 @@ const (
 const (
 	testToolingPrefix = module + "/test/"
 	internalPrefix    = module + "/internal/"
+	// cmdInternalPrefix holds the binaries' shared internal packages.
+	cmdInternalPrefix = module + "/cmd/internal/"
 	// attestPkg is a production package whose name ends in "test".
 	attestPkg = module + "/internal/agent/attest"
 	// testingPkg is the standard library's test framework.
@@ -52,17 +54,19 @@ const (
 
 // forbidden reports why a binary must not link the package path pkg, or ""
 // when it may: any package under test/ (the harness, its command, the lab
-// identity and every other lab tool), any package under internal/ whose last
-// path element ends in "test" (the test helpers: attesttest, hostchecktest,
-// hostidentitytest, signtest, trusttest, journaltest and any new one), except
-// the production package internal/agent/attest, and the testing package.
+// identity and every other lab tool), any package under internal/ or
+// cmd/internal/ whose last path element ends in "test" (the test helpers:
+// attesttest, hostchecktest, hostidentitytest, signtest, trusttest,
+// journaltest and any new one), except the production package
+// internal/agent/attest, and the testing package.
 func forbidden(pkg string) string {
+	internal := strings.HasPrefix(pkg, internalPrefix) || strings.HasPrefix(pkg, cmdInternalPrefix)
 	switch {
 	case pkg == testingPkg:
 		return "the testing package"
 	case strings.HasPrefix(pkg, testToolingPrefix):
 		return "test tooling"
-	case strings.HasPrefix(pkg, internalPrefix) && pkg != attestPkg && strings.HasSuffix(filepath.Base(pkg), "test"):
+	case internal && pkg != attestPkg && strings.HasSuffix(filepath.Base(pkg), "test"):
 		return "a test helper"
 	}
 	return ""
@@ -109,6 +113,9 @@ func TestForbiddenRule(t *testing.T) {
 		module + "/internal/agent/attest":            false,
 		module + "/internal/agent/daemon":            false,
 		module + "/internal/hostidentity":            false,
+		module + "/cmd/internal/envtestutil":         false,
+		module + "/cmd/internal/clitest":             true,
+		module + "/cmd/vrtg":                         false,
 	} {
 		if got := forbidden(pkg) != ""; got != want {
 			t.Errorf("%s: forbidden %v, want %v", pkg, got, want)
@@ -159,9 +166,23 @@ func TestNoBinaryLinksTestCode(t *testing.T) {
 	}
 }
 
+// symbolPrefixes are the linker's prefixes of type descriptors and
+// interface tables, stripped before a symbol's package path is read.
+var symbolPrefixes = []string{"go:itab.", "type:"}
+
 // forbiddenSymbol reports why a symbol name must not be in a binary, by the
-// same rule as forbidden, applied to the symbol's package path.
+// same rule as forbidden, applied to the symbol's package path: a leading
+// "type:" or "go:itab." and pointer stars are stripped, and the name is cut
+// at the first "[" (a generic instantiation's type arguments) and the first
+// "," (an interface table's interface) before the package path is read.
 func forbiddenSymbol(name string) string {
+	for _, p := range symbolPrefixes {
+		name = strings.TrimPrefix(name, p)
+	}
+	name = strings.TrimLeft(name, "*")
+	if i := strings.IndexAny(name, "[,"); i >= 0 {
+		name = name[:i]
+	}
 	if strings.HasPrefix(name, testingPkg+".") {
 		return forbidden(testingPkg)
 	}
@@ -177,20 +198,35 @@ func forbiddenSymbol(name string) string {
 	return forbidden(name[:slash+dot])
 }
 
+// TestForbiddenSymbolRule pins how symbol names are read.
+func TestForbiddenSymbolRule(t *testing.T) {
+	for name, want := range map[string]bool{
+		"testing.(*T).Run": true,
+		module + "/internal/agent/attest/attesttest.Attest":            true,
+		module + "/test/agent-lab/harness.Init":                        true,
+		module + "/internal/agent/attest.NewChallenges":                false,
+		module + "/internal/agent/daemon.Run":                          false,
+		"type:*" + module + "/internal/agent/attest/attesttest.Signer": true,
+		"type:" + module + "/test/agent-lab/harness.Event":             true,
+		"type:*testing.T": true,
+		"go:itab.*" + module + "/internal/agent/hostcheck/hostchecktest.Fake,io.Reader":                      true,
+		"go:itab.*" + module + "/internal/agent/daemon.notes," + module + "/internal/agent/systemd.Notifier": false,
+		module + "/internal/agent/daemon.f[" + module + "/internal/agent/attest/attesttest.Signer]":          false,
+		module + "/internal/operation/signtest.New[go.shape.int]":                                            true,
+		"type:" + module + "/internal/agent/opstore.Set[" + module + "/test/x.T]":                            false,
+		"runtime.main": false,
+	} {
+		if got := forbiddenSymbol(name) != ""; got != want {
+			t.Errorf("symbol %s: forbidden %v, want %v", name, got, want)
+		}
+	}
+}
+
 // TestReleaseAgentHasNoTestSymbols: a release build of vrtg-agent carries
 // no symbol of test tooling, a test helper or the testing package.
 func TestReleaseAgentHasNoTestSymbols(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds vrtg-agent")
-	}
-	for name, want := range map[string]bool{
-		"testing.(*T).Run": true, module + "/internal/agent/attest/attesttest.Attest": true,
-		module + "/test/agent-lab/harness.Init": true, module + "/internal/agent/attest.NewChallenges": false,
-		module + "/internal/agent/daemon.Run": false,
-	} {
-		if got := forbiddenSymbol(name) != ""; got != want {
-			t.Errorf("symbol %s: forbidden %v, want %v", name, got, want)
-		}
 	}
 	bin := filepath.Join(t.TempDir(), "vrtg-agent")
 	if out, err := goCmd("build", "-o", bin, module+"/cmd/vrtg-agent").CombinedOutput(); err != nil {
