@@ -49,16 +49,41 @@ type Device struct {
 	after []int
 	// afterMax[i] is the largest after[] of the writes before entry i.
 	afterMax []int
+	// inFlight is DeviceOptions.InFlightMarks.
+	inFlight int
 }
 
-// NewDevice returns the device of log l between the marks start and end;
-// an empty end runs to the end of the log.
+// DefaultInFlightMarks is the default DeviceOptions.InFlightMarks.
+const DefaultInFlightMarks = 1
+
+// DeviceOptions configures NewDeviceWith.
+type DeviceOptions struct {
+	// InFlightMarks is the model's one timing heuristic: how many marks may
+	// be logged while one I/O (a write, or a FLUSH) is in flight, between its
+	// submission and its completion. A write then counts as surely
+	// following only the marks logged that many marks before the entry that
+	// bounds its submission, and a FLUSH's crash window also takes in the
+	// writes of the next batch (they may have completed while it was in
+	// flight). 0 trusts every entry's position to the mark.
+	InFlightMarks int
+}
+
+// NewDevice returns the device of log l between the marks start and end
+// (an empty end runs to the end of the log), with DefaultInFlightMarks.
 func NewDevice(name string, l *Log, start, end string) (*Device, error) {
+	return NewDeviceWith(name, l, start, end, DeviceOptions{InFlightMarks: DefaultInFlightMarks})
+}
+
+// NewDeviceWith is NewDevice with options.
+func NewDeviceWith(name string, l *Log, start, end string, o DeviceOptions) (*Device, error) {
+	if o.InFlightMarks < 0 {
+		return nil, fmt.Errorf("lwlog: device %s: in-flight marks %d", name, o.InFlightMarks)
+	}
 	si, ok := l.FindMark(start)
 	if !ok {
 		return nil, fmt.Errorf("lwlog: device %s: no start mark %q", name, start)
 	}
-	d := &Device{Name: name, Log: l, Start: si, End: len(l.Entries)}
+	d := &Device{Name: name, Log: l, Start: si, End: len(l.Entries), inFlight: o.InFlightMarks}
 	if end != "" {
 		ei, ok := l.FindMark(end)
 		if !ok || ei < si {
@@ -90,17 +115,17 @@ func NewDevice(name string, l *Log, start, end string) (*Device, error) {
 			// The base: before every mark.
 		case e.IsFUA():
 			// Logged when it completed, but it may have been in flight
-			// across the mark just before it.
+			// across the InFlightMarks marks before it.
 			d.lastFUA[i+1] = i
-			d.after[i] = max(d.markBefore(i)-1, -1)
+			d.after[i] = max(d.markBefore(i)-d.inFlight, -1)
 		default:
 			// A write that is not FUA is logged only with the next FLUSH, in
 			// one batch just before it, while marks are logged at once: it
 			// completed after the previous FLUSH was submitted, at any time
 			// relative to the marks logged since. The previous FLUSH entry
-			// itself is logged when that FLUSH completed, so only the marks
-			// logged before it surely precede the write.
-			d.after[i] = d.markBefore(d.barrierBefore(i))
+			// is logged when that FLUSH completed, and the FLUSH may have
+			// been in flight across InFlightMarks marks before that.
+			d.after[i] = max(d.markBefore(d.barrierBefore(i))-d.inFlight, -1)
 		}
 		d.afterMax[i+1] = max(d.afterMax[i], d.after[i])
 	}

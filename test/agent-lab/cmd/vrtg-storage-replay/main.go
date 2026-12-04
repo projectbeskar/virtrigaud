@@ -67,6 +67,7 @@ commands:
             register the pool through the agent's admin socket (root; the helper runs it)
   plan      -record RECORD -out DIR (-j-log LOG -p-log LOG | -log LOG)
             [-seed N] [-random N] [-exhaustive] [-drop-max N] [-subsets N] [-corrupt-every N]
+            [-in-flight-marks N]
             enumerate the crash states (states-<device>.json) and the cases (plan.jsonl)
   image     -log LOG -states FILE -id N -out IMAGE [-assume-base] [-size BYTES]
   image     -log LOG -upto N -out IMAGE [-size BYTES]
@@ -293,6 +294,8 @@ type StatesFile struct {
 	Size int64 `json:"size"`
 	// Options are the enumeration options.
 	Options lwlog.Options `json:"options"`
+	// InFlightMarks is the in-flight allowance the states were made with.
+	InFlightMarks int `json:"inFlightMarks"`
 	// States are the states.
 	States []lwlog.State `json:"states"`
 }
@@ -334,6 +337,7 @@ func cmdPlan(_ context.Context, args []string, _ io.Writer, stderr io.Writer) er
 	dropMax := fs.Int("drop-max", lwlog.DefaultDropMax, "largest window with every single drop")
 	subsets := fs.Int("subsets", lwlog.DefaultRandomSubsets, "random subsets of a larger window")
 	corruptEvery := fs.Int("corrupt-every", 0, "add a corrupted copy of every Nth case (0: none)")
+	inFlight := fs.Int("in-flight-marks", lwlog.DefaultInFlightMarks, "marks that may be logged while one I/O is in flight (the model's timing heuristic)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -350,7 +354,7 @@ func cmdPlan(_ context.Context, args []string, _ io.Writer, stderr io.Writer) er
 		if err != nil {
 			return nil, nil, err
 		}
-		d, err := lwlog.NewDevice(name, l, check.MarkStart, check.MarkEnd)
+		d, err := lwlog.NewDeviceWith(name, l, check.MarkStart, check.MarkEnd, lwlog.DeviceOptions{InFlightMarks: *inFlight})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -362,7 +366,7 @@ func cmdPlan(_ context.Context, args []string, _ io.Writer, stderr io.Writer) er
 			return nil, nil, err
 		}
 		if err := writeJSON(filepath.Join(*out, "states-"+name+".json"),
-			StatesFile{Device: name, Start: d.Start, End: d.End, Size: l.DeviceSize(), Options: opts, States: st}); err != nil {
+			StatesFile{Device: name, Start: d.Start, End: d.End, Size: l.DeviceSize(), Options: opts, InFlightMarks: *inFlight, States: st}); err != nil {
 			return nil, nil, err
 		}
 		return d, st, nil

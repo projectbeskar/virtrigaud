@@ -46,11 +46,17 @@ limitations under the License.
 // list of unflushed blocks and logs that list, in one batch, just before the
 // next FLUSH entry. A volatile write logged after a mark may therefore have
 // completed before that mark. The package never takes log position as time
-// for such a write: it counts it only after the last mark logged before the
-// previous FLUSH entry. A FUA write counts after the mark before the last
-// mark logged before it (it may have been in flight across one mark). A
-// crash state is taken to follow only the marks logged before the last
-// entry it holds that is logged on completion (a FLUSH or a FUA write).
+// for such a write.
+//
+// Its one timing heuristic is the in-flight allowance
+// (DeviceOptions.InFlightMarks, default 1): how many marks may be logged
+// while one I/O is in flight. A volatile write counts as surely following
+// only the marks logged that many marks before the previous FLUSH entry (the
+// FLUSH it followed may itself have been in flight); a FUA write, the marks
+// logged that many marks before it; and a crash before a FLUSH completed may
+// also keep the writes of the next batch. A crash state is taken to follow
+// only the marks logged before the last entry it holds that is logged on
+// completion (a FLUSH or a FUA write).
 //
 // The package is pure Go and needs no privilege: the guest scripts do the
 // device work.

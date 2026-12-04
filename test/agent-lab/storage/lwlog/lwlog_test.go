@@ -46,10 +46,12 @@ func parse(t *testing.T, b *lwlog.Builder) *lwlog.Log {
 	return l
 }
 
-// device is the device of b between the marks "start" and end.
+// device is the device of b between the marks "start" and end, with no
+// in-flight allowance: the tests of the log model itself trust every entry's
+// position to the mark (TestInFlightAllowance covers the allowance).
 func device(t *testing.T, name string, b *lwlog.Builder, end string) *lwlog.Device {
 	t.Helper()
-	d, err := lwlog.NewDevice(name, parse(t, b), "start", end)
+	d, err := lwlog.NewDeviceWith(name, parse(t, b), "start", end, lwlog.DeviceOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,5 +515,60 @@ func TestCrashMarkConstrainsTheOtherDevice(t *testing.T) {
 	}
 	if top.Compatible(late, noX) || !top.Compatible(late, withX) {
 		t.Fatal("the crash mark constraint")
+	}
+}
+
+// A FLUSH may be in flight across marks: the pool log below has a FLUSH
+// logged after m2 that may have been submitted before m1, so W5 (in the next
+// batch) may have completed before m1, and W3 and W5 may both be on the disk
+// while the journal does not yet hold its commit made between m1 and m2.
+//
+//	p: 0 start  1 m1  2 m2  3 W3  4 FLUSH  5 W5  6 FLUSH
+//	j: 0 start  1 m1  2 W c  3 FLUSH  4 m2
+func TestInFlightAllowance(t *testing.T) {
+	p := lwlog.NewBuilder(ss).Mark("start").Mark("m1").Mark("m2").Write(0, block('3', 1), 0).Flush().Write(1, block('5', 1), 0).Flush()
+	j := lwlog.NewBuilder(ss).Mark("start").Mark("m1").Write(0, block('c', 1), 0).Flush().Mark("m2")
+	build := func(o lwlog.DeviceOptions) (*lwlog.Topology, []lwlog.State, []lwlog.State) {
+		dp, err := lwlog.NewDeviceWith("p", parse(t, p), "start", "", o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dj, err := lwlog.NewDeviceWith("j", parse(t, j), "start", "", o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		top, err := lwlog.NewTopology(dj, dp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		js, _ := lwlog.Enumerate(dj, lwlog.Options{})
+		ps, _ := lwlog.Enumerate(dp, lwlog.Options{})
+		return top, js, ps
+	}
+	found := func(top *lwlog.Topology, js, ps []lwlog.State) bool {
+		pairs, err := top.Cross(js, ps, lwlog.CrossOptions{Exhaustive: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pr := range pairs {
+			a, b := js[pr.A], ps[pr.B]
+			if !a.Applies(2) && b.Applies(3) && b.Applies(5) {
+				return true
+			}
+		}
+		return false
+	}
+	top, js, ps := build(lwlog.DeviceOptions{InFlightMarks: lwlog.DefaultInFlightMarks})
+	if _, err := top.Cross(js, ps, lwlog.CrossOptions{Seed: 1, Random: 4}); err != nil {
+		t.Fatalf("covering pairs: %v", err)
+	}
+	if !found(top, js, ps) {
+		t.Fatal("pool {W3, W5} with a journal lacking its commit is not generated")
+	}
+	if top0, js0, ps0 := build(lwlog.DeviceOptions{}); found(top0, js0, ps0) {
+		t.Fatal("without the allowance the state was generated: the test does not exercise it")
+	}
+	if _, err := lwlog.NewDeviceWith("p", parse(t, p), "start", "", lwlog.DeviceOptions{InFlightMarks: -1}); err == nil {
+		t.Fatal("a negative allowance was accepted")
 	}
 }

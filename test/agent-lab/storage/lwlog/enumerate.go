@@ -47,6 +47,10 @@ const (
 	KindFUADrop = "fua-drop"
 	// KindFUARandom: as KindFUANone with a seeded random subset.
 	KindFUARandom = "fua-random"
+	// KindInFlight: a crash while a FLUSH was in flight, with every volatile
+	// write of its batch and of the next batch (which may have completed
+	// meanwhile) surviving.
+	KindInFlight = "in-flight"
 )
 
 // Default enumeration bounds.
@@ -174,14 +178,28 @@ func subsets(at, upto int, keep, vol []int, kinds [3]string, o Options, seed uin
 }
 
 // barrierStates adds the states of a crash just before the FLUSH at f
-// completed.
+// completed. With an in-flight allowance, the volatile writes of the next
+// batch join the window: they completed after f was submitted, possibly
+// before the crash.
 func (d *Device) barrierStates(f int, o Options, add func(State)) {
 	b := d.barrierBefore(f)
-	fua, vol := d.writesIn(b, f)
+	fua, batch := d.writesIn(b, f)
+	var next []int
+	if d.inFlight > 0 {
+		nf := d.End
+		if i := sort.SearchInts(d.flushes, f+1); i < len(d.flushes) {
+			nf = d.flushes[i]
+		}
+		_, next = d.writesIn(f, nf)
+	}
+	vol := union(batch, next)
 	if len(vol) == 0 {
 		return // every such state is the prefix at f
 	}
 	subsets(f, b, fua, vol, [3]string{KindNone, KindDrop, KindRandom}, o, seedFor(o.Seed, f, saltRandom), add)
+	if len(next) > 0 {
+		add(State{Kind: KindInFlight, At: f, Upto: b, Extra: union(fua, vol), Window: len(vol)})
+	}
 	// A crash before the window's last FUA write completed: a leading part
 	// of its FUA writes (logged in completion order) with any subset of the
 	// volatile writes (whose completion times the log does not tell).
@@ -193,9 +211,11 @@ func (d *Device) barrierStates(f int, o Options, add func(State)) {
 		subsets(at, b, append([]int(nil), fua[:j]...), vol, [3]string{KindFUANone, KindFUADrop, KindFUARandom}, o,
 			seedFor(o.Seed, f, saltFUARandom+uint64(j)*16), add) // #nosec G115 -- a small count
 	}
+	// Tears: one write of the batch survives in part, the batch's other
+	// writes whole.
 	for ui, u := range o.TearUnits {
 		var cands []int
-		for _, w := range vol {
+		for _, w := range batch {
 			if d.Log.Len(d.Log.Entries[w]) > u {
 				cands = append(cands, w)
 			}
@@ -208,13 +228,13 @@ func (d *Device) barrierStates(f int, o Options, add func(State)) {
 		w := cands[rng.IntN(len(cands))]
 		units := (d.Log.Len(d.Log.Entries[w]) - 1) / u // whole units strictly inside the write
 		kept := (1 + rng.Int64N(units)) * u
-		rest := make([]int, 0, len(vol)-1)
-		for _, v := range vol {
+		rest := make([]int, 0, len(batch)-1)
+		for _, v := range batch {
 			if v != w {
 				rest = append(rest, v)
 			}
 		}
 		add(State{Kind: fmt.Sprintf("%s%d", KindTornPrefix, u), At: f, Upto: b, Extra: union(fua, rest),
-			Torn: &Tear{Entry: w, Bytes: kept}, Window: len(vol), Seed: s})
+			Torn: &Tear{Entry: w, Bytes: kept}, Window: len(batch), Seed: s})
 	}
 }
