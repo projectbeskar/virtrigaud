@@ -162,8 +162,9 @@ type Observation struct {
 	Reason  string `json:"reason,omitempty"`
 	Outcome string `json:"outcome,omitempty"`
 	Error   string `json:"error,omitempty"`
-	// Status is the agent's last service status line (its own report at
-	// start-up, for a start that gave no signed answer).
+	// Status is the agent's own report of how its start-up ended (its
+	// start-up log line, else its last service status), for a start that
+	// gave no signed answer.
 	Status string `json:"status,omitempty"`
 	// PreScrub is a full journal scrub of a copy of the crash state's store
 	// before the run (corrupted states only).
@@ -283,8 +284,8 @@ func Classify(r *Record, k int, corruption string, o *Observation) Classificatio
 // the run did not detect damaged nothing: NOT_APPLICABLE. Otherwise the case
 // passes only when the agent refused or quarantined the store at start-up
 // for a reason of JournalCorruptionReasons: in its signed answer, in its
-// refusal, or, when it could give no signed answer, in its own service
-// status. READY is SILENT_WRONG, even if a later scrub would catch the
+// refusal, or, when it could give no signed answer, in its own start-up
+// report. READY is SILENT_WRONG, even if a later scrub would catch the
 // damage; any other refusal, quarantine or timeout is a FAIL; a start that
 // could not be observed is an ERROR.
 func classifyCorrupted(c *classifier, corruption string, o *Observation) {
@@ -315,9 +316,9 @@ func classifyCorrupted(c *classifier, corruption string, o *Observation) {
 		}
 	case o.Event == eventStarted && o.State == "" && strings.HasPrefix(o.Status, statusQuarantined):
 		if r := journalReason(o.Status); r != "" {
-			c.notef("corrupted journal (%s) quarantined at start-up (service status %q, no signed answer)", corruption, o.Status)
+			c.notef("corrupted journal (%s) quarantined at start-up (the agent's start-up report %q; no signed answer)", corruption, o.Status)
 		} else {
-			c.failf("corrupted journal (%s): service status %q", corruption, o.Status)
+			c.failf("corrupted journal (%s): start-up report %q", corruption, o.Status)
 		}
 	case o.Event == eventStarted && o.State == "":
 		c.errorf("corrupted journal (%s): no signed answer and no quarantine status: %s %q", corruption, o.Error, o.Status)

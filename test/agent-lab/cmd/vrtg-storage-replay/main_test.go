@@ -162,7 +162,7 @@ func TestPlanImagePointsAndSummary(t *testing.T) {
 		"-results", results, "-fs", "xfs", "-mount-failed", "wrong fs type"); code != 0 {
 		t.Fatalf("check -mount-failed: %d %s", code, errs)
 	}
-	if code, sum, _ := call(t, "summary", "-results", results); code != exitFail || !strings.Contains(sum, `"FAIL": 1`) {
+	if code, sum, _ := call(t, "summary", "-results", results); code != exitDetected || !strings.Contains(sum, `"FAIL": 1`) {
 		t.Fatalf("summary %d %s", code, sum)
 	}
 	if code, _, _ := call(t, "plan", "-record", rec, "-out", out); code != exitUsage {
@@ -208,5 +208,37 @@ func TestCheckRunsTheAgent(t *testing.T) {
 	lines := readLines[check.Result](t, results)
 	if len(lines) != 1 || lines[0].Verdict != check.VerdictPass || lines[0].Observation == nil || lines[0].Observation.State != harness.StateReady {
 		t.Fatalf("result %v", lines)
+	}
+}
+
+// summary tells a detection (3) from cases it could not judge (4).
+func TestSummaryExitCodes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, verdicts ...string) string {
+		var buf bytes.Buffer
+		for i, v := range verdicts {
+			if err := check.WriteResult(&buf, &check.Result{Case: i, Classification: check.Classification{Verdict: v}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, c := range []struct {
+		verdicts []string
+		want     int
+	}{
+		{[]string{check.VerdictPass, check.VerdictHeld, check.VerdictNotApplicable}, exitOK},
+		{[]string{check.VerdictPass, check.VerdictSilentWrong, check.VerdictError}, exitDetected},
+		{[]string{check.VerdictPass, check.VerdictError}, exitNotJudged},
+		{[]string{check.VerdictNotApplicable}, exitNotJudged},
+	} {
+		p := write(strings.Join(c.verdicts, "-")+".jsonl", c.verdicts...)
+		if code, _, errs := call(t, "summary", "-results", p); code != c.want {
+			t.Errorf("%v: exit %d, want %d (%s)", c.verdicts, code, c.want, errs)
+		}
 	}
 }

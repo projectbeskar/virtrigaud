@@ -139,7 +139,8 @@ func TestObserveALostLedgerPositionFails(t *testing.T) {
 }
 
 // Every corruption shape of the journal is detected: before the run by a
-// scrub of a copy, and by the agent (quarantine) or the scrub after it.
+// scrub of a copy, and by the agent at start-up, which quarantines or refuses
+// the store for a journal-corruption reason.
 func TestObserveACorruptedJournalIsNotAccepted(t *testing.T) {
 	f := fixture(t)
 	for _, shape := range jcorrupt.Shapes {

@@ -126,7 +126,8 @@ func Observe(ctx context.Context, f *harness.Fixture, rec *check.Record, o Obser
 	if o.Ledger != nil {
 		ledger = &harness.Position{StoreID: o.Ledger.StoreID, Seq: o.Ledger.Seq, Head: o.Ledger.Head}
 	}
-	a, ev, runErr := harness.RunToStart(ctx, p, harness.AgentOptions{StateDir: o.StateDir, PoolDir: o.PoolDir, Log: o.Log},
+	capture := &startCapture{}
+	a, ev, runErr := harness.RunToStart(ctx, p, harness.AgentOptions{StateDir: o.StateDir, PoolDir: o.PoolDir, Log: capture.logger(o.Log)},
 		harness.RunOptions{Attest: harness.AttestOptions{Ledger: ledger}, Timeout: o.Timeout})
 	obs.Event, obs.State, obs.Reason, obs.Outcome, obs.Error = ev.Event, ev.State, ev.Reason, ev.Outcome, ev.Error
 	if runErr != nil && obs.Error == "" {
@@ -136,11 +137,17 @@ func Observe(ctx context.Context, f *harness.Fixture, rec *check.Record, o Obser
 		if ev.Event == harness.EventStarted && ev.State == harness.StateReady {
 			obs.Tasks = tasks(ctx, p, a, rec, o.Settle)
 		}
+		obs.Status = lastStatus(a.Notifications())
 		if err := a.Stop(); err != nil && obs.Error == "" && ev.Event != harness.EventRefused {
 			obs.Error = fmt.Sprintf("stop: %v", err)
 		}
 	}
-	obs.PostScrub = scrub(ctx, o.StateDir)
+	// The harness stops an agent whose answer did not verify before it
+	// returns: its start-up log line is the report left.
+	if st := capture.status(); st != "" {
+		obs.Status = st
+	}
+	obs.PostScrub, obs.PoolRegistered = scrub(ctx, o.StateDir)
 	if obs.Bindings, obs.Cache, err = inspectPool(o.PoolDir, rec); err != nil {
 		return nil, fmt.Errorf("observe: %w", err)
 	}
@@ -195,28 +202,57 @@ func tasks(ctx context.Context, p *harness.Provider, a *harness.Agent, rec *chec
 }
 
 // scrub opens the store of stateDir as the agent does (its storage buckets,
-// the fakestorage executor) and scrubs its journal in full: ScrubPassed,
-// ScrubFailed (damage found, or a store that is quarantined or does not
-// open), never an error.
-func scrub(ctx context.Context, stateDir string) string {
+// the fakestorage executor), reads whether the fixture's pool is registered,
+// and scrubs the journal in full: ScrubPassed, ScrubFailed (damage found, or
+// a store that is quarantined or does not open) or ScrubSkipped (the
+// executor could not be made), never an error. registered is nil when the
+// store could not be read.
+func scrub(ctx context.Context, stateDir string) (result string, registered *bool) {
 	exec, err := fakestorage.New(fakestorage.Options{Dir: filepath.Join(stateDir, config.FakeStorageExecutorDirName), Pool: harness.PoolName,
 		UIDBase: harness.VMUIDBase, UIDCount: harness.VMUIDCount})
 	if err != nil {
-		return check.ScrubSkipped
+		return check.ScrubSkipped, nil
 	}
 	st, err := opstore.Open(ctx, opstore.Options{Executor: exec,
 		Journal: storage.JournalOptions(journal.Options{Dir: stateDir, LedgerRetention: config.DevBuild})})
 	if err != nil {
-		return check.ScrubFailed
+		return check.ScrubFailed, nil
 	}
 	defer func() { _ = st.Close() }()
 	if state, _ := st.Journal().State(); state == journal.StateLost {
-		return check.ScrubFailed
+		return check.ScrubFailed, nil
+	}
+	if err := st.Journal().View(ctx, func(tx *journal.Tx) error {
+		rec, found, err := storage.GetPool(tx, harness.PoolName)
+		if err != nil {
+			return err
+		}
+		ok := found && rec.GetPoolUuid() != ""
+		registered = &ok
+		return nil
+	}); err != nil {
+		registered = nil
 	}
 	if err := st.Journal().Scrub(ctx); err != nil {
-		return check.ScrubFailed
+		return check.ScrubFailed, registered
 	}
-	return check.ScrubPassed
+	return check.ScrubPassed, registered
+}
+
+// statusPrefix starts the service status line of a notification.
+const statusPrefix = "STATUS="
+
+// lastStatus is the last service status line the agent sent ("" none): its
+// own report of its state, for a start that gave no signed answer.
+func lastStatus(notes []string) string {
+	for i := len(notes) - 1; i >= 0; i-- {
+		for _, line := range strings.Split(notes[i], "\n") {
+			if st, ok := strings.CutPrefix(line, statusPrefix); ok {
+				return st
+			}
+		}
+	}
+	return ""
 }
 
 // scrubCopy scrubs a private copy of stateDir (the copy is removed).
@@ -230,7 +266,8 @@ func scrubCopy(ctx context.Context, stateDir string) (string, error) {
 	if err := CopyTree(stateDir, dst); err != nil {
 		return "", err
 	}
-	return scrub(ctx, dst), nil
+	res, _ := scrub(ctx, dst)
+	return res, nil
 }
 
 // inspectPool reads the pool after the run: each create's binding (its root

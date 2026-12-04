@@ -58,9 +58,11 @@ Run every command but "register" as an unprivileged user, inside a
 disposable test VM (see test/agent-lab/storage/README.md).
 
 commands:
-  workload  -harness DIR -state DIR -pool DIR -request FIFO -reply FIFO -out RECORD
+  workload  -harness DIR -state DIR -pool DIR -mark-request FIFO -mark-reply FIFO
+            -admin-request FIFO -admin-reply FIFO -out RECORD
             [-topology two-device|single-device] [-image-seed N] [-image-size BYTES] [-grow-gib N] [-v]
             run the workload through the real agent, marking both device logs
+            (exit 3: the agent refused an operation or did not perform it)
   register  -socket PATH -name NAME -path DIR -agent-uid UID
             register the pool through the agent's admin socket (root; the helper runs it)
   plan      -record RECORD -out DIR (-j-log LOG -p-log LOG | -log LOG)
@@ -75,7 +77,8 @@ commands:
             [-fs NAME] [-mount-failed MESSAGE] [-timeout D] [-v]
             start the agent on one case's images, classify it, append the result line
   summary   -results FILE
-            count the results; exit 0 only with no FAIL and no SILENT_WRONG
+            count the results; exit 0 when every judged case passed, 3 when a
+            FAIL or SILENT_WRONG was found, 4 for ERROR cases or no judged case
 `
 
 // Exit codes.
@@ -83,7 +86,21 @@ const (
 	exitOK    = 0
 	exitFail  = 1
 	exitUsage = 2
+	// exitDetected: summary found a FAIL or SILENT_WRONG; workload ended on
+	// an agent-side outcome (replay.ErrOperation).
+	exitDetected = 3
+	// exitNotJudged: summary found ERROR cases, or no judged case.
+	exitNotJudged = 4
 )
+
+// codedError carries its exit code.
+type codedError struct {
+	code int
+	err  error
+}
+
+func (c codedError) Error() string { return c.err.Error() }
+func (c codedError) Unwrap() error { return c.err }
 
 // Device names of the plan.
 const (
@@ -116,9 +133,13 @@ func run(ctx context.Context, cmd string, args []string, stdout, stderr io.Write
 	}
 	err := f(ctx, args, stdout, stderr)
 	var ue usageError
+	var ce codedError
 	switch {
 	case err == nil:
 		return exitOK
+	case errors.As(err, &ce):
+		_, _ = fmt.Fprintf(stderr, "vrtg-storage-replay %s: %v\n", cmd, err)
+		return ce.code
 	case errors.Is(err, flag.ErrHelp):
 		return exitUsage
 	case errors.As(err, &ue):
@@ -177,8 +198,10 @@ func cmdWorkload(ctx context.Context, args []string, _ io.Writer, stderr io.Writ
 	dir := fs.String("harness", "", "harness directory (vrtg-agent-harness init)")
 	state := fs.String("state", "", "live state directory, on the state device")
 	poolDir := fs.String("pool", "", "live pool mount point, on the pool device")
-	req := fs.String("request", "", "helper request pipe")
-	rep := fs.String("reply", "", "helper reply pipe")
+	mreq := fs.String("mark-request", "", "helper mark request pipe")
+	mrep := fs.String("mark-reply", "", "helper mark reply pipe")
+	areq := fs.String("admin-request", "", "helper admin request pipe")
+	arep := fs.String("admin-reply", "", "helper admin reply pipe")
 	out := fs.String("out", "", "record file to write")
 	topo := fs.String("topology", replay.TopologyTwoDevice, "two-device or single-device")
 	seed := fs.Uint64("image-seed", 1, "image seed")
@@ -188,7 +211,8 @@ func cmdWorkload(ctx context.Context, args []string, _ io.Writer, stderr io.Writ
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if err := required(map[string]string{"harness": *dir, "state": *state, "pool": *poolDir, "request": *req, "reply": *rep, "out": *out}); err != nil {
+	if err := required(map[string]string{"harness": *dir, "state": *state, "pool": *poolDir, "mark-request": *mreq, "mark-reply": *mrep,
+		"admin-request": *areq, "admin-reply": *arep, "out": *out}); err != nil {
 		return err
 	}
 	if *topo != replay.TopologyTwoDevice && *topo != replay.TopologySingleDevice {
@@ -198,17 +222,25 @@ func cmdWorkload(ctx context.Context, args []string, _ io.Writer, stderr io.Writ
 	if err != nil {
 		return err
 	}
-	h, err := replay.OpenPipeHelper(*req, *rep)
+	marker, err := replay.OpenPipeMarker(*mreq, *mrep)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = h.Close() }()
-	rec, err := replay.Workload(ctx, replay.WorkloadOptions{Fixture: f, StateDir: *state, PoolDir: *poolDir, Marker: h, Admin: h,
+	defer func() { _ = marker.Close() }()
+	admin, err := replay.OpenPipeAdmin(*areq, *arep)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = admin.Close() }()
+	rec, err := replay.Workload(ctx, replay.WorkloadOptions{Fixture: f, StateDir: *state, PoolDir: *poolDir, Marker: marker, Admin: admin,
 		Topology: *topo, ImageSeed: *seed, ImageSize: *size, GrowGiB: int32(*grow), Log: logger(*verbose, stderr)}) // #nosec G115 -- a small flag
 	if rec != nil {
 		if werr := writeJSON(*out, rec); werr != nil {
-			err = errors.Join(err, werr)
+			return errors.Join(err, werr)
 		}
+	}
+	if errors.Is(err, replay.ErrOperation) {
+		return codedError{code: exitDetected, err: err}
 	}
 	return err
 }
@@ -556,10 +588,12 @@ func cmdCheck(ctx context.Context, args []string, _ io.Writer, stderr io.Writer)
 			Corruption: jcorrupt.Shape(c.Corruption), CorruptSeed: c.CorruptSeed, Ledger: rec.Ledger(rec.Progress(c.CrashMark)),
 			Timeout: *timeout, Log: logger(*verbose, stderr)})
 		if err != nil {
-			obs = &check.Observation{Event: "error", Error: err.Error()}
+			res.Observation = &check.Observation{Event: check.EventError, Error: err.Error()}
+			res.Classification = check.ErrorClassification(err)
+		} else {
+			res.Observation = obs
+			res.Classification = check.Classify(rec, c.CrashMark, c.Corruption, obs)
 		}
-		res.Observation = obs
-		res.Classification = check.Classify(rec, c.CrashMark, c.Corruption, obs)
 	}
 	f, err := os.OpenFile(*results, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- a results file named on the command line
 	if err != nil {
@@ -593,8 +627,13 @@ func cmdSummary(_ context.Context, args []string, stdout, stderr io.Writer) erro
 	if err := enc.Encode(s); err != nil {
 		return err
 	}
-	if !s.Pass() {
-		return fmt.Errorf("%d results: %d FAIL, %d SILENT_WRONG", s.Total, s.Verdicts[check.VerdictFail], s.Verdicts[check.VerdictSilentWrong])
+	switch {
+	case s.Detected():
+		return codedError{code: exitDetected, err: fmt.Errorf("%d results: %d FAIL, %d SILENT_WRONG, %d ERROR", s.Total,
+			s.Verdicts[check.VerdictFail], s.Verdicts[check.VerdictSilentWrong], s.Verdicts[check.VerdictError])}
+	case !s.Pass():
+		return codedError{code: exitNotJudged, err: fmt.Errorf("%d results: %d ERROR, %d judged", s.Total, s.Verdicts[check.VerdictError],
+			s.Verdicts[check.VerdictPass]+s.Verdicts[check.VerdictHeld])}
 	}
 	return nil
 }

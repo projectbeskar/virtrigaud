@@ -37,6 +37,8 @@ import (
 	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
@@ -106,6 +108,11 @@ type WorkloadOptions struct {
 	// Log is the agent's logger.
 	Log logr.Logger
 }
+
+// ErrOperation marks a workload that ended because the agent refused an
+// operation or reported it anything but SUCCEEDED: an agent-side outcome,
+// as opposed to an infrastructure failure.
+var ErrOperation = errors.New("the agent did not perform an operation")
 
 // marks numbers and writes the marks, and records their texts.
 type marks struct {
@@ -365,7 +372,7 @@ func (w *workload) phase(ctx context.Context, ph []*wop) error {
 					return err
 				}
 			default:
-				return fmt.Errorf("%s ended %s %s: %s", x.op.Name, st.GetOutcome(), st.GetOutcomeReason(), st.GetError())
+				return fmt.Errorf("%w: %s ended %s %s: %s", ErrOperation, x.op.Name, st.GetOutcome(), st.GetOutcomeReason(), st.GetError())
 			}
 		}
 		pending = still
@@ -426,6 +433,9 @@ func (w *workload) send(ctx context.Context, x *wop) error {
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	if err := w.cc.Invoke(cctx, row.FullMethod, outer, resp); err != nil {
+		if st, ok := status.FromError(err); ok && st.Code() != codes.Unavailable && st.Code() != codes.DeadlineExceeded && st.Code() != codes.Canceled {
+			return fmt.Errorf("%w: %s refused: %v", ErrOperation, x.op.Name, err)
+		}
 		return fmt.Errorf("%s: %w", x.op.Name, err)
 	}
 	switch r := resp.(type) {
@@ -442,7 +452,8 @@ func (w *workload) send(ctx context.Context, x *wop) error {
 }
 
 // ack marks x acknowledged, then records the seed digest of a create and the
-// store position the agent signs now.
+// store position the agent signs now, and marks that the position was read
+// (a crash state uses the position only once that mark is logged).
 func (w *workload) ack(ctx context.Context, x *wop) error {
 	if err := w.k.mark(ctx, check.MarkAck, x.op.Name); err != nil {
 		return err
@@ -464,7 +475,7 @@ func (w *workload) ack(ctx context.Context, x *wop) error {
 		x.op.Ledger = &check.Position{StoreID: obs.Position.StoreID, Seq: obs.Position.Seq, Head: obs.Position.Head}
 	}
 	w.setOp(x.op)
-	return nil
+	return w.k.mark(ctx, check.MarkLedger, x.op.Name)
 }
 
 // setOp replaces the record's operation of the same name.

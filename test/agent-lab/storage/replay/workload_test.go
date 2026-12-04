@@ -21,6 +21,7 @@ package replay_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,65 +82,148 @@ func TestWorkloadMarksCommitsAndSendsGrantedOperations(t *testing.T) {
 	}
 }
 
-// The pipe helper speaks the guest helper's protocol: one request line, one
-// reply line, marks and registrations alike.
-func TestPipeHelperProtocol(t *testing.T) {
-	dir := t.TempDir()
-	reqPath, repPath := filepath.Join(dir, "req"), filepath.Join(dir, "rep")
-	for _, p := range []string{reqPath, repPath} {
+// fifos makes a request and a reply pipe in dir.
+func fifos(t *testing.T, dir, name string) (req, rep string) {
+	t.Helper()
+	req, rep = filepath.Join(dir, name+".req"), filepath.Join(dir, name+".rep")
+	for _, p := range []string{req, rep} {
 		if err := syscall.Mkfifo(p, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return req, rep
+}
+
+// serve is a fake helper loop on one pipe pair: it answers each request
+// line with handle's reply until the client closes the request pipe, and
+// sends the lines it saw.
+func serve(req, rep string, handle func(string) string) <-chan []string {
 	got := make(chan []string, 1)
 	go func() {
 		// The fake helper ends when the client closes its request pipe.
-		req, err := os.Open(reqPath)
-		if err != nil {
-			got <- nil
-			return
-		}
-		defer func() { _ = req.Close() }()
-		rep, err := os.OpenFile(repPath, os.O_WRONLY, 0)
-		if err != nil {
-			got <- nil
-			return
-		}
-		defer func() { _ = rep.Close() }()
 		var lines []string
-		sc := bufio.NewScanner(req)
+		defer func() { got <- lines }()
+		r, err := os.Open(req)
+		if err != nil {
+			return
+		}
+		defer func() { _ = r.Close() }()
+		w, err := os.OpenFile(rep, os.O_WRONLY, 0)
+		if err != nil {
+			return
+		}
+		defer func() { _ = w.Close() }()
+		sc := bufio.NewScanner(r)
 		for sc.Scan() {
 			lines = append(lines, sc.Text())
-			reply := "OK\n"
-			if strings.HasPrefix(sc.Text(), "REGISTER") {
-				reply = "ERR not root\n"
-			}
-			_, _ = rep.WriteString(reply)
+			_, _ = w.WriteString(handle(sc.Text()) + "\n")
 		}
-		got <- lines
 	}()
-	h, err := replay.OpenPipeHelper(reqPath, repPath)
+	return got
+}
+
+// The helper's mark and admin pipes speak the guest helper's protocol: one
+// request line, one reply line.
+func TestPipeHelperProtocol(t *testing.T) {
+	dir := t.TempDir()
+	mreq, mrep := fifos(t, dir, "mark")
+	areq, arep := fifos(t, dir, "admin")
+	marks := serve(mreq, mrep, func(string) string { return "OK" })
+	admins := serve(areq, arep, func(string) string { return "ERR not root" })
+	m, err := replay.OpenPipeMarker(mreq, mrep)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Mark(context.Background(), "000001.ack:c1"); err != nil {
+	a, err := replay.OpenPipeAdmin(areq, arep)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Register(context.Background(), "/run/a.sock", "pool-a", "/mnt/p", 1000); err == nil || !strings.Contains(err.Error(), "not root") {
+	if err := m.Mark(context.Background(), "000001.ack:c1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Register(context.Background(), "/run/a.sock", "pool-a", "/mnt/p", 1000); err == nil || !strings.Contains(err.Error(), "not root") {
 		t.Fatalf("register: %v", err)
 	}
-	if err := h.Register(context.Background(), "/run/a b.sock", "pool-a", "/mnt/p", 1000); err == nil {
+	if err := a.Register(context.Background(), "/run/a b.sock", "pool-a", "/mnt/p", 1000); err == nil {
 		t.Fatal("a field with a space was sent")
 	}
-	if err := h.Mark(context.Background(), "two\nlines"); err == nil {
-		t.Fatal("a mark with a line break was sent")
+	if err := m.Mark(context.Background(), "two words"); err == nil {
+		t.Fatal("a mark with white space was sent")
 	}
-	if err := h.Close(); err != nil {
+	if err := errors.Join(m.Close(), a.Close()); err != nil {
 		t.Fatal(err)
 	}
-	lines := <-got
-	want := []string{"MARK 000001.ack:c1", "REGISTER /run/a.sock pool-a /mnt/p 1000"}
-	if strings.Join(lines, "|") != strings.Join(want, "|") {
-		t.Fatalf("helper saw %q", lines)
+	if got := <-marks; strings.Join(got, "|") != "MARK 000001.ack:c1" {
+		t.Fatalf("mark helper saw %q", got)
 	}
+	if got := <-admins; strings.Join(got, "|") != "REGISTER /run/a.sock pool-a /mnt/p 1000" {
+		t.Fatalf("admin helper saw %q", got)
+	}
+}
+
+// A registration commits to the agent's journal, whose commit marks must be
+// written while the registration waits for its reply. The fake admin helper
+// does what the agent does during a registration: it marks (as the journal
+// point hook would, through the same marker) and replies only once the mark
+// was written. With one shared pipe this deadlocked; with separate pipes
+// both calls finish.
+func TestRegistrationDoesNotBlockMarks(t *testing.T) {
+	dir := t.TempDir()
+	mreq, mrep := fifos(t, dir, "mark")
+	areq, arep := fifos(t, dir, "admin")
+	marks := serve(mreq, mrep, func(string) string { return "OK" })
+	mready := make(chan *replay.PipeMarker, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	admins := serve(areq, arep, func(string) string {
+		m := <-mready
+		mready <- m
+		if err := m.Mark(ctx, "000002.journal:before-store-commit/1"); err != nil {
+			return "ERR " + err.Error()
+		}
+		return "OK"
+	})
+	m, err := replay.OpenPipeMarker(mreq, mrep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mready <- m
+	a, err := replay.OpenPipeAdmin(areq, arep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Register(ctx, "/run/a.sock", "pool-a", "/mnt/p", 1000); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if err := errors.Join(m.Close(), a.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-marks; len(got) != 1 || !strings.Contains(got[0], "before-store-commit") {
+		t.Fatalf("marks %q", got)
+	}
+	<-admins
+}
+
+// Every helper call honours its context: a helper that never replies ends
+// the call when the context ends, and the pipe refuses later calls.
+func TestHelperCallsHonourTheirContext(t *testing.T) {
+	dir := t.TempDir()
+	mreq, mrep := fifos(t, dir, "mark")
+	block := make(chan struct{})
+	done := serve(mreq, mrep, func(string) string { <-block; return "OK" })
+	m, err := replay.OpenPipeMarker(mreq, mrep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := m.Mark(ctx, "000001.ack:c1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("mark: %v", err)
+	}
+	if err := m.Mark(context.Background(), "000002.ack:c2"); !errors.Is(err, replay.ErrHelperBroken) {
+		t.Fatalf("mark after a cut call: %v", err)
+	}
+	close(block)
+	_ = m.Close()
+	<-done
 }
