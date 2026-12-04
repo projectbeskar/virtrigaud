@@ -91,9 +91,16 @@ type Summary struct {
 	Failures []string `json:"failures,omitempty"`
 }
 
-// Pass reports a replay with no FAIL and no SILENT_WRONG.
+// Pass reports a replay with at least one judged case and no FAIL,
+// SILENT_WRONG or ERROR. NOT_APPLICABLE and HELD cases are counted apart.
 func (s *Summary) Pass() bool {
-	return s.Total > 0 && s.Verdicts[VerdictFail] == 0 && s.Verdicts[VerdictSilentWrong] == 0
+	judged := s.Verdicts[VerdictPass] + s.Verdicts[VerdictHeld]
+	return judged > 0 && s.Verdicts[VerdictFail] == 0 && s.Verdicts[VerdictSilentWrong] == 0 && s.Verdicts[VerdictError] == 0
+}
+
+// Detected reports a replay that found a FAIL or a SILENT_WRONG.
+func (s *Summary) Detected() bool {
+	return s.Verdicts[VerdictFail] > 0 || s.Verdicts[VerdictSilentWrong] > 0
 }
 
 // maxListedFailures bounds Summary.Failures.
@@ -130,7 +137,7 @@ func Summarize(r io.Reader) (*Summary, error) {
 			}
 			s.Corrupted[res.Corruption][res.Verdict]++
 		}
-		if res.Verdict != VerdictPass && len(s.Failures) < maxListedFailures {
+		if res.Verdict != VerdictPass && res.Verdict != VerdictHeld && res.Verdict != VerdictNotApplicable && len(s.Failures) < maxListedFailures {
 			why := ""
 			if len(res.Failures) > 0 {
 				why = res.Failures[0]

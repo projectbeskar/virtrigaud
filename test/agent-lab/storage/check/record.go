@@ -70,6 +70,10 @@ const (
 	// MarkJournal: a crash point of the agent's journal (the argument names
 	// the point and the commit count).
 	MarkJournal = "journal"
+	// MarkLedger: the store position recorded for the operation (Op.Ledger)
+	// was read; written after the agent answered, so that a crash state
+	// only uses a position the agent had signed before the crash.
+	MarkLedger = "ledger"
 )
 
 // Position is a store position as the harness reports it.
@@ -158,14 +162,15 @@ func ParseMark(text string) (kind, arg string) {
 
 // Progress is what the workload had done when a crash happened.
 type Progress struct {
-	// Submitted, Accepted and Acked are operation names.
-	Submitted, Accepted, Acked map[string]bool
+	// Submitted, Accepted and Acked are operation names; Ledgered names
+	// the operations whose ledger position was read.
+	Submitted, Accepted, Acked, Ledgered map[string]bool
 }
 
 // Progress is the workload's progress at mark k: every mark up to k was
 // logged before the crash. k = -1 is before the start mark.
 func (r *Record) Progress(k int) Progress {
-	p := Progress{Submitted: map[string]bool{}, Accepted: map[string]bool{}, Acked: map[string]bool{}}
+	p := Progress{Submitted: map[string]bool{}, Accepted: map[string]bool{}, Acked: map[string]bool{}, Ledgered: map[string]bool{}}
 	for i := 0; i <= k && i < len(r.Marks); i++ {
 		switch kind, arg := ParseMark(r.Marks[i]); kind {
 		case MarkSubmit:
@@ -174,18 +179,20 @@ func (r *Record) Progress(k int) Progress {
 			p.Accepted[arg] = true
 		case MarkAck:
 			p.Acked[arg] = true
+		case MarkLedger:
+			p.Ledgered[arg] = true
 		}
 	}
 	return p
 }
 
-// Ledger is the latest store position of an operation acknowledged in p:
-// the position a manager's ledger would hold. Nil when none was recorded.
+// Ledger is the latest store position whose ledger mark is in p: the
+// position a manager's ledger would hold. Nil when none was recorded.
 func (r *Record) Ledger(p Progress) *Position {
 	var best *Position
 	for i := range r.Ops {
 		op := &r.Ops[i]
-		if p.Acked[op.Name] && op.Ledger != nil && (best == nil || op.Ledger.Seq > best.Seq) {
+		if p.Ledgered[op.Name] && op.Ledger != nil && (best == nil || op.Ledger.Seq > best.Seq) {
 			best = op.Ledger
 		}
 	}

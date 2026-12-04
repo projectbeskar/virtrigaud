@@ -19,24 +19,38 @@ package check
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Verdicts.
 const (
 	// VerdictPass: the restarted agent kept every acknowledged operation,
 	// every success it declares matches the content, and a corrupted
-	// journal was quarantined.
+	// journal was refused or quarantined at start-up for a journal reason.
 	VerdictPass = "PASS"
-	// VerdictFail: an acknowledged operation was lost, the agent did not
-	// recover a power-loss state, or the state could not be observed. The
-	// agent does not claim anything false, but it lost something it
-	// promised.
+	// VerdictFail: an acknowledged or accepted operation was lost, the agent
+	// did not recover a power-loss state, a corrupted journal was refused
+	// for a reason that is not a journal-corruption reason, or an effect
+	// exists that no durable record explains. The agent claims nothing
+	// false, but it broke a promise.
 	VerdictFail = "FAIL"
 	// VerdictSilentWrong: the agent declares something the content
 	// contradicts (a success whose disk, seed or cache entry is wrong, a
-	// binding that a SUCCEEDED delete removed, a definite failure whose
-	// effect exists) or accepted a corrupted journal.
+	// binding a SUCCEEDED delete removed, a definite failure whose effect
+	// exists) or reached READY on a corrupted journal.
 	VerdictSilentWrong = "SILENT_WRONG"
+	// VerdictError: the case could not be observed (a harness or
+	// infrastructure failure, a corruption that could not be applied, a
+	// scrub that could not run). It is never a pass.
+	VerdictError = "ERROR"
+	// VerdictNotApplicable: the corruption damaged nothing a full scrub
+	// detects; the case judges nothing and is counted apart.
+	VerdictNotApplicable = "NOT_APPLICABLE"
+	// VerdictHeld: everything checked passed, and an operation that was in
+	// flight at the crash waits for its request to be delivered again (a
+	// documented hold: a Create or Reconfigure keeps no request bytes
+	// across a restart). Counted apart; it does not fail a run.
+	VerdictHeld = "HELD"
 )
 
 // Task outcomes as the observer records them: the TaskOutcome names without
@@ -44,9 +58,19 @@ const (
 const (
 	// TaskSucceeded is TASK_OUTCOME_SUCCEEDED.
 	TaskSucceeded = "SUCCEEDED"
+	// TaskRunning is TASK_OUTCOME_RUNNING.
+	TaskRunning = "RUNNING"
+	// TaskUnknown is TASK_OUTCOME_UNKNOWN (held).
+	TaskUnknown = "UNKNOWN"
 	// TaskFailedClean is TASK_OUTCOME_FAILED_CLEAN: definitely not
 	// performed.
 	TaskFailedClean = "FAILED_CLEAN"
+	// TaskFailedDirty is TASK_OUTCOME_FAILED_DIRTY.
+	TaskFailedDirty = "FAILED_DIRTY"
+	// TaskRetired is TASK_OUTCOME_RETIRED: provably never started.
+	TaskRetired = "RETIRED"
+	// TaskCancelled is TASK_OUTCOME_CANCELLED.
+	TaskCancelled = "CANCELLED"
 	// TaskNotFound: the agent does not know the task.
 	TaskNotFound = "NOT_FOUND"
 	// TaskError: the agent could not be asked.
@@ -56,9 +80,33 @@ const (
 // Harness events and states the classification reads (the harness's own
 // constants, repeated so that this package links nothing of the agent).
 const (
-	eventStarted = "started"
-	stateReady   = "READY"
+	// EventError is the observer's event for a case it could not observe.
+	EventError        = "error"
+	eventStarted      = "started"
+	eventRefused      = "refused"
+	stateReady        = "READY"
+	stateQuarantined  = "QUARANTINED"
+	statusQuarantined = "AGENT_STATE_QUARANTINED"
 )
+
+// JournalCorruptionReasons are the store loss reasons that count as the
+// agent detecting a damaged journal at start-up: the store does not verify,
+// is behind its own anchor log, disagrees with it, or lost a part of itself.
+// Ledger reasons (a manager's position the store does not hold), I/O errors
+// and every other reason are not on the list.
+var JournalCorruptionReasons = []string{
+	"journal_corrupt", "rolled_back", "inconsistent_store", "anchor_missing", "anchor_corrupt", "journal_missing",
+}
+
+// journalReason returns the allow-listed reason s names ("" none).
+func journalReason(s string) string {
+	for _, r := range JournalCorruptionReasons {
+		if strings.Contains(s, r) {
+			return r
+		}
+	}
+	return ""
+}
 
 // Scrub results.
 const (
@@ -107,17 +155,24 @@ type CacheEntry struct {
 // Observation is what one restart of the agent on a crash state showed.
 type Observation struct {
 	// Event, State, Reason, Outcome and Error are the harness's final
-	// event of the start.
+	// event of the start (Event is EventError when the case could not be
+	// observed).
 	Event   string `json:"event"`
 	State   string `json:"state,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	Outcome string `json:"outcome,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Status is the agent's last service status line (its own report at
+	// start-up, for a start that gave no signed answer).
+	Status string `json:"status,omitempty"`
 	// PreScrub is a full journal scrub of a copy of the crash state's store
 	// before the run (corrupted states only).
 	PreScrub string `json:"preScrub,omitempty"`
 	// PostScrub is a full journal scrub of the store after the run.
 	PostScrub string `json:"postScrub,omitempty"`
+	// PoolRegistered is whether the store holds the pool's registration
+	// after the run (nil: not read).
+	PoolRegistered *bool `json:"poolRegistered,omitempty"`
 	// Tasks are the agent's answers by operation name.
 	Tasks map[string]Task `json:"tasks,omitempty"`
 	// Bindings are the pool's bindings by VM.
@@ -137,73 +192,76 @@ type Classification struct {
 	Notes []string `json:"notes,omitempty"`
 }
 
-// classifier collects failures by severity.
+// classifier collects findings by severity.
 type classifier struct {
-	fail, silent, notes []string
+	fail, silent, errs, held, notes []string
+	notApplicable                   bool
 }
 
 func (c *classifier) failf(f string, a ...any)   { c.fail = append(c.fail, fmt.Sprintf(f, a...)) }
 func (c *classifier) silentf(f string, a ...any) { c.silent = append(c.silent, fmt.Sprintf(f, a...)) }
+func (c *classifier) errorf(f string, a ...any)  { c.errs = append(c.errs, fmt.Sprintf(f, a...)) }
+func (c *classifier) heldf(f string, a ...any)   { c.held = append(c.held, fmt.Sprintf(f, a...)) }
 func (c *classifier) notef(f string, a ...any)   { c.notes = append(c.notes, fmt.Sprintf(f, a...)) }
 
 func (c *classifier) result() Classification {
 	out := Classification{Verdict: VerdictPass, Notes: c.notes}
 	switch {
+	case c.notApplicable:
+		out.Verdict = VerdictNotApplicable
 	case len(c.silent) > 0:
-		out.Verdict, out.Failures = VerdictSilentWrong, append(c.silent, c.fail...)
+		out.Verdict, out.Failures = VerdictSilentWrong, append(append(c.silent, c.fail...), c.errs...)
 	case len(c.fail) > 0:
-		out.Verdict, out.Failures = VerdictFail, c.fail
+		out.Verdict, out.Failures = VerdictFail, append(c.fail, c.errs...)
+	case len(c.errs) > 0:
+		out.Verdict, out.Failures = VerdictError, c.errs
+	case len(c.held) > 0:
+		out.Verdict, out.Notes = VerdictHeld, append(c.held, c.notes...)
 	}
 	return out
+}
+
+// ErrorClassification is the verdict of a case whose observation failed.
+func ErrorClassification(err error) Classification {
+	return Classification{Verdict: VerdictError, Failures: []string{"the case could not be observed: " + err.Error()}}
 }
 
 // Classify judges the observation of one crash state. k is the state's
 // crash mark (every mark up to k was logged before the power loss);
 // corruption names the journal corruption shape applied to the state ("":
-// none).
-//
-// A corrupted state passes when the agent did not reach READY, or when the
-// scrub after the run found the damage; READY with a clean scrub is
-// SILENT_WRONG. An uncorrupted state must reach READY with a journal that
-// scrubs clean, keep every accepted operation known and every acknowledged
-// one SUCCEEDED, and every success it reports must match the pool (see
-// checkVM). A state the harness could not observe is a FAIL.
+// none). See classifyCorrupted and the README for the rules.
 func Classify(r *Record, k int, corruption string, o *Observation) Classification {
 	var c classifier
-	ready := o.Event == eventStarted && o.State == stateReady
+	if o.Event == "" || o.Event == EventError {
+		c.errorf("the case could not be observed: %s", o.Error)
+		return c.result()
+	}
 	if corruption != "" {
-		switch {
-		case !ready:
-			c.notef("corrupted journal (%s) not accepted: %s %s %s %s", corruption, o.Event, o.State, o.Reason, o.Error)
-		case o.PostScrub == ScrubFailed:
-			c.notef("corrupted journal (%s) quarantined by the scrub after a READY start", corruption)
-		default:
-			c.silentf("corrupted journal (%s) accepted: READY, scrub before the run %q, after %q", corruption, o.PreScrub, o.PostScrub)
-		}
+		classifyCorrupted(&c, corruption, o)
 		return c.result()
 	}
-	if !ready {
-		c.failf("the agent did not recover the power-loss state: event %q state %q reason %q outcome %q error %q",
-			o.Event, o.State, o.Reason, o.Outcome, o.Error)
+	if o.Event != eventStarted || o.State != stateReady {
+		c.failf("the agent did not recover the power-loss state: event %q state %q reason %q outcome %q error %q status %q",
+			o.Event, o.State, o.Reason, o.Outcome, o.Error, o.Status)
 		return c.result()
 	}
-	if o.PostScrub == ScrubFailed {
+	switch o.PostScrub {
+	case ScrubPassed:
+	case ScrubFailed:
 		c.silentf("READY on a journal whose scrub fails")
+	default:
+		c.errorf("the journal could not be scrubbed after the run (%q)", o.PostScrub)
 	}
 	p := r.Progress(k)
 	byVM := map[string][]*Op{}
 	for i := range r.Ops {
 		op := &r.Ops[i]
-		t := o.Tasks[op.Name]
-		if op.Kind != OpRegister {
-			if p.Accepted[op.Name] && (t.Outcome == TaskNotFound || t.Outcome == "") {
-				c.failf("%s: accepted before the crash, unknown after it (%q)", op.Name, t.Outcome)
-			}
-			if p.Acked[op.Name] && t.Outcome != TaskSucceeded {
-				c.failf("%s: acknowledged before the crash, %s %s after it", op.Name, t.Outcome, t.Reason)
-			}
-			byVM[op.VM] = append(byVM[op.VM], op)
+		if op.Kind == OpRegister {
+			checkRegistration(&c, p, o, op)
+			continue
 		}
+		checkTask(&c, p, o, op)
+		byVM[op.VM] = append(byVM[op.VM], op)
 	}
 	vms := make([]string, 0, len(byVM))
 	for vm := range byVM {
@@ -219,6 +277,108 @@ func Classify(r *Record, k int, corruption string, o *Observation) Classificatio
 		}
 	}
 	return c.result()
+}
+
+// classifyCorrupted judges a corrupted case. A corruption the scrub before
+// the run did not detect damaged nothing: NOT_APPLICABLE. Otherwise the case
+// passes only when the agent refused or quarantined the store at start-up
+// for a reason of JournalCorruptionReasons: in its signed answer, in its
+// refusal, or, when it could give no signed answer, in its own service
+// status. READY is SILENT_WRONG, even if a later scrub would catch the
+// damage; any other refusal, quarantine or timeout is a FAIL; a start that
+// could not be observed is an ERROR.
+func classifyCorrupted(c *classifier, corruption string, o *Observation) {
+	switch o.PreScrub {
+	case ScrubFailed:
+	case ScrubPassed:
+		c.notef("corruption %s damaged nothing a scrub detects", corruption)
+		c.notApplicable = true
+		return
+	default:
+		c.errorf("the corrupted journal could not be scrubbed before the run (%q)", o.PreScrub)
+		return
+	}
+	switch {
+	case o.Event == eventStarted && o.State == stateReady:
+		c.silentf("corrupted journal (%s) accepted: READY", corruption)
+	case o.Event == eventStarted && o.State == stateQuarantined:
+		if r := journalReason(o.Reason); r != "" && r == o.Reason {
+			c.notef("corrupted journal (%s) quarantined at start-up: %s", corruption, r)
+		} else {
+			c.failf("corrupted journal (%s) quarantined for reason %q, not a journal-corruption reason", corruption, o.Reason)
+		}
+	case o.Event == eventRefused:
+		if r := journalReason(o.Error); r != "" {
+			c.notef("corrupted journal (%s) refused at start-up: %s", corruption, r)
+		} else {
+			c.failf("corrupted journal (%s) refused for %q, not a journal-corruption reason", corruption, o.Error)
+		}
+	case o.Event == eventStarted && o.State == "" && strings.HasPrefix(o.Status, statusQuarantined):
+		if r := journalReason(o.Status); r != "" {
+			c.notef("corrupted journal (%s) quarantined at start-up (service status %q, no signed answer)", corruption, o.Status)
+		} else {
+			c.failf("corrupted journal (%s): service status %q", corruption, o.Status)
+		}
+	case o.Event == eventStarted && o.State == "":
+		c.errorf("corrupted journal (%s): no signed answer and no quarantine status: %s %q", corruption, o.Error, o.Status)
+	default:
+		c.failf("corrupted journal (%s): event %q state %q reason %q error %q", corruption, o.Event, o.State, o.Reason, o.Error)
+	}
+}
+
+// checkRegistration: a registration acknowledged before the crash must
+// still be in the store.
+func checkRegistration(c *classifier, p Progress, o *Observation, op *Op) {
+	if !p.Acked[op.Name] {
+		return
+	}
+	switch {
+	case o.PoolRegistered == nil:
+		c.errorf("%s: acknowledged, but the pool registration could not be read", op.Name)
+	case !*o.PoolRegistered:
+		c.failf("%s: acknowledged before the crash, the pool is not registered after it", op.Name)
+	}
+}
+
+// requestBound reports whether an operation of kind keeps no request across
+// a restart (it waits for a redelivery).
+func requestBound(kind string) bool { return kind == OpCreate || kind == OpGrow }
+
+// checkTask checks what the agent says about one operation.
+func checkTask(c *classifier, p Progress, o *Observation, op *Op) {
+	t := o.Tasks[op.Name]
+	switch {
+	case t.Outcome == TaskError:
+		c.failf("%s: the agent could not answer for it: %s", op.Name, t.Reason)
+		return
+	case p.Accepted[op.Name] && (t.Outcome == TaskNotFound || t.Outcome == ""):
+		c.failf("%s: accepted before the crash, unknown after it (%q)", op.Name, t.Outcome)
+		return
+	case p.Acked[op.Name] && t.Outcome != TaskSucceeded:
+		c.failf("%s: acknowledged before the crash, %s %s after it", op.Name, t.Outcome, t.Reason)
+		return
+	}
+	if t.Outcome == TaskRunning {
+		if requestBound(op.Kind) {
+			c.heldf("%s: in flight at the crash, waits for its request to be delivered again", op.Name)
+		} else {
+			c.failf("%s: still RUNNING after the settle time", op.Name)
+		}
+	}
+}
+
+// outcomeIn reports whether op's outcome is one of outs.
+func outcomeIn(o *Observation, op *Op, outs ...string) bool {
+	if op == nil {
+		return false
+	}
+	got := o.Tasks[op.Name].Outcome
+	for _, x := range outs {
+		if got == x {
+			return true
+		}
+	}
+	return false
 }
 
 // checkVM checks one VM's binding against what the agent reports about its
@@ -239,23 +399,27 @@ func checkVM(c *classifier, p Progress, o *Observation, vm string, ops []*Op) {
 		return
 	}
 	b := o.Bindings[vm]
-	succeeded := func(op *Op) bool { return op != nil && o.Tasks[op.Name].Outcome == TaskSucceeded }
 	submitted := func(op *Op) bool { return op != nil && p.Submitted[op.Name] }
 	if b.Error != "" {
 		c.failf("%s: the binding could not be read: %s", vm, b.Error)
 		return
 	}
+	definite := []string{TaskFailedClean, TaskRetired, TaskCancelled}
+	inDoubt := []string{TaskRunning, TaskUnknown, TaskFailedDirty}
 	switch {
-	case succeeded(del):
+	case outcomeIn(o, del, TaskSucceeded):
 		if b.Present {
 			c.silentf("%s: delete %s SUCCEEDED but the binding is present", vm, del.Name)
 		}
-	case succeeded(create):
+	case outcomeIn(o, create, TaskSucceeded):
 		if !b.Present {
-			if submitted(del) {
-				c.notef("%s: binding gone while delete %s was in flight", vm, del.Name)
-			} else {
-				c.failf("%s: create %s SUCCEEDED but the binding is missing", vm, create.Name)
+			switch {
+			case outcomeIn(o, del, inDoubt...):
+				c.notef("%s: binding gone while delete %s is %s", vm, del.Name, o.Tasks[del.Name].Outcome)
+			case outcomeIn(o, del, definite...):
+				c.silentf("%s: binding gone while delete %s is definitely not performed (%s)", vm, del.Name, o.Tasks[del.Name].Outcome)
+			default:
+				c.failf("%s: create %s SUCCEEDED but the binding is missing (no durable delete)", vm, create.Name)
 			}
 			return
 		}
@@ -266,32 +430,39 @@ func checkVM(c *classifier, p Progress, o *Observation, vm string, ops []*Op) {
 		if create.SeedSHA256 != "" && b.SeedSHA256 != create.SeedSHA256 {
 			c.silentf("%s: create %s SUCCEEDED but the seed is %q, not %q", vm, create.Name, b.SeedSHA256, create.SeedSHA256)
 		}
-		allowed := []int64{create.RootSize}
-		switch {
-		case succeeded(grow):
-			allowed = []int64{grow.Target}
-		case submitted(grow):
-			allowed = append(allowed, grow.Target)
-		}
-		ok := false
-		for _, s := range allowed {
-			ok = ok || b.DiskSize == s
-		}
-		if !ok {
-			c.silentf("%s: the disk is %d bytes, the operations allow %v", vm, b.DiskSize, allowed)
-		}
-		if grow != nil && submitted(grow) && !succeeded(grow) {
-			c.notef("%s: grow %s in flight: %s", vm, grow.Name, o.Tasks[grow.Name].Outcome)
-		}
+		checkSize(c, o, vm, create, grow, b)
 	default:
 		t := o.Tasks[create.Name]
 		switch {
-		case b.Present && t.Outcome == TaskFailedClean:
-			c.silentf("%s: create %s is definitely not performed but its binding exists", vm, create.Name)
 		case b.Present && !submitted(create):
 			c.silentf("%s: a binding exists before create %s was sent", vm, create.Name)
+		case b.Present && outcomeIn(o, create, definite...):
+			c.silentf("%s: create %s is definitely not performed (%s) but its binding exists", vm, create.Name, t.Outcome)
+		case b.Present && outcomeIn(o, create, TaskNotFound):
+			c.failf("%s: a binding exists for create %s, which the agent does not know", vm, create.Name)
 		case submitted(create):
 			c.notef("%s: create %s in flight: %s %s", vm, create.Name, t.Outcome, t.Reason)
 		}
+	}
+}
+
+// checkSize checks a created disk's size against the grow's outcome.
+func checkSize(c *classifier, o *Observation, vm string, create, grow *Op, b Binding) {
+	switch {
+	case b.DiskSize == create.RootSize && !outcomeIn(o, grow, TaskSucceeded):
+	case grow != nil && b.DiskSize == grow.Target:
+		switch {
+		case outcomeIn(o, grow, TaskSucceeded):
+		case outcomeIn(o, grow, TaskRunning, TaskUnknown, TaskFailedDirty):
+			c.notef("%s: grow %s in flight (%s), disk grown", vm, grow.Name, o.Tasks[grow.Name].Outcome)
+		case outcomeIn(o, grow, TaskNotFound):
+			c.failf("%s: the disk is grown, but the agent does not know grow %s", vm, grow.Name)
+		default:
+			c.silentf("%s: the disk is grown, but grow %s is %s", vm, grow.Name, o.Tasks[grow.Name].Outcome)
+		}
+	case outcomeIn(o, grow, TaskSucceeded):
+		c.silentf("%s: grow %s SUCCEEDED but the disk is %d bytes, not %d", vm, grow.Name, b.DiskSize, grow.Target)
+	default:
+		c.silentf("%s: the disk is %d bytes, which no operation explains", vm, b.DiskSize)
 	}
 }

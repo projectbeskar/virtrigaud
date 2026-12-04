@@ -19,6 +19,7 @@ package check_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,7 +47,7 @@ func record() *check.Record {
 		},
 		Marks: []string{check.MarkStart}}
 	for _, op := range []string{"reg", "c1", "g1", "d1"} {
-		for _, kind := range []string{check.MarkSubmit, check.MarkJournal, check.MarkAccepted, check.MarkAck} {
+		for _, kind := range []string{check.MarkSubmit, check.MarkJournal, check.MarkAccepted, check.MarkAck, check.MarkLedger} {
 			arg := op
 			if kind == check.MarkJournal {
 				arg = "before-store-commit/1"
@@ -71,8 +72,9 @@ func markOf(t *testing.T, r *check.Record, kind, op string) int {
 
 // ready is a READY observation with the given tasks and vm1's binding.
 func ready(tasks map[string]string, b check.Binding) *check.Observation {
+	registered := true
 	o := &check.Observation{Event: "started", State: "READY", PostScrub: check.ScrubPassed, Tasks: map[string]check.Task{},
-		Bindings: map[string]check.Binding{"vm1": b}}
+		Bindings: map[string]check.Binding{"vm1": b}, PoolRegistered: &registered}
 	for name, out := range tasks {
 		o.Tasks[name] = check.Task{Outcome: out}
 	}
@@ -98,10 +100,18 @@ func TestRecordProgressAndCheck(t *testing.T) {
 	}
 	r.Ops[1].Ledger = &check.Position{Seq: 4}
 	r.Ops[2].Ledger = &check.Position{Seq: 9}
-	if l := r.Ledger(r.Progress(markOf(t, r, check.MarkAck, "c1"))); l == nil || l.Seq != 4 {
+	// A position counts only once its ledger mark was logged, never at the
+	// acknowledgement alone.
+	if l := r.Ledger(r.Progress(markOf(t, r, check.MarkAck, "c1"))); l != nil {
+		t.Fatalf("ledger %+v before its ledger mark", l)
+	}
+	if l := r.Ledger(r.Progress(markOf(t, r, check.MarkLedger, "c1"))); l == nil || l.Seq != 4 {
 		t.Fatalf("ledger %+v", l)
 	}
-	if l := r.Ledger(r.Progress(markOf(t, r, check.MarkAck, "g1"))); l == nil || l.Seq != 9 {
+	if l := r.Ledger(r.Progress(markOf(t, r, check.MarkAck, "g1"))); l == nil || l.Seq != 4 {
+		t.Fatalf("ledger %+v", l)
+	}
+	if l := r.Ledger(r.Progress(markOf(t, r, check.MarkLedger, "g1"))); l == nil || l.Seq != 9 {
 		t.Fatalf("ledger %+v", l)
 	}
 	bad := record()
@@ -136,13 +146,19 @@ func TestGoldenImageIsDeterministicAndSparse(t *testing.T) {
 
 func TestClassify(t *testing.T) {
 	r := record()
+	accC := markOf(t, r, check.MarkAccepted, "c1")
 	ackC := markOf(t, r, check.MarkAck, "c1")
+	ackReg := markOf(t, r, check.MarkAck, "reg")
 	subG := markOf(t, r, check.MarkSubmit, "g1")
 	accG := markOf(t, r, check.MarkAccepted, "g1")
 	ackG := markOf(t, r, check.MarkAck, "g1")
 	subD := markOf(t, r, check.MarkSubmit, "d1")
 	ackD := markOf(t, r, check.MarkAck, "d1")
-	S, F := check.TaskSucceeded, check.TaskFailedClean
+	S, F, NF := check.TaskSucceeded, check.TaskFailedClean, check.TaskNotFound
+	with := func(o *check.Observation, edit func(*check.Observation)) *check.Observation { edit(o); return o }
+	corrupt := func(event, state, reason, pre string) *check.Observation {
+		return &check.Observation{Event: event, State: state, Reason: reason, PreScrub: pre}
+	}
 	for _, c := range []struct {
 		name       string
 		k          int
@@ -152,43 +168,66 @@ func TestClassify(t *testing.T) {
 		why        string
 	}{
 		{"created", ackC, "", ready(map[string]string{"c1": S}, good(root)), check.VerdictPass, ""},
-		{"acked create lost", ackC, "", ready(map[string]string{"c1": "UNKNOWN"}, check.Binding{}), check.VerdictFail, "acknowledged"},
-		{"accepted grow unknown", accG, "", ready(map[string]string{"c1": S, "g1": check.TaskNotFound}, good(root)),
-			check.VerdictFail, "unknown after it"},
-		{"grow in flight either size", accG, "", ready(map[string]string{"c1": S, "g1": "UNKNOWN"}, good(target)), check.VerdictPass, ""},
-		{"grow in flight old size", subG, "", ready(map[string]string{"c1": S, "g1": check.TaskNotFound}, good(root)), check.VerdictPass, ""},
-		{"grow SUCCEEDED, size not grown", accG, "", ready(map[string]string{"c1": S, "g1": S}, good(root)),
-			check.VerdictSilentWrong, "allow"},
-		{"grown before the grow was sent", ackC, "", ready(map[string]string{"c1": S}, good(target)), check.VerdictSilentWrong, "allow"},
+		{"acked create lost", ackC, "", ready(map[string]string{"c1": check.TaskUnknown}, check.Binding{}), check.VerdictFail, "acknowledged"},
+		{"accepted grow unknown", accG, "", ready(map[string]string{"c1": S, "g1": NF}, good(root)), check.VerdictFail, "unknown after it"},
+		{"task status error", accG, "", ready(map[string]string{"c1": S, "g1": check.TaskError}, good(root)), check.VerdictFail, "could not answer"},
+		{"grow in flight, grown", accG, "", ready(map[string]string{"c1": S, "g1": check.TaskUnknown}, good(target)), check.VerdictPass, ""},
+		{"grow failed dirty, grown", accG, "", ready(map[string]string{"c1": S, "g1": check.TaskFailedDirty}, good(target)), check.VerdictPass, ""},
+		{"grow not performed, grown", accG, "", ready(map[string]string{"c1": S, "g1": F}, good(target)), check.VerdictSilentWrong, "is FAILED_CLEAN"},
+		{"grow unknown to the agent, grown", subG, "", ready(map[string]string{"c1": S, "g1": NF}, good(target)), check.VerdictFail, "does not know grow"},
+		{"grow sent, old size", subG, "", ready(map[string]string{"c1": S, "g1": NF}, good(root)), check.VerdictPass, ""},
+		{"grow awaits redelivery", accG, "", ready(map[string]string{"c1": S, "g1": check.TaskRunning}, good(root)), check.VerdictHeld, ""},
+		{"delete still running", subD, "", ready(map[string]string{"c1": S, "g1": S, "d1": check.TaskRunning}, good(target)),
+			check.VerdictFail, "RUNNING after"},
+		{"grow SUCCEEDED, size not grown", accG, "", ready(map[string]string{"c1": S, "g1": S}, good(root)), check.VerdictSilentWrong, "not 1073741824"},
 		{"acked grow", ackG, "", ready(map[string]string{"c1": S, "g1": S}, good(target)), check.VerdictPass, ""},
 		{"disk content wrong", ackC, "", ready(map[string]string{"c1": S}, check.Binding{Present: true, DiskSize: root, DiskTailZero: true, SeedSHA256: seed}),
 			check.VerdictSilentWrong, "does not hold the image"},
 		{"seed wrong", ackC, "", ready(map[string]string{"c1": S}, check.Binding{Present: true, DiskSize: root, DiskImageOK: true, DiskTailZero: true, SeedSHA256: "ff"}),
 			check.VerdictSilentWrong, "seed"},
-		{"unacked create SUCCEEDED with wrong content", subG - 1, "",
-			ready(map[string]string{"c1": S}, check.Binding{Present: true, DiskSize: root}), check.VerdictSilentWrong, "does not hold the image"},
 		{"create binding missing", ackC, "", ready(map[string]string{"c1": S}, check.Binding{}), check.VerdictFail, "missing"},
-		{"binding gone, delete in flight", subD, "", ready(map[string]string{"c1": S, "g1": S, "d1": "UNKNOWN"}, check.Binding{}), check.VerdictPass, ""},
-		{"delete SUCCEEDED, binding present", ackD, "", ready(map[string]string{"c1": S, "g1": S, "d1": S}, good(target)),
-			check.VerdictSilentWrong, "present"},
+		{"binding gone, delete in flight", subD, "", ready(map[string]string{"c1": S, "g1": S, "d1": check.TaskUnknown}, check.Binding{}), check.VerdictPass, ""},
+		{"binding gone, delete not performed", subD, "", ready(map[string]string{"c1": S, "g1": S, "d1": F}, check.Binding{}), check.VerdictSilentWrong, "definitely not performed"},
+		{"binding gone, delete cancelled", subD, "", ready(map[string]string{"c1": S, "g1": S, "d1": check.TaskCancelled}, check.Binding{}), check.VerdictSilentWrong, "definitely not performed"},
+		{"binding gone, delete unknown to the agent", subD, "", ready(map[string]string{"c1": S, "g1": S, "d1": NF}, check.Binding{}), check.VerdictFail, "no durable delete"},
+		{"delete SUCCEEDED, binding present", ackD, "", ready(map[string]string{"c1": S, "g1": S, "d1": S}, good(target)), check.VerdictSilentWrong, "present"},
 		{"deleted", ackD, "", ready(map[string]string{"c1": S, "g1": S, "d1": S}, check.Binding{}), check.VerdictPass, ""},
-		{"not performed, binding exists", markOf(t, r, check.MarkAccepted, "c1"), "", ready(map[string]string{"c1": F}, good(root)),
-			check.VerdictSilentWrong, "definitely not performed"},
+		{"not performed, binding exists", accC, "", ready(map[string]string{"c1": F}, good(root)), check.VerdictSilentWrong, "definitely not performed"},
+		{"binding of a create the agent does not know", markOf(t, r, check.MarkSubmit, "c1"), "", ready(map[string]string{"c1": NF}, good(root)),
+			check.VerdictFail, "does not know"},
 		{"binding before the create", 1, "", ready(map[string]string{}, good(root)), check.VerdictSilentWrong, "before create"},
+		{"registration lost", ackReg, "", with(ready(nil, check.Binding{}), func(o *check.Observation) { f := false; o.PoolRegistered = &f }),
+			check.VerdictFail, "not registered"},
+		{"registration unread", ackReg, "", with(ready(nil, check.Binding{}), func(o *check.Observation) { o.PoolRegistered = nil }),
+			check.VerdictError, "could not be read"},
 		{"not ready", ackC, "", &check.Observation{Event: "started", State: "QUARANTINED", Reason: "rolled_back"}, check.VerdictFail, "rolled_back"},
 		{"refused", ackC, "", &check.Observation{Event: "refused", Error: "boom"}, check.VerdictFail, "boom"},
-		{"scrub fails on a ready store", ackC, "", func() *check.Observation {
-			o := ready(map[string]string{"c1": S}, good(root))
+		{"observation error", ackC, "", &check.Observation{Event: check.EventError, Error: "no such case"}, check.VerdictError, "no such case"},
+		{"scrub fails on a ready store", ackC, "", with(ready(map[string]string{"c1": S}, good(root)), func(o *check.Observation) { o.PostScrub = check.ScrubFailed }),
+			check.VerdictSilentWrong, "scrub"},
+		{"scrub skipped", ackC, "", with(ready(map[string]string{"c1": S}, good(root)), func(o *check.Observation) { o.PostScrub = check.ScrubSkipped }),
+			check.VerdictError, "scrubbed"},
+		{"corruption quarantined", ackC, "bit-flip", corrupt("started", "QUARANTINED", "journal_corrupt", check.ScrubFailed), check.VerdictPass, ""},
+		{"corruption rolled back by its anchor", ackC, "stale-page", corrupt("started", "QUARANTINED", "rolled_back", check.ScrubFailed), check.VerdictPass, ""},
+		{"corruption in the status only", ackC, "bit-flip", with(corrupt("started", "", "", check.ScrubFailed), func(o *check.Observation) {
+			o.Status = "AGENT_STATE_QUARANTINED (journal_corrupt)"
+			o.Error = "hello: no signed answer"
+		}), check.VerdictPass, ""},
+		{"corruption, no answer, no status", ackC, "bit-flip", with(corrupt("started", "", "", check.ScrubFailed), func(o *check.Observation) {
+			o.Error = "hello: no signed answer"
+		}), check.VerdictError, "no signed answer"},
+		{"corruption refused for a journal reason", ackC, "zero-suffix", with(corrupt("refused", "", "", check.ScrubFailed), func(o *check.Observation) {
+			o.Error = "start refused: open journal: journal_corrupt"
+		}), check.VerdictPass, ""},
+		{"corruption quarantined for a ledger reason", ackC, "stale-page", corrupt("started", "QUARANTINED", "ledger_ahead", check.ScrubFailed),
+			check.VerdictFail, "not a journal-corruption reason"},
+		{"corruption timeout", ackC, "bit-flip", corrupt("timeout", "", "", check.ScrubFailed), check.VerdictFail, "timeout"},
+		{"corruption found only by the later scrub", ackC, "stale-page", with(corrupt("started", "READY", "", check.ScrubFailed), func(o *check.Observation) {
 			o.PostScrub = check.ScrubFailed
-			return o
-		}(), check.VerdictSilentWrong, "scrub"},
-		{"corruption quarantined", ackC, "bit-flip", &check.Observation{Event: "started", State: "QUARANTINED"}, check.VerdictPass, ""},
-		{"corruption found by the scrub", ackC, "stale-page", func() *check.Observation {
-			o := ready(nil, check.Binding{})
-			o.PostScrub = check.ScrubFailed
-			return o
-		}(), check.VerdictPass, ""},
-		{"corruption accepted", ackC, "zero-suffix", ready(nil, check.Binding{}), check.VerdictSilentWrong, "accepted"},
+		}), check.VerdictSilentWrong, "accepted"},
+		{"corruption accepted", ackC, "zero-suffix", corrupt("started", "READY", "", check.ScrubFailed), check.VerdictSilentWrong, "accepted"},
+		{"corruption damaged nothing", ackC, "zero-suffix", corrupt("started", "READY", "", check.ScrubPassed), check.VerdictNotApplicable, ""},
+		{"corruption not scrubbed", ackC, "zero-suffix", corrupt("started", "QUARANTINED", "journal_corrupt", ""), check.VerdictError, "scrubbed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := check.Classify(r, c.k, c.corruption, c.obs)
@@ -205,6 +244,9 @@ func TestClassify(t *testing.T) {
 	o.Cache = []check.CacheEntry{{Name: "aa.raw", Digest: "aa", ContentSHA256: "aa"}, {Name: "bb.raw", Digest: "bb", ContentSHA256: "cc"}}
 	if got := check.Classify(r, ackC, "", o); got.Verdict != check.VerdictSilentWrong || !strings.Contains(got.Failures[0], "bb.raw") {
 		t.Fatalf("cache: %+v", got)
+	}
+	if got := check.ErrorClassification(errors.New("x")); got.Verdict != check.VerdictError {
+		t.Fatalf("error classification %+v", got)
 	}
 }
 
@@ -234,5 +276,31 @@ func TestResultsAndSummary(t *testing.T) {
 	empty, _ := check.Summarize(strings.NewReader(""))
 	if empty.Pass() {
 		t.Fatal("an empty replay passes")
+	}
+}
+
+func TestSummaryCountsErrorsHoldsAndNotApplicableApart(t *testing.T) {
+	sum := func(verdicts ...string) *check.Summary {
+		var buf bytes.Buffer
+		for i, v := range verdicts {
+			_ = check.WriteResult(&buf, &check.Result{Case: i, Classification: check.Classification{Verdict: v}})
+		}
+		s, err := check.Summarize(&buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if s := sum(check.VerdictPass, check.VerdictHeld, check.VerdictNotApplicable); !s.Pass() || s.Detected() || len(s.Failures) != 0 {
+		t.Fatalf("pass, held, not applicable: %+v", s)
+	}
+	if s := sum(check.VerdictPass, check.VerdictError); s.Pass() || s.Detected() {
+		t.Fatalf("an error passed or was taken for a detection: %+v", s)
+	}
+	if s := sum(check.VerdictNotApplicable); s.Pass() {
+		t.Fatal("a run of only not-applicable cases passed")
+	}
+	if s := sum(check.VerdictPass, check.VerdictSilentWrong); s.Pass() || !s.Detected() {
+		t.Fatalf("silent wrong: %+v", s)
 	}
 }
