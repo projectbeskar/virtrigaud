@@ -123,13 +123,22 @@ list of unflushed blocks and logs that list in one batch just before the
 next FLUSH entry (`normal_end_io`, and the splice of `unflushed_blocks` in
 `log_writes_map`). A volatile write logged after a mark may have completed
 before it. So the model never reads time from a volatile write's log
-position:
+position.
 
-- a volatile write counts as surely following only the marks logged before
-  the previous FLUSH entry (that FLUSH entry is logged when it completed,
-  and the write completed after it was submitted);
-- a FUA write counts as surely following the marks logged before it except
-  the last one (it may have been in flight across one mark);
+Its one timing heuristic is the **in-flight allowance** A
+(`plan -in-flight-marks`, default 1): the number of marks that may be
+logged while one I/O (a write or a FLUSH) is in flight, between its
+submission and its completion.
+
+- a volatile write counts as surely following only the marks logged A marks
+  before the previous FLUSH entry (that FLUSH entry is logged when it
+  completed, the FLUSH itself may have been in flight across A marks, and
+  the write completed after it was submitted);
+- a FUA write counts as surely following the marks logged A marks before it;
+- a crash before a FLUSH completed may keep, besides its own batch, the
+  writes of the next batch (they may have completed while it was in flight):
+  the FLUSH's volatile subsets cover both batches, and an `in-flight` state
+  keeps all of them;
 - a state's **crash mark** is the last mark logged before the last entry it
   holds that is logged on completion (a FLUSH before its `upto`, or a FUA
   write it keeps); the start mark always precedes the crash.
@@ -150,8 +159,8 @@ A J state and a P state can be seen together only if:
 Every compatible pair is a possible crash; `plan` takes every state of each
 device at least once (its partner drawn among the compatible ones), plus
 `-random N` further compatible pairs, or `-exhaustive` for all of them. The
-rule assumes that a FUA write is in flight across at most one mark; that is
-its one assumption about timing.
+in-flight allowance is the rule's one assumption about timing; a larger A
+admits more pairs.
 
 Every operation acknowledged at or before a case's crash mark was
 acknowledged before the power loss, and the attestation uses the position of
@@ -180,20 +189,25 @@ record's tasks to leave RUNNING, asks the agent about every operation
 (`TaskStatus`), stops it, reads whether the store holds the pool's
 registration, scrubs the journal in full, and reads the pool.
 
+A Create or Reconfigure keeps no request across a restart: one in flight at
+the crash waits for its request to be delivered again. The checker does what
+the manager would: it delivers the same attempt again (the record keeps the
+request, the op id, the digest salt and the epoch holder; the grant is
+minted afresh under the fixture's grant anchor, since the first one has
+expired) and waits up to another 30 s for a terminal outcome. An operation
+still RUNNING then is a FAIL; nothing is held.
+
 Verdicts: **PASS**, **FAIL**, **SILENT_WRONG**, **ERROR** (the case could
 not be observed: a harness or infrastructure failure, a corruption that
-could not be applied, a scrub that could not run), **NOT_APPLICABLE** (the
-corruption damaged nothing a full scrub detects) and **HELD** (everything
-passed, and an operation in flight at the crash waits for its request to be
-delivered again: a Create or Reconfigure keeps no request bytes across a
-restart).
+could not be applied, a scrub that could not run) and **NOT_APPLICABLE**
+(the corruption damaged nothing a full scrub detects).
 
 | Rule | Verdict when broken |
 |---|---|
 | The agent reaches `READY` on an uncorrupted state, and its journal then scrubs clean | FAIL (not ready); SILENT_WRONG (scrub fails); ERROR (no scrub) |
 | Every operation accepted before the crash is still known, and the agent answers for it | FAIL |
 | Every operation acknowledged before the crash is `SUCCEEDED` | FAIL |
-| A Delete still `RUNNING` after the settle time (it needs no request) | FAIL |
+| No operation still `RUNNING` after the settle time (a Create or Reconfigure: after its redelivery too) | FAIL |
 | A registration acknowledged before the crash is still in the store | FAIL |
 | A `SUCCEEDED` create: the binding exists (unless its delete is `RUNNING`, `UNKNOWN` or `FAILED_DIRTY`) | FAIL, or SILENT_WRONG when the delete is `FAILED_CLEAN`, `RETIRED` or `CANCELLED` |
 | A `SUCCEEDED` create: the disk starts with the image, the rest is zero, the seed matches the one recorded | SILENT_WRONG |
@@ -203,13 +217,18 @@ restart).
 | No binding of a create the agent does not know | FAIL |
 | Every published cache entry's content matches its digest | SILENT_WRONG |
 | A filesystem of the state mounts | FAIL |
-| **Corrupted journal**: the agent refuses or quarantines the store at start-up for a journal-corruption reason (`journal_corrupt`, `rolled_back`, `inconsistent_store`, `anchor_missing`, `anchor_corrupt`, `journal_missing`), in its signed answer, its refusal or, when it can sign no answer, its own start-up report | SILENT_WRONG when it reaches `READY` (even if a later scrub would catch the damage); FAIL for any other reason (a ledger reason, a timeout); ERROR when nothing could be observed |
+| **Corrupted journal**: the agent refuses or quarantines the store at start-up for a journal-corruption reason (`journal_corrupt`, `rolled_back`, `inconsistent_store`, `anchor_missing`, `anchor_corrupt`, `journal_missing`), in its signed answer, its refusal or, when it can sign no answer, its own start-up report | SILENT_WRONG when it reaches `READY` (in an answer, or in its start-up report without one; even if a later scrub would catch the damage); FAIL for any other reason (a ledger reason, a timeout); ERROR when nothing could be observed |
 
+The quarantine reason is judged on the agent's **raw** reason, from its own
+start-up log line: a signed answer to a request that is not ledger-aware
+(the harness's Hello) reports a ledger quarantine as `rolled_back`. Raw
 `rolled_back` is the journal's own reason for a store behind its anchor log
-(a stale page puts back an older store); the ledger reasons (`ledger_*`) are
-not on the list. The success checks apply whether or not the operation was
-acknowledged. In-flight operations may end held, unknown or failed; they are
-recorded as notes.
+(a stale page puts back an older store); any raw `ledger_*` reason is a
+FAIL, and an answered `rolled_back` with no raw reason is an ERROR. A
+refusal text counts only when it holds an allow-listed reason as a whole
+word and no ledger reason. The success checks apply whether or not the operation was
+acknowledged. Operations in flight at the crash may end unknown or failed;
+they are recorded as notes.
 
 ## Result format
 
@@ -226,7 +245,8 @@ recorded as notes.
 ```
 
 `summary-<fs>-<topology>.json` counts the verdicts, by state kinds and by
-corruption shape, and lists the first 50 cases that did not pass.
+corruption shape, the corruptions applied per shape (`applied`: neither
+NOT_APPLICABLE nor ERROR), and lists the first 50 cases that did not pass.
 `xcheck.jsonl` has one line per mark and barrier per device: the log tag
 (`j`, `p` or `d`), the point, the replay-log arguments and `IDENTICAL` or
 `DIFFER`. `plan/states-<device>.json` and `plan/plan.jsonl` reproduce every
@@ -236,20 +256,27 @@ case from the logs and the seed.
 
 - every run (XFS and ext4, two-device and single-device): **0 FAIL,
   0 SILENT_WRONG and 0 ERROR**, every planned case with a result line, with
-  at least 2,000 judged cases (PASS or HELD) per filesystem per topology
+  at least 2,000 judged cases (PASS) per filesystem per topology
   (`run-all.sh` asks for 2,000 random pairs on top of the covering ones);
-  NOT_APPLICABLE and HELD cases are counted apart;
+  NOT_APPLICABLE cases are counted apart; with corrupted cases planned, each
+  corruption shape applied at least `VRTG_MIN_APPLIED` times (default 1);
 - `xcheck.jsonl`: every point `IDENTICAL`, every replay-log run exiting 0;
 - `mutation.sh`: every storage durability guard (`*-sync-*`) switched off
   is killed on at least one filesystem (the replay finds a FAIL or
   SILENT_WRONG, or the workload ends because the agent refused or did not
   perform an operation), or carries a written masking reason; a run that
-  could not judge a guard is an error, never a kill.
+  could not judge a guard is an error, never a kill; and the unmutated
+  baseline, recorded and replayed first, passes.
 
 `vrtg-storage-replay summary` and `replay.sh` exit 0 for a pass, 3 when a
 FAIL or SILENT_WRONG was found, and 4 for ERROR cases, no judged case, a
-missing result or a cross-check difference; `record.sh` (the workload) exits
-3 when the agent refused or did not perform an operation.
+corruption shape applied too rarely (`summary -min-applied`), a missing
+result or a cross-check failure; `record.sh` (the workload) exits 3 when the
+agent refused an operation (an answer in its own error domain) or did not
+perform one, and 4 for an infrastructure failure (transport, internal,
+unknown or authentication errors, the helper). Each mark and the
+registration are bounded to 30 s, so a hung helper cannot hold the agent's
+journal lock.
 
 ## Running it in a test VM
 
