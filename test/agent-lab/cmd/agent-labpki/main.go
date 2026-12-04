@@ -55,72 +55,28 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
-	"github.com/projectbeskar/virtrigaud/internal/hostidentity/hostidentitytest"
 	agentv1 "github.com/projectbeskar/virtrigaud/proto/rpc/agent/v1"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+	"github.com/projectbeskar/virtrigaud/test/agent-lab/internal/labpki"
 )
 
-// Fixed names of the lab identity.
-const (
-	defaultTrustDomain = "lab.example.test"
-	hostNamespace      = "hosts"
-	providerNamespace  = "infra"
-	providerName       = "ch"
-	providerUID        = "0b7a1c3e-1111-4222-8333-944455556666"
-)
-
-// Output layout.
-const (
-	dirTrust     = "trust"
-	dirSigner    = "signer"
-	dirPKI       = "pki"
-	dirProvider  = "provider"
-	fileHostID   = "host-id"
-	fileClient   = "client.crt"
-	fileKey      = "client.key"
-	fileGrantCA  = "grant-ca.pem"
-	fileGrantKey = "grant-ca.key"
-	fileRecord   = "record.json"
-)
-
-// labRecord is what burst needs of the enrolment: the host name and the
-// record the host certificate carries.
-type labRecord struct {
-	// Host is the host's name in its URI identity.
-	Host string `json:"host"`
-	// ProviderUID is the Provider the host is enrolled with.
-	ProviderUID string `json:"providerUid"`
-	// EnrolmentID is the enrolment identifier.
-	EnrolmentID []byte `json:"enrolmentId"`
-	// InstallID is the manager installation identifier.
-	InstallID []byte `json:"installId"`
-}
-
-// fatalT adapts the test helpers to a command: a failure ends the process.
+// fatalT is kept for the one draw that cannot fail in practice: a failure
+// ends the process.
 type fatalT struct{}
 
-// Helper implements hostidentitytest.T.
-func (fatalT) Helper() {}
-
-// Fatalf implements hostidentitytest.T.
+// Fatalf reports the failure and exits.
 func (fatalT) Fatalf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "agent-labpki: "+format+"\n", args...)
 	os.Exit(1)
@@ -154,96 +110,29 @@ func main() {
 func gen(args []string) error {
 	fs := flag.NewFlagSet("gen", flag.ContinueOnError)
 	out := fs.String("out", "", "output directory (created)")
-	host := fs.String("host", "host-a", "the host's name in its URI identity")
-	td := fs.String("trust-domain", defaultTrustDomain, "the trust domain")
+	host := fs.String("host", labpki.DefaultHost, "the host's name in its URI identity")
+	td := fs.String("trust-domain", labpki.DefaultTrustDomain, "the trust domain")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *out == "" {
 		return errors.New("gen: -out is required")
 	}
-	t := fatalT{}
-	hostCA, providerCA, grantCA := hostidentitytest.NewConstrainedCA(t, *td), hostidentitytest.NewCA(t), hostidentitytest.NewCA(t)
-	hostKey := hostidentitytest.NewKey(t)
-	hostURI, err := hostidentity.HostURI(*td, hostNamespace, *host)
-	if err != nil {
-		return fmt.Errorf("host URI: %w", err)
-	}
-	rec := hostidentity.Record{
-		EnrolmentID: randomID(), ProviderUID: providerUID, InstallID: randomID(), Mode: hostidentity.ModeIdentity,
-	}
-	csr := hostidentitytest.NewCSR(t, hostKey, hostidentitytest.CSROptions{URIs: hostidentity.RequestURIs(hostURI, rec)})
-	hostCert := hostCA.Issue(t, csr, hostidentitytest.IssueOptions{})
-
-	pid := trust.ProviderIdentity{TrustDomain: *td, Namespace: providerNamespace, Name: providerName}
-	clientKey := hostidentitytest.NewKey(t)
-	clientCSR := hostidentitytest.NewCSR(t, clientKey, hostidentitytest.CSROptions{URIs: []string{pid.String() + "/" + providerUID}})
-	clientCert := providerCA.Issue(t, clientCSR, hostidentitytest.IssueOptions{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
-
-	hostKeyPEM, err := keyPEM(hostKey)
+	hostURI, err := labpki.Generate(*out, labpki.Options{Host: *host, TrustDomain: *td})
 	if err != nil {
 		return err
-	}
-	clientKeyPEM, err := keyPEM(clientKey)
-	if err != nil {
-		return err
-	}
-	grantKeyPEM, err := keyPEM(grantCA.Key)
-	if err != nil {
-		return err
-	}
-	recJSON, err := json.Marshal(labRecord{Host: *host, ProviderUID: rec.ProviderUID, EnrolmentID: rec.EnrolmentID,
-		InstallID: rec.InstallID})
-	if err != nil {
-		return fmt.Errorf("encode the record: %w", err)
-	}
-	files := []struct {
-		path string
-		data []byte
-	}{
-		{filepath.Join(dirTrust, trust.FileHostCA), hostCA.PEM},
-		{filepath.Join(dirTrust, trust.FileProviderCA), providerCA.PEM},
-		{filepath.Join(dirTrust, trust.FileGrantAnchors), grantCA.PEM},
-		{filepath.Join(dirTrust, trust.FileProviderSANs), []byte("# Providers this host serves\n" + pid.String() + "\n")},
-		{filepath.Join(dirSigner, trust.FileHostKey), hostKeyPEM},
-		{filepath.Join(dirPKI, trust.FileHostCert), hostCert},
-		{fileHostID, []byte(hostURI + "\n")},
-		{filepath.Join(dirProvider, fileClient), clientCert},
-		{filepath.Join(dirProvider, fileKey), clientKeyPEM},
-		{filepath.Join(dirProvider, trust.FileHostCA), hostCA.PEM},
-		{filepath.Join(dirProvider, fileGrantCA), grantCA.PEM},
-		{filepath.Join(dirProvider, fileGrantKey), grantKeyPEM},
-		{filepath.Join(dirProvider, fileRecord), recJSON},
-	}
-	for _, f := range files {
-		p := filepath.Join(*out, f.path)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			return fmt.Errorf("create %s: %w", filepath.Dir(p), err)
-		}
-		if err := os.WriteFile(p, f.data, 0o600); err != nil {
-			return fmt.Errorf("write %s: %w", p, err)
-		}
 	}
 	fmt.Println(hostURI)
 	return nil
 }
 
-// randomID returns a fresh enrolment-record identifier.
+// randomID returns a fresh random identifier.
 func randomID() []byte {
 	id, err := hostidentity.NewEnrolmentID(rand.Reader)
 	if err != nil {
 		fatalT{}.Fatalf("draw an identifier: %v", err)
 	}
 	return id
-}
-
-// keyPEM encodes a private key as PKCS #8 PEM.
-func keyPEM(key any) ([]byte, error) {
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return nil, fmt.Errorf("encode key: %w", err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
 }
 
 // helloResult is hello's output line.
@@ -277,44 +166,7 @@ func hello(args []string, info bool) error {
 }
 
 // dial connects to the agent at addr as the lab Provider of dir.
-func dial(dir, addr string) (*grpc.ClientConn, error) {
-	pdir := filepath.Join(dir, dirProvider)
-	cert, err := tls.LoadX509KeyPair(filepath.Join(pdir, fileClient), filepath.Join(pdir, fileKey))
-	if err != nil {
-		return nil, fmt.Errorf("load the Provider identity: %w", err)
-	}
-	caPEM, err := os.ReadFile(filepath.Join(pdir, trust.FileHostCA)) // #nosec G304 -- a lab path given on the command line
-	if err != nil {
-		return nil, fmt.Errorf("read the host identity issuer: %w", err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("no certificate in the host identity issuer file")
-	}
-	cfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		// The agent's certificate carries URI names only, so the default
-		// host name check cannot apply; the chain is verified below.
-		// VerifyConnection runs on every handshake, resumed sessions included.
-		InsecureSkipVerify: true, // #nosec G402 -- verified in VerifyConnection
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			if len(cs.PeerCertificates) == 0 {
-				return errors.New("the agent sent no certificate")
-			}
-			leaf := cs.PeerCertificates[0]
-			if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots}); err != nil {
-				return fmt.Errorf("verify the agent's certificate: %w", err)
-			}
-			return nil
-		},
-	}
-	cc, err := grpc.NewClient(addr, grpc.WithTransportCredentials(credentials.NewTLS(cfg)))
-	if err != nil {
-		return nil, fmt.Errorf("dial %s: %w", addr, err)
-	}
-	return cc, nil
-}
+func dial(dir, addr string) (*grpc.ClientConn, error) { return labpki.Dial(dir, addr) }
 
 // helloCall calls Hello (or GetHostInfo) and prints the result line.
 func helloCall(ctx context.Context, cc *grpc.ClientConn, info bool) error {
