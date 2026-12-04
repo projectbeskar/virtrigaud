@@ -41,8 +41,9 @@ limitations under the License.
 //     owner, inventory root); nothing on the agent's verification of the
 //     Provider, the grants or its own store is replaced.
 //
-// The command test/agent-lab/cmd/vrtg-agent-harness drives these; its README
-// documents the interface the replay driver builds on.
+// The command test/agent-lab/cmd/vrtg-agent-harness drives these;
+// test/agent-lab/harness/README.md documents the interface the replay driver
+// builds on.
 //
 // Every file of this package except this one is compiled only with the
 // virtrigaud_dev build tag, and no release binary links it (see

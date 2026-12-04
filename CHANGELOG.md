@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-04 11:08] - Attestation harness for the per-host agent (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `test/agent-lab/harness`: A development-only harness that lets the real agent start-up (`fakestorage` executor, real store, real signer protocol) reach ready with no manager and no Provider, for power-loss replay tests: `Init` writes a lab fixture and a pristine state directory that the agent enrolled from its host certificate and that the harness attested once; `Provider` dials the agent as the lab Provider over mutual TLS, verifies every signed answer with `hostidentity.VerifyAnswer` as the manager does and attests the agent with a grant signed under the fixture's grant anchor, at the store's own or a given ledger position; `StartAgent` and `RunToStart` run the agent's real start-up in process for runners without root, replacing only the development-build host overrides of `daemon.Options` (host probe, user ids, trust file owner, inventory root). No agent-side check is relaxed: tests show the agent reaching ready, refusing a grant under another anchor, quarantining its store on a ledger position it does not hold, refusing a Provider identity from another issuer and refusing a state directory without its provisioning marker.
+- `test/agent-lab/cmd/vrtg-agent-harness`: The harness command (`init`, `run`, `serve`, `status`), one JSON event per line and exit codes for ready, not ready, refused and harness failure; `serve` attests the real `vrtg-agent` binary started elsewhere.
+- `test/agent-lab/harness/release_absent_test.go`: Runs in release and development builds: without the development build tag the harness compiles to its package comment and its command to nothing, no binary under `cmd/` links the harness or the test helpers it uses, and a release `vrtg-agent` carries none of their symbols.
+- `test/agent-lab/harness/README.md`, `test/agent-lab/README.md`: The harness's design, directory layout, commands, events, exit codes and the contract the replay driver builds on.
+
+### Changed
+- `test/agent-lab/cmd/agent-labpki`, `test/agent-lab/internal/labpki`: The lab identity (`agent-labpki gen`, its Provider dial and grant anchor loading) moves into a shared package that returns errors instead of exiting; the command's flags, output and file layout are unchanged.
+
+### Why
+Power-loss replay tests must start the real agent from thousands of crash images of its state directory and storage pool, inside disposable test VMs, where no manager or Provider exists to attest it; the harness stands in for them without any agent-side bypass.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Test tooling only, compiled only with the development build tag; no shipped binary, CRD or protobuf changes.
+
 ## [2026-12-02 13:46] - Host storage state in the signed host answer, StorageReady condition and placement filter
 **Author:** @wrkode (William Rizzo)
 
