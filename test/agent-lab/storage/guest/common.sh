@@ -5,11 +5,18 @@
 #
 # The scripts create loop devices and device-mapper targets, make and mount
 # filesystems and write to raw block devices. Every script refuses to run
-# unless VRTG_DISPOSABLE_GUEST=1 is set; set it only inside a throw-away VM.
+# unless all of these hold: VRTG_DISPOSABLE_GUEST=1 is set, it runs as root,
+# systemd-detect-virt reports a virtual machine, and the marker file
+# /etc/vrtg-disposable-guest exists. The disposable VM image must ship that
+# marker; never create it on a host that is not a throw-away VM.
 set -euo pipefail
 
-# guard refuses to run outside a disposable test VM, or as another user than
-# root.
+# DISPOSABLE_MARKER is the file the disposable VM image ships.
+DISPOSABLE_MARKER=/etc/vrtg-disposable-guest
+
+# guard refuses to run outside a disposable test VM: without
+# VRTG_DISPOSABLE_GUEST=1, as another user than root, outside a virtual
+# machine, or without the image's marker file.
 guard() {
   if [ "${VRTG_DISPOSABLE_GUEST:-}" != 1 ]; then
     echo "refusing to run: these scripts create loop and device-mapper devices and filesystems." >&2
@@ -18,6 +25,14 @@ guard() {
   fi
   if [ "$(id -u)" != 0 ]; then
     echo "run as root inside the disposable test VM" >&2
+    exit 2
+  fi
+  if ! systemd-detect-virt --vm -q; then
+    echo "refusing to run: systemd-detect-virt does not report a virtual machine" >&2
+    exit 2
+  fi
+  if [ ! -f "$DISPOSABLE_MARKER" ]; then
+    echo "refusing to run: $DISPOSABLE_MARKER is missing (the disposable VM image ships it)" >&2
     exit 2
   fi
 }
@@ -74,30 +89,46 @@ json_field() {
   sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" <<<"$2" | head -1
 }
 
-# helper_loop DEVS...: the root helper of the workload. It reads one request
-# per line on stdin and answers on stdout: "MARK <text>" writes the mark to
-# every device of DEVS in order (the pool device first), "REGISTER <socket>
-# <name> <path> <uid>" registers the pool through the agent's admin socket.
-helper_loop() {
-  local line verb rest ok out sock name path uid d
+# mark_loop DEVS...: the root helper's mark loop. It reads one request per
+# line on stdin and answers on stdout: "MARK <text>" writes the mark to every
+# device of DEVS in order (the pool device first), then answers "OK".
+mark_loop() {
+  local line verb rest ok d
   while IFS= read -r line; do
     verb=${line%% *}
     rest=${line#* }
-    case "$verb" in
-      MARK)
-        ok=1
-        for d in "$@"; do dmsetup message "$d" 0 mark "$rest" || ok=0; done
-        if [ "$ok" = 1 ]; then echo OK; else echo "ERR dmsetup message failed"; fi
-        ;;
-      REGISTER)
-        read -r sock name path uid <<<"$rest"
-        if out=$("$TOOL" register -socket "$sock" -name "$name" -path "$path" -agent-uid "$uid" 2>&1); then
-          echo OK
-        else
-          echo "ERR ${out//$'\n'/ }"
-        fi
-        ;;
-      *) echo "ERR unknown request" ;;
-    esac
+    if [ "$verb" != MARK ]; then
+      echo "ERR unknown request"
+      continue
+    fi
+    ok=1
+    for d in "$@"; do dmsetup message "$d" 0 mark "$rest" || ok=0; done
+    if [ "$ok" = 1 ]; then echo OK; else echo "ERR dmsetup message failed"; fi
   done
 }
+
+# admin_loop: the root helper's admin loop, on pipes of its own so that the
+# mark loop keeps answering while a registration (which commits to the
+# agent's journal, and so marks) runs. "REGISTER <socket> <name> <path>
+# <uid>" registers the pool through the agent's admin socket.
+admin_loop() {
+  local line verb rest out sock name path uid
+  while IFS= read -r line; do
+    verb=${line%% *}
+    rest=${line#* }
+    if [ "$verb" != REGISTER ]; then
+      echo "ERR unknown request"
+      continue
+    fi
+    read -r sock name path uid <<<"$rest"
+    if out=$("$TOOL" register -socket "$sock" -name "$name" -path "$path" -agent-uid "$uid" 2>&1); then
+      echo OK
+    else
+      echo "ERR ${out//$'\n'/ }"
+    fi
+  done
+}
+
+# Exit codes of vrtg-storage-replay (summary and workload).
+EXIT_DETECTED=3
+EXIT_NOT_JUDGED=4

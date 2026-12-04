@@ -46,8 +46,9 @@ func TestGuestScriptsRefuseOutsideADisposableVM(t *testing.T) {
 			t.Errorf("%s: no disposable-VM warning at its top", s)
 		}
 		if filepath.Base(s) == "common.sh" {
-			if !strings.Contains(text, `"${VRTG_DISPOSABLE_GUEST:-}" != 1`) || !strings.Contains(text, `"$(id -u)" != 0`) {
-				t.Errorf("%s: guard does not check VRTG_DISPOSABLE_GUEST=1 and root", s)
+			if !strings.Contains(text, `"${VRTG_DISPOSABLE_GUEST:-}" != 1`) || !strings.Contains(text, `"$(id -u)" != 0`) ||
+				!strings.Contains(text, "systemd-detect-virt --vm -q") || !strings.Contains(text, "/etc/vrtg-disposable-guest") {
+				t.Errorf("%s: guard does not check VRTG_DISPOSABLE_GUEST=1, root, a VM and the marker file", s)
 			}
 			continue
 		}

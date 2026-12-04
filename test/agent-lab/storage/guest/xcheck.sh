@@ -4,7 +4,7 @@
 # of LOG. Prints one JSON line per point, tagged with TAG (the device).
 #
 #   *** RUN ONLY AS ROOT INSIDE A DISPOSABLE TEST VM. NEVER ON A SHARED HOST. ***
-#   *** Refuses to run unless VRTG_DISPOSABLE_GUEST=1 is set.               ***
+#   *** Refuses to run without VRTG_DISPOSABLE_GUEST=1 (see common.sh).      ***
 #
 # At a mark, the image of the entries before the mark is compared with
 # "replay-log --end-mark <mark>". At a FLUSH, the "none" state's durable part
@@ -27,7 +27,9 @@ trap cleanup EXIT
 barrier_opt=--limit
 "$REPLAY_LOG" --help 2>&1 | grep -q -- '--end-entry' && barrier_opt=--end-entry
 
-"$TOOL" points -log "$LOG" | while IFS= read -r p; do
+# Process substitution keeps the loop in this shell, so that LB is seen by the
+# EXIT trap.
+while IFS= read -r p; do
   kind=$(json_field kind "$p")
   entry=$(json_field entry "$p")
   upto=$(json_field upto "$p")
@@ -49,4 +51,4 @@ barrier_opt=--limit
   cmp -s "$W/ours.img" "$W/theirs.img" && res=IDENTICAL
   printf '{"log":"%s","kind":"%s","entry":%s,"upto":%s,"mark":"%s","args":"%s","rc":%s,"result":"%s"}\n' \
     "$TAG" "$kind" "$entry" "$upto" "$mark" "${args[*]}" "$rc" "$res"
-done
+done < <("$TOOL" points -log "$LOG")

@@ -3,7 +3,7 @@
 # and ext4, in both topologies (two-device and single-device).
 #
 #   *** RUN ONLY AS ROOT INSIDE A DISPOSABLE TEST VM. NEVER ON A SHARED HOST. ***
-#   *** Refuses to run unless VRTG_DISPOSABLE_GUEST=1 is set.               ***
+#   *** Refuses to run without VRTG_DISPOSABLE_GUEST=1 (see common.sh).      ***
 #
 # Plan flags for replay.sh come from VRTG_PLAN_ARGS (default: 2000 further
 # random pairs, a corrupted copy of every 20th case, seed 1). Exits 0 only
