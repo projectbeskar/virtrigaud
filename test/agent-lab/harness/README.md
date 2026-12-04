@@ -194,4 +194,10 @@ which the harness does not send; the agent then quarantines the store as
 
 The Go API (`harness.Init`, `harness.Load`, `harness.NewProvider`,
 `harness.StartAgent`, `harness.RunToStart`, `Provider.Serve`) is what the
-command uses; a Go replay driver can call it directly.
+command uses; a Go replay driver can call it directly. `AgentOptions.ImageSources` gives the
+in-process agent an image source allow-list (a workload that creates disks),
+`AgentOptions.JournalPoint` runs a function at every crash point of its
+journal, with the journal locked (the storage replay marks its device logs
+there; see [`../storage/`](../storage/README.md)), and `Agent.AdminSocket`
+names the pool administration socket a root process registers the pool
+through.

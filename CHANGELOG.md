@@ -5,6 +5,33 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-04 12:12] - Storage power-loss replay tooling for the per-host agent (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `test/agent-lab/storage/lwlog`: A dm-log-writes log parser and builder, a crash-state enumerator per device (a prefix at every entry; at every FLUSH the "none" state, every single drop of a window of at most 16 volatile writes or seeded random subsets of a larger one, and torn states at 4 KiB and 512 B; at every FUA write the subsets of the volatile writes before it with no later FUA write), the cross product of a state directory device and a pool device constrained by their shared marks (a state past mark k on one device needs every write durable at mark k on the other), single-device support, an image builder, and the cross-check points against the `replay-log` tool.
+- `test/agent-lab/storage/jcorrupt`: Damages a copy of the agent's journal store, in use pages only, in three shapes: a zeroed page suffix, a bit flip inside a record that has a valid successor (inline buckets included), and a stale page copied from an older store.
+- `test/agent-lab/storage/check`: The workload record, the observation of one crash state and its classification as PASS, FAIL or SILENT_WRONG (every acknowledged operation durable; every success the agent declares matching the disk, seed and cache content, acknowledged or not; a corrupted journal quarantined or found by the scrub, never accepted), JSON-lines results and a summary.
+- `test/agent-lab/storage/replay`: The workload driver, which runs cache publish, create, offline grow and fenced delete over three bindings in concurrent pairs through the real agent (signed grants, the harness's in-process runner, an image server on the loopback) and pauses the agent at every journal commit to mark both device logs through a root helper; and the observer, which starts the agent on one crash state through the harness, asks it about every operation, scrubs its journal and reads its pool.
+- `test/agent-lab/cmd/vrtg-storage-replay`: The command the guest scripts drive (`workload`, `register`, `plan`, `image`, `points`, `check`, `summary`).
+- `test/agent-lab/storage/guest`: Guest scripts for disposable test VMs only (each refuses to run without `VRTG_DISPOSABLE_GUEST=1` or as another user than root): recording through two dm-log-writes devices or one split device on XFS (`reflink=1`) and ext4, replay of every planned case, the `replay-log` cross-check at every mark and barrier, and the mutation runner over the storage durability guards.
+- `test/agent-lab/storage/README.md`: How to run the tooling in a test VM, the mark protocol, the crash-state model, the result format and what counts as a pass.
+
+### Changed
+- `internal/agent/journal`: A crash point before a commit writes its first page (`PointBeforeStoreCommit`), consulted only when a crash hook is set; a crash there rolls the transaction back.
+- `internal/agent/daemon`: `Hooks.JournalPoint` runs at every journal crash point in a development build, before the development crash hook decides; a release build refuses it like every other hook.
+- `test/agent-lab/harness`: `AgentOptions.ImageSources` and `AgentOptions.JournalPoint` for the in-process agent, and `Agent.AdminSocket`.
+
+### Why
+The storage protocols must be shown to survive a power loss at any point with the real agent, not a stand-in; the replay needs the agent paused at its commit boundaries so that the marks of the two device logs prove the order between them.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Test tooling, plus a development-build-only hook and a crash point that is inert without a test hook; no shipped behaviour, CRD or protobuf changes.
+
 ## [2026-12-04 11:08] - Attestation harness for the per-host agent (development builds only)
 **Author:** @wrkode (William Rizzo)
 
