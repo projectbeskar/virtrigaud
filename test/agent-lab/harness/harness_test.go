@@ -39,6 +39,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -48,6 +49,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity/hostidentitytest"
 	agentv1 "github.com/projectbeskar/virtrigaud/proto/rpc/agent/v1"
@@ -479,6 +481,28 @@ func TestServeReportsAForgedAttestation(t *testing.T) {
 // accepted the TLS handshake answers it with its SETTINGS frame.
 const h2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
+// randomNonce draws a 16-byte answer nonce.
+func randomNonce(t *testing.T) []byte {
+	t.Helper()
+	n := make([]byte, 16)
+	if _, err := rand.Read(n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// refusalOf is the status code of a refused call and the reason its
+// ErrorInfo detail carries ("" when none).
+func refusalOf(err error) (codes.Code, string) {
+	st := status.Convert(err)
+	for _, d := range st.Details() {
+		if info, ok := d.(*errdetails.ErrorInfo); ok {
+			return st.Code(), info.GetReason()
+		}
+	}
+	return st.Code(), ""
+}
+
 // clientTLS trusts the fixture's real host identity issuer (so the client
 // side of the handshake succeeds) and presents cert.
 func clientTLS(t *testing.T, f *harness.Fixture, cert tls.Certificate) *tls.Config {
@@ -590,13 +614,14 @@ func TestForeignProviderIsRefusedByTheAgent(t *testing.T) {
 	t.Cleanup(func() { _ = cc.Close() })
 	ctx, cancel := context.WithTimeout(testCtx(t), 5*time.Second)
 	defer cancel()
-	_, err = agentv1.NewAgentServiceClient(cc).Hello(ctx, &agentv1.HelloRequest{AnswerNonce: make([]byte, 16), CallerApiVersion: 1})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("Hello from another Provider UID: %v", err)
+	_, err = agentv1.NewAgentServiceClient(cc).Hello(ctx, &agentv1.HelloRequest{AnswerNonce: randomNonce(t), CallerApiVersion: 1})
+	if code, reason := refusalOf(err); code != codes.FailedPrecondition || reason != opstore.ReasonProviderMismatch {
+		t.Fatalf("Hello from another Provider UID: %v (reason %q)", err, reason)
 	}
-	if _, err := providerv1.NewHostAuthorityClient(cc).Challenge(ctx, &providerv1.ChallengeRequest{TargetHostId: f.Record.Host,
-		AnswerNonce: make([]byte, 16), Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST}); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("Challenge from another Provider UID: %v", err)
+	_, err = providerv1.NewHostAuthorityClient(cc).Challenge(ctx, &providerv1.ChallengeRequest{TargetHostId: f.Record.Host,
+		AnswerNonce: randomNonce(t), Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST})
+	if code, reason := refusalOf(err); code != codes.FailedPrecondition || reason != opstore.ReasonProviderMismatch {
+		t.Fatalf("Challenge from another Provider UID: %v (reason %q)", err, reason)
 	}
 
 	select {
