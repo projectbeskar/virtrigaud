@@ -98,10 +98,10 @@ func tagArgs(tags string) []string {
 // TestForbiddenRule pins the rule's edges.
 func TestForbiddenRule(t *testing.T) {
 	for pkg, want := range map[string]bool{
-		testingPkg:                                   true,
-		"testing/quick":                              false,
-		harnessPkg:                                   true,
-		harnessCmdPkg:                                true,
+		testingPkg:      true,
+		"testing/quick": false,
+		harnessPkg:      true,
+		harnessCmdPkg:   true,
 		module + "/test/agent-lab/internal/labpki":   true,
 		module + "/internal/agent/attest/attesttest": true,
 		module + "/internal/agent/trust/trusttest":   true,
