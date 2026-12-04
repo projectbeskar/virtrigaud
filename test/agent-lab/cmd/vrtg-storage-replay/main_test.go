@@ -80,22 +80,23 @@ func fixtureRecording(t *testing.T, dir string) (rec, jLog, pLog string) {
 	return rec, writeLog(t, dir, "j.log", j), writeLog(t, dir, "p.log", p)
 }
 
-// readLines reads the JSON lines of path into values made by mk.
-func readLines(t *testing.T, path string) []map[string]any {
+// readLines reads the JSON lines of path.
+func readLines[T any](t *testing.T, path string) []T {
 	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	var out []map[string]any
+	var out []T
 	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {
-		var m map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+		var v T
+		if err := json.Unmarshal(sc.Bytes(), &v); err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, m)
+		out = append(out, v)
 	}
 	return out
 }
@@ -107,7 +108,7 @@ func TestPlanImagePointsAndSummary(t *testing.T) {
 	if code, _, errs := call(t, "plan", "-record", rec, "-j-log", jLog, "-p-log", pLog, "-out", out, "-random", "4", "-corrupt-every", "3"); code != 0 {
 		t.Fatalf("plan: %d %s", code, errs)
 	}
-	cases := readLines(t, filepath.Join(out, "plan.jsonl"))
+	cases := readLines[Case](t, filepath.Join(out, "plan.jsonl"))
 	var sj StatesFile
 	if err := readJSON(filepath.Join(out, "states-j.json"), &sj); err != nil {
 		t.Fatal(err)
@@ -117,10 +118,10 @@ func TestPlanImagePointsAndSummary(t *testing.T) {
 	}
 	corrupted := 0
 	for i, c := range cases {
-		if int(c["case"].(float64)) != i || len(c["states"].([]any)) != 2 {
-			t.Fatalf("case %d: %v", i, c)
+		if c.Case != i || len(c.States) != 2 {
+			t.Fatalf("case %d: %+v", i, c)
 		}
-		if c["corruption"] != nil {
+		if c.Corruption != "" {
 			corrupted++
 		}
 	}
@@ -204,8 +205,8 @@ func TestCheckRunsTheAgent(t *testing.T) {
 	if code, sum, errs := call(t, "summary", "-results", results); code != 0 {
 		t.Fatalf("summary %d %s %s", code, sum, errs)
 	}
-	lines := readLines(t, results)
-	if len(lines) != 1 || lines[0]["verdict"] != check.VerdictPass || lines[0]["observation"].(map[string]any)["state"] != harness.StateReady {
+	lines := readLines[check.Result](t, results)
+	if len(lines) != 1 || lines[0].Verdict != check.VerdictPass || lines[0].Observation == nil || lines[0].Observation.State != harness.StateReady {
 		t.Fatalf("result %v", lines)
 	}
 }
