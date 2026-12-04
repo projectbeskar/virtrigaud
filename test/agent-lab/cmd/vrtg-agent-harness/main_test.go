@@ -98,6 +98,9 @@ func call(args ...string) (int, string, string) {
 // agent that serve attests; status reports a running agent's state; a ledger
 // ahead of the store quarantines it (exit 3).
 func TestInitRunStatusServe(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the in-process agent and signer refuse root; run as an unprivileged user")
+	}
 	dir := filepath.Join(t.TempDir(), "h")
 	code, out, errOut := call("init", dir)
 	if code != exitOK {

@@ -56,7 +56,8 @@ The harness supplies all of it without weakening any agent-side check:
   host whose provisioning marker is the state directory's own file, so a
   missing or damaged marker is still refused), the agent's and the signer's
   user (the current user), the owner of the trust files (the current user
-  instead of root) and the inventory root (an empty directory). Nothing on
+  instead of root) and the inventory root (an empty directory). It runs as
+  an unprivileged user (the agent and the signer both refuse root). Nothing on
   the verification of the Provider, of grants or of the store is replaced.
   On a test VM, the real `vrtg-agent` binary with its real host checks can be
   used instead, with `serve` as the Provider (see below).

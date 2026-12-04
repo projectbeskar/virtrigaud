@@ -56,11 +56,6 @@ const (
 // DefaultDrainTimeout is the agent's drain timeout in a harness run.
 const DefaultDrainTimeout = 10 * time.Second
 
-// rootStandInUID is the effective uid the host probe reports when the
-// harness runs as root: the agent refuses to run as root, and the probe
-// stands for the agent's own unprivileged user.
-const rootStandInUID = 4242
-
 // AgentOptions configures StartAgent.
 type AgentOptions struct {
 	// StateDir is the agent's state directory; empty uses the fixture's
@@ -201,6 +196,12 @@ func StartAgent(ctx context.Context, f *Fixture, o AgentOptions) (*Agent, error)
 		}
 	}()
 	uid := uint32(os.Getuid()) // #nosec G115 -- a uid is 32 bits
+	if uid == 0 {
+		// The agent refuses to run as root and refuses a signer that is
+		// root; the in-process agent and signer both run as this process's
+		// user.
+		return nil, errors.New("start the agent: run the harness as an unprivileged user, not root")
+	}
 
 	stopSigner, err := serveSigner(f, filepath.Join(runDir, runSignerSocket), uid)
 	if err != nil {
@@ -321,9 +322,6 @@ func hostProbe(f *Fixture, cfg *config.Config, uid uint32) hostcheck.Probe {
 	marker := filepath.Join(cfg.StateDir, hostcheck.HostMarkerFile)
 	raw, ok := markerOf(cfg.StateDir)
 	p.Edit(func(fk *hostchecktest.Fake) {
-		if uid == 0 {
-			fk.UID = rootStandInUID
-		}
 		if !ok {
 			delete(fk.Files, marker)
 			delete(fk.Content, marker)

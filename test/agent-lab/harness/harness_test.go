@@ -88,6 +88,9 @@ var pristine struct {
 // pristineDir returns the shared initialised harness directory.
 func pristineDir(t *testing.T) string {
 	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("the in-process agent and signer refuse root; run as an unprivileged user")
+	}
 	pristine.once.Do(func() {
 		root, err := os.MkdirTemp("", "harness-test-")
 		if err != nil {
