@@ -28,8 +28,10 @@ barrier_opt=--limit
 "$REPLAY_LOG" --help 2>&1 | grep -q -- '--end-entry' && barrier_opt=--end-entry
 
 # Process substitution keeps the loop in this shell, so that LB is seen by the
-# EXIT trap.
+# EXIT trap; its exit status is checked after the loop.
+npoints=0
 while IFS= read -r p; do
+  npoints=$((npoints + 1))
   kind=$(json_field kind "$p")
   entry=$(json_field entry "$p")
   upto=$(json_field upto "$p")
@@ -52,3 +54,12 @@ while IFS= read -r p; do
   printf '{"log":"%s","kind":"%s","entry":%s,"upto":%s,"mark":"%s","args":"%s","rc":%s,"result":"%s"}\n' \
     "$TAG" "$kind" "$entry" "$upto" "$mark" "${args[*]}" "$rc" "$res"
 done < <("$TOOL" points -log "$LOG")
+# The status of the process substitution (bash 4.4 and later).
+if ! wait $!; then
+  echo "vrtg-storage-replay points failed on $LOG" >&2
+  exit 1
+fi
+if [ "$npoints" -lt 1 ]; then
+  echo "no cross-check point on $LOG" >&2
+  exit 1
+fi

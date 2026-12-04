@@ -64,13 +64,14 @@ for spec in "${DEVS[@]}"; do
   read -r name log size <<<"$spec"
   start=$(json_field start "$(head -c 4096 "$OUT/plan/states-$name.json")")
   "$TOOL" image -log "$log" -upto "$start" -out "$W/base-$name.img" -size "$size"
-  bash "$GUEST_DIR/xcheck.sh" "$log" "$name" "$size" >>"$OUT/xcheck.jsonl"
+  xcheck_ok=1
+  bash "$GUEST_DIR/xcheck.sh" "$log" "$name" "$size" >>"$OUT/xcheck.jsonl" || xcheck_failed=1
 done
-xcheck_ok=1
-if grep -q '"result":"DIFFER"' "$OUT/xcheck.jsonl" || grep -q '"rc":[1-9]' "$OUT/xcheck.jsonl"; then
-  echo "the image builder differs from replay-log, or replay-log failed; see $OUT/xcheck.jsonl" >&2
+[ "${xcheck_failed:-0}" = 1 ] && xcheck_ok=0
+if [ "$xcheck_ok" = 1 ] && { grep -q '"result":"DIFFER"' "$OUT/xcheck.jsonl" || grep -q '"rc":[1-9]' "$OUT/xcheck.jsonl"; }; then
   xcheck_ok=0
 fi
+[ "$xcheck_ok" = 1 ] || echo "the cross-check failed or found a difference; see $OUT/xcheck.jsonl" >&2
 
 touch "$RESULTS" && chown "$VRTG_USER": "$RESULTS" && chmod 0600 "$RESULTS"
 n=$(wc -l <"$OUT/plan/plan.jsonl")
@@ -117,8 +118,12 @@ for ((i = 0; i < n; i++)); do
 done
 
 got=$(wc -l <"$RESULTS")
+# With corrupted cases planned, every corruption shape must have been applied
+# at least VRTG_MIN_APPLIED times (default 1).
+min_applied=0
+case " $* " in *" -corrupt-every "*) min_applied=${VRTG_MIN_APPLIED:-1} ;; esac
 rc=0
-"$TOOL" summary -results "$RESULTS" >"$OUT/summary-$FS-$TOPOLOGY.json" || rc=$?
+"$TOOL" summary -results "$RESULTS" -min-applied "$min_applied" >"$OUT/summary-$FS-$TOPOLOGY.json" || rc=$?
 cat "$OUT/summary-$FS-$TOPOLOGY.json"
 if [ "$rc" = 0 ] && { [ "$got" != "$n" ] || [ "$xcheck_ok" != 1 ]; }; then
   echo "$got results for $n cases, cross-check ok: $xcheck_ok" >&2

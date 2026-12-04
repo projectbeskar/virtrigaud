@@ -17,7 +17,8 @@
 # here. Extra replay.sh plan flags go in VRTG_PLAN_ARGS. A surviving mutant
 # is listed in OUT/mutation-FSTYPE.jsonl; it needs a test, or a written
 # masking reason (for example a write that the filesystem makes durable by
-# itself).
+# itself). An unmutated baseline is recorded and replayed first and must
+# pass, or the runner stops.
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 guard
 
@@ -28,6 +29,20 @@ mkdir -p "$OUT" "$WORK"
 MUT_TOOL=$WORK/vrtg-storage-replay.mutation
 (cd "$REPO" && go build -tags virtrigaud_dev,virtrigaud_mutation -o "$MUT_TOOL" ./test/agent-lab/cmd/vrtg-storage-replay)
 chmod 0755 "$MUT_TOOL"
+
+# An unmutated baseline first: the same recording and replay must pass, or
+# no mutant can be judged.
+base=$OUT/mutation-$FST/baseline
+rm -rf "$base"
+if ! bash "$GUEST_DIR/record.sh" "$FST" two-device "$base"; then
+  echo "the unmutated baseline recording failed; no mutant is judged" >&2
+  exit 1
+fi
+# shellcheck disable=SC2086
+if ! bash "$GUEST_DIR/replay.sh" "$base" ${VRTG_PLAN_ARGS:-} >/dev/null; then
+  echo "the unmutated baseline replay did not pass; no mutant is judged" >&2
+  exit 1
+fi
 
 guards=${MUTATION_GUARDS:-$(grep -o '"\(storage\|cache\|pool\)-sync-[a-z-]*"' "$REPO/internal/agent/internal/guard/guard.go" | tr -d '"' | sort -u)}
 RESULTS=$OUT/mutation-$FST.jsonl
