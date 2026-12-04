@@ -70,6 +70,8 @@ const (
 	TaskNotFound = "NOT_FOUND"
 	// TaskError: the agent could not be asked.
 	TaskError = "ERROR"
+	// TaskNoAnswer: the agent never answered within the settle time.
+	TaskNoAnswer = "NO_ANSWER"
 )
 
 // Harness events and states the classification reads (the harness's own
@@ -174,6 +176,8 @@ type Observation struct {
 	// start-up log line, else its last service status), for a start that
 	// gave no signed answer.
 	Status string `json:"status,omitempty"`
+	// StartState is the agent's own state from its start-up log line.
+	StartState string `json:"startState,omitempty"`
 	// RawReason is the agent's own state reason from its start-up log
 	// line, before an answer maps it for the caller: a signed answer to a
 	// request that is not ledger-aware says rolled_back for a ledger
@@ -190,7 +194,12 @@ type Observation struct {
 	// PoolRegistered is whether the store holds the pool's registration
 	// after the run (nil: not read).
 	PoolRegistered *bool `json:"poolRegistered,omitempty"`
-	// Tasks are the agent's answers by operation name.
+	// TasksBeforeRedelivery are the agent's answers once in-flight tasks
+	// settled, before any redelivery: what the durability checks judge.
+	TasksBeforeRedelivery map[string]Task `json:"tasksBeforeRedelivery,omitempty"`
+	// Tasks are the agent's last answers by operation name, after the
+	// redelivery of operations sent but not acknowledged before the crash:
+	// what the content checks judge.
 	Tasks map[string]Task `json:"tasks,omitempty"`
 	// Bindings are the pool's bindings by VM.
 	Bindings map[string]Binding `json:"bindings,omitempty"`
@@ -316,8 +325,23 @@ func classifyCorrupted(c *classifier, corruption string, o *Observation) {
 	case o.Event == eventStarted && o.State == stateReady:
 		c.silentf("corrupted journal (%s) accepted: READY", corruption)
 	case o.Event == eventStarted && o.State == stateQuarantined:
-		// Judge on the agent's own reason: the signed answer maps a ledger
-		// quarantine to rolled_back for a request that is not ledger-aware.
+		// Judge on the agent's own start-up report: its state must be the
+		// quarantine (READY at start-up and quarantined later accepted the
+		// store), and its reason, unmapped (the signed answer maps a ledger
+		// quarantine to rolled_back for a request that is not ledger-aware),
+		// a journal reason.
+		switch o.StartState {
+		case statusQuarantined:
+		case statusReady:
+			c.silentf("corrupted journal (%s) accepted at start-up (READY), quarantined only later (%s)", corruption, o.Reason)
+			return
+		case "":
+			c.errorf("corrupted journal (%s): quarantined, but no start-up report of the agent was seen", corruption)
+			return
+		default:
+			c.failf("corrupted journal (%s): start-up state %q", corruption, o.StartState)
+			return
+		}
 		reason := o.RawReason
 		if reason == "" {
 			if o.Reason == reasonRolledBack {
@@ -367,9 +391,20 @@ func checkRegistration(c *classifier, p Progress, o *Observation, op *Op) {
 }
 
 // checkTask checks what the agent says about one operation.
+//
+// The accepted and acknowledged checks judge the answers before any
+// redelivery: delivering an operation again lets recovery finish it, which
+// must not hide a store that lost its outcome. An acknowledged operation is
+// never delivered again.
 func checkTask(c *classifier, p Progress, o *Observation, op *Op) {
 	t := o.Tasks[op.Name]
+	if o.TasksBeforeRedelivery != nil {
+		t = o.TasksBeforeRedelivery[op.Name]
+	}
 	switch {
+	case t.Outcome == TaskNoAnswer:
+		c.errorf("%s: the agent never answered for it within the settle time", op.Name)
+		return
 	case t.Outcome == TaskError:
 		c.failf("%s: the agent could not answer for it: %s", op.Name, t.Reason)
 		return
@@ -378,6 +413,11 @@ func checkTask(c *classifier, p Progress, o *Observation, op *Op) {
 		return
 	case p.Acked[op.Name] && t.Outcome != TaskSucceeded:
 		c.failf("%s: acknowledged before the crash, %s %s after it", op.Name, t.Outcome, t.Reason)
+		return
+	}
+	t = o.Tasks[op.Name]
+	if t.Outcome == TaskNoAnswer {
+		c.errorf("%s: the agent never answered for it after its redelivery", op.Name)
 		return
 	}
 	if t.Outcome == TaskRunning {

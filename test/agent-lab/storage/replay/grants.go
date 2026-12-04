@@ -53,6 +53,10 @@ type attempt struct {
 	binding, opID, salt, holder []byte
 	request                     []byte
 	kind                        providerv1.OperationKind
+	// expectKnown sets expect_known: the attempt was accepted before (the
+	// manager holds its receipt), so an agent that lost the record must
+	// refuse it rather than run it as a first delivery.
+	expectKnown bool
 }
 
 // kindOf is the operation kind of a record operation.
@@ -114,7 +118,7 @@ func (s *sender) send(ctx context.Context, cc grpc.ClientConnInterface, a attemp
 	g, err := operation.MintOperationGrant(ctx, s.grants, operation.MintRequest{
 		Identity: operation.Identity{ProviderUID: s.f.Record.ProviderUID, HostID: s.f.Record.Host, EnrolmentID: s.f.Record.EnrolmentID,
 			Epoch: epoch, VMUID: a.vm, BindingID: a.binding, OpID: a.opID, Kind: a.kind, Attempt: 1, MintEpoch: epoch},
-		DigestSalt: a.salt, Request: a.request, IssuedAt: time.Now(), GrantVersion: operation.LedgerGrantVersion})
+		DigestSalt: a.salt, Request: a.request, IssuedAt: time.Now(), GrantVersion: operation.LedgerGrantVersion, ExpectKnown: a.expectKnown})
 	if err != nil {
 		return "", fmt.Errorf("mint the grant: %w", err)
 	}

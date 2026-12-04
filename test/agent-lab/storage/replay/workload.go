@@ -25,8 +25,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -39,7 +37,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 	"github.com/projectbeskar/virtrigaud/test/agent-lab/harness"
@@ -51,6 +48,8 @@ const (
 	// DefaultImageSize is the image size: large enough for several 4 KiB
 	// and 64 KiB extents, small enough for a tmpfs-backed test VM.
 	DefaultImageSize = 8 << 20
+	// DefaultImageAddr serves the image on any free loopback port.
+	DefaultImageAddr = "127.0.0.1:0"
 	// DefaultGrowGiB is the grow target in GiB (the request's unit).
 	DefaultGrowGiB = 1
 	// DefaultOpTimeout bounds one operation.
@@ -99,6 +98,11 @@ type WorkloadOptions struct {
 	// size means DefaultImageSize.
 	ImageSeed uint64
 	ImageSize int64
+	// ImageAddr is the loopback host:port the image is served at; empty
+	// means DefaultImageAddr (any free port). The checker serves the image
+	// again at the address the record names, so the guest gives a fixed
+	// port.
+	ImageAddr string
 	// GrowGiB is the grow target; zero means DefaultGrowGiB.
 	GrowGiB int32
 	// OpTimeout bounds each operation; zero means DefaultOpTimeout.
@@ -199,15 +203,16 @@ func Workload(ctx context.Context, o WorkloadOptions) (*check.Record, error) {
 	rec := &check.Record{Version: check.RecordVersion, Topology: o.Topology,
 		Image: check.Image{Seed: o.ImageSeed, Size: o.ImageSize, Digest: check.Digest(img)}}
 
-	imageURL, stopServer, err := serveImage(img)
-	if err != nil {
-		return nil, err
+	addr := o.ImageAddr
+	if addr == "" {
+		addr = DefaultImageAddr
 	}
-	defer stopServer()
-	port, err := portOf(imageURL)
+	srv, err := serveImageAt("http://"+addr+imagePath+imageName, img)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("workload: %w", err)
 	}
+	defer srv.stop()
+	rec.Image.URL = srv.url
 
 	k := &marks{m: o.Marker}
 	unix.Sync()
@@ -224,9 +229,7 @@ func Workload(ctx context.Context, o WorkloadOptions) (*check.Record, error) {
 		return nil, fmt.Errorf("workload: %w", err)
 	}
 	a, ev, err := harness.RunToStart(ctx, p, harness.AgentOptions{StateDir: o.StateDir, PoolDir: o.PoolDir, Log: o.Log,
-		JournalPoint: k.journalPoint(ctx),
-		ImageSources: []config.ImageSource{{ID: sourceID, Scheme: "http", Host: "127.0.0.1", Port: port, PathPrefix: imagePath,
-			AllowedCIDRs: []string{"127.0.0.0/8"}}}}, harness.RunOptions{})
+		JournalPoint: k.journalPoint(ctx), ImageSources: srv.sources}, harness.RunOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("workload: start the agent: %w", err)
 	}
@@ -234,7 +237,7 @@ func Workload(ctx context.Context, o WorkloadOptions) (*check.Record, error) {
 		_ = a.Stop()
 		return nil, fmt.Errorf("workload: the agent did not start ready: %+v", ev)
 	}
-	w := &workload{o: o, p: p, a: a, k: k, rec: rec, imageURL: imageURL, digest: rec.Image.Digest}
+	w := &workload{o: o, p: p, a: a, k: k, rec: rec, imageURL: srv.url, digest: rec.Image.Digest}
 	runErr := w.run(ctx)
 	stopErr := a.Stop()
 	k.mu.Lock()
@@ -446,45 +449,6 @@ func (w *workload) setOp(op check.Op) {
 			w.rec.Ops[i] = op
 		}
 	}
-}
-
-// serveImage serves img on the loopback and returns its URL and the
-// function that stops the server.
-func serveImage(img []byte) (string, func(), error) {
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", nil, fmt.Errorf("image server: %w", err)
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc(imagePath+imageName, func(rw http.ResponseWriter, _ *http.Request) {
-		rw.Header().Set("Content-Length", strconv.Itoa(len(img)))
-		_, _ = rw.Write(img)
-	})
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: callTimeout}
-	done := make(chan struct{})
-	go func() {
-		// Serve returns when stop shuts the server down.
-		_ = srv.Serve(lis)
-		close(done)
-	}()
-	stop := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-		<-done
-	}
-	return "http://" + lis.Addr().String() + imagePath + imageName, stop, nil
-}
-
-// portOf is the port of an http://host:port/... URL.
-func portOf(u string) (int, error) {
-	hostPort := strings.TrimPrefix(u, "http://")
-	hostPort, _, _ = strings.Cut(hostPort, "/")
-	_, port, err := net.SplitHostPort(hostPort)
-	if err != nil {
-		return 0, fmt.Errorf("image server address: %w", err)
-	}
-	return strconv.Atoi(port)
 }
 
 // randomID draws a 16-byte identifier.

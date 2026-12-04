@@ -157,7 +157,11 @@ func TestClassify(t *testing.T) {
 	S, F, NF := check.TaskSucceeded, check.TaskFailedClean, check.TaskNotFound
 	with := func(o *check.Observation, edit func(*check.Observation)) *check.Observation { edit(o); return o }
 	corrupt := func(event, state, reason, pre string) *check.Observation {
-		return &check.Observation{Event: event, State: state, Reason: reason, PreScrub: pre}
+		o := &check.Observation{Event: event, State: state, Reason: reason, PreScrub: pre}
+		if state == "QUARANTINED" {
+			o.StartState = "AGENT_STATE_QUARANTINED"
+		}
+		return o
 	}
 	for _, c := range []struct {
 		name       string
@@ -216,6 +220,21 @@ func TestClassify(t *testing.T) {
 			func(o *check.Observation) { o.RawReason = "ledger_ahead" }), check.VerdictFail, "ledger_ahead"},
 		{"rolled_back with no raw reason", ackC, "stale-page", corrupt("started", "QUARANTINED", "rolled_back", check.ScrubFailed),
 			check.VerdictError, "raw reason"},
+		{"READY at start-up, quarantined later", ackC, "bit-flip", with(corrupt("started", "QUARANTINED", "journal_corrupt", check.ScrubFailed),
+			func(o *check.Observation) { o.StartState, o.RawReason = "AGENT_STATE_READY", "" }), check.VerdictSilentWrong, "quarantined only later"},
+		{"quarantined with no start-up report", ackC, "bit-flip", with(corrupt("started", "QUARANTINED", "journal_corrupt", check.ScrubFailed),
+			func(o *check.Observation) { o.StartState = "" }), check.VerdictError, "no start-up report"},
+		{"acked create reverted, SUCCEEDED after a redelivery", ackC, "", with(ready(map[string]string{"c1": S}, good(root)),
+			func(o *check.Observation) {
+				o.TasksBeforeRedelivery = map[string]check.Task{"c1": {Outcome: check.TaskRunning}}
+				o.Redelivered = []string{"c1"}
+			}), check.VerdictFail, "acknowledged before the crash, RUNNING"},
+		{"unacked create finished by its redelivery", accC, "", with(ready(map[string]string{"c1": S}, good(root)),
+			func(o *check.Observation) {
+				o.TasksBeforeRedelivery = map[string]check.Task{"c1": {Outcome: check.TaskRunning}}
+				o.Redelivered = []string{"c1"}
+			}), check.VerdictPass, ""},
+		{"never answered", accC, "", ready(map[string]string{"c1": check.TaskNoAnswer}, good(root)), check.VerdictError, "never answered"},
 		{"corruption reported READY without an answer", ackC, "bit-flip", with(corrupt("started", "", "", check.ScrubFailed), func(o *check.Observation) {
 			o.Status = "AGENT_STATE_READY"
 			o.Error = "hello: no signed answer"

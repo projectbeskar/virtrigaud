@@ -94,6 +94,9 @@ type Image struct {
 	Size int64 `json:"size"`
 	// Digest is the image's SHA-256 in hexadecimal.
 	Digest string `json:"digest"`
+	// URL is where the workload served it (a loopback address); the
+	// checker serves it there again for a create it delivers again.
+	URL string `json:"url,omitempty"`
 }
 
 // Op is one operation of the workload.

@@ -29,6 +29,9 @@ FST=${1:?usage: record.sh FSTYPE TOPOLOGY OUT}
 TOPO=${2:?usage: record.sh FSTYPE TOPOLOGY OUT}
 OUT=${3:?usage: record.sh FSTYPE TOPOLOGY OUT}
 WTOOL=${VRTG_TOOL_WORKLOAD:-$TOOL}
+# The image server's port: recorded, and served again by every check (a
+# redelivered create fetches its image there), so it must be free then too.
+IMAGE_PORT=${VRTG_IMAGE_PORT:-47380}
 MUTATION=${VIRTRIGAUD_MUTATION:-}
 unset VIRTRIGAUD_MUTATION
 W=$WORK/rec
@@ -110,7 +113,7 @@ runuser -u "$VRTG_USER" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/ TMPD
   ${MUTATION:+VIRTRIGAUD_MUTATION=$MUTATION} \
   "$WTOOL" workload -harness "$W/h" -state "$MNT_J/state" -pool "$MNT_P" \
   -mark-request "$W/mark.req" -mark-reply "$W/mark.rep" -admin-request "$W/admin.req" -admin-reply "$W/admin.rep" \
-  -out "$W/record.json" -topology "$TOPO" 2>"$OUT/workload.err" || rc=$?
+  -out "$W/record.json" -topology "$TOPO" -image-addr "127.0.0.1:$IMAGE_PORT" 2>"$OUT/workload.err" || rc=$?
 for p in "${HELPERS[@]}"; do wait "$p" || true; done
 HELPERS=()
 cleanup

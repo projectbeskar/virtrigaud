@@ -60,7 +60,8 @@ disposable test VM (see test/agent-lab/storage/README.md).
 commands:
   workload  -harness DIR -state DIR -pool DIR -mark-request FIFO -mark-reply FIFO
             -admin-request FIFO -admin-reply FIFO -out RECORD
-            [-topology two-device|single-device] [-image-seed N] [-image-size BYTES] [-grow-gib N] [-v]
+            [-topology two-device|single-device] [-image-seed N] [-image-size BYTES] [-grow-gib N]
+            [-image-addr 127.0.0.1:PORT] [-v]
             run the workload through the real agent, marking both device logs
             (exit 3: the agent refused an operation or did not perform it;
             exit 4: an infrastructure failure)
@@ -210,6 +211,7 @@ func cmdWorkload(ctx context.Context, args []string, _ io.Writer, stderr io.Writ
 	seed := fs.Uint64("image-seed", 1, "image seed")
 	size := fs.Int64("image-size", replay.DefaultImageSize, "image size in bytes")
 	grow := fs.Int("grow-gib", replay.DefaultGrowGiB, "grow target in GiB")
+	imageAddr := fs.String("image-addr", replay.DefaultImageAddr, "loopback host:port of the image server (recorded; the checker serves the image there again)")
 	verbose := fs.Bool("v", false, "log the agent to stderr")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -236,7 +238,7 @@ func cmdWorkload(ctx context.Context, args []string, _ io.Writer, stderr io.Writ
 	}
 	defer func() { _ = admin.Close() }()
 	rec, err := replay.Workload(ctx, replay.WorkloadOptions{Fixture: f, StateDir: *state, PoolDir: *poolDir, Marker: marker, Admin: admin,
-		Topology: *topo, ImageSeed: *seed, ImageSize: *size, GrowGiB: int32(*grow), Log: logger(*verbose, stderr)}) // #nosec G115 -- a small flag
+		Topology: *topo, ImageSeed: *seed, ImageSize: *size, GrowGiB: int32(*grow), ImageAddr: *imageAddr, Log: logger(*verbose, stderr)}) // #nosec G115 -- a small flag
 	if rec != nil {
 		if werr := writeJSON(*out, rec); werr != nil {
 			return errors.Join(err, werr)
@@ -596,7 +598,7 @@ func cmdCheck(ctx context.Context, args []string, _ io.Writer, stderr io.Writer)
 			return err
 		}
 		obs, err := replay.Observe(ctx, f, rec, replay.ObserveOptions{StateDir: *state, PoolDir: *poolDir,
-			Corruption: jcorrupt.Shape(c.Corruption), CorruptSeed: c.CorruptSeed, Ledger: rec.Ledger(rec.Progress(c.CrashMark)),
+			Corruption: jcorrupt.Shape(c.Corruption), CorruptSeed: c.CorruptSeed, Ledger: rec.Ledger(rec.Progress(c.CrashMark)), CrashMark: c.CrashMark,
 			Timeout: *timeout, Log: logger(*verbose, stderr)})
 		if err != nil {
 			res.Observation = &check.Observation{Event: check.EventError, Error: err.Error()}

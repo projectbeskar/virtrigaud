@@ -22,6 +22,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,26 +83,87 @@ func TestWorkloadMarksCommitsAndSendsGrantedOperations(t *testing.T) {
 		t.Fatalf("record %+v", r)
 	}
 
+	if !strings.HasPrefix(r.Image.URL, "http://127.0.0.1:") {
+		t.Fatalf("image source %q not recorded", r.Image.URL)
+	}
+	// Two crash images of the same end state: one per observation below.
+	copyState := func() (string, string) {
+		dir := t.TempDir()
+		st, pl := filepath.Join(dir, "state"), filepath.Join(dir, "pool")
+		if err := replay.CopyTree(state, st); err != nil {
+			t.Fatal(err)
+		}
+		if err := replay.CopyTree(pool, pl); err != nil {
+			t.Fatal(err)
+		}
+		return st, pl
+	}
+	stateA, poolA := copyState()
+	stateB, poolB := copyState()
+
 	// The creates were accepted and stopped with the agent: after a restart
 	// they keep no request and stay RUNNING. The checker delivers each again
-	// (the same attempt, a fresh grant), which the agent takes and ends (on
-	// this unregistered pool, definitely not performed). The acknowledged
-	// registration the fake admin never made is a FAIL.
-	obs, err := replay.Observe(ctx(t), f, r, replay.ObserveOptions{StateDir: state, PoolDir: pool, Settle: 5 * time.Second})
+	// (the same attempt, a fresh grant, expect_known as they were accepted),
+	// with the recorded image source served again; the agent takes them and
+	// ends them (on this unregistered pool, definitely not performed). The
+	// acknowledged registration the fake admin never made is a FAIL.
+	k := len(r.Marks) - 1
+	obs, err := replay.Observe(ctx(t), f, r, replay.ObserveOptions{StateDir: stateA, PoolDir: poolA, Settle: 8 * time.Second, CrashMark: k})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(obs.Redelivered) == 0 || obs.Redelivered[0] != "c1" {
-		t.Fatalf("redelivered %v (tasks %+v)", obs.Redelivered, obs.Tasks)
+		t.Fatalf("redelivered %v (before %+v, after %+v)", obs.Redelivered, obs.TasksBeforeRedelivery, obs.Tasks)
 	}
 	for _, n := range obs.Redelivered {
-		if got := obs.Tasks[n]; got.Outcome == check.TaskRunning {
-			t.Fatalf("%s: still RUNNING after its redelivery: %+v", n, got)
+		if obs.TasksBeforeRedelivery[n].Outcome != check.TaskRunning {
+			t.Fatalf("%s delivered again though it answered %+v", n, obs.TasksBeforeRedelivery[n])
+		}
+		if got := obs.Tasks[n]; got.Outcome == check.TaskRunning || got.Outcome == check.TaskNoAnswer {
+			t.Fatalf("%s: no terminal outcome after its redelivery: %+v", n, got)
 		}
 	}
-	c := check.Classify(r, len(r.Marks)-1, "", obs)
+	c := check.Classify(r, k, "", obs)
 	if c.Verdict != check.VerdictFail || !strings.Contains(strings.Join(c.Failures, "|"), "not registered") {
 		t.Fatalf("classification %+v", c)
+	}
+
+	// The same state with c1 taken as acknowledged before the crash (an
+	// agent that reverted an acknowledged create to RUNNING): it is not
+	// delivered again, and the case is a FAIL however recovery would end.
+	acked := *r
+	acked.Marks = append(append([]string(nil), r.Marks[:k]...), check.MarkText(k, check.MarkAck, "c1"), check.MarkEnd)
+	obs, err = replay.Observe(ctx(t), f, &acked, replay.ObserveOptions{StateDir: stateB, PoolDir: poolB, Settle: 8 * time.Second, CrashMark: k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range obs.Redelivered {
+		if n == "c1" {
+			t.Fatal("an acknowledged operation was delivered again")
+		}
+	}
+	c = check.Classify(&acked, k, "", obs)
+	if c.Verdict != check.VerdictFail || !strings.Contains(strings.Join(c.Failures, "|"), "c1: acknowledged before the crash") {
+		t.Fatalf("classification %+v", c)
+	}
+}
+
+// Observe serves the recorded image source at its address: a create
+// delivered again fetches its image there. An address that cannot be served
+// again is an observation error, never a silent change of source.
+func TestObserveServesTheRecordedImageSource(t *testing.T) {
+	f := fixture(t)
+	state, pool := crashImage(t, f)
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+	rec := emptyRecord()
+	rec.Image.URL = "http://" + busy.Addr().String() + "/img/golden.raw"
+	if _, err := replay.Observe(ctx(t), f, rec, replay.ObserveOptions{StateDir: state, PoolDir: pool}); err == nil ||
+		!strings.Contains(err.Error(), busy.Addr().String()) {
+		t.Fatalf("observe with the recorded image address taken: %v", err)
 	}
 }
 

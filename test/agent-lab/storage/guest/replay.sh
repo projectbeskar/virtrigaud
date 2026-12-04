@@ -121,7 +121,7 @@ got=$(wc -l <"$RESULTS")
 # With corrupted cases planned, every corruption shape must have been applied
 # at least VRTG_MIN_APPLIED times (default 1).
 min_applied=0
-case " $* " in *" -corrupt-every "*) min_applied=${VRTG_MIN_APPLIED:-1} ;; esac
+case " $* " in *" -corrupt-every "* | *" -corrupt-every="* | *" --corrupt-every "* | *" --corrupt-every="*) min_applied=${VRTG_MIN_APPLIED:-1} ;; esac
 rc=0
 "$TOOL" summary -results "$RESULTS" -min-applied "$min_applied" >"$OUT/summary-$FS-$TOPOLOGY.json" || rc=$?
 cat "$OUT/summary-$FS-$TOPOLOGY.json"
