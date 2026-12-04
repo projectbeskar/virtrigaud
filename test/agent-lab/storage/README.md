@@ -12,9 +12,12 @@ started again with the real agent through the
 > **The guest scripts run only as root inside a disposable test VM, never
 > on a shared host.** They create loop devices and device-mapper targets,
 > make and mount filesystems and write raw block devices. Each refuses to
-> run unless `VRTG_DISPOSABLE_GUEST=1` is set; set it only inside a VM you
-> destroy afterwards. The Go parts (parser, enumerator, image builder,
-> checker) and their tests need no privilege and run on CI.
+> run unless `VRTG_DISPOSABLE_GUEST=1` is set, it runs as root,
+> `systemd-detect-virt --vm` reports a virtual machine, and the marker file
+> `/etc/vrtg-disposable-guest` exists. The disposable VM image must ship
+> that marker; never create it anywhere else. The Go parts (parser,
+> enumerator, image builder, checker) and their tests need no privilege and
+> run on CI.
 
 ## Pieces
 
@@ -51,7 +54,8 @@ started again with the real agent through the
    It ends with the `end` mark and writes the **record** (`record.json`):
    the image's seed and digest, every operation (name, kind, VM, binding,
    op id, task reference, sizes, the seed image's digest and the store
-   position signed after its acknowledgement) and every mark text in order.
+   position signed after its acknowledgement, which a `ledger:<op>` mark
+   follows) and every mark text in order.
 3. **Replay** (`guest/replay.sh OUT [plan flags]`). `vrtg-storage-replay
    plan` enumerates the crash states of each log and the cases; each case's
    images are written from a base image, mounted at the recording's mount
@@ -62,21 +66,28 @@ started again with the real agent through the
 
 ### Marks: pausing the agent at protocol boundaries
 
-A mark is written to **both** logs while the agent waits: the workload's own
-marks (`submit:<op>` before sending, `accepted:<op>` once the agent
-answered with a task, `ack:<op>` once it reported the operation
-SUCCEEDED), and a mark at every commit of the agent's journal, **before the
-commit writes its first page** and **after its anchor record is durable**.
-The agent is paused there through the development-build journal point hook
-(`daemon.Hooks.JournalPoint`, given by `harness.AgentOptions.JournalPoint`);
-the hook runs with the journal locked, so no journal commit can happen
-while a mark is written. The workload asks the root helper (`helper_loop` in
-`guest/common.sh`) over two named pipes; the helper writes the mark with
-`dmsetup message <dev> 0 mark <text>` to the pool device first, then to the
-state device, and only then answers. A mark is one word:
+A mark is written to **both** logs while the caller waits: the workload's
+own marks (`submit:<op>` before sending, `accepted:<op>` once the agent
+answered with a task, `ack:<op>` once it reported the operation SUCCEEDED,
+`ledger:<op>` once the store position signed after it was read), and a mark
+at every commit of the agent's journal, **before the commit writes its first
+page** and **after its anchor record is durable**. The agent is paused there
+through the development-build journal point hook (`daemon.Hooks.JournalPoint`,
+given by `harness.AgentOptions.JournalPoint`); the hook runs with the
+journal locked, so no journal commit can happen while a mark is written.
+Other goroutines of the agent (the executor's storage work for another
+binding) keep running.
+
+The root helper has two loops, each on its own pair of named pipes
+(`mark_loop` and `admin_loop` in `guest/common.sh`): the mark loop writes
+each mark with `dmsetup message <dev> 0 mark <text>` to the pool device
+first, then to the state device, and only then answers; the admin loop runs
+the pool registration. They are separate because a registration commits to
+the journal, whose commit marks must be written while the registration
+waits. Every helper call honours its context. A mark is one word:
 `<number>.<kind>:<argument>`, numbered from 0.
 
-Why those two points: the storage protocols order the two devices only
+Why the two commit points: the storage protocols order the two devices only
 through journal commits. Every pool write a commit relies on is synced
 before the commit (so it is durable at the mark before that commit), and
 every pool change a commit licenses happens after the commit returned (so
@@ -84,41 +95,67 @@ after the mark after it).
 
 ### Crash states of one device
 
-dm-log-writes logs entries in completion order. A FLUSH makes every earlier
-entry durable; a FUA write is durable once completed; any other write is
-volatile until the next FLUSH. For a crash point (the entries before it
-completed), the enumerator produces:
+A FLUSH makes every write logged before it durable; a FUA write is durable
+once completed; any other write is volatile until the next FLUSH. The
+enumerator produces:
 
 - **prefix** at every entry from the start mark to the end mark (every
-  completed write survived);
-- at every FLUSH: **none** (none of the volatile writes since the previous
-  FLUSH survived; FUA writes do), every **single drop** of a window of at
-  most 16 volatile writes, or 8 **seeded random subsets** of a larger window
-  (the seed derived from `-seed` is recorded in the state), and one **torn**
-  state per tear unit, 4 KiB and 512 B (one volatile write keeps a leading
-  part, the others survive);
-- at every FUA write: the same subsets of the volatile writes before it,
-  with that FUA write and the earlier ones surviving and no later one.
+  logged write survived);
+- at every FLUSH, for the window since the previous FLUSH: **none** (no
+  volatile write survived; the FUA writes do), every **single drop** of a
+  window of at most 16 volatile writes, or 8 **seeded random subsets** of a
+  larger window (the seed derived from `-seed` is recorded in the state),
+  one **torn** state per tear unit, 4 KiB and 512 B (one volatile write
+  keeps a leading part, the others survive); and, for a crash before the
+  window's FUA writes all completed, each **leading part** of its FUA writes
+  (in completion order) combined with the same volatile subsets
+  (`fua-none`, `fua-drop`, `fua-random`).
 
 Everything before the start mark is the durable base. A state is
 `{upto, extra, torn}`: every write before `upto`, the writes in `extra`, and
 the leading `torn.bytes` of one write, applied in log order.
 
+### Log position is not time
+
+The kernel (`drivers/md/dm-log-writes.c`) logs a mark and a FUA write when
+they are issued or complete, but keeps every other completed write on its
+list of unflushed blocks and logs that list in one batch just before the
+next FLUSH entry (`normal_end_io`, and the splice of `unflushed_blocks` in
+`log_writes_map`). A volatile write logged after a mark may have completed
+before it. So the model never reads time from a volatile write's log
+position:
+
+- a volatile write counts as surely following only the marks logged before
+  the previous FLUSH entry (that FLUSH entry is logged when it completed,
+  and the write completed after it was submitted);
+- a FUA write counts as surely following the marks logged before it except
+  the last one (it may have been in flight across one mark);
+- a state's **crash mark** is the last mark logged before the last entry it
+  holds that is logged on completion (a FLUSH before its `upto`, or a FUA
+  write it keeps); the start mark always precedes the crash.
+
+A state is **past mark k** when it holds a write that surely followed mark k.
+
 ### Cross product of the two devices
 
-A J state is **past mark k** when it holds a write logged after mark k. It
-can be seen with a P state only if that P state holds every P write that
-was **durable when mark k was logged** (and the same the other way round).
+A J state and a P state can be seen together only if:
+
+- when one is past mark k, the other holds every write that was **durable
+  on its device when mark k was logged** (whatever was durable there at the
+  mark happened before anything that surely followed the mark on the other
+  device); and
+- both hold every write durable at the pair's crash mark (the later of the
+  two crash marks: the power loss followed it on both devices).
+
 Every compatible pair is a possible crash; `plan` takes every state of each
 device at least once (its partner drawn among the compatible ones), plus
-`-random N` further compatible pairs, or `-exhaustive` for all of them.
-Because both marks of a pair are written while the journal is locked and
-the pool mark first, the rule never admits an impossible pair; concurrent
-pool writes of another binding at a mark can only make it stricter.
+`-random N` further compatible pairs, or `-exhaustive` for all of them. The
+rule assumes that a FUA write is in flight across at most one mark; that is
+its one assumption about timing.
 
-A case's **crash mark** is the later of the two devices' last marks before
-their crash points: every operation acknowledged at or before it was
-acknowledged before the power loss.
+Every operation acknowledged at or before a case's crash mark was
+acknowledged before the power loss, and the attestation uses the position of
+the last `ledger:<op>` mark at or before it.
 
 ### Journal corruption
 
@@ -137,27 +174,41 @@ Only pages in use under the store's newest meta page are damaged.
 ## What is checked
 
 For each case the checker starts the agent (attesting it at the ledger
-position recorded after the last acknowledged operation, so that a store
+position of the last `ledger:<op>` mark before the crash, so that a store
 that lost a position a manager saw is quarantined), waits up to 30 s for the
 record's tasks to leave RUNNING, asks the agent about every operation
-(`TaskStatus`), stops it, scrubs the journal in full, and reads the pool:
+(`TaskStatus`), stops it, reads whether the store holds the pool's
+registration, scrubs the journal in full, and reads the pool.
+
+Verdicts: **PASS**, **FAIL**, **SILENT_WRONG**, **ERROR** (the case could
+not be observed: a harness or infrastructure failure, a corruption that
+could not be applied, a scrub that could not run), **NOT_APPLICABLE** (the
+corruption damaged nothing a full scrub detects) and **HELD** (everything
+passed, and an operation in flight at the crash waits for its request to be
+delivered again: a Create or Reconfigure keeps no request bytes across a
+restart).
 
 | Rule | Verdict when broken |
 |---|---|
-| The agent reaches `READY` on an uncorrupted state | FAIL |
-| Every operation accepted before the crash is still known | FAIL |
+| The agent reaches `READY` on an uncorrupted state, and its journal then scrubs clean | FAIL (not ready); SILENT_WRONG (scrub fails); ERROR (no scrub) |
+| Every operation accepted before the crash is still known, and the agent answers for it | FAIL |
 | Every operation acknowledged before the crash is `SUCCEEDED` | FAIL |
-| A `SUCCEEDED` create whose binding is missing (no delete in flight) | FAIL |
-| A `SUCCEEDED` create: the disk starts with the image, the rest is zero, its size is the create's (or the grow's, if the grow succeeded or was in flight), the seed matches the one recorded | SILENT_WRONG |
+| A Delete still `RUNNING` after the settle time (it needs no request) | FAIL |
+| A registration acknowledged before the crash is still in the store | FAIL |
+| A `SUCCEEDED` create: the binding exists (unless its delete is `RUNNING`, `UNKNOWN` or `FAILED_DIRTY`) | FAIL, or SILENT_WRONG when the delete is `FAILED_CLEAN`, `RETIRED` or `CANCELLED` |
+| A `SUCCEEDED` create: the disk starts with the image, the rest is zero, the seed matches the one recorded | SILENT_WRONG |
+| The disk's size is the create's, or the grow's only when the grow is `SUCCEEDED`, `RUNNING`, `UNKNOWN` or `FAILED_DIRTY` | SILENT_WRONG (FAIL when the agent does not know the grow) |
 | A `SUCCEEDED` delete: the binding is gone | SILENT_WRONG |
-| A create definitely not performed (`FAILED_CLEAN`) leaves no binding; no binding exists before its create was sent | SILENT_WRONG |
+| No binding of a create that is `FAILED_CLEAN`, `RETIRED`, `CANCELLED` or not yet sent | SILENT_WRONG |
+| No binding of a create the agent does not know | FAIL |
 | Every published cache entry's content matches its digest | SILENT_WRONG |
-| The journal of a `READY` agent scrubs clean | SILENT_WRONG |
-| A corrupted journal is quarantined (not `READY`), or found by the scrub after the run | SILENT_WRONG otherwise |
 | A filesystem of the state mounts | FAIL |
+| **Corrupted journal**: the agent refuses or quarantines the store at start-up for a journal-corruption reason (`journal_corrupt`, `rolled_back`, `inconsistent_store`, `anchor_missing`, `anchor_corrupt`, `journal_missing`), in its signed answer, its refusal or, when it can sign no answer, its own start-up report | SILENT_WRONG when it reaches `READY` (even if a later scrub would catch the damage); FAIL for any other reason (a ledger reason, a timeout); ERROR when nothing could be observed |
 
-The success checks apply whether or not the operation was acknowledged.
-In-flight operations may end in any state (held, unknown, failed); they are
+`rolled_back` is the journal's own reason for a store behind its anchor log
+(a stale page puts back an older store); the ledger reasons (`ledger_*`) are
+not on the list. The success checks apply whether or not the operation was
+acknowledged. In-flight operations may end held, unknown or failed; they are
 recorded as notes.
 
 ## Result format
@@ -183,13 +234,22 @@ case from the logs and the seed.
 
 ## What counts as a pass
 
-- every run (XFS and ext4, two-device and single-device): **0 FAIL and 0
-  SILENT_WRONG**, with at least 2,000 cases per filesystem per topology
+- every run (XFS and ext4, two-device and single-device): **0 FAIL,
+  0 SILENT_WRONG and 0 ERROR**, every planned case with a result line, with
+  at least 2,000 judged cases (PASS or HELD) per filesystem per topology
   (`run-all.sh` asks for 2,000 random pairs on top of the covering ones);
-- `xcheck.jsonl`: every point `IDENTICAL`;
+  NOT_APPLICABLE and HELD cases are counted apart;
+- `xcheck.jsonl`: every point `IDENTICAL`, every replay-log run exiting 0;
 - `mutation.sh`: every storage durability guard (`*-sync-*`) switched off
-  is killed (the replay finds a FAIL or SILENT_WRONG, or the workload
-  fails) on at least one filesystem, or carries a written masking reason.
+  is killed on at least one filesystem (the replay finds a FAIL or
+  SILENT_WRONG, or the workload ends because the agent refused or did not
+  perform an operation), or carries a written masking reason; a run that
+  could not judge a guard is an error, never a kill.
+
+`vrtg-storage-replay summary` and `replay.sh` exit 0 for a pass, 3 when a
+FAIL or SILENT_WRONG was found, and 4 for ERROR cases, no judged case, a
+missing result or a cross-check difference; `record.sh` (the workload) exits
+3 when the agent refused or did not perform an operation.
 
 ## Running it in a test VM
 
@@ -208,6 +268,7 @@ copied to `/opt/vrtg/` (or named by `VRTG_TOOL` and `VRTG_HARNESS`). Then,
 as root in the disposable VM:
 
 ```sh
+# the VM image ships /etc/vrtg-disposable-guest
 export VRTG_DISPOSABLE_GUEST=1
 bash test/agent-lab/storage/guest/run-all.sh /var/tmp/vrtg-replay-results
 # one run:

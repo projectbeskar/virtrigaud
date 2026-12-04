@@ -39,9 +39,9 @@ const (
 	// 4 KiB-aligned leading part of one volatile write, every other
 	// volatile write surviving.
 	KindTornPrefix = "torn-"
-	// KindFUANone: a crash just after a FUA write completed, with none of
-	// the volatile writes since the previous FLUSH surviving and no later
-	// FUA write.
+	// KindFUANone: a crash before a FLUSH window's FUA writes all
+	// completed: a leading part of them (possibly none) survived, and none of
+	// the window's volatile writes.
 	KindFUANone = "fua-none"
 	// KindFUADrop: as KindFUANone with every volatile write but one.
 	KindFUADrop = "fua-drop"
@@ -111,9 +111,10 @@ func without(a []int, i int) []int {
 // Enumerate returns the crash states of d, numbered in order: a prefix state
 // at every crash point from Start to End; at every FLUSH, "none", every
 // single drop of a window of at most DropMax volatile writes or RandomSubsets
-// seeded subsets of a larger one, and one torn state per tear unit; and at
-// every FUA write, the same subsets of the volatile writes before it, with
-// that FUA write and the earlier ones surviving and no later one.
+// seeded subsets of a larger one, and one torn state per tear unit; and, for
+// each leading part of the window's FUA writes short of all of them, the same
+// volatile subsets (the kernel logs the volatile writes in one batch before
+// the FLUSH, so their completion relative to the FUA writes is unknown).
 func Enumerate(d *Device, o Options) ([]State, error) {
 	if o.DropMax <= 0 {
 		o.DropMax = DefaultDropMax
