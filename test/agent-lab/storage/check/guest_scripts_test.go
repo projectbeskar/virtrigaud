@@ -69,3 +69,30 @@ func TestGuestScriptsRefuseOutsideADisposableVM(t *testing.T) {
 		}
 	}
 }
+
+// TestGuestWritesAsTheAgentUserOnlyWhereItMay: the workload and the checker
+// run as the agent user; every path they are told to write (-out, -results)
+// must be one the scripts give that user: the workload's record goes under
+// $W (chowned to the user) and root moves it, the results file is chowned
+// before the checks run.
+func TestGuestWritesAsTheAgentUserOnlyWhereItMay(t *testing.T) {
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join("..", "guest", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	rec := read("record.sh")
+	if !strings.Contains(rec, `-out "$W/record.json"`) || !strings.Contains(rec, `chown "$VRTG_USER": "$W"`) ||
+		!strings.Contains(rec, `mv "$W/record.json" "$OUT/record.json"`) {
+		t.Error("record.sh: the workload must write its record under the user-owned $W, and root must move it")
+	}
+	if strings.Contains(rec, `-out "$OUT/`) {
+		t.Error("record.sh: the workload (agent user) is told to write into root-owned OUT")
+	}
+	rep := read("replay.sh")
+	if !strings.Contains(rep, `chown "$VRTG_USER": "$RESULTS"`) || !strings.Contains(rep, `-results "$RESULTS"`) {
+		t.Error("replay.sh: the results file must be chowned to the agent user before the checks")
+	}
+}

@@ -110,7 +110,7 @@ runuser -u "$VRTG_USER" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/ TMPD
   ${MUTATION:+VIRTRIGAUD_MUTATION=$MUTATION} \
   "$WTOOL" workload -harness "$W/h" -state "$MNT_J/state" -pool "$MNT_P" \
   -mark-request "$W/mark.req" -mark-reply "$W/mark.rep" -admin-request "$W/admin.req" -admin-reply "$W/admin.rep" \
-  -out "$OUT/record.json" -topology "$TOPO" 2>"$OUT/workload.err" || rc=$?
+  -out "$W/record.json" -topology "$TOPO" 2>"$OUT/workload.err" || rc=$?
 for p in "${HELPERS[@]}"; do wait "$p" || true; done
 HELPERS=()
 cleanup
@@ -124,6 +124,9 @@ case "$TOPO" in
     echo "TOPOLOGY=single-device FS=$FST SIZE_D=$(stat -c %s "$W/d.data")" >"$OUT/sizes.env" ;;
 esac
 rm -rf "$OUT/h" && cp -a "$W/h" "$OUT/h"
+# The workload runs as the agent user and writes its record under $W (which
+# that user owns); root moves it into OUT, which root owns.
+if [ -f "$W/record.json" ]; then mv "$W/record.json" "$OUT/record.json"; fi
 rm -f "$W"/*.data
 echo "workload exit $rc" >"$OUT/record.status"
 exit "$rc"
