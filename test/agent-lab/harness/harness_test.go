@@ -97,6 +97,10 @@ var pristine struct {
 func pristineDir(t *testing.T) string {
 	t.Helper()
 	if os.Getuid() == 0 {
+		// On CI a root runner would silently skip the harness suite: fail.
+		if os.Getenv("CI") != "" {
+			t.Fatal("running as root on CI: the in-process agent and signer refuse root, so this suite cannot run; use an unprivileged runner")
+		}
 		t.Skip("the in-process agent and signer refuse root; run as an unprivileged user")
 	}
 	pristine.once.Do(func() {

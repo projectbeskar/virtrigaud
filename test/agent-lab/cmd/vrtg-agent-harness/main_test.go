@@ -99,6 +99,10 @@ func call(args ...string) (int, string, string) {
 // ahead of the store quarantines it (exit 3).
 func TestInitRunStatusServe(t *testing.T) {
 	if os.Getuid() == 0 {
+		// On CI a root runner would silently skip the harness suite: fail.
+		if os.Getenv("CI") != "" {
+			t.Fatal("running as root on CI: the in-process agent and signer refuse root, so this suite cannot run; use an unprivileged runner")
+		}
 		t.Skip("the in-process agent and signer refuse root; run as an unprivileged user")
 	}
 	dir := filepath.Join(t.TempDir(), "h")

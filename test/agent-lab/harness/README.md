@@ -10,8 +10,12 @@ directory and storage pool and check what each start reports.
 It is test tooling. Everything is compiled only with the `virtrigaud_dev`
 build tag, every key it writes is a throw-away lab key, and no shipped
 binary links it: `release_absent_test.go` checks, in both builds, that no
-binary under `cmd/` links the harness or the test helpers it uses, and that a
-release `vrtg-agent` carries none of their symbols.
+binary under `cmd/` links any package under `test/`, any internal package
+whose name ends in `test` (a test helper; the production
+`internal/agent/attest` aside) or the `testing` package, and that a release
+`vrtg-agent` carries no symbol of them. Its `go` commands run with an empty
+`GOFLAGS`, so an inherited build tag cannot turn the release checks into
+development-build checks.
 
 ```sh
 go build -tags virtrigaud_dev -o vrtg-agent-harness ./test/agent-lab/cmd/vrtg-agent-harness
@@ -66,7 +70,10 @@ The tests in this directory show both directions: the real start-up reaches
 `READY` against the harness, and the agent refuses a grant signed under
 another anchor (`REFUSED`, it keeps awaiting), quarantines its store on a
 ledger position it does not hold (ahead of its chain, another head, another
-store), refuses a Provider identity from another issuer at the TLS handshake,
+store), sends its own TLS alert to a Provider client certificate from another
+issuer (`unknown certificate authority`) or with a Provider name it does not
+allow (`bad certificate`) while the client trusts the real host issuer,
+refuses every call from an allowed name with another Provider UID,
 and refuses to start on a state directory without its provisioning marker.
 
 ## Harness directory
@@ -105,7 +112,7 @@ writes the agent's log to standard error.
 | Command | What it does |
 |---|---|
 | `init <dir> [-host NAME] [-v]` | Creates the harness directory (it must not exist or be empty). Final event `initialised` with the pristine position. |
-| `run <dir> [-state DIR] [-pool DIR] [-listen ADDR] [-ledger L] [-no-attest] [-keep] [-timeout D] [-v]` | Starts the agent in process on `-state` (default `<dir>/state`) with the pool at `-pool` (default `<dir>/pool`), attests it when it awaits its attestation, reports the state its signed Hello answer gives when the start-up ends, then stops it gracefully (`stopped`). `-keep` keeps it running until SIGTERM or SIGINT (the events carry its address). `-no-attest` leaves it awaiting. `-timeout` bounds the start-up (default 2m). |
+| `run <dir> [-state DIR] [-pool DIR] [-listen ADDR] [-ledger L] [-no-attest] [-keep] [-timeout D] [-v]` | Starts the agent in process on `-state` (default `<dir>/state`) with the pool at `-pool` (default `<dir>/pool`), attests it when it awaits its attestation, reports the state its signed Hello answer gives when the start-up ends, then stops it gracefully (`stopped`). `-keep` keeps it running until SIGTERM or SIGINT (the events carry its address). `-no-attest` leaves it awaiting. `-timeout` bounds the start-up (default 2m). Give `-listen` a non-loopback address only on an isolated test network: the fixture holds the lab grant anchor's key, so anyone who can read it can attest the agent. |
 | `serve <dir> -addr HOST:PORT [-ledger L] [-every D] [-once] [-timeout D]` | The harness Provider for an agent started elsewhere (the real binary on a test VM): asks it for a signed Hello every `-every` (default 500ms), attests it whenever it awaits an attestation (also after each restart), and reports every change. `-once` exits at the first final event. |
 | `status <dir> -addr HOST:PORT` | One signed Hello: the agent's state, state reason and position. |
 
