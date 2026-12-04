@@ -240,7 +240,7 @@ func prepareOut(out string) error {
 			return fmt.Errorf("%s is not empty", out)
 		}
 	}
-	if err := os.Chmod(out, modeDir); err != nil {
+	if err := os.Chmod(out, modeDir); err != nil { // #nosec G302 -- a directory (0700): only its owner may list or enter it
 		return fmt.Errorf("chmod %s: %w", out, err)
 	}
 	return nil
