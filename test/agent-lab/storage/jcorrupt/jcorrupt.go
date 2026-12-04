@@ -147,6 +147,44 @@ func elements(page []byte) ([]element, int, error) {
 	return out, usedEnd, nil
 }
 
+// bucketHeaderSize is the size of a bucket value's header (root page,
+// sequence); an inline bucket (root 0) has its page right after it.
+const bucketHeaderSize = 16
+
+// record is a record value's position in a page, and whether another
+// record follows it in the same (possibly inline) page.
+type record struct {
+	off, n    int
+	successor bool
+}
+
+// records returns the records of a leaf page, descending into inline
+// buckets, whose records sit inside their bucket element's value: a small
+// store keeps most of its records there.
+func records(page []byte, depth int) []record {
+	els, _, err := elements(page)
+	if err != nil || depth > 8 {
+		return nil
+	}
+	var out []record
+	for i, e := range els {
+		v := page[e.valueOff : e.valueOff+e.valueLen]
+		if e.flags&bucketLeafFlag != 0 {
+			if len(v) > bucketHeaderSize+pageHeaderSize && binary.LittleEndian.Uint64(v) == 0 {
+				for _, r := range records(v[bucketHeaderSize:], depth+1) {
+					r.off += e.valueOff + bucketHeaderSize
+					out = append(out, r)
+				}
+			}
+			continue
+		}
+		if e.valueLen > 0 {
+			out = append(out, record{off: e.valueOff, n: e.valueLen, successor: i+1 < len(els)})
+		}
+	}
+	return out
+}
+
 // readPage reads page id (with its overflow) of f.
 func readPage(f *os.File, id, pageSize int) ([]byte, error) {
 	hdr := make([]byte, pageHeaderSize)
@@ -189,7 +227,7 @@ func Apply(path string, shape Shape, older string, seed uint64) (Result, error) 
 		if err != nil {
 			return Result{}, err
 		}
-		els, usedEnd, err := elements(page)
+		_, usedEnd, err := elements(page)
 		if err != nil {
 			continue
 		}
@@ -204,17 +242,17 @@ func Apply(path string, shape Shape, older string, seed uint64) (Result, error) 
 			}
 			patch, res = make([]byte, len(page)-from), Result{Offset: base + int64(from)}
 		case BitFlip:
-			var cands []int
-			for i := 0; i+1 < len(els); i++ {
-				if els[i].flags&bucketLeafFlag == 0 && els[i].valueLen > 0 {
-					cands = append(cands, i)
+			var cands []record
+			for _, r := range records(page, 0) {
+				if r.successor {
+					cands = append(cands, r)
 				}
 			}
 			if len(cands) == 0 {
 				continue
 			}
-			e := els[cands[rng.IntN(len(cands))]]
-			at := e.valueOff + e.valueLen/2
+			r := cands[rng.IntN(len(cands))]
+			at := r.off + r.n/2
 			patch, res = []byte{page[at] ^ byte(1<<rng.IntN(8))}, Result{Offset: base + int64(at)}
 		case StalePage:
 			prev := make([]byte, len(page))
