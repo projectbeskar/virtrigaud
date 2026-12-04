@@ -58,11 +58,14 @@ func NewTopology(a, b *Device) (*Topology, error) {
 // Compatible reports whether the states sa (of A) and sb (of B) can be seen
 // together after one power loss: a state past mark k on one device needs,
 // on the other device, every write that was durable there when mark k was
-// logged. (Marks are written to both logs while the workload is paused, so
-// whatever was durable on one device at mark k happened before any write
-// logged after mark k on the other.)
+// logged (whatever was durable on one device when mark k was written to its
+// log happened before anything that surely followed mark k on the other);
+// and both devices hold every write durable at the pair's crash mark (the
+// power loss followed that mark on both).
 func (t *Topology) Compatible(sa, sb *State) bool {
-	return t.A.PastMark(sa) <= t.B.MaxContained(sb) && t.B.PastMark(sb) <= t.A.MaxContained(sa)
+	c := t.CrashMark(sa, sb)
+	ha, hb := t.A.MaxContained(sa), t.B.MaxContained(sb)
+	return t.A.PastMark(sa) <= hb && t.B.PastMark(sb) <= ha && c <= ha && c <= hb
 }
 
 // CrashMark is the last mark both states' crash happened after: the later
@@ -92,13 +95,13 @@ type CrossOptions struct {
 	Seed uint64
 }
 
-// stateMarks are a state's past mark and last fully held mark.
-type stateMarks struct{ past, held int }
+// stateMarks are a state's past mark, last fully held mark and crash mark.
+type stateMarks struct{ past, held, crash int }
 
 func marksOf(d *Device, ss []State) []stateMarks {
 	out := make([]stateMarks, len(ss))
 	for i := range ss {
-		out[i] = stateMarks{past: d.PastMark(&ss[i]), held: d.MaxContained(&ss[i])}
+		out[i] = stateMarks{past: d.PastMark(&ss[i]), held: d.MaxContained(&ss[i]), crash: d.CrashMark(&ss[i])}
 	}
 	return out
 }
@@ -112,7 +115,10 @@ func marksOf(d *Device, ss []State) []stateMarks {
 // which only a wrong log can do.
 func (t *Topology) Cross(as, bs []State, o CrossOptions) ([]Pair, error) {
 	ma, mb := marksOf(t.A, as), marksOf(t.B, bs)
-	ok := func(i, j int) bool { return ma[i].past <= mb[j].held && mb[j].past <= ma[i].held }
+	ok := func(i, j int) bool {
+		c := max(ma[i].crash, mb[j].crash)
+		return ma[i].past <= mb[j].held && mb[j].past <= ma[i].held && c <= ma[i].held && c <= mb[j].held
+	}
 	var out []Pair
 	if o.Exhaustive {
 		for i := range as {

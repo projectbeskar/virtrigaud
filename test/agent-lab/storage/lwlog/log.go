@@ -32,12 +32,25 @@ limitations under the License.
 //
 // # Durability model
 //
-// A FLUSH entry makes every entry before it durable. A FUA write is durable
+// A FLUSH makes every entry logged before it durable. A FUA write is durable
 // once it completed. Every other completed write is volatile until the next
 // FLUSH: any subset of the volatile writes may survive a power loss, and a
 // multi-block write may survive in part (torn). Everything before the start
 // mark is the base: the guest syncs before it writes that mark, so the base
 // is durable in every state.
+//
+// # Log position and time
+//
+// The kernel (drivers/md/dm-log-writes.c) logs marks and FUA writes when
+// they are issued or complete, but keeps every other completed write on a
+// list of unflushed blocks and logs that list, in one batch, just before the
+// next FLUSH entry. A volatile write logged after a mark may therefore have
+// completed before that mark. The package never takes log position as time
+// for such a write: it counts it only after the last mark logged before the
+// previous FLUSH entry. A FUA write counts after the mark before the last
+// mark logged before it (it may have been in flight across one mark). A
+// crash state is taken to follow only the marks logged before the last
+// entry it holds that is logged on completion (a FLUSH or a FUA write).
 //
 // The package is pure Go and needs no privilege: the guest scripts do the
 // device work.

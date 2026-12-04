@@ -42,6 +42,13 @@ type Device struct {
 	flushes []int
 	// lastWrite[i] is the index of the last write before entry i, or -1.
 	lastWrite []int
+	// lastFUA[i] is the index of the last FUA write before entry i, or -1.
+	lastFUA []int
+	// after[i] is, for write i, the last mark it surely happened after
+	// (-1: none); see NewDevice.
+	after []int
+	// afterMax[i] is the largest after[] of the writes before entry i.
+	afterMax []int
 }
 
 // NewDevice returns the device of log l between the marks start and end;
@@ -59,14 +66,6 @@ func NewDevice(name string, l *Log, start, end string) (*Device, error) {
 		}
 		d.End = ei
 	}
-	d.lastWrite = make([]int, len(l.Entries)+1)
-	d.lastWrite[0] = -1
-	for i, e := range l.Entries {
-		d.lastWrite[i+1] = d.lastWrite[i]
-		if e.IsWrite() {
-			d.lastWrite[i+1] = i
-		}
-	}
 	for _, e := range l.Entries[si:d.End] {
 		if e.IsMark() {
 			d.Marks = append(d.Marks, Mark{Index: e.Index, Text: e.Mark})
@@ -75,7 +74,42 @@ func NewDevice(name string, l *Log, start, end string) (*Device, error) {
 			d.flushes = append(d.flushes, e.Index)
 		}
 	}
+	n := len(l.Entries)
+	d.lastWrite, d.lastFUA = make([]int, n+1), make([]int, n+1)
+	d.after, d.afterMax = make([]int, n), make([]int, n+1)
+	d.lastWrite[0], d.lastFUA[0], d.afterMax[0] = -1, -1, -1
+	for i, e := range l.Entries {
+		d.lastWrite[i+1], d.lastFUA[i+1], d.afterMax[i+1] = d.lastWrite[i], d.lastFUA[i], d.afterMax[i]
+		d.after[i] = -1
+		if !e.IsWrite() {
+			continue
+		}
+		d.lastWrite[i+1] = i
+		switch {
+		case i < si:
+			// The base: before every mark.
+		case e.IsFUA():
+			// Logged when it completed, but it may have been in flight
+			// across the mark just before it.
+			d.lastFUA[i+1] = i
+			d.after[i] = max(d.markBefore(i)-1, -1)
+		default:
+			// A write that is not FUA is logged only with the next FLUSH, in
+			// one batch just before it, while marks are logged at once: it
+			// completed after the previous FLUSH was submitted, at any time
+			// relative to the marks logged since. The previous FLUSH entry
+			// itself is logged when that FLUSH completed, so only the marks
+			// logged before it surely precede the write.
+			d.after[i] = d.markBefore(d.barrierBefore(i))
+		}
+		d.afterMax[i+1] = max(d.afterMax[i], d.after[i])
+	}
 	return d, nil
+}
+
+// markBefore is the last mark logged before entry i, or -1.
+func (d *Device) markBefore(i int) int {
+	return sort.Search(len(d.Marks), func(k int) bool { return d.Marks[k].Index >= i }) - 1
 }
 
 // barrierBefore is the durable horizon of crash point c: the index of the
@@ -162,17 +196,39 @@ func (d *Device) maxApplied(s *State) int {
 	return m
 }
 
-// PastMark is the last mark k such that s holds a write logged after mark k
-// (-1 when s holds none after the start mark): the device's state is past k.
+// PastMark is the last mark k such that s holds a write that surely happened
+// after mark k was logged (-1 when there is none): the device's state is past
+// k. Log position is not time for a write that is not FUA (it is logged with
+// the next FLUSH), so each write counts from the mark it surely followed
+// (see NewDevice), never from its log position.
 func (d *Device) PastMark(s *State) int {
-	m := d.maxApplied(s)
-	return sort.Search(len(d.Marks), func(k int) bool { return d.Marks[k].Index >= m }) - 1
+	m := d.afterMax[s.Upto]
+	for _, i := range s.Extra {
+		m = max(m, d.after[i])
+	}
+	if s.Torn != nil {
+		m = max(m, d.after[s.Torn.Entry])
+	}
+	return m
 }
 
-// CrashMark is the last mark logged before s's crash point: the crash
-// happened after it.
+// CrashMark is the last mark that surely preceded the power loss of s: the
+// last mark logged before the last entry of s that is logged when it
+// completes and that s holds as completed (a FLUSH before Upto, or a FUA
+// write it keeps). The start mark always precedes it. Writes that are not
+// FUA prove nothing about time.
 func (d *Device) CrashMark(s *State) int {
-	return sort.Search(len(d.Marks), func(k int) bool { return d.Marks[k].Index >= s.At }) - 1
+	anchor := -1
+	if f := d.barrierBefore(s.Upto); f > d.Start && f < s.Upto {
+		anchor = f
+	}
+	anchor = max(anchor, d.lastFUA[s.Upto])
+	for _, i := range s.Extra {
+		if d.Log.Entries[i].IsFUA() {
+			anchor = max(anchor, i)
+		}
+	}
+	return max(d.markBefore(anchor), min(0, len(d.Marks)-1))
 }
 
 // ContainsDurableAt reports whether s holds, whole, every write that was

@@ -140,11 +140,8 @@ func Enumerate(d *Device, o Options) ([]State, error) {
 		}
 	}
 	for _, e := range d.Log.Entries[d.Start+1 : d.End] {
-		switch {
-		case e.IsFlush():
+		if e.IsFlush() {
 			d.barrierStates(e.Index, o, add)
-		case e.IsFUA():
-			d.fuaStates(e.Index, o, add)
 		}
 	}
 	return out, nil
@@ -184,6 +181,17 @@ func (d *Device) barrierStates(f int, o Options, add func(State)) {
 		return // every such state is the prefix at f
 	}
 	subsets(f, b, fua, vol, [3]string{KindNone, KindDrop, KindRandom}, o, seedFor(o.Seed, f, saltRandom), add)
+	// A crash before the window's last FUA write completed: a leading part
+	// of its FUA writes (logged in completion order) with any subset of the
+	// volatile writes (whose completion times the log does not tell).
+	for j := range fua {
+		at := b + 1
+		if j > 0 {
+			at = fua[j-1] + 1
+		}
+		subsets(at, b, append([]int(nil), fua[:j]...), vol, [3]string{KindFUANone, KindFUADrop, KindFUARandom}, o,
+			seedFor(o.Seed, f, saltFUARandom+uint64(j)*16), add) // #nosec G115 -- a small count
+	}
 	for ui, u := range o.TearUnits {
 		var cands []int
 		for _, w := range vol {
@@ -208,15 +216,4 @@ func (d *Device) barrierStates(f int, o Options, add func(State)) {
 		add(State{Kind: fmt.Sprintf("%s%d", KindTornPrefix, u), At: f, Upto: b, Extra: union(fua, rest),
 			Torn: &Tear{Entry: w, Bytes: kept}, Window: len(vol), Seed: s})
 	}
-}
-
-// fuaStates adds the states of a crash just after the FUA write at j
-// completed.
-func (d *Device) fuaStates(j int, o Options, add func(State)) {
-	b := d.barrierBefore(j + 1)
-	fua, vol := d.writesIn(b, j+1)
-	if len(vol) == 0 {
-		return // the prefix at j+1
-	}
-	subsets(j+1, b, fua, vol, [3]string{KindFUANone, KindFUADrop, KindFUARandom}, o, seedFor(o.Seed, j, saltFUARandom), add)
 }

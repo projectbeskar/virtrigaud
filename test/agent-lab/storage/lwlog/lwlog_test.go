@@ -160,10 +160,11 @@ func TestEnumerateCountsAKnownLog(t *testing.T) {
 		kinds[s.Kind]++
 	}
 	// 10 prefixes (crash points 0..9); FLUSH 3: none + 2 drops; FLUSH 7:
-	// none + 2 drops + one tear per unit of the 8 KiB write; the FUA at 4
-	// has no volatile write before it since the FLUSH at 3.
-	want := map[string]int{lwlog.KindPrefix: 10, lwlog.KindNone: 2, lwlog.KindDrop: 4, "torn-4096": 1, "torn-512": 1}
-	if !reflect.DeepEqual(kinds, want) || len(states) != 18 {
+	// none + 2 drops + one tear per unit of the 8 KiB write, and, for a
+	// crash before its FUA write at 4 completed, none + 2 drops without it.
+	want := map[string]int{lwlog.KindPrefix: 10, lwlog.KindNone: 2, lwlog.KindDrop: 4, "torn-4096": 1, "torn-512": 1,
+		lwlog.KindFUANone: 1, lwlog.KindFUADrop: 2}
+	if !reflect.DeepEqual(kinds, want) || len(states) != 21 {
 		t.Fatalf("kinds %v (%d states), want %v", kinds, len(states), want)
 	}
 	var none7 *lwlog.State
@@ -202,10 +203,13 @@ func TestEnumerateCountsAKnownLog(t *testing.T) {
 	}
 }
 
-func TestFUASubsetsKeepEarlierFUAsAndNoLaterOne(t *testing.T) {
-	// 0 mark start  1 W  2 W  3 FUA  4 W  5 FUA  6 FLUSH
-	b := lwlog.NewBuilder(ss).Mark("start").Write(0, block('a', 1), 0).Write(1, block('b', 1), 0).
-		Write(2, block('c', 1), lwlog.FlagFUA).Write(3, block('d', 1), 0).Write(4, block('e', 1), lwlog.FlagFUA).Flush()
+func TestFUAPartsCombineWithVolatileSubsets(t *testing.T) {
+	// The kernel's shape: FUA writes are logged when they complete, the
+	// other writes in one batch just before the FLUSH that follows them.
+	//
+	//	0 mark start  1 FUA a  2 FUA b  3 W c  4 W d  5 FLUSH
+	b := lwlog.NewBuilder(ss).Mark("start").Write(0, block('a', 1), lwlog.FlagFUA).Write(1, block('b', 1), lwlog.FlagFUA).
+		Write(2, block('c', 1), 0).Write(3, block('d', 1), 0).Flush()
 	d := device(t, "j", b, "")
 	states, err := lwlog.Enumerate(d, lwlog.Options{NoPrefix: true})
 	if err != nil {
@@ -220,12 +224,15 @@ func TestFUASubsetsKeepEarlierFUAsAndNoLaterOne(t *testing.T) {
 		}
 	}
 	want := map[string][][]int{
-		lwlog.KindFUANone + "@4": {{3}},
-		lwlog.KindFUADrop + "@4": {{2, 3}, {1, 3}},
-		lwlog.KindFUANone + "@6": {{3, 5}},
-		lwlog.KindFUADrop + "@6": {{2, 3, 4, 5}, {1, 3, 4, 5}, {1, 2, 3, 5}},
-		lwlog.KindNone + "@6":    {{3, 5}},
-		lwlog.KindDrop + "@6":    {{2, 3, 4, 5}, {1, 3, 4, 5}, {1, 2, 3, 5}},
+		// Both FUA writes completed, any subset of the batch.
+		lwlog.KindNone + "@5": {{1, 2}},
+		lwlog.KindDrop + "@5": {{1, 2, 4}, {1, 2, 3}},
+		// No FUA write completed yet, then only the first: the batch's
+		// writes may still have completed (their log position says nothing).
+		lwlog.KindFUANone + "@1": {nil},
+		lwlog.KindFUADrop + "@1": {{4}, {3}},
+		lwlog.KindFUANone + "@2": {{1}},
+		lwlog.KindFUADrop + "@2": {{1, 4}, {1, 3}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("FUA states\n got %v\nwant %v", got, want)
@@ -300,29 +307,34 @@ func TestMarksConstrainTheCrossProduct(t *testing.T) {
 			t.Errorf("j past m1 refused p prefix %d", c)
 		}
 	}
-	// p holding p2 (past m1) needs j1 (durable at m1 on j).
-	if top.Compatible(prefix("j", 1), prefix("p", 4)) {
-		t.Error("p past m1 with j missing its durable write j1")
+	// p2 is logged after m1 but is not FUA: it may have completed before
+	// m1, so p holding it needs nothing of j.
+	if !top.Compatible(prefix("j", 1), prefix("p", 4)) {
+		t.Error("p holding p2 (not surely after m1) refused j without j1")
 	}
-	if !top.Compatible(prefix("j", 2), prefix("p", 4)) {
-		t.Error("p past m1 with j holding j1 refused")
+	// p holding its FLUSH at 4 (completed after m1 was logged) crashed
+	// after m1: j must hold j1 (durable at m1 on j).
+	if top.Compatible(prefix("j", 1), prefix("p", 5)) || !top.Compatible(prefix("j", 2), prefix("p", 5)) {
+		t.Error("the m1 crash constraint")
 	}
-	// p holding p3 (past m2) needs j1 and j2 (both flushed before m2).
-	if top.Compatible(prefix("j", 4), prefix("p", 7)) || !top.Compatible(prefix("j", 6), prefix("p", 7)) {
-		t.Error("the m2 constraint")
+	// p3 surely followed m1 only (the FLUSH before it was logged after
+	// m1): j needs j1, not j2.
+	if top.Compatible(prefix("j", 1), prefix("p", 7)) || !top.Compatible(prefix("j", 4), prefix("p", 7)) {
+		t.Error("the p3 constraint")
 	}
 	// The "none" state of p's FLUSH at 4 keeps neither p1 nor p2. j's
-	// prefix 7 is past m1 only (its last write precedes m2), and no p write
-	// was durable at m1, so the two go together.
+	// prefix 7 crashed after m1, and no p write was durable at m1, so the
+	// two go together.
 	pNone := &lwlog.State{Device: "p", Kind: lwlog.KindNone, At: 4, Upto: 0}
 	if !top.Compatible(prefix("j", 7), pNone) {
 		t.Error("j past m1 only refused p's none state")
 	}
-	if top.A.PastMark(prefix("j", 7)) != 1 {
-		t.Errorf("j prefix 7 past mark %d, want 1", top.A.PastMark(prefix("j", 7)))
+	// j2 followed the FLUSH at 2 only, which came after the start mark.
+	if top.A.PastMark(prefix("j", 7)) != 0 {
+		t.Errorf("j prefix 7 past mark %d, want 0", top.A.PastMark(prefix("j", 7)))
 	}
-	if top.CrashMark(prefix("j", 2), prefix("p", 6)) != 2 || top.CrashMark(prefix("j", 0), prefix("p", 0)) != -1 {
-		t.Error("crash mark")
+	if top.CrashMark(prefix("j", 2), prefix("p", 6)) != 1 || top.CrashMark(prefix("j", 0), prefix("p", 0)) != 0 {
+		t.Errorf("crash marks %d %d", top.CrashMark(prefix("j", 2), prefix("p", 6)), top.CrashMark(prefix("j", 0), prefix("p", 0)))
 	}
 
 	js, err := lwlog.Enumerate(top.A, lwlog.Options{})
@@ -432,5 +444,74 @@ func TestCheckPointsListMarksAndBarriers(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("points\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// The kernel logs a write that is not FUA only with the next FLUSH, after
+// marks issued while it had already completed. A state holding such a write
+// must not be taken as past those marks: the real state where the write
+// completed before the mark, and the other device had not yet made its
+// durable write, is generated.
+//
+//	j: 0 start  1 FLUSH (P)  2 m1  3 W w (logged with F)  4 FLUSH (F)  5 m2
+//	p: 0 start  1 W x  2 FLUSH  3 m1  4 m2
+func TestBatchedWritesDoNotExcludeRealStates(t *testing.T) {
+	j := lwlog.NewBuilder(ss).Mark("start").Flush().Mark("m1").Write(0, block('w', 1), 0).Flush().Mark("m2")
+	p := lwlog.NewBuilder(ss).Mark("start").Write(0, block('x', 1), 0).Flush().Mark("m1").Mark("m2")
+	top, err := lwlog.NewTopology(device(t, "j", j, ""), device(t, "p", p, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withW := &lwlog.State{Device: "j", Kind: lwlog.KindPrefix, At: 4, Upto: 4} // w, F not completed
+	noX := &lwlog.State{Device: "p", Kind: lwlog.KindPrefix, At: 1, Upto: 1}
+	if top.A.PastMark(withW) != 0 {
+		t.Fatalf("w past mark %d, want 0 (it may precede m1)", top.A.PastMark(withW))
+	}
+	if !top.Compatible(withW, noX) {
+		t.Fatal("the real state (w completed before m1, x not yet written) is excluded")
+	}
+	js, _ := lwlog.Enumerate(top.A, lwlog.Options{})
+	ps, _ := lwlog.Enumerate(top.B, lwlog.Options{})
+	all, err := top.Cross(js, ps, lwlog.CrossOptions{Exhaustive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, pr := range all {
+		a, b := js[pr.A], ps[pr.B]
+		found = found || (a.Applies(3) && a.Upto <= 4 && !b.Applies(1))
+	}
+	if !found {
+		t.Fatal("no generated pair holds w without x")
+	}
+	// Once F completed (logged after m1), the crash followed m1: x must be
+	// there.
+	withF := &lwlog.State{Device: "j", Kind: lwlog.KindPrefix, At: 5, Upto: 5}
+	if top.Compatible(withF, noX) {
+		t.Fatal("a crash after m1 without p's write durable at m1")
+	}
+}
+
+// A pair is refused when one state's crash mark needs a write the other
+// state lacks, even if neither state holds anything past a mark: here j
+// holds no write at all but crashed after m2.
+//
+//	j: 0 start  1 FLUSH  2 m1  3 FLUSH  4 m2  5 FLUSH
+//	p: 0 start  1 W x  2 FLUSH  3 m1  4 m2
+func TestCrashMarkConstrainsTheOtherDevice(t *testing.T) {
+	j := lwlog.NewBuilder(ss).Mark("start").Flush().Mark("m1").Flush().Mark("m2").Flush()
+	p := lwlog.NewBuilder(ss).Mark("start").Write(0, block('x', 1), 0).Flush().Mark("m1").Mark("m2")
+	top, err := lwlog.NewTopology(device(t, "j", j, ""), device(t, "p", p, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := &lwlog.State{Device: "j", Kind: lwlog.KindPrefix, At: 6, Upto: 6}
+	noX := &lwlog.State{Device: "p", Kind: lwlog.KindPrefix, At: 1, Upto: 1}
+	withX := &lwlog.State{Device: "p", Kind: lwlog.KindPrefix, At: 3, Upto: 3}
+	if top.A.PastMark(late) != -1 || top.A.CrashMark(late) != 2 {
+		t.Fatalf("past %d crash %d", top.A.PastMark(late), top.A.CrashMark(late))
+	}
+	if top.Compatible(late, noX) || !top.Compatible(late, withX) {
+		t.Fatal("the crash mark constraint")
 	}
 }
