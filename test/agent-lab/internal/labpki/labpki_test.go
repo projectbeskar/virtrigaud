@@ -117,3 +117,93 @@ func TestGenerateRefusesBadInput(t *testing.T) {
 		t.Fatalf("a refused generation wrote %s", dir)
 	}
 }
+
+// TestGenerateRefusesExistingContent: a directory that is not empty (a file,
+// or a symbolic link planted where a key will go), an output path that is a
+// symbolic link, or a file, is refused, and nothing is written; an existing
+// empty directory is accepted and made private.
+func TestGenerateRefusesExistingContent(t *testing.T) {
+	root := t.TempDir()
+	victim := filepath.Join(root, "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	nonEmpty := filepath.Join(root, "nonempty")
+	if err := os.Mkdir(nonEmpty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmpty, "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(root, "planted")
+	if err := os.MkdirAll(filepath.Join(planted, labpki.DirSigner), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(planted, labpki.DirSigner, trust.FileHostKey)); err != nil {
+		t.Fatal(err)
+	}
+	emptyTarget := filepath.Join(root, "empty-target")
+	if err := os.Mkdir(emptyTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(emptyTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{nonEmpty, planted, link, victim} {
+		if _, err := labpki.Generate(out, labpki.Options{}); err == nil {
+			t.Errorf("%s was accepted", out)
+		}
+	}
+	if data, err := os.ReadFile(victim); err != nil || string(data) != "keep" {
+		t.Fatalf("the symbolic link target changed: %q %v", data, err)
+	}
+	if entries, _ := os.ReadDir(emptyTarget); len(entries) != 0 {
+		t.Fatalf("Generate wrote through a symbolic link: %v", entries)
+	}
+
+	empty := filepath.Join(root, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := labpki.Generate(empty, labpki.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{empty, filepath.Join(empty, labpki.DirTrust), filepath.Join(empty, labpki.DirProvider)} {
+		if fi, err := os.Stat(d); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v", d, fi.Mode(), err)
+		}
+	}
+}
+
+// TestIssueProviderClient: a client certificate minted under the lab
+// Provider issuer chains to it, for client authentication, with the given
+// URI only.
+func TestIssueProviderClient(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := labpki.Generate(dir, labpki.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	uri := labpki.ProviderURI(labpki.DefaultTrustDomain, "other", labpki.ProviderUID)
+	c, err := labpki.IssueProviderClient(dir, uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(c.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM, err := os.ReadFile(filepath.Join(dir, labpki.DirTrust, trust.FileProviderCA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(caPEM)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Fatalf("the minted client does not chain: %v", err)
+	}
+	if len(leaf.URIs) != 1 || leaf.URIs[0].String() != uri {
+		t.Fatalf("URIs %v", leaf.URIs)
+	}
+}

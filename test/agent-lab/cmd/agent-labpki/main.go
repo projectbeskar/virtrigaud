@@ -32,8 +32,10 @@ limitations under the License.
 //	host-id                  the provisioning marker (the host URI)
 //	provider/client.crt, provider/client.key, provider/host-ca.pem
 //	                         a Provider client identity for hello
+//	provider/grant-ca.pem, provider/grant-ca.key, provider/provider-ca.key,
+//	provider/record.json     lab issuer keys and the enrolment record (tests)
 //
-// The host certificate carries a first-epoch enrolment record for a fixed
+// DIR is created, or must be an empty directory. The host certificate carries a first-epoch enrolment record for a fixed
 // Provider UID, so a development agent enrols a fresh store from it.
 //
 // hello dials the agent as the allowed Provider over TLS 1.3, verifies the

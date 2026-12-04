@@ -31,6 +31,8 @@ limitations under the License.
 //	                         the lab Provider's client identity
 //	provider/grant-ca.pem, provider/grant-ca.key
 //	                         the lab grant anchor and its key
+//	provider/provider-ca.key the lab Provider issuer's key (for tests that
+//	                         mint other Provider client certificates)
 //	provider/record.json     the enrolment record the host certificate carries
 package labpki
 
@@ -44,10 +46,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -94,6 +98,8 @@ const (
 	FileGrantCA = "grant-ca.pem"
 	// FileGrantKey is the lab grant anchor's private key.
 	FileGrantKey = "grant-ca.key"
+	// FileProviderCAKey is the lab Provider issuer's private key.
+	FileProviderCAKey = "provider-ca.key"
 	// FileRecord is the enrolment record (Record, JSON).
 	FileRecord = "record.json"
 )
@@ -156,8 +162,10 @@ type file struct {
 	data []byte
 }
 
-// Generate writes a complete lab identity under out (created) and returns the
-// host URI. The host certificate carries a first-epoch enrolment record for
+// Generate writes a complete lab identity under out and returns the host URI.
+// out is created, or must be an empty directory that is not a symbolic link;
+// directories are made mode 0700 and every file is created new, mode 0600,
+// never through a symbolic link. The host certificate carries a first-epoch enrolment record for
 // ProviderUID, so a development agent enrols a fresh store from it.
 func Generate(out string, o Options) (string, error) {
 	if out == "" {
@@ -191,16 +199,129 @@ func Generate(out string, o Options) (string, error) {
 	}); err != nil {
 		return "", fmt.Errorf("generate a lab identity: %w", err)
 	}
+	if err := prepareOut(out); err != nil {
+		return "", fmt.Errorf("generate a lab identity: %w", err)
+	}
 	for _, f := range files {
-		p := filepath.Join(out, f.path)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			return "", fmt.Errorf("create %s: %w", filepath.Dir(p), err)
-		}
-		if err := os.WriteFile(p, f.data, 0o600); err != nil {
-			return "", fmt.Errorf("write %s: %w", p, err)
+		if err := writeNew(out, f); err != nil {
+			return "", fmt.Errorf("generate a lab identity: %w", err)
 		}
 	}
 	return hostURI, nil
+}
+
+// Modes of what Generate creates.
+const (
+	modeDir  os.FileMode = 0o700
+	modeFile os.FileMode = 0o600
+)
+
+// prepareOut creates out (mode 0700) or accepts it when it is an existing
+// empty directory that is not a symbolic link, which it then makes 0700.
+func prepareOut(out string) error {
+	fi, err := os.Lstat(out)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.MkdirAll(out, modeDir); err != nil {
+			return fmt.Errorf("create %s: %w", out, err)
+		}
+	case err != nil:
+		return fmt.Errorf("inspect %s: %w", out, err)
+	case fi.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("%s is a symbolic link", out)
+	case !fi.IsDir():
+		return fmt.Errorf("%s is not a directory", out)
+	default:
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", out, err)
+		}
+		if len(entries) > 0 {
+			return fmt.Errorf("%s is not empty", out)
+		}
+	}
+	if err := os.Chmod(out, modeDir); err != nil {
+		return fmt.Errorf("chmod %s: %w", out, err)
+	}
+	return nil
+}
+
+// writeNew writes f under out as a new private file: its directories are
+// created mode 0700, and the file is created exclusively, never through a
+// symbolic link.
+func writeNew(out string, f file) error {
+	p := filepath.Join(out, f.path)
+	d := out
+	for _, part := range strings.Split(filepath.Dir(f.path), string(filepath.Separator)) {
+		if part == "." || part == "" {
+			continue
+		}
+		d = filepath.Join(d, part)
+		if err := os.Mkdir(d, modeDir); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("create %s: %w", d, err)
+		}
+		if fi, err := os.Lstat(d); err != nil || !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", d)
+		}
+	}
+	w, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, modeFile) // #nosec G304 -- a path under the lab output directory
+	if err != nil {
+		return fmt.Errorf("create %s: %w", p, err)
+	}
+	if _, err := w.Write(f.data); err != nil {
+		_ = w.Close()
+		return fmt.Errorf("write %s: %w", p, err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", p, err)
+	}
+	return nil
+}
+
+// ProviderURI is the client URI of the Provider name in the lab namespace of
+// trustDomain with uid, as a Provider client certificate carries it.
+func ProviderURI(trustDomain, name, uid string) string {
+	return trust.ProviderIdentity{TrustDomain: trustDomain, Namespace: ProviderNamespace, Name: name}.String() + "/" + uid
+}
+
+// IssueProviderClient issues a new client certificate under the lab Provider
+// issuer of the identity under dir, with uri as its only URI name, for tests
+// of the agent's Provider authorization.
+func IssueProviderClient(dir, uri string) (tls.Certificate, error) {
+	b, err := readPEM(filepath.Join(dir, DirTrust, trust.FileProviderCA))
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("read the Provider issuer: %w", err)
+	}
+	caCert, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("parse the Provider issuer: %w", err)
+	}
+	caKey, err := readKey(filepath.Join(dir, DirProvider, FileProviderCAKey))
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("read the Provider issuer key: %w", err)
+	}
+	return IssueClient(&hostidentitytest.CA{Cert: caCert, Key: caKey}, uri)
+}
+
+// IssueClient issues a new client certificate under ca with uri as its only
+// URI name.
+func IssueClient(ca *hostidentitytest.CA, uri string) (tls.Certificate, error) {
+	var certPEM, keyPEM []byte
+	if err := collect(func(t hostidentitytest.T) error {
+		key := hostidentitytest.NewKey(t)
+		csr := hostidentitytest.NewCSR(t, key, hostidentitytest.CSROptions{URIs: []string{uri}})
+		certPEM = ca.Issue(t, csr, hostidentitytest.IssueOptions{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+		var err error
+		keyPEM, err = KeyPEM(key)
+		return err
+	}); err != nil {
+		return tls.Certificate{}, fmt.Errorf("issue a client certificate: %w", err)
+	}
+	c, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("issue a client certificate: %w", err)
+	}
+	return c, nil
 }
 
 // generate issues every key and certificate of a lab identity.
@@ -227,6 +348,10 @@ func generate(t hostidentitytest.T, o Options, hostURI string, rec hostidentity.
 	if err != nil {
 		return nil, err
 	}
+	providerKeyPEM, err := KeyPEM(providerCA.Key)
+	if err != nil {
+		return nil, err
+	}
 	recJSON, err := json.Marshal(Record{Host: o.Host, ProviderUID: rec.ProviderUID, EnrolmentID: rec.EnrolmentID, InstallID: rec.InstallID})
 	if err != nil {
 		return nil, fmt.Errorf("encode the record: %w", err)
@@ -244,6 +369,7 @@ func generate(t hostidentitytest.T, o Options, hostURI string, rec hostidentity.
 		{filepath.Join(DirProvider, trust.FileHostCA), hostCA.PEM},
 		{filepath.Join(DirProvider, FileGrantCA), grantCA.PEM},
 		{filepath.Join(DirProvider, FileGrantKey), grantKeyPEM},
+		{filepath.Join(DirProvider, FileProviderCAKey), providerKeyPEM},
 		{filepath.Join(DirProvider, FileRecord), recJSON},
 	}, nil
 }
