@@ -258,8 +258,11 @@ type Hooks struct {
 	// the operation store's journal and never crashes it (the
 	// development crash hook of DevCrashEnv still does). Power-loss replay
 	// tests use it to pause the agent and mark their device logs at commit
-	// boundaries. A release build refuses it, like every hook, and would
-	// ignore it.
+	// boundaries. It runs synchronously with the journal store's lock
+	// (journal.Store.mu) held, and at journal.PointBeforeStoreCommit also
+	// inside the bbolt write transaction: it must not call the agent or its
+	// store. A release build refuses it at start, like every hook, and its
+	// journal hook set ignores it.
 	JournalPoint func(p journal.Point)
 }
 
