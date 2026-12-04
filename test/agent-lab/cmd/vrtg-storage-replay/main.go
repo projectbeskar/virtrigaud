@@ -62,7 +62,8 @@ commands:
             -admin-request FIFO -admin-reply FIFO -out RECORD
             [-topology two-device|single-device] [-image-seed N] [-image-size BYTES] [-grow-gib N] [-v]
             run the workload through the real agent, marking both device logs
-            (exit 3: the agent refused an operation or did not perform it)
+            (exit 3: the agent refused an operation or did not perform it;
+            exit 4: an infrastructure failure)
   register  -socket PATH -name NAME -path DIR -agent-uid UID
             register the pool through the agent's admin socket (root; the helper runs it)
   plan      -record RECORD -out DIR (-j-log LOG -p-log LOG | -log LOG)
@@ -77,9 +78,10 @@ commands:
   check     -harness DIR -record RECORD -plan PLAN -case N -state DIR -pool DIR -results FILE
             [-fs NAME] [-mount-failed MESSAGE] [-timeout D] [-v]
             start the agent on one case's images, classify it, append the result line
-  summary   -results FILE
+  summary   -results FILE [-min-applied N]
             count the results; exit 0 when every judged case passed, 3 when a
-            FAIL or SILENT_WRONG was found, 4 for ERROR cases or no judged case
+            FAIL or SILENT_WRONG was found, 4 for ERROR cases, no judged case or
+            a corruption shape applied fewer than -min-applied times
 `
 
 // Exit codes.
@@ -240,10 +242,15 @@ func cmdWorkload(ctx context.Context, args []string, _ io.Writer, stderr io.Writ
 			return errors.Join(err, werr)
 		}
 	}
-	if errors.Is(err, replay.ErrOperation) {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, replay.ErrOperation):
 		return codedError{code: exitDetected, err: err}
+	default:
+		// Transport, internal, authentication, helper and I/O failures.
+		return codedError{code: exitNotJudged, err: err}
 	}
-	return err
 }
 
 func cmdRegister(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -611,6 +618,7 @@ func cmdSummary(_ context.Context, args []string, stdout, stderr io.Writer) erro
 	fs := flag.NewFlagSet("summary", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	results := fs.String("results", "", "results file")
+	minApplied := fs.Int("min-applied", 0, "fail (exit 4) when any corruption shape was applied fewer times than this")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -637,7 +645,14 @@ func cmdSummary(_ context.Context, args []string, stdout, stderr io.Writer) erro
 			s.Verdicts[check.VerdictFail], s.Verdicts[check.VerdictSilentWrong], s.Verdicts[check.VerdictError])}
 	case !s.Pass():
 		return codedError{code: exitNotJudged, err: fmt.Errorf("%d results: %d ERROR, %d judged", s.Total, s.Verdicts[check.VerdictError],
-			s.Verdicts[check.VerdictPass]+s.Verdicts[check.VerdictHeld])}
+			s.Verdicts[check.VerdictPass])}
+	}
+	shapes := make([]string, 0, len(jcorrupt.Shapes))
+	for _, sh := range jcorrupt.Shapes {
+		shapes = append(shapes, string(sh))
+	}
+	if short := s.ShortShapes(shapes, *minApplied); len(short) > 0 {
+		return codedError{code: exitNotJudged, err: fmt.Errorf("corruption shapes applied fewer than %d times: %v (applied %v)", *minApplied, short, s.Applied)}
 	}
 	return nil
 }

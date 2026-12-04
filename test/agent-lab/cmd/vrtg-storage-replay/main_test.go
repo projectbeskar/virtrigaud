@@ -231,7 +231,7 @@ func TestSummaryExitCodes(t *testing.T) {
 		verdicts []string
 		want     int
 	}{
-		{[]string{check.VerdictPass, check.VerdictHeld, check.VerdictNotApplicable}, exitOK},
+		{[]string{check.VerdictPass, check.VerdictNotApplicable}, exitOK},
 		{[]string{check.VerdictPass, check.VerdictSilentWrong, check.VerdictError}, exitDetected},
 		{[]string{check.VerdictPass, check.VerdictError}, exitNotJudged},
 		{[]string{check.VerdictNotApplicable}, exitNotJudged},
@@ -240,5 +240,28 @@ func TestSummaryExitCodes(t *testing.T) {
 		if code, _, errs := call(t, "summary", "-results", p); code != c.want {
 			t.Errorf("%v: exit %d, want %d (%s)", c.verdicts, code, c.want, errs)
 		}
+	}
+}
+
+// summary -min-applied fails a run whose corruptions were not applied
+// often enough per shape.
+func TestSummaryMinApplied(t *testing.T) {
+	var buf bytes.Buffer
+	for i, sh := range []string{"zero-suffix", "bit-flip", "stale-page"} {
+		v := check.VerdictPass
+		if sh == "stale-page" {
+			v = check.VerdictNotApplicable
+		}
+		_ = check.WriteResult(&buf, &check.Result{Case: i, Corruption: sh, Classification: check.Classification{Verdict: v}})
+	}
+	p := filepath.Join(t.TempDir(), "r.jsonl")
+	if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := call(t, "summary", "-results", p); code != exitOK {
+		t.Fatalf("no minimum: exit %d", code)
+	}
+	if code, _, errs := call(t, "summary", "-results", p, "-min-applied", "1"); code != exitNotJudged || !strings.Contains(errs, "stale-page") {
+		t.Fatalf("minimum 1: exit %d %s", code, errs)
 	}
 }

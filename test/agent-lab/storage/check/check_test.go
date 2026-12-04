@@ -176,7 +176,8 @@ func TestClassify(t *testing.T) {
 		{"grow not performed, grown", accG, "", ready(map[string]string{"c1": S, "g1": F}, good(target)), check.VerdictSilentWrong, "is FAILED_CLEAN"},
 		{"grow unknown to the agent, grown", subG, "", ready(map[string]string{"c1": S, "g1": NF}, good(target)), check.VerdictFail, "does not know grow"},
 		{"grow sent, old size", subG, "", ready(map[string]string{"c1": S, "g1": NF}, good(root)), check.VerdictPass, ""},
-		{"grow awaits redelivery", accG, "", ready(map[string]string{"c1": S, "g1": check.TaskRunning}, good(root)), check.VerdictHeld, ""},
+		{"grow stuck after a redelivery", accG, "", with(ready(map[string]string{"c1": S, "g1": check.TaskRunning}, good(root)),
+			func(o *check.Observation) { o.Redelivered = []string{"g1"} }), check.VerdictFail, "after the settle time and a redelivery"},
 		{"delete still running", subD, "", ready(map[string]string{"c1": S, "g1": S, "d1": check.TaskRunning}, good(target)),
 			check.VerdictFail, "RUNNING after"},
 		{"grow SUCCEEDED, size not grown", accG, "", ready(map[string]string{"c1": S, "g1": S}, good(root)), check.VerdictSilentWrong, "not 1073741824"},
@@ -207,8 +208,24 @@ func TestClassify(t *testing.T) {
 			check.VerdictSilentWrong, "scrub"},
 		{"scrub skipped", ackC, "", with(ready(map[string]string{"c1": S}, good(root)), func(o *check.Observation) { o.PostScrub = check.ScrubSkipped }),
 			check.VerdictError, "scrubbed"},
-		{"corruption quarantined", ackC, "bit-flip", corrupt("started", "QUARANTINED", "journal_corrupt", check.ScrubFailed), check.VerdictPass, ""},
-		{"corruption rolled back by its anchor", ackC, "stale-page", corrupt("started", "QUARANTINED", "rolled_back", check.ScrubFailed), check.VerdictPass, ""},
+		{"corruption quarantined", ackC, "bit-flip", with(corrupt("started", "QUARANTINED", "journal_corrupt", check.ScrubFailed),
+			func(o *check.Observation) { o.RawReason = "journal_corrupt" }), check.VerdictPass, ""},
+		{"corruption rolled back by its anchor", ackC, "stale-page", with(corrupt("started", "QUARANTINED", "rolled_back", check.ScrubFailed),
+			func(o *check.Observation) { o.RawReason = "rolled_back" }), check.VerdictPass, ""},
+		{"ledger refusal answered rolled_back", ackC, "stale-page", with(corrupt("started", "QUARANTINED", "rolled_back", check.ScrubFailed),
+			func(o *check.Observation) { o.RawReason = "ledger_ahead" }), check.VerdictFail, "ledger_ahead"},
+		{"rolled_back with no raw reason", ackC, "stale-page", corrupt("started", "QUARANTINED", "rolled_back", check.ScrubFailed),
+			check.VerdictError, "raw reason"},
+		{"corruption reported READY without an answer", ackC, "bit-flip", with(corrupt("started", "", "", check.ScrubFailed), func(o *check.Observation) {
+			o.Status = "AGENT_STATE_READY"
+			o.Error = "hello: no signed answer"
+		}), check.VerdictSilentWrong, "reports READY"},
+		{"refusal text with a reason inside a word", ackC, "zero-suffix", with(corrupt("refused", "", "", check.ScrubFailed), func(o *check.Observation) {
+			o.Error = "start refused: not_journal_corrupted_at_all"
+		}), check.VerdictFail, "not a journal-corruption reason"},
+		{"refusal naming a ledger reason too", ackC, "zero-suffix", with(corrupt("refused", "", "", check.ScrubFailed), func(o *check.Observation) {
+			o.Error = "start refused: journal_corrupt after ledger_mismatch"
+		}), check.VerdictFail, "not a journal-corruption reason"},
 		{"corruption in the status only", ackC, "bit-flip", with(corrupt("started", "", "", check.ScrubFailed), func(o *check.Observation) {
 			o.Status = "AGENT_STATE_QUARANTINED (journal_corrupt)"
 			o.Error = "hello: no signed answer"
@@ -279,7 +296,7 @@ func TestResultsAndSummary(t *testing.T) {
 	}
 }
 
-func TestSummaryCountsErrorsHoldsAndNotApplicableApart(t *testing.T) {
+func TestSummaryCountsErrorsAndNotApplicableApart(t *testing.T) {
 	sum := func(verdicts ...string) *check.Summary {
 		var buf bytes.Buffer
 		for i, v := range verdicts {
@@ -291,8 +308,8 @@ func TestSummaryCountsErrorsHoldsAndNotApplicableApart(t *testing.T) {
 		}
 		return s
 	}
-	if s := sum(check.VerdictPass, check.VerdictHeld, check.VerdictNotApplicable); !s.Pass() || s.Detected() || len(s.Failures) != 0 {
-		t.Fatalf("pass, held, not applicable: %+v", s)
+	if s := sum(check.VerdictPass, check.VerdictNotApplicable); !s.Pass() || s.Detected() || len(s.Failures) != 0 {
+		t.Fatalf("pass, not applicable: %+v", s)
 	}
 	if s := sum(check.VerdictPass, check.VerdictError); s.Pass() || s.Detected() {
 		t.Fatalf("an error passed or was taken for a detection: %+v", s)
@@ -302,5 +319,25 @@ func TestSummaryCountsErrorsHoldsAndNotApplicableApart(t *testing.T) {
 	}
 	if s := sum(check.VerdictPass, check.VerdictSilentWrong); s.Pass() || !s.Detected() {
 		t.Fatalf("silent wrong: %+v", s)
+	}
+}
+
+func TestSummaryCountsAppliedCorruptions(t *testing.T) {
+	var buf bytes.Buffer
+	for i, c := range []struct{ shape, verdict string }{
+		{"bit-flip", check.VerdictPass}, {"bit-flip", check.VerdictNotApplicable}, {"stale-page", check.VerdictError},
+		{"zero-suffix", check.VerdictSilentWrong}, {"zero-suffix", check.VerdictPass},
+	} {
+		_ = check.WriteResult(&buf, &check.Result{Case: i, Corruption: c.shape, Classification: check.Classification{Verdict: c.verdict}})
+	}
+	s, err := check.Summarize(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Applied["bit-flip"] != 1 || s.Applied["stale-page"] != 0 || s.Applied["zero-suffix"] != 2 {
+		t.Fatalf("applied %v", s.Applied)
+	}
+	if got := s.ShortShapes([]string{"bit-flip", "stale-page", "zero-suffix"}, 1); len(got) != 1 || got[0] != "stale-page" {
+		t.Fatalf("short shapes %v", got)
 	}
 }

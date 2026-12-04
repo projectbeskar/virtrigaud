@@ -22,6 +22,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -135,6 +136,28 @@ func TestObserveALostLedgerPositionFails(t *testing.T) {
 	}
 	if c := check.Classify(emptyRecord(), 0, "", obs); c.Verdict != check.VerdictFail || obs.State == harness.StateReady {
 		t.Fatalf("observation %+v, classification %+v", obs, c)
+	}
+}
+
+// A ledger quarantine is answered rolled_back to the harness's Hello (a
+// request that is not ledger-aware), but the agent's own reason is a ledger
+// reason: as the outcome of a corrupted case it must FAIL, never pass as a
+// journal rollback.
+func TestALedgerRefusalAnsweredRolledBackIsNotAJournalReason(t *testing.T) {
+	f := fixture(t)
+	state, pool := crashImage(t, f)
+	p := f.Manifest.Pristine
+	obs, err := replay.Observe(ctx(t), f, emptyRecord(), replay.ObserveOptions{StateDir: state, PoolDir: pool,
+		Ledger: &check.Position{StoreID: p.StoreID, Seq: p.Seq + 5, Head: p.Head}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.Reason != "rolled_back" || !strings.HasPrefix(obs.RawReason, "ledger_") {
+		t.Fatalf("answered %q, raw %q: want rolled_back and a ledger reason", obs.Reason, obs.RawReason)
+	}
+	obs.PreScrub = check.ScrubFailed // judge it as the outcome of a corrupted case
+	if c := check.Classify(emptyRecord(), 0, "stale-page", obs); c.Verdict != check.VerdictFail {
+		t.Fatalf("classification %+v", c)
 	}
 }
 

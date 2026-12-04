@@ -77,8 +77,31 @@ func TestWorkloadMarksCommitsAndSendsGrantedOperations(t *testing.T) {
 			t.Errorf("no %s mark in %v", want, marks)
 		}
 	}
-	if r == nil || len(r.Marks) != len(marks) || r.Image.Digest == "" || len(r.Ops) < 2 || r.Ops[1].Task == "" {
+	if r == nil || len(r.Marks) != len(marks) || r.Image.Digest == "" || len(r.Ops) < 2 || r.Ops[1].Task == "" ||
+		len(r.Ops[1].Request) == 0 || len(r.Ops[1].Salt) == 0 || len(r.Ops[1].EpochHolder) == 0 {
 		t.Fatalf("record %+v", r)
+	}
+
+	// The creates were accepted and stopped with the agent: after a restart
+	// they keep no request and stay RUNNING. The checker delivers each again
+	// (the same attempt, a fresh grant), which the agent takes and ends (on
+	// this unregistered pool, definitely not performed). The acknowledged
+	// registration the fake admin never made is a FAIL.
+	obs, err := replay.Observe(ctx(t), f, r, replay.ObserveOptions{StateDir: state, PoolDir: pool, Settle: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(obs.Redelivered) == 0 || obs.Redelivered[0] != "c1" {
+		t.Fatalf("redelivered %v (tasks %+v)", obs.Redelivered, obs.Tasks)
+	}
+	for _, n := range obs.Redelivered {
+		if got := obs.Tasks[n]; got.Outcome == check.TaskRunning {
+			t.Fatalf("%s: still RUNNING after its redelivery: %+v", n, got)
+		}
+	}
+	c := check.Classify(r, len(r.Marks)-1, "", obs)
+	if c.Verdict != check.VerdictFail || !strings.Contains(strings.Join(c.Failures, "|"), "not registered") {
+		t.Fatalf("classification %+v", c)
 	}
 }
 

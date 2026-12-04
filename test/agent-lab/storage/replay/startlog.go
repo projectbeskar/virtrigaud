@@ -53,6 +53,15 @@ func (c *startCapture) status() string {
 	return c.state + " (" + c.reason + ")"
 }
 
+// rawReason is the reason of the "started" line: the agent's own reason,
+// before an answer maps it for a caller (a ledger quarantine is answered
+// rolled_back to a request that is not ledger-aware).
+func (c *startCapture) rawReason() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reason
+}
+
 // logger wraps next: every line still reaches next.
 func (c *startCapture) logger(next logr.Logger) logr.Logger {
 	sink := next.GetSink()

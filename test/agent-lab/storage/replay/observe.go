@@ -135,7 +135,7 @@ func Observe(ctx context.Context, f *harness.Fixture, rec *check.Record, o Obser
 	}
 	if a != nil {
 		if ev.Event == harness.EventStarted && ev.State == harness.StateReady {
-			obs.Tasks = tasks(ctx, p, a, rec, o.Settle)
+			obs.Tasks, obs.Redelivered = tasks(ctx, p, a, f, rec, o.Settle)
 		}
 		obs.Status = lastStatus(a.Notifications())
 		if err := a.Stop(); err != nil && obs.Error == "" && ev.Event != harness.EventRefused {
@@ -146,6 +146,7 @@ func Observe(ctx context.Context, f *harness.Fixture, rec *check.Record, o Obser
 	// returns: its start-up log line is the report left.
 	if st := capture.status(); st != "" {
 		obs.Status = st
+		obs.RawReason = capture.rawReason()
 	}
 	obs.PostScrub, obs.PoolRegistered = scrub(ctx, o.StateDir)
 	if obs.Bindings, obs.Cache, err = inspectPool(o.PoolDir, rec); err != nil {
@@ -154,9 +155,14 @@ func Observe(ctx context.Context, f *harness.Fixture, rec *check.Record, o Obser
 	return obs, nil
 }
 
-// tasks asks the agent about every operation of rec until none is RUNNING or
-// settle passed, and returns the last answers.
-func tasks(ctx context.Context, p *harness.Provider, a *harness.Agent, rec *check.Record, settle time.Duration) map[string]check.Task {
+// tasks asks the agent about every operation of rec until none is RUNNING
+// or settle passed. A Create or Reconfigure still RUNNING then (it keeps no
+// request across a restart and waits for a redelivery) is delivered again as
+// the manager would: the same attempt (op id, salt, request) with a fresh
+// grant; then the agent is asked again for up to settle. It returns the last
+// answers and the operations delivered again.
+func tasks(ctx context.Context, p *harness.Provider, a *harness.Agent, f *harness.Fixture, rec *check.Record,
+	settle time.Duration) (map[string]check.Task, []string) {
 	out := map[string]check.Task{}
 	cc, err := p.Dial(a.Addr())
 	if err != nil {
@@ -165,10 +171,39 @@ func tasks(ctx context.Context, p *harness.Provider, a *harness.Agent, rec *chec
 				out[op.Name] = check.Task{Outcome: check.TaskError, Reason: err.Error()}
 			}
 		}
-		return out
+		return out, nil
 	}
 	defer func() { _ = cc.Close() }()
 	client := providerv1.NewProviderClient(cc)
+	poll(ctx, client, rec, out, settle)
+	var again []string
+	var snd *sender
+	for i := range rec.Ops {
+		op := &rec.Ops[i]
+		if out[op.Name].Outcome != check.TaskRunning || (op.Kind != check.OpCreate && op.Kind != check.OpGrow) {
+			continue
+		}
+		again = append(again, op.Name)
+		at, err := attemptOf(op)
+		if err == nil && snd == nil {
+			snd, err = newSender(f)
+		}
+		if err == nil {
+			_, err = snd.send(ctx, cc, at)
+		}
+		if err != nil {
+			out[op.Name] = check.Task{Outcome: check.TaskRunning, Reason: "delivered again: " + err.Error()}
+		}
+	}
+	if len(again) > 0 {
+		poll(ctx, client, rec, out, settle)
+	}
+	return out, again
+}
+
+// poll asks the agent about every operation of rec into out until none is
+// RUNNING or settle passed.
+func poll(ctx context.Context, client providerv1.ProviderClient, rec *check.Record, out map[string]check.Task, settle time.Duration) {
 	wait, cancel := context.WithTimeout(ctx, settle)
 	defer cancel()
 	tick := time.NewTicker(settleEvery)
@@ -183,6 +218,8 @@ func tasks(ctx context.Context, p *harness.Provider, a *harness.Agent, rec *chec
 			switch {
 			case status.Code(err) == codes.NotFound:
 				out[op.Name] = check.Task{Outcome: check.TaskNotFound}
+			case err != nil && wait.Err() != nil:
+				return // the settle time ended during the call: keep the last answer
 			case err != nil:
 				out[op.Name] = check.Task{Outcome: check.TaskError, Reason: err.Error()}
 			default:
@@ -191,11 +228,11 @@ func tasks(ctx context.Context, p *harness.Provider, a *harness.Agent, rec *chec
 			}
 		}
 		if !running {
-			return out
+			return
 		}
 		select {
 		case <-wait.Done():
-			return out
+			return
 		case <-tick.C:
 		}
 	}

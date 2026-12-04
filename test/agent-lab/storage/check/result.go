@@ -87,15 +87,29 @@ type Summary struct {
 	ByKind map[string]map[string]int `json:"byKind"`
 	// Corrupted counts the verdicts of the corrupted cases by shape.
 	Corrupted map[string]map[string]int `json:"corrupted,omitempty"`
+	// Applied counts, by shape, the corrupted cases whose corruption was
+	// applied and judged (not NOT_APPLICABLE, not ERROR).
+	Applied map[string]int `json:"applied,omitempty"`
 	// Failures are the cases that did not pass, with their first reason.
 	Failures []string `json:"failures,omitempty"`
 }
 
 // Pass reports a replay with at least one judged case and no FAIL,
-// SILENT_WRONG or ERROR. NOT_APPLICABLE and HELD cases are counted apart.
+// SILENT_WRONG or ERROR. NOT_APPLICABLE cases are counted apart.
 func (s *Summary) Pass() bool {
-	judged := s.Verdicts[VerdictPass] + s.Verdicts[VerdictHeld]
-	return judged > 0 && s.Verdicts[VerdictFail] == 0 && s.Verdicts[VerdictSilentWrong] == 0 && s.Verdicts[VerdictError] == 0
+	return s.Verdicts[VerdictPass] > 0 && s.Verdicts[VerdictFail] == 0 && s.Verdicts[VerdictSilentWrong] == 0 && s.Verdicts[VerdictError] == 0
+}
+
+// ShortShapes returns the shapes of shapes with fewer than min applied
+// corruptions.
+func (s *Summary) ShortShapes(shapes []string, min int) []string {
+	var out []string
+	for _, sh := range shapes {
+		if s.Applied[sh] < min {
+			out = append(out, sh)
+		}
+	}
+	return out
 }
 
 // Detected reports a replay that found a FAIL or a SILENT_WRONG.
@@ -108,7 +122,8 @@ const maxListedFailures = 50
 
 // Summarize reads the result lines of r and counts them.
 func Summarize(r io.Reader) (*Summary, error) {
-	s := &Summary{Verdicts: map[string]int{}, ByKind: map[string]map[string]int{}, Corrupted: map[string]map[string]int{}}
+	s := &Summary{Verdicts: map[string]int{}, ByKind: map[string]map[string]int{}, Corrupted: map[string]map[string]int{},
+		Applied: map[string]int{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
@@ -136,8 +151,11 @@ func Summarize(r io.Reader) (*Summary, error) {
 				s.Corrupted[res.Corruption] = map[string]int{}
 			}
 			s.Corrupted[res.Corruption][res.Verdict]++
+			if res.Verdict != VerdictNotApplicable && res.Verdict != VerdictError {
+				s.Applied[res.Corruption]++
+			}
 		}
-		if res.Verdict != VerdictPass && res.Verdict != VerdictHeld && res.Verdict != VerdictNotApplicable && len(s.Failures) < maxListedFailures {
+		if res.Verdict != VerdictPass && res.Verdict != VerdictNotApplicable && len(s.Failures) < maxListedFailures {
 			why := ""
 			if len(res.Failures) > 0 {
 				why = res.Failures[0]

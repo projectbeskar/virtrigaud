@@ -46,11 +46,6 @@ const (
 	// VerdictNotApplicable: the corruption damaged nothing a full scrub
 	// detects; the case judges nothing and is counted apart.
 	VerdictNotApplicable = "NOT_APPLICABLE"
-	// VerdictHeld: everything checked passed, and an operation that was in
-	// flight at the crash waits for its request to be delivered again (a
-	// documented hold: a Create or Reconfigure keeps no request bytes
-	// across a restart). Counted apart; it does not fail a run.
-	VerdictHeld = "HELD"
 )
 
 // Task outcomes as the observer records them: the TaskOutcome names without
@@ -87,6 +82,9 @@ const (
 	stateReady        = "READY"
 	stateQuarantined  = "QUARANTINED"
 	statusQuarantined = "AGENT_STATE_QUARANTINED"
+	statusReady       = "AGENT_STATE_READY"
+	reasonRolledBack  = "rolled_back"
+	ledgerPrefix      = "ledger_"
 )
 
 // JournalCorruptionReasons are the store loss reasons that count as the
@@ -98,14 +96,24 @@ var JournalCorruptionReasons = []string{
 	"journal_corrupt", "rolled_back", "inconsistent_store", "anchor_missing", "anchor_corrupt", "journal_missing",
 }
 
-// journalReason returns the allow-listed reason s names ("" none).
+// journalReason returns the allow-listed reason that s holds as a whole
+// token ("" none): s is a reason, a refusal text or a start-up report, cut
+// at every character that cannot be part of a reason. A ledger reason is
+// never a journal-corruption reason, even next to one.
 func journalReason(s string) string {
-	for _, r := range JournalCorruptionReasons {
-		if strings.Contains(s, r) {
-			return r
+	tokens := strings.FieldsFunc(s, func(r rune) bool { return (r < 'a' || r > 'z') && r != '_' })
+	found := ""
+	for _, t := range tokens {
+		if strings.HasPrefix(t, ledgerPrefix) {
+			return ""
+		}
+		for _, r := range JournalCorruptionReasons {
+			if t == r && found == "" {
+				found = r
+			}
 		}
 	}
-	return ""
+	return found
 }
 
 // Scrub results.
@@ -166,6 +174,14 @@ type Observation struct {
 	// start-up log line, else its last service status), for a start that
 	// gave no signed answer.
 	Status string `json:"status,omitempty"`
+	// RawReason is the agent's own state reason from its start-up log
+	// line, before an answer maps it for the caller: a signed answer to a
+	// request that is not ledger-aware says rolled_back for a ledger
+	// quarantine.
+	RawReason string `json:"rawReason,omitempty"`
+	// Redelivered names the operations the checker delivered again (a
+	// Create or Reconfigure still RUNNING after the settle time).
+	Redelivered []string `json:"redelivered,omitempty"`
 	// PreScrub is a full journal scrub of a copy of the crash state's store
 	// before the run (corrupted states only).
 	PreScrub string `json:"preScrub,omitempty"`
@@ -195,14 +211,13 @@ type Classification struct {
 
 // classifier collects findings by severity.
 type classifier struct {
-	fail, silent, errs, held, notes []string
-	notApplicable                   bool
+	fail, silent, errs, notes []string
+	notApplicable             bool
 }
 
 func (c *classifier) failf(f string, a ...any)   { c.fail = append(c.fail, fmt.Sprintf(f, a...)) }
 func (c *classifier) silentf(f string, a ...any) { c.silent = append(c.silent, fmt.Sprintf(f, a...)) }
 func (c *classifier) errorf(f string, a ...any)  { c.errs = append(c.errs, fmt.Sprintf(f, a...)) }
-func (c *classifier) heldf(f string, a ...any)   { c.held = append(c.held, fmt.Sprintf(f, a...)) }
 func (c *classifier) notef(f string, a ...any)   { c.notes = append(c.notes, fmt.Sprintf(f, a...)) }
 
 func (c *classifier) result() Classification {
@@ -216,8 +231,6 @@ func (c *classifier) result() Classification {
 		out.Verdict, out.Failures = VerdictFail, append(c.fail, c.errs...)
 	case len(c.errs) > 0:
 		out.Verdict, out.Failures = VerdictError, c.errs
-	case len(c.held) > 0:
-		out.Verdict, out.Notes = VerdictHeld, append(c.held, c.notes...)
 	}
 	return out
 }
@@ -303,10 +316,20 @@ func classifyCorrupted(c *classifier, corruption string, o *Observation) {
 	case o.Event == eventStarted && o.State == stateReady:
 		c.silentf("corrupted journal (%s) accepted: READY", corruption)
 	case o.Event == eventStarted && o.State == stateQuarantined:
-		if r := journalReason(o.Reason); r != "" && r == o.Reason {
+		// Judge on the agent's own reason: the signed answer maps a ledger
+		// quarantine to rolled_back for a request that is not ledger-aware.
+		reason := o.RawReason
+		if reason == "" {
+			if o.Reason == reasonRolledBack {
+				c.errorf("corrupted journal (%s): quarantined rolled_back with no raw reason to tell a journal from a ledger rollback", corruption)
+				return
+			}
+			reason = o.Reason
+		}
+		if r := journalReason(reason); r != "" && r == reason {
 			c.notef("corrupted journal (%s) quarantined at start-up: %s", corruption, r)
 		} else {
-			c.failf("corrupted journal (%s) quarantined for reason %q, not a journal-corruption reason", corruption, o.Reason)
+			c.failf("corrupted journal (%s) quarantined for reason %q (answered %q), not a journal-corruption reason", corruption, reason, o.Reason)
 		}
 	case o.Event == eventRefused:
 		if r := journalReason(o.Error); r != "" {
@@ -314,6 +337,8 @@ func classifyCorrupted(c *classifier, corruption string, o *Observation) {
 		} else {
 			c.failf("corrupted journal (%s) refused for %q, not a journal-corruption reason", corruption, o.Error)
 		}
+	case o.Event == eventStarted && o.State == "" && strings.HasPrefix(o.Status, statusReady):
+		c.silentf("corrupted journal (%s) accepted: the agent reports READY (%q), though it signs no answer", corruption, o.Status)
 	case o.Event == eventStarted && o.State == "" && strings.HasPrefix(o.Status, statusQuarantined):
 		if r := journalReason(o.Status); r != "" {
 			c.notef("corrupted journal (%s) quarantined at start-up (the agent's start-up report %q; no signed answer)", corruption, o.Status)
@@ -341,10 +366,6 @@ func checkRegistration(c *classifier, p Progress, o *Observation, op *Op) {
 	}
 }
 
-// requestBound reports whether an operation of kind keeps no request across
-// a restart (it waits for a redelivery).
-func requestBound(kind string) bool { return kind == OpCreate || kind == OpGrow }
-
 // checkTask checks what the agent says about one operation.
 func checkTask(c *classifier, p Progress, o *Observation, op *Op) {
 	t := o.Tasks[op.Name]
@@ -360,8 +381,12 @@ func checkTask(c *classifier, p Progress, o *Observation, op *Op) {
 		return
 	}
 	if t.Outcome == TaskRunning {
-		if requestBound(op.Kind) {
-			c.heldf("%s: in flight at the crash, waits for its request to be delivered again", op.Name)
+		again := false
+		for _, n := range o.Redelivered {
+			again = again || n == op.Name
+		}
+		if again {
+			c.failf("%s: still RUNNING after the settle time and a redelivery of its request %s", op.Name, t.Reason)
 		} else {
 			c.failf("%s: still RUNNING after the settle time", op.Name)
 		}

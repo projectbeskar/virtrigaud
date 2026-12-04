@@ -37,18 +37,12 @@ import (
 	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
-	"github.com/projectbeskar/virtrigaud/internal/operation"
-	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
-	"github.com/projectbeskar/virtrigaud/internal/operation/signtest"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 	"github.com/projectbeskar/virtrigaud/test/agent-lab/harness"
-	"github.com/projectbeskar/virtrigaud/test/agent-lab/internal/labpki"
 	"github.com/projectbeskar/virtrigaud/test/agent-lab/storage/check"
 )
 
@@ -69,6 +63,10 @@ const (
 	sourceID    = "replay"
 	ownerNS     = "replay"
 	callTimeout = 30 * time.Second
+	// markTimeout bounds one mark and one registration: a helper that hangs
+	// (a dmsetup that never returns) must not hold the agent's journal lock
+	// for ever.
+	markTimeout = 30 * time.Second
 	idSize      = 16
 	saltSize    = 32
 )
@@ -108,11 +106,6 @@ type WorkloadOptions struct {
 	// Log is the agent's logger.
 	Log logr.Logger
 }
-
-// ErrOperation marks a workload that ended because the agent refused an
-// operation or reported it anything but SUCCEEDED: an agent-side outcome,
-// as opposed to an infrastructure failure.
-var ErrOperation = errors.New("the agent did not perform an operation")
 
 // marks numbers and writes the marks, and records their texts.
 type marks struct {
@@ -158,7 +151,9 @@ func (k *marks) journalPoint(ctx context.Context) func(journal.Point) {
 		default:
 			return // the other points add no cross-device order
 		}
-		_ = k.write(ctx, check.MarkText(len(k.texts), check.MarkJournal, string(p)+"/"+strconv.Itoa(k.commit)))
+		mctx, cancel := context.WithTimeout(ctx, markTimeout)
+		defer cancel()
+		_ = k.write(mctx, check.MarkText(len(k.texts), check.MarkJournal, string(p)+"/"+strconv.Itoa(k.commit)))
 	}
 }
 
@@ -266,8 +261,8 @@ type workload struct {
 	k        *marks
 	rec      *check.Record
 	cc       *grpc.ClientConn
-	grants   *signtest.Signer
-	epoch    operation.Epoch
+	s        *sender
+	holder   []byte
 	imageURL string
 	digest   string
 }
@@ -278,14 +273,10 @@ func (w *workload) run(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { _ = w.cc.Close() }()
-	anchor, key, err := labpki.LoadGrantAnchor(w.o.Fixture.IdentityDir())
-	if err != nil {
+	if w.s, err = newSender(w.o.Fixture); err != nil {
 		return err
 	}
-	if w.grants, err = signtest.New(anchor, key, w.o.Fixture.Record.InstallID, signtest.Options{}); err != nil {
-		return err
-	}
-	w.epoch = operation.Epoch{Counter: 1, Holder: randomID()}
+	w.holder = randomID()
 
 	reg := check.Op{Name: "reg", Kind: check.OpRegister}
 	w.rec.Ops = append(w.rec.Ops, reg)
@@ -293,7 +284,9 @@ func (w *workload) run(ctx context.Context) (err error) {
 		return err
 	}
 	uid := uint32(os.Getuid()) // #nosec G115 -- a uid is 32 bits
-	if err := w.o.Admin.Register(ctx, w.a.AdminSocket(), harness.PoolName, w.o.PoolDir, uid); err != nil {
+	rctx, cancel := context.WithTimeout(ctx, markTimeout)
+	defer cancel()
+	if err := w.o.Admin.Register(rctx, w.a.AdminSocket(), harness.PoolName, w.o.PoolDir, uid); err != nil {
 		return fmt.Errorf("register the pool: %w", err)
 	}
 	if err := w.k.mark(ctx, check.MarkAck, reg.Name); err != nil {
@@ -392,61 +385,29 @@ func (w *workload) phase(ctx context.Context, ph []*wop) error {
 	return nil
 }
 
-// send mints the grant of x and sends it.
+// send sends x as a new attempt (a fresh op id and salt) and records it,
+// with what a later delivery of the same attempt needs.
 func (w *workload) send(ctx context.Context, x *wop) error {
 	reqBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(x.request)
 	if err != nil {
 		return fmt.Errorf("%s: %w", x.op.Name, err)
 	}
-	opID := randomID()
 	salt := make([]byte, saltSize)
 	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
-	f := w.o.Fixture
-	g, err := operation.MintOperationGrant(ctx, w.grants, operation.MintRequest{
-		Identity: operation.Identity{ProviderUID: f.Record.ProviderUID, HostID: f.Record.Host, EnrolmentID: f.Record.EnrolmentID,
-			Epoch: w.epoch, VMUID: x.op.VM, BindingID: x.binding, OpID: opID, Kind: x.kind, Attempt: 1, MintEpoch: w.epoch},
-		DigestSalt: salt, Request: reqBytes, IssuedAt: time.Now(), GrantVersion: operation.LedgerGrantVersion})
-	if err != nil {
-		return fmt.Errorf("%s: mint the grant: %w", x.op.Name, err)
-	}
-	row, ok := grantverify.RowFor(x.kind)
-	if !ok {
-		return fmt.Errorf("%s: no method for %v", x.op.Name, x.kind)
-	}
-	env := &providerv1.OperationEnvelope{Request: reqBytes, Grant: g}
-	var outer, resp proto.Message
-	switch x.kind {
-	case providerv1.OperationKind_OPERATION_KIND_CREATE:
-		outer, resp = &providerv1.CreateRequest{OperationEnvelope: env}, &providerv1.CreateResponse{}
-	case providerv1.OperationKind_OPERATION_KIND_RECONFIGURE:
-		outer, resp = &providerv1.ReconfigureRequest{OperationEnvelope: env}, &providerv1.TaskResponse{}
-	default:
-		outer, resp = &providerv1.DeleteRequest{OperationEnvelope: env}, &providerv1.TaskResponse{}
-	}
-	x.op.OpID = hex.EncodeToString(opID)
+	opID := randomID()
+	x.op.OpID, x.op.Request, x.op.Salt, x.op.EpochHolder = hex.EncodeToString(opID), reqBytes, salt, w.holder
 	w.rec.Ops = append(w.rec.Ops, x.op)
 	if err := w.k.mark(ctx, check.MarkSubmit, x.op.Name); err != nil {
 		return err
 	}
-	cctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	if err := w.cc.Invoke(cctx, row.FullMethod, outer, resp); err != nil {
-		if st, ok := status.FromError(err); ok && st.Code() != codes.Unavailable && st.Code() != codes.DeadlineExceeded && st.Code() != codes.Canceled {
-			return fmt.Errorf("%w: %s refused: %v", ErrOperation, x.op.Name, err)
-		}
+	task, err := w.s.send(ctx, w.cc, attempt{vm: x.op.VM, binding: x.binding, opID: opID, salt: salt, holder: w.holder,
+		request: reqBytes, kind: x.kind})
+	if err != nil {
 		return fmt.Errorf("%s: %w", x.op.Name, err)
 	}
-	switch r := resp.(type) {
-	case *providerv1.CreateResponse:
-		x.op.Task = r.GetTask().GetId()
-	case *providerv1.TaskResponse:
-		x.op.Task = r.GetTask().GetId()
-	}
-	if x.op.Task == "" {
-		return fmt.Errorf("%s: the agent answered no task", x.op.Name)
-	}
+	x.op.Task = task
 	w.setOp(x.op)
 	return w.k.mark(ctx, check.MarkAccepted, x.op.Name)
 }

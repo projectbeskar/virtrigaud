@@ -120,6 +120,14 @@ type Op struct {
 	// Ledger is the store position the agent signed once the operation was
 	// acknowledged: a later store may not be behind it.
 	Ledger *Position `json:"ledger,omitempty"`
+	// Request is the exact request message the operation's grant
+	// authorised, Salt its intent digest salt and EpochHolder the epoch
+	// holder it was minted under: what the checker needs to deliver the
+	// same attempt again (a Create or Reconfigure keeps no request across a
+	// restart). Test data only; it holds no secret.
+	Request     []byte `json:"request,omitempty"`
+	Salt        []byte `json:"salt,omitempty"`
+	EpochHolder []byte `json:"epochHolder,omitempty"`
 }
 
 // Record is a workload's record: written by the workload driver at its end,
