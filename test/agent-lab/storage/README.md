@@ -189,13 +189,31 @@ record's tasks to leave RUNNING, asks the agent about every operation
 (`TaskStatus`), stops it, reads whether the store holds the pool's
 registration, scrubs the journal in full, and reads the pool.
 
+Each TaskStatus call has its own timeout (2 s): the agent's readiness gate
+opens a few seconds after the attestation, and a call it has not answered
+yet is asked again. An operation never answered within the settle time is
+an ERROR.
+
 A Create or Reconfigure keeps no request across a restart: one in flight at
 the crash waits for its request to be delivered again. The checker does what
-the manager would: it delivers the same attempt again (the record keeps the
+the manager would, for an operation **sent but not acknowledged** before
+the crash mark: it delivers the same attempt again (the record keeps the
 request, the op id, the digest salt and the epoch holder; the grant is
 minted afresh under the fixture's grant anchor, since the first one has
-expired) and waits up to another 30 s for a terminal outcome. An operation
-still RUNNING then is a FAIL; nothing is held.
+expired; `expect_known` is set when the operation was accepted before the
+crash, so that an agent that lost its record refuses it instead of running
+it as a first delivery) and waits up to another 30 s for a terminal outcome.
+An operation still RUNNING then is a FAIL; nothing is held. The image source
+the workload served (a fixed loopback port, recorded in the record) is served
+again at the same address, with the same allow-list, so that a create that
+crashed before its cache publish can fetch its image.
+
+**Two sets of answers.** The durability checks (accepted operations still
+known, acknowledged operations SUCCEEDED) judge the answers **before** any
+redelivery: an acknowledged operation is never delivered again, so a store
+that reverted it to Accepted shows RUNNING and FAILs, however recovery would
+end it. The content checks judge the pool **after** the redelivery of the
+not-acknowledged operations, which is recovery doing its job.
 
 Verdicts: **PASS**, **FAIL**, **SILENT_WRONG**, **ERROR** (the case could
 not be observed: a harness or infrastructure failure, a corruption that
@@ -217,7 +235,7 @@ could not be applied, a scrub that could not run) and **NOT_APPLICABLE**
 | No binding of a create the agent does not know | FAIL |
 | Every published cache entry's content matches its digest | SILENT_WRONG |
 | A filesystem of the state mounts | FAIL |
-| **Corrupted journal**: the agent refuses or quarantines the store at start-up for a journal-corruption reason (`journal_corrupt`, `rolled_back`, `inconsistent_store`, `anchor_missing`, `anchor_corrupt`, `journal_missing`), in its signed answer, its refusal or, when it can sign no answer, its own start-up report | SILENT_WRONG when it reaches `READY` (in an answer, or in its start-up report without one; even if a later scrub would catch the damage); FAIL for any other reason (a ledger reason, a timeout); ERROR when nothing could be observed |
+| **Corrupted journal**: the agent refuses or quarantines the store at start-up (its own start-up state is QUARANTINED) for a journal-corruption reason (`journal_corrupt`, `rolled_back`, `inconsistent_store`, `anchor_missing`, `anchor_corrupt`, `journal_missing`), in its signed answer, its refusal or, when it can sign no answer, its own start-up report | SILENT_WRONG when it reaches `READY` (in an answer, or in its start-up report without one, or at start-up with a quarantine only later; even if a later scrub would catch the damage); FAIL for any other reason (a ledger reason, a timeout); ERROR when nothing could be observed |
 
 The quarantine reason is judged on the agent's **raw** reason, from its own
 start-up log line: a signed answer to a request that is not ledger-aware
@@ -305,7 +323,9 @@ bash test/agent-lab/storage/guest/replay.sh /var/tmp/r/xfs-two -random 2000 -cor
 REPO=$PWD bash test/agent-lab/storage/guest/mutation.sh xfs /var/tmp/r/mutation
 ```
 
-Settings: `VRTG_USER` (the unprivileged agent user, created when missing;
+Settings: `VRTG_IMAGE_PORT` (the image server's loopback port, default
+47380: recorded, and served again by every check, so it must be free during
+the replay too), `VRTG_USER` (the unprivileged agent user, created when missing;
 default `vrtg-replay`), `VRTG_WORK` (scratch space, default
 `/dev/shm/vrtg-replay`), `VRTG_J_SIZE`, `VRTG_P_SIZE` (at least 1 GiB more
 than the image: the cache keeps 1 GiB of headroom), `VRTG_LOG_SIZE`,
