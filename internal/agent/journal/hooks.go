@@ -21,6 +21,11 @@ type Point string
 
 // Journal crash points. The operation store defines more in its own package.
 const (
+	// PointBeforeStoreCommit: the transaction function has run and its
+	// writes are final; bbolt has not written a page of it yet. Nothing of
+	// the step is durable. Only a Crash hook makes it observable: power-loss
+	// replay tests use it to mark the device logs just before a commit.
+	PointBeforeStoreCommit Point = "before-store-commit"
 	// PointAfterStoreCommit: the bbolt transaction is committed (fsynced);
 	// its anchor record is not yet appended. Nothing was acknowledged.
 	PointAfterStoreCommit Point = "after-store-commit"

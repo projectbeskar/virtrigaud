@@ -81,3 +81,15 @@ func (c *crashSequence) at(p journal.Point) bool {
 	c.kill()
 	return true
 }
+
+// observePoints returns the crash hook that runs point at every crash point
+// and then asks crash (nil: never crashes). With no point it returns crash.
+func observePoints(point func(journal.Point), crash func(journal.Point) bool) func(journal.Point) bool {
+	if point == nil {
+		return crash
+	}
+	return func(p journal.Point) bool {
+		point(p)
+		return crash != nil && crash(p)
+	}
+}

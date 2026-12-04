@@ -1307,6 +1307,12 @@ func (s *Store) updateLocked(fn func(tx *Tx) error, migrating bool) (pos Positio
 				return &commitError{err: err}
 			}
 		}
+		if s.opts.Hooks.Crash != nil {
+			// Test hook only: a crash here rolls the transaction back.
+			if err := s.crashLocked(PointBeforeStoreCommit); err != nil {
+				return &txFuncError{err: err}
+			}
+		}
 		return nil
 	})
 	if empty {

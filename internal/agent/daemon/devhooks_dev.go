@@ -29,13 +29,16 @@ import (
 )
 
 // devJournalHooks returns the crash hook and the anchor rotation size of
-// DevCrashEnv and DevAnchorRotateEnv (development builds only).
-func devJournalHooks(log logr.Logger) (journal.Hooks, int64) {
+// DevCrashEnv and DevAnchorRotateEnv, and runs point (Hooks.JournalPoint)
+// at every journal crash point before the crash hook decides (development
+// builds only).
+func devJournalHooks(log logr.Logger, point func(journal.Point)) (journal.Hooks, int64) {
 	var hooks journal.Hooks
 	if c := parseCrashSequence(os.Getenv(DevCrashEnv), killSelf); c != nil {
 		log.Info("development crash hook armed", "points", c.points)
 		hooks.Crash = c.at
 	}
+	hooks.Crash = observePoints(point, hooks.Crash)
 	var rotate int64
 	if v := os.Getenv(DevAnchorRotateEnv); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {

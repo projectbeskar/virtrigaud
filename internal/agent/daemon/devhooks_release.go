@@ -25,5 +25,8 @@ import (
 )
 
 // devJournalHooks returns no hook in a release build: the crash hook
-// environment is ignored.
-func devJournalHooks(logr.Logger) (journal.Hooks, int64) { return journal.Hooks{}, 0 }
+// environment and the journal point hook are ignored (a release build
+// refuses Options.Hooks before it gets here).
+func devJournalHooks(logr.Logger, func(journal.Point)) (journal.Hooks, int64) {
+	return journal.Hooks{}, 0
+}
