@@ -122,7 +122,7 @@ func TestPipeHelperProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Mark(context.Background(), "000001 ack:c1"); err != nil {
+	if err := h.Mark(context.Background(), "000001.ack:c1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.Register(context.Background(), "/run/a.sock", "pool-a", "/mnt/p", 1000); err == nil || !strings.Contains(err.Error(), "not root") {
@@ -138,7 +138,7 @@ func TestPipeHelperProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := <-got
-	want := []string{"MARK 000001 ack:c1", "REGISTER /run/a.sock pool-a /mnt/p 1000"}
+	want := []string{"MARK 000001.ack:c1", "REGISTER /run/a.sock pool-a /mnt/p 1000"}
 	if strings.Join(lines, "|") != strings.Join(want, "|") {
 		t.Fatalf("helper saw %q", lines)
 	}

@@ -100,8 +100,12 @@ func (h *PipeHelper) call(line string) error {
 	return fmt.Errorf("helper: %s", strings.TrimPrefix(reply, helperErr+" "))
 }
 
-// Mark implements Marker.
+// Mark implements Marker. A mark is one word: dm-log-writes takes it as one
+// message argument.
 func (h *PipeHelper) Mark(_ context.Context, text string) error {
+	if text == "" || strings.ContainsAny(text, " \t") {
+		return fmt.Errorf("helper mark %q is empty or has white space", text)
+	}
 	return h.call(helperMark + " " + text)
 }
 

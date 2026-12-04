@@ -51,9 +51,10 @@ const (
 	OpDelete = "delete"
 )
 
-// Mark kinds: a mark's text is "<number> <kind>:<argument>", the number
-// counting marks from 0 so that every text is unique. The start and end
-// marks are the plain texts MarkStart and MarkEnd.
+// Mark kinds: a mark's text is "<number>.<kind>:<argument>", the number
+// counting marks from 0 so that every text is unique, with no white space
+// (dm-log-writes takes a mark as one message word). The start and end marks
+// are the plain texts MarkStart and MarkEnd.
 const (
 	// MarkStart is the first mark: everything before it is the durable base.
 	MarkStart = "start"
@@ -134,7 +135,12 @@ type Record struct {
 }
 
 // MarkText is the text of mark number n of kind with argument arg.
-func MarkText(n int, kind, arg string) string { return fmt.Sprintf("%06d %s:%s", n, kind, arg) }
+func MarkText(n int, kind, arg string) string {
+	return fmt.Sprintf("%06d%s%s:%s", n, markSep, kind, arg)
+}
+
+// markSep separates a mark's number from its kind.
+const markSep = "."
 
 // ParseMark splits a mark text into its kind and argument; the start and
 // end marks are their own kinds.
@@ -142,7 +148,7 @@ func ParseMark(text string) (kind, arg string) {
 	if text == MarkStart || text == MarkEnd {
 		return text, ""
 	}
-	_, rest, ok := strings.Cut(text, " ")
+	_, rest, ok := strings.Cut(text, markSep)
 	if !ok {
 		return "", ""
 	}
@@ -206,9 +212,12 @@ func (r *Record) Check() error {
 		if m == MarkEnd {
 			continue
 		}
-		n, err := strconv.Atoi(strings.SplitN(m, " ", 2)[0])
+		n, err := strconv.Atoi(strings.SplitN(m, markSep, 2)[0])
 		if err != nil || n != i+1 {
 			return fmt.Errorf("check: mark %d is %q", i+1, m)
+		}
+		if strings.ContainsAny(m, " \t\n") {
+			return fmt.Errorf("check: mark %q has white space", m)
 		}
 		if kind, arg := ParseMark(m); kind != MarkJournal && !names[arg] {
 			return fmt.Errorf("check: mark %q names no operation", m)
