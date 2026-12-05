@@ -212,7 +212,7 @@ func Apply(path string, shape Shape, older string, seed uint64) (Result, error) 
 		return Result{}, fmt.Errorf("jcorrupt: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	rng := rand.New(rand.NewPCG(seed, seed^0x6a09e667f3bcc908))
+	rng := rand.New(rand.NewPCG(seed, seed^0x6a09e667f3bcc908)) // #nosec G404 -- seeded on purpose: a seed must replay the same corruption
 	rng.Shuffle(len(leaves), func(i, j int) { leaves[i], leaves[j] = leaves[j], leaves[i] })
 
 	var old *os.File

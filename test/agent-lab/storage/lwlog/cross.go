@@ -130,7 +130,7 @@ func (t *Topology) Cross(as, bs []State, o CrossOptions) ([]Pair, error) {
 		}
 		return out, nil
 	}
-	rng := rand.New(rand.NewPCG(o.Seed, o.Seed^0x2545f4914f6cdd1d))
+	rng := rand.New(rand.NewPCG(o.Seed, o.Seed^0x2545f4914f6cdd1d)) // #nosec G404 -- seeded on purpose: a seed must replay the same pairs
 	seen := map[[2]int]bool{}
 	add := func(i, j int, kind string) {
 		if !seen[[2]int{i, j}] {

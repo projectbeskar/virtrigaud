@@ -167,7 +167,7 @@ func Parse(r io.ReaderAt, size int64) (*Log, error) {
 		return nil, fmt.Errorf("%w: sector size %d", ErrFormat, ss)
 	}
 	// Every entry takes at least one block after the super block's.
-	if size > 0 && count > uint64(size/ss) {
+	if size > 0 && count > uint64(size/ss) { // #nosec G115 -- size and ss are both positive here
 		return nil, fmt.Errorf("%w: %d entries in %d bytes", ErrFormat, count, size)
 	}
 	l := &Log{r: r, SectorSize: ss, Entries: make([]Entry, 0, count)}

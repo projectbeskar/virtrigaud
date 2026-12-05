@@ -164,8 +164,8 @@ func subsets(at, upto int, keep, vol []int, kinds [3]string, o Options, seed uin
 		}
 	case n > o.DropMax:
 		for k := 0; k < o.RandomSubsets; k++ {
-			s := seedFor(seed, at, uint64(k)) // #nosec G115 -- a small count
-			rng := rand.New(rand.NewPCG(s, s^0xda942042e4dd58b5))
+			s := seedFor(seed, at, uint64(k))                     // #nosec G115 -- a small count
+			rng := rand.New(rand.NewPCG(s, s^0xda942042e4dd58b5)) // #nosec G404 -- seeded on purpose: a seed must replay the same states
 			var kept []int
 			for _, w := range vol {
 				if rng.IntN(2) == 1 {
@@ -223,8 +223,8 @@ func (d *Device) barrierStates(f int, o Options, add func(State)) {
 		if len(cands) == 0 {
 			continue
 		}
-		s := seedFor(o.Seed, f, saltTear+uint64(ui)) // #nosec G115 -- a small count
-		rng := rand.New(rand.NewPCG(s, s^0xda942042e4dd58b5))
+		s := seedFor(o.Seed, f, saltTear+uint64(ui))          // #nosec G115 -- a small count
+		rng := rand.New(rand.NewPCG(s, s^0xda942042e4dd58b5)) // #nosec G404 -- seeded on purpose: a seed must replay the same tears
 		w := cands[rng.IntN(len(cands))]
 		units := (d.Log.Len(d.Log.Entries[w]) - 1) / u // whole units strictly inside the write
 		kept := (1 + rng.Int64N(units)) * u
