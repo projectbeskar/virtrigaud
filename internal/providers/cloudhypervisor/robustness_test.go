@@ -451,28 +451,24 @@ func (s *syncBuffer) String() string {
 func TestAgentRefusingTheProviderCertificateHasItsOwnCause(t *testing.T) {
 	p := newPKI(t)
 	a := newFakeAgent(t, p, "host-a", fakeAgentOptions{refuseClient: true})
-	prov := newProvider(t, p, Options{}, a)
+	// A refusal counts toward the host's breaker; its threshold is out of
+	// reach here, so that every call reaches the agent and is classified.
+	prov := newProvider(t, p, Options{Breaker: &resilience.Config{
+		FailureThreshold: 100, ResetTimeout: time.Hour, HalfOpenMaxCalls: 1}}, a)
 	client := providerv1.NewProviderClient(served(t, prov))
-	// The agent's alert usually reaches the Provider; when the agent closes
-	// the connection before the Provider's first write lands, the Provider
-	// reads a reset instead and reports AgentUnreachable (the safe side:
-	// never "refused" without the alert). Every answer is host-scoped, and
-	// the alert is seen within a few calls, reads and mutations alike.
-	causes := map[string]int{}
-	for i := 0; i < 8 && causes[CauseProviderCertificateRefused] < 2; i++ {
+	// The fake agent lingers until its alert reached the Provider
+	// (countedConn.lingerClose), so every call sees the alert: each one, a
+	// read or a mutation, is host-scoped and refused, and none is reported
+	// as unreachable.
+	for i := 0; i < 4; i++ {
 		var err error
 		if i%2 == 0 {
 			_, err = client.Describe(ctx(t), &providerv1.DescribeRequest{TargetHostId: "host-a"})
 		} else {
 			_, err = client.Power(ctx(t), signedPower(t, "host-a"))
 		}
-		info, ok := errorInfo(err, contracts.HostUnavailableReason)
-		require.True(t, ok, "host-scoped: %v", err)
-		c := info.GetMetadata()[MetadataCause]
-		require.Contains(t, []string{CauseProviderCertificateRefused, CauseAgentUnreachable, CauseBreakerOpen}, c, "%v", err)
-		causes[c]++
+		requireHostUnavailable(t, err, CauseProviderCertificateRefused)
 	}
-	assert.GreaterOrEqual(t, causes[CauseProviderCertificateRefused], 2, "the refusal has its own cause: %v", causes)
 	assert.Empty(t, a.received(), "the agent received no call")
 }
 

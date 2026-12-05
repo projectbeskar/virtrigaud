@@ -40,6 +40,22 @@ The agent must keep no privilege while VM scopes, workload spawns, quotas and la
 - [ ] Documentation only
 - Development builds only: no release artefact ships the helper or its units; no CRD or public protobuf change.
 
+## [2026-12-05 20:00] - Fix flaky test: Cloud Hypervisor Provider certificate refusal (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/providers/cloudhypervisor/helpers_test.go`, `robustness_test.go`: `TestAgentRefusingTheProviderCertificateHasItsOwnCause` sometimes saw only one `ProviderCertificateRefused` answer. In TLS 1.3 the fake agent refuses the client certificate after the Provider has finished its handshake. It then closed the socket at once. The Provider's gRPC transport was still writing its preface and settings, and those writes could hit the reset of the closed socket and fail. gRPC then closed the connection before its reader had read the TLS alert, and the call was reported as `AgentUnreachable`. Those failures also counted toward the host's circuit breaker, which could open and answer `BreakerOpen` for the remaining calls. A fake agent that refuses clients now half-closes its connection after the alert and drains it until the Provider hangs up, so the alert is always delivered. The test raises the breaker threshold out of reach and requires every call, reads and mutations alike, to be `ProviderCertificateRefused`, where before it accepted unreachable answers. It still checks that the agent receives no call. The Provider was not changed: it already classified correctly whenever the alert arrived.
+
+### Why
+The race made CI fail intermittently on main and on unrelated pull requests.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Test-only change, development builds only (`virtrigaud_dev`).
+
 ## [2026-12-04 14:30] - Storage power-loss replay tooling for the per-host agent (development builds only)
 **Author:** @wrkode (William Rizzo)
 
