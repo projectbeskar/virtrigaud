@@ -18,15 +18,9 @@ package main
 
 import (
 	"context"
-	"crypto"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
-	"errors"
 	"flag"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +31,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	"github.com/projectbeskar/virtrigaud/internal/operation/signtest"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+	"github.com/projectbeskar/virtrigaud/test/agent-lab/internal/labpki"
 )
 
 // grantSigner is a grant-signing chain under the lab grant anchor: what the
@@ -46,31 +41,10 @@ type grantSigner = signtest.Signer
 
 // loadGrantSigner reads the anchor gen wrote and issues a path length 0
 // issuer and a grant-signing leaf under it.
-func loadGrantSigner(pdir string, installID []byte) (*grantSigner, error) {
-	certPEM, err := os.ReadFile(filepath.Join(pdir, fileGrantCA)) // #nosec G304 -- a lab path
+func loadGrantSigner(dir string, installID []byte) (*grantSigner, error) {
+	anchor, anchorKey, err := labpki.LoadGrantAnchor(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read the grant anchor: %w", err)
-	}
-	keyPEMBytes, err := os.ReadFile(filepath.Join(pdir, fileGrantKey)) // #nosec G304 -- a lab path
-	if err != nil {
-		return nil, fmt.Errorf("read the grant anchor key: %w", err)
-	}
-	cb, _ := pem.Decode(certPEM)
-	kb, _ := pem.Decode(keyPEMBytes)
-	if cb == nil || kb == nil {
-		return nil, errors.New("the grant anchor files are not PEM")
-	}
-	anchor, err := x509.ParseCertificate(cb.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("parse the grant anchor: %w", err)
-	}
-	k, err := x509.ParsePKCS8PrivateKey(kb.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("parse the grant anchor key: %w", err)
-	}
-	anchorKey, ok := k.(crypto.Signer)
-	if !ok {
-		return nil, errors.New("the grant anchor key cannot sign")
+		return nil, err
 	}
 	return signtest.New(anchor, anchorKey, installID, signtest.Options{})
 }
@@ -93,7 +67,7 @@ type burstResult struct {
 
 // burster sends operations for one enrolment.
 type burster struct {
-	rec    labRecord
+	rec    labpki.Record
 	grants *grantSigner
 	epoch  operation.Epoch
 	cl     providerv1.ProviderClient
@@ -111,16 +85,12 @@ func burst(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	pdir := filepath.Join(*dir, dirProvider)
-	raw, err := os.ReadFile(filepath.Join(pdir, fileRecord)) // #nosec G304 -- a lab path
-	if err != nil {
-		return fmt.Errorf("read the record: %w", err)
-	}
 	b := &burster{}
-	if err := json.Unmarshal(raw, &b.rec); err != nil {
-		return fmt.Errorf("decode the record: %w", err)
+	var err error
+	if b.rec, err = labpki.LoadRecord(*dir); err != nil {
+		return err
 	}
-	if b.grants, err = loadGrantSigner(pdir, b.rec.InstallID); err != nil {
+	if b.grants, err = loadGrantSigner(*dir, b.rec.InstallID); err != nil {
 		return err
 	}
 	b.epoch = operation.Epoch{Counter: 1, Holder: randomID()}
