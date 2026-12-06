@@ -113,31 +113,27 @@ func (s *Server) dispatchFS(x *exchange) (pb.Status, string, *pb.Response) {
 	var err error
 	switch x.verb {
 	case role.VerbSetProjectQuota:
-		r := x.req.GetSetQuota()
-		x.rec.Target = target(r.GetTarget())
-		err = f.setQuota(r)
+		err = f.setQuota(x.req.GetSetQuota())
 	case role.VerbClearQuota:
-		r := x.req.GetClearQuota()
-		x.rec.Target = target(r.GetTarget())
-		err = f.clearQuota(r)
+		err = f.clearQuota(x.req.GetClearQuota())
 	case role.VerbRelabel:
-		r := x.req.GetRelabel()
-		x.rec.Target = target(r.GetTarget())
-		err = f.relabel(r)
+		err = f.relabel(x.req.GetRelabel())
 	}
+	// Only a target that passed the grammar and names a configured pool is
+	// recorded; a refused one leaves no agent text in the journal.
+	x.rec.Target = f.target
 	if err == nil {
 		return pb.Status_OK, role.ReasonNone, nil
 	}
 	status, reason := classify(err)
+	detail := "request refused before its target was accepted"
+	if f.target != "" {
+		detail = err.Error()
+	}
 	s.o.Log.Info("filesystem verb refused", "role", s.o.Role.String(), "verb", x.verb.String(),
-		"status", status.String(), "reason", reason, "error", err.Error())
+		"status", status.String(), "reason", reason, "target", f.target, "error", detail)
 	return status, reason, nil
 }
-
-// target is the audit record's target: the pool and the path, both
-// bounded by the decoder (the path is checked against the grammar before
-// anything is done with it).
-func target(t *pb.Target) string { return t.GetPool() + ":" + t.GetRel() }
 
 // classify maps an error of a filesystem verb to its closed status and
 // reason.
@@ -171,6 +167,9 @@ type fsRole struct {
 	cfg     *config.Config
 	ops     *fsOps
 	selinux func() bool
+	// target is "<pool>:<path>" once the path passed its verb's grammar
+	// and the pool is a configured one; "" before.
+	target string
 }
 
 // opened is a pool and a target opened and checked for a verb.
@@ -354,6 +353,8 @@ func (f *fsRole) open(t *pb.Target) (*opened, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every verb checked the path against its grammar before opening.
+	f.target = pool.Name + ":" + t.GetRel()
 	fsID, markerID, err := fsverb.PoolIdentity(pool)
 	if err != nil {
 		return nil, err

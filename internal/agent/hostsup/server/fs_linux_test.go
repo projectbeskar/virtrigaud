@@ -907,3 +907,31 @@ func TestFSPoolFilesystemRoot(t *testing.T) {
 		t.Errorf("mount %d of / is not in the mount table", id)
 	}
 }
+
+// TestFSAuditTargetOnlyAfterGrammar: a request refused by the grammar, or
+// naming an unknown pool, leaves no target (no agent text) in the audit
+// record or the refusal log; an accepted one names it.
+func TestFSAuditTargetOnlyAfterGrammar(t *testing.T) {
+	h := startFS(t, nil)
+	evil := "vms/\"injected\"\nline"
+	expect(t, "grammar", h.send(t, setQuotaReq(&pb.Target{Pool: fsTestPool, Rel: evil, Kind: fsverb.KindDir}, 1005, 1<<20), nil),
+		pb.Status_BAD_REQUEST, role.ReasonGrammar)
+	tg := h.mkdir(t, fsTestStaging)
+	tg.Pool = "evil-pool"
+	expect(t, "pool", h.send(t, setQuotaReq(tg, 1005, 1<<20), nil), pb.Status_BAD_REQUEST, role.ReasonGrammar)
+	h.logs.mu.Lock()
+	for _, l := range h.logs.lines {
+		for k, v := range l {
+			if str, ok := v.(string); ok && (strings.Contains(str, "injected") || strings.Contains(str, "evil-pool")) {
+				t.Errorf("agent text in the journal: %s=%q", k, str)
+			}
+		}
+	}
+	h.logs.mu.Unlock()
+	tg.Pool = fsTestPool
+	expect(t, "accepted", h.send(t, setQuotaReq(tg, 1005, 1<<20), nil), pb.Status_OK, "")
+	recs := h.logs.records(msgRequest)
+	if got := recs[len(recs)-1]["target"]; got != fsTestPool+":"+fsTestStaging {
+		t.Errorf("target %v", got)
+	}
+}
