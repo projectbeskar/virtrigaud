@@ -2,8 +2,11 @@
 # builds only: no release artefact ships the helpers or this unit.
 #
 # The fs role sets filesystem project quotas and security labels under the
-# configured storage pools (a drop-in adds each pool's mount point to
-# ReadWritePaths= in a later version). It holds CAP_SYS_ADMIN, CAP_FOWNER and
+# configured storage pools. ProtectSystem=strict leaves every pool read-only
+# until a drop-in (for example
+# /etc/systemd/system/vrtg-helper-fs.service.d/pools.conf) adds each pool's
+# mount point to ReadWritePaths=; until then the verbs answer
+# UNSUPPORTED_HOST (mount). It holds CAP_SYS_ADMIN, CAP_FOWNER and
 # CAP_DAC_READ_SEARCH and keeps them effective. It cannot reach PID 1 or the
 # system bus by path (TemporaryFileSystem=/run:ro).
 # Every helper makes itself non-dumpable at start, so no other helper
@@ -18,7 +21,9 @@
 # hide from a root process without CAP_SYS_PTRACE; the check then fails
 # closed.
 #
-# This version answers IDENTIFY only; the filesystem verbs are reserved.
+# It answers IDENTIFY, SET_PROJECT_QUOTA, CLEAR_PROJECT_QUOTA and RELABEL.
+# It never takes a descriptor from the agent: it opens each pool and target
+# itself and checks their identity first.
 [Unit]
 Description=VirtRigaud host helper (fs) (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md

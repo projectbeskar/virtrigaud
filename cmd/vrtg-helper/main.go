@@ -25,8 +25,9 @@ limitations under the License.
 // SOCK_SEQPACKET socket; the helper authenticates the agent and audits every
 // request.
 //
-// This version answers IDENTIFY only; every other verb is reserved and
-// answers NOT_IMPLEMENTED.
+// This version answers IDENTIFY in every role and the filesystem verbs
+// (project quotas and labels) in the fs role; every other verb is reserved
+// and answers NOT_IMPLEMENTED.
 //
 // Commands:
 //

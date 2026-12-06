@@ -5,6 +5,33 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-06 18:42] - Host helper filesystem role: project quotas and labels (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostsup/server`: The `fs` role serves `SET_PROJECT_QUOTA`, `CLEAR_PROJECT_QUOTA` and `RELABEL`. It never acts on a descriptor of the agent's: before every verb it opens the pool's mount point itself (no symbolic link in the path), checks the filesystem UUID (`FS_IOC_GETFSUUID`; on older kernels the XFS geometry or the ext4 fsid derived from the UUID) and the pool marker (agent-owned regular file, one link, the configured `pool_uuid`); it resolves the target beneath the pool as a path-only descriptor and checks type, device, inode, birth time, owner and link count before reopening it non-blocking, so a FIFO cannot wedge it. Quotas: ids in the configured range, a non-zero hard limit up to the per-binding maximum in 512-byte blocks rounded up, overflow refused, every block and inode limit written, the directory's existing id respected. Labels: rendered by the helper from its own label map and the request's type and categories, refused without SELinux, read back and compared by meaning.
+- `internal/agent/storage/label`: The structured label key (type and VM category pair) shared by the agent and the helper, one canonical renderer, and a comparison by user, role, type, sensitivity and category set, so the kernel's spelling of adjacent categories never fails a check.
+- `internal/agent/hostsup/fsverb`: The filesystem verbs' shared rules: target kinds, each verb's path grammar, project id range, quota blocks, pool identity from the configuration.
+- `internal/agent/hostsup/client`: `SetProjectQuota`, `ClearProjectQuota` and `Relabel`; a label travels as its type and categories only.
+- `internal/agent/storage/fshelper`: A helper-backed labeler (the helper sets the label, the agent checks it on its own descriptor) and the project quota calls of a binding directory, naming each inode by pool, path, device, inode and birth time. Not used by the agent's storage yet.
+- `internal/agent/internal/guard`: Mutation guards for each check of the filesystem role, the label comparison and category range, the agent's check after a relabel, and the per-role cap.
+
+### Changed
+- `internal/agent/hostsup/server`, `internal/agent/hostsup/role`: The state-changing verbs of one role also share a cap (50/s, burst 200) on top of each verb's own, so the records that are always written stay bounded for the whole role. New closed reasons `grammar`, `pool_identity`, `project`, `unconfigured` and `label_readback`.
+- `internal/agent/storage/fsx`, `internal/agent/storage/binding`: `fsx.Labeler` applies and verifies a `label.Key` (with the inode's pool and path) instead of a context string; `binding.Options.LabelFor` returns the VM's categories and the binding layer picks the directory or image type.
+- `internal/agent/hostsup/config`: A pool's `poolUUID` may be written as the marker writes it (32 hex digits) or dashed.
+- `packaging/systemd/vrtg-helper-fs.service`, `cmd/vrtg-helper`, `docs/per-host-agent-development.md`: The filesystem role, its checks and the drop-in that makes each pool mount point writable for the helper.
+
+### Why
+Per-binding project quotas and SELinux labels on VM files need privilege the agent must not hold. The filesystem role does both under checks that a compromised agent cannot steer to another filesystem, another inode or an arbitrary label.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only: no release artefact ships the helper; no CRD or public protobuf change.
+
 ## [2026-12-06 15:07] - Host helper hardening after review (development builds only)
 **Author:** @wrkode (William Rizzo)
 

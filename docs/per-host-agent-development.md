@@ -2397,7 +2397,8 @@ each from its own unit and socket:
 | `vmm` | `vrtg-helper-vmm.{service,socket}` | `IDENTIFY`, `CREATE_LEAF`, `KILL_LEAF`, `KILL_HELPERS`, `REMOVE_LEAF`, `RESERVE_SLOT`, `SPAWN`, `WAIT`, `SCAN_VMM` | `CAP_SETUID CAP_SETGID CAP_SETPCAP` (not effective) | no: `/run` is hidden (`TemporaryFileSystem=/run:ro`) |
 | `fs` | `vrtg-helper-fs.{service,socket}` | `IDENTIFY`, `SET_PROJECT_QUOTA`, `CLEAR_PROJECT_QUOTA`, `RELABEL` | `CAP_SYS_ADMIN CAP_FOWNER CAP_DAC_READ_SEARCH` | no: `/run` is hidden |
 
-**This version serves `IDENTIFY` only.** Every other verb is in the protocol
+**This version serves `IDENTIFY` and the `fs` role's verbs** (see
+[Filesystem role](#filesystem-role)). Every other verb is in the protocol
 from the start, so that a helper and an agent of different versions refuse an
 unknown verb by its number, and answers `NOT_IMPLEMENTED`. A verb of another
 role answers `VERB_NOT_IN_ROLE`. A release build of `vrtg-helper` refuses every
@@ -2448,7 +2449,9 @@ impersonation.
   30 s).
 - Rate limits per verb, each verb its own bucket: `IDENTIFY`, `SCOPE_STATUS`
   and `SCAN_VMM` 10/s (burst 20), `WAIT` 20/s (burst 40), every
-  state-changing verb 50/s (burst 100). Over the limit, `BUSY`
+  state-changing verb 50/s (burst 100). On top of that, the state-changing
+  verbs of one role share a cap of 50/s (burst 200), so the records that are
+  always written stay bounded for the whole role. Over a limit, `BUSY`
   (`rate_limited`); the request changes nothing.
 
 ### Authentication
@@ -2555,9 +2558,108 @@ The helpers and the agent read `/etc/virtrigaud/helper.json`, else
 development sample). The file and every directory above it must be owned by
 root, writable by root only and not symbolic links; unknown keys are refused.
 The agent, signer and anchor uids and the slot and VM uid ranges must not
-overlap, and none may be 0. Pools may not be under `/run`. Fields used by
-later verbs (pools, project ids, the label map, leaf limits) are validated
-and stored now.
+overlap, and none may be 0. Pools may not be under `/run`. The `fs` role
+uses the pools, the project ids and the label map; the leaf limits are
+validated and stored for later verbs.
+
+### Filesystem role
+
+The `fs` role sets the project quota of a binding directory and the SELinux
+label of a staged VM file or binding directory, so that the agent holds
+neither right. Its verbs accept only these paths below the pool root, where
+`<vm>` is `[0-9a-z-]{1,128}`, `<binding>` and `<op>` are 32 lower-case hex
+digits and `<name>` is a data disk name (`[a-z0-9][a-z0-9-]{0,62}`):
+
+| Verb | Paths | Effect |
+|------|-------|--------|
+| `SET_PROJECT_QUOTA` | `staging/<vm>.<binding>.<op>` (before any file is created in it), `vms/<vm>/<binding>` (a grow) | the directory gets the project id and inheritance; the id gets a hard block limit |
+| `CLEAR_PROJECT_QUOTA` | `trash/<op>`, `trash/<op>/<binding>`, `staging/<vm>.<binding>.<op>` | every limit of the directory's own project id is removed (unlimited) |
+| `RELABEL` | `staging/<vm>.<binding>.<op>` (VM directory type); `staging/<vm>.<binding>.<op>/` + `disk.raw`, `seed.iso` or `data-<name>.raw`, each optionally with `.part` (VM image type) | the label is set and read back |
+
+A path outside its verb's grammar, an unknown pool, or a target kind or
+label type that does not fit is refused `BAD_REQUEST` (`grammar`). Labels
+are set in staging only, so a published binding is never relabelled.
+
+**No descriptor from the agent.** The role takes no file descriptor (the
+request is refused, and nothing is done). A descriptor of the agent's
+shares the agent's open file description, and with it the agent's locks;
+the helper opens every pool and target itself. The agent asks while it
+holds the binding's lock; the helper takes no lock of its own.
+
+**Pool identity, before every verb.** The configuration must name the
+pool's filesystem UUID (`fsUUID`) and its marker's UUID (`poolUUID`, 32 hex
+digits as in the marker, or dashed); otherwise `UNSUPPORTED_HOST`
+(`unconfigured`). The mount point is opened without following a symbolic
+link anywhere in its path. The filesystem under it must have that UUID:
+read with `FS_IOC_GETFSUUID`; on kernels without it, from the XFS geometry
+(XFS), or as the `statfs` fsid that ext4 derives from the UUID (ext4); any
+other filesystem without the ioctl is refused `UNSUPPORTED_HOST` (`probe`).
+The pool marker `.vrtg-pool` must be a regular file owned by the agent with
+one link, at most 4096 bytes, of format version 1 with that `pool_uuid`.
+A mismatch is `TARGET_MISMATCH` (`pool_identity`). Whether the mount point
+is a mount root is not checked: the unit's `ReadWritePaths=` makes it one in
+the helper's namespace even when the pool filesystem is not mounted.
+
+**Target.** The path is resolved with `openat2` beneath the pool (no
+symbolic or magic links, no mount crossing) to a path-only (`O_PATH`)
+descriptor, which never blocks. `statx` on it must show a directory or a
+regular file as the request says (a FIFO, a device or a symbolic link is
+refused before anything opens it), the request's device, inode and birth
+time, the agent as owner and, for a file, one link; otherwise
+`TARGET_MISMATCH` (`target`). Only then is it reopened through the helper's
+own `/proc/self/fd` entry, non-blocking and without taking a terminal. A
+filesystem that reports no birth time is refused `UNSUPPORTED_HOST`
+(`probe`).
+
+**Quotas.** The project id must be inside the configured `projectIDs`
+range (never 0), and the hard limit above 0 (0 would mean unlimited) and at
+most `maxBytesPerBinding`; it is set in 512-byte blocks, rounded up, and a
+limit that would overflow is refused (`OUT_OF_RANGE`, `range`). Without a
+range or a maximum the verbs answer `UNSUPPORTED_HOST` (`unconfigured`).
+`SET_PROJECT_QUOTA` acts only on a directory without a project id or with
+the same one (it is idempotent), `CLEAR_PROJECT_QUOTA` only on a directory
+that carries the id; otherwise `TARGET_MISMATCH` (`project`). The limit is
+written with `quotactl_fd` (`Q_XSETQLIM`) on the pool root, with the block
+and inode soft and hard limits all written (soft and inode limits 0), so an
+earlier user of the id leaves no limit or grace period behind; the limit is
+set before the id is given to the directory. Clearing makes the id
+unlimited and leaves the id on the directory: the agent may reuse an id
+only once the trash directory holding its files is fully removed, or a new
+binding would inherit their usage. A filesystem without project quotas
+answers `UNSUPPORTED_HOST` (`probe`).
+
+**Labels.** The agent sends a label type and two categories, never a
+context string (`internal/agent/storage/label`). The helper builds the
+context from its configuration's label map:
+`<user>:<role>:<type>:<sensitivity>:c<C1>,c<C2>`, written `c<C1>.c<C2>` when
+the categories are adjacent. The categories must be increasing and inside
+the configured range (`OUT_OF_RANGE`), and the label map complete
+(`UNSUPPORTED_HOST`, `unconfigured`). A directory takes the VM directory type
+and a file the VM image type, never the other. Without SELinux enabled the
+verb is refused (`UNSUPPORTED_HOST`, `probe`): the attribute would mean
+nothing. The label is read back and compared by meaning (user, role, type,
+sensitivity and category set), so the kernel's spelling of adjacent
+categories does not matter; a different label is `INTERNAL`
+(`label_readback`). The agent verifies labels at boot the same way.
+
+**Pool mounts in the unit.** `ProtectSystem=strict` leaves every pool
+read-only for the helper until a drop-in adds its mount point, for example
+`/etc/systemd/system/vrtg-helper-fs.service.d/pools.conf`:
+
+```ini
+[Service]
+ReadWritePaths=/srv/vrtg/default
+```
+
+Without it the verbs answer `UNSUPPORTED_HOST` (`mount`).
+
+**Agent side.** `internal/agent/storage/fshelper` has a labeler that asks
+the helper to set a label and then checks it on the agent's own descriptor,
+and the project quota calls of a binding directory. Each call names the
+inode by pool, path and the device, inode and birth time read on the
+agent's descriptor. The agent's storage does not use them yet.
+
+The audit record of a filesystem request that reaches its verb names the target as `<pool>:<path>`.
 
 ## Host key signer
 
