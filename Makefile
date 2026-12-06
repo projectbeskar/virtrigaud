@@ -293,16 +293,16 @@ build: gen-crds generate fmt vet ## Build manager binary.
 
 # The per-host agent's privileged host helper (development builds only). It
 # must be built without cgo: with cgo it cannot clear its effective
-# capability set on every thread and refuses to serve.
-HELPER_TAGS = virtrigaud_dev
+# capability set on every thread and refuses to serve. hack/helper-nocgo.sh
+# names the build tag (this file must not).
 
 .PHONY: build-helper
 build-helper: ## Build the development-only host helper (bin/vrtg-helper) with CGO_ENABLED=0
-	CGO_ENABLED=0 go build -tags $(HELPER_TAGS) -ldflags "$(LDFLAGS)" -o bin/vrtg-helper ./cmd/vrtg-helper
+	LDFLAGS="$(LDFLAGS)" ./hack/helper-nocgo.sh build
 
 .PHONY: test-helper-nocgo
 test-helper-nocgo: ## Test the host helper's capability code without cgo, as the helper is built (needs a non-root user)
-	CGO_ENABLED=0 go test -count=1 -tags $(HELPER_TAGS) ./internal/agent/hostsup/server/ ./cmd/vrtg-helper/
+	./hack/helper-nocgo.sh test
 
 .PHONY: build-provider-libvirt
 build-provider-libvirt: proto ## Build libvirt provider binary
