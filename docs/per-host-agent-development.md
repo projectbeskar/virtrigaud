@@ -2558,7 +2558,7 @@ The helpers and the agent read `/etc/virtrigaud/helper.json`, else
 development sample). The file and every directory above it must be owned by
 root, writable by root only and not symbolic links; unknown keys are refused.
 The agent, signer and anchor uids and the slot and VM uid ranges must not
-overlap, and none may be 0. Pools may not be under `/run`. The `fs` role
+overlap, and none may be 0. Pools may not be under `/run`, `/home`, `/root`, `/tmp`, `/var/tmp`, `/proc`, `/sys` or `/dev`, which the helper units hide or replace. A pool UUID of only zeros is refused. The `fs` role
 uses the pools, the project ids and the label map; the leaf limits are
 validated and stored for later verbs.
 

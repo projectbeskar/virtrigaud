@@ -322,3 +322,19 @@ func TestConfigZeroUUIDRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigPoolHiddenDirsRefused: a pool under a directory the helper
+// units hide or replace (home directories, temporary directories, the
+// kernel file systems) is refused; similar names outside them are not.
+func TestConfigPoolHiddenDirsRefused(t *testing.T) {
+	for _, mount := range []string{"/home", "/home/pool", "/root/pool", "/tmp/pool", "/var/tmp/pool", "/proc/x", "/sys/fs/x", "/dev/shm/pool", "/run/user/1000/pool"} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["mount"] = mount })); !errors.Is(err, ErrInvalid) {
+			t.Errorf("mount %q: %v", mount, err)
+		}
+	}
+	for _, mount := range []string{"/homes/pool", "/srv/tmp", "/var/lib/vrtg/pool", "/devices"} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["mount"] = mount })); err != nil {
+			t.Errorf("mount %q refused: %v", mount, err)
+		}
+	}
+}

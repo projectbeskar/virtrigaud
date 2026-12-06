@@ -383,6 +383,8 @@ func (c *Config) validatePools() error {
 			return invalid("pools[%d].mount must be a clean absolute path other than /", i)
 		case underRun(p.Mount):
 			return invalid("pools[%d].mount %s is under /run, which the helpers cannot reach", i, p.Mount)
+		case hiddenFromHelpers(p.Mount):
+			return invalid("pools[%d].mount %s is under a directory the helpers' units hide or replace", i, p.Mount)
 		case mounts[p.Mount]:
 			return invalid("pools[%d].mount %s listed twice", i, p.Mount)
 		case p.FSUUID != "" && !uuidRe.MatchString(p.FSUUID):
@@ -395,6 +397,22 @@ func (c *Config) validatePools() error {
 		names[p.Name], mounts[p.Mount] = true, true
 	}
 	return nil
+}
+
+// hiddenDirs are the directories the helper units hide or replace with
+// private ones (ProtectHome=, PrivateTmp=, the kernel file systems,
+// PrivateDevices=): a pool under one would be invisible to the filesystem
+// role, and every request would fail with a misleading reason.
+var hiddenDirs = []string{"/home", "/root", "/tmp", "/var/tmp", "/proc", "/sys", "/dev"}
+
+// hiddenFromHelpers reports whether path is one of hiddenDirs or below one.
+func hiddenFromHelpers(path string) bool {
+	for _, r := range hiddenDirs {
+		if path == r || strings.HasPrefix(path, r+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // zeroUUID reports whether u is a UUID of only zero digits.
