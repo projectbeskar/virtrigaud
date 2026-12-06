@@ -193,3 +193,15 @@ func TestFSLabelMap(t *testing.T) {
 		t.Error("an out-of-range category bound was accepted")
 	}
 }
+
+// TestFSPoolIdentityZero: an all-zero UUID never identifies a pool.
+func TestFSPoolIdentityZero(t *testing.T) {
+	for _, p := range []config.Pool{
+		{Name: "p", FSUUID: "00000000-0000-0000-0000-000000000000", PoolUUID: b32},
+		{Name: "p", FSUUID: "01234567-89ab-cdef-0123-456789abcdef", PoolUUID: strings.Repeat("0", 32)},
+	} {
+		if _, _, err := PoolIdentity(p); !errors.Is(err, ErrUnconfigured) {
+			t.Errorf("%+v: %v", p, err)
+		}
+	}
+}

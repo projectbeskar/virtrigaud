@@ -310,3 +310,15 @@ func TestConfigPoolUUIDForms(t *testing.T) {
 		t.Errorf("an undashed fsUUID was accepted: %v", err)
 	}
 }
+
+// TestConfigZeroUUIDRefused: an all-zero filesystem or marker UUID is a
+// misconfiguration, never an identity.
+func TestConfigZeroUUIDRefused(t *testing.T) {
+	for key, u := range map[string]string{
+		"fsUUID": "00000000-0000-0000-0000-000000000000", "poolUUID": "00000000000000000000000000000000",
+	} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)[key] = u })); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s %q: %v", key, u, err)
+		}
+	}
+}

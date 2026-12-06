@@ -220,6 +220,9 @@ func PoolIdentity(p config.Pool) (fs, marker [16]byte, err error) {
 	if marker, err = ParseUUID(p.PoolUUID); err != nil {
 		return fs, marker, err
 	}
+	if fs == ([16]byte{}) || marker == ([16]byte{}) {
+		return fs, marker, fmt.Errorf("pool %s identity: an all-zero UUID: %w", p.Name, ErrUnconfigured)
+	}
 	return fs, marker, nil
 }
 

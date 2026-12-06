@@ -389,10 +389,17 @@ func (c *Config) validatePools() error {
 			return invalid("pools[%d].fsUUID is not a lower-case UUID", i)
 		case p.PoolUUID != "" && !uuidRe.MatchString(p.PoolUUID) && !hex32Re.MatchString(p.PoolUUID):
 			return invalid("pools[%d].poolUUID is not a lower-case UUID or 32 hex digits", i)
+		case zeroUUID(p.FSUUID) || zeroUUID(p.PoolUUID):
+			return invalid("pools[%d]: an all-zero UUID identifies nothing", i)
 		}
 		names[p.Name], mounts[p.Mount] = true, true
 	}
 	return nil
+}
+
+// zeroUUID reports whether u is a UUID of only zero digits.
+func zeroUUID(u string) bool {
+	return u != "" && strings.Trim(u, "0-") == ""
 }
 
 // underRun reports whether path is /run, /var/run or below either.
