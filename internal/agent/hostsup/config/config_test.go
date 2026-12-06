@@ -291,3 +291,22 @@ func TestConfigDigestStable(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigPoolUUIDForms: a pool's marker UUID is accepted as the marker
+// writes it (32 hex digits) or as a dashed UUID, lower case only; the
+// filesystem UUID is a dashed UUID.
+func TestConfigPoolUUIDForms(t *testing.T) {
+	for _, u := range []string{"0123456789abcdef0123456789abcdef", "01234567-89ab-cdef-0123-456789abcdef", ""} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["poolUUID"] = u })); err != nil {
+			t.Errorf("poolUUID %q refused: %v", u, err)
+		}
+	}
+	for _, u := range []string{"0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcde", "x"} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["poolUUID"] = u })); !errors.Is(err, ErrInvalid) {
+			t.Errorf("poolUUID %q: %v", u, err)
+		}
+	}
+	if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["fsUUID"] = "0123456789abcdef0123456789abcdef" })); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an undashed fsUUID was accepted: %v", err)
+	}
+}

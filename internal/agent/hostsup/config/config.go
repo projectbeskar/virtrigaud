@@ -146,7 +146,8 @@ type Pool struct {
 	Mount string `json:"mount"`
 	// FSUUID is the filesystem UUID the pool must be on.
 	FSUUID string `json:"fsUUID"`
-	// PoolUUID is the pool marker's UUID.
+	// PoolUUID is the pool marker's UUID (its pool_uuid, as 32 hex digits
+	// or as a dashed UUID).
 	PoolUUID string `json:"poolUUID"`
 }
 
@@ -200,6 +201,7 @@ type Leaves struct {
 var (
 	poolName  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	uuidRe    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	hex32Re   = regexp.MustCompile(`^[0-9a-f]{32}$`) // a pool marker's pool_uuid
 	labelPart = regexp.MustCompile(`^[a-z0-9_]{0,64}$`)
 	sensRe    = regexp.MustCompile(`^(s[0-9]{1,4})?$`)
 )
@@ -385,8 +387,8 @@ func (c *Config) validatePools() error {
 			return invalid("pools[%d].mount %s listed twice", i, p.Mount)
 		case p.FSUUID != "" && !uuidRe.MatchString(p.FSUUID):
 			return invalid("pools[%d].fsUUID is not a lower-case UUID", i)
-		case p.PoolUUID != "" && !uuidRe.MatchString(p.PoolUUID):
-			return invalid("pools[%d].poolUUID is not a lower-case UUID", i)
+		case p.PoolUUID != "" && !uuidRe.MatchString(p.PoolUUID) && !hex32Re.MatchString(p.PoolUUID):
+			return invalid("pools[%d].poolUUID is not a lower-case UUID or 32 hex digits", i)
 		}
 		names[p.Name], mounts[p.Mount] = true, true
 	}
