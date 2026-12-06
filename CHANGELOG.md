@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-06 19:34] - Host helper filesystem role: review fixes (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/hostsup/server`: `SET_PROJECT_QUOTA` reads the id's usage (`Q_XGETQUOTA`) and refuses a limit that lowers the current one below it (`OUT_OF_RANGE`, `below_usage`); a grow on a published binding never assigns a project id; each pool must be a mount root showing its filesystem's root in `/proc/self/mountinfo` (an unmounted mount point or a sub-directory bind is refused); a pool mount point that cannot be opened is `UNSUPPORTED_HOST` (`mount`); a request refused by the grammar leaves no agent text in the audit record or log.
+- `internal/agent/hostsup/config`, `internal/agent/hostsup/fsverb`: An all-zero filesystem or marker UUID is refused; pools under `/home`, `/root`, `/tmp`, `/var/tmp`, `/proc`, `/sys` and `/dev` are refused like `/run`; `maxBytesPerBinding` is capped at 2^60.
+- `internal/agent/storage/fshelper`: An inode without a birth time is never named for the helper.
+- `internal/agent/internal/guard`: Guards for the usage check, the grow rule and the filesystem-root check.
+
+### Changed
+- `docs/per-host-agent-development.md`, `packaging/systemd/vrtg-helper-fs.service`: The pool drop-in also orders the helper after each pool's mount and ties it to the mount unit (`RequiresMountsFor=`, `BindsTo=`, `PartOf=`); a manual remount needs a helper restart; a note that project quotas do not bind a file's owner, so VM uids must never own binding files; the list of what still needs a real host.
+
+### Why
+An independent security review of the filesystem role asked for these.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only: no release artefact ships the helper; no CRD or public protobuf change.
+
 ## [2026-12-06 18:42] - Host helper filesystem role: project quotas and labels (development builds only)
 **Author:** @wrkode (William Rizzo)
 
