@@ -22,7 +22,10 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/server"
 )
 
 // TestDevCommands: the development build's commands, and that a helper
@@ -42,6 +45,13 @@ func TestDevCommands(t *testing.T) {
 	}
 	if err := os.WriteFile(cfg, sample, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	// A build with cgo refuses to serve before reading anything.
+	if server.CgoEnabled {
+		stderr.Reset()
+		if code := realMain([]string{"serve", "--role=vmm"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "CGO_ENABLED=0") {
+			t.Errorf("cgo build: exit %d\n%s", code, stderr.String())
+		}
 	}
 	for _, args := range [][]string{
 		nil, {"nonsense"}, {"serve"}, {"serve", "--role=root"}, {"serve", "--role=vmm", "extra"},

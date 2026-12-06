@@ -60,8 +60,6 @@ import (
 
 // Server settings.
 const (
-	// DefaultRequestTimeout bounds one connection.
-	DefaultRequestTimeout = 5 * time.Second
 	// SELinuxEnforcePath exists when SELinux is enabled.
 	SELinuxEnforcePath = "/sys/fs/selinux/enforce"
 	// listenFDStart is the first descriptor systemd passes.
@@ -107,15 +105,23 @@ type Options struct {
 	// SeccompFilters is the number of seccomp filters the helper runs
 	// under, for IDENTIFY.
 	SeccompFilters uint32
-	// RequestTimeout bounds one connection (default
-	// DefaultRequestTimeout).
-	RequestTimeout time.Duration
+	// FirstMessageTimeout bounds the wait for a connection's request
+	// (default role.FirstMessageTimeout). After the request, the verb's
+	// role.Deadline bounds the connection.
+	FirstMessageTimeout time.Duration
 	// SummaryEvery is the audit summary period (default
 	// DefaultSummaryEvery).
 	SummaryEvery time.Duration
 
 	// hold, in tests, runs while a data verb holds its connection slot.
 	hold func(role.Verb)
+	// accepted and released, in tests, run when a connection takes and
+	// gives back its slot in the connection budget.
+	accepted, released func()
+	// isFUSE, in tests, replaces the check of a received descriptor's file
+	// system; closedFD runs after the closer closed one.
+	isFUSE   func(fd int) bool
+	closedFD func(fd int)
 }
 
 // Server is a running helper server.
@@ -124,6 +130,9 @@ type Server struct {
 	auditor *Auditor
 	limiter *Limiter
 	digest  []byte
+
+	// closeQ feeds the closer of descriptors whose close may block.
+	closeQ chan int
 
 	mu     sync.Mutex
 	active int
@@ -159,14 +168,18 @@ func New(o Options) (*Server, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	if o.RequestTimeout <= 0 {
-		o.RequestTimeout = DefaultRequestTimeout
+	if o.FirstMessageTimeout <= 0 {
+		o.FirstMessageTimeout = role.FirstMessageTimeout
 	}
 	if o.SummaryEvery <= 0 {
 		o.SummaryEvery = DefaultSummaryEvery
 	}
+	if o.isFUSE == nil {
+		o.isFUSE = onFUSE
+	}
 	return &Server{
 		o: o, auditor: NewAuditor(o.Log, o.Role, o.Now), limiter: NewLimiter(o.Now), digest: o.Config.Digest(),
+		closeQ: make(chan int, closeQueue),
 	}, nil
 }
 
@@ -177,6 +190,12 @@ func (s *Server) Serve(ctx context.Context) error {
 	ln := s.o.Listener
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
+	// The closer runs outside the wait group: a close blocked on a FUSE
+	// file cannot be cancelled. It ends when closeQ is closed below, once
+	// every connection is done; a close still blocked then ends with the
+	// file system's answer or the process.
+	go s.closer()
+	defer close(s.closeQ)
 	sumCtx, sumStop := context.WithCancel(ctx)
 	s.wg.Add(1)
 	go func() {
@@ -194,22 +213,37 @@ func (s *Server) Serve(ctx context.Context) error {
 		s.o.Log.Error(err, "cannot notify systemd")
 	}
 	s.o.Log.Info("host helper serving", "role", s.o.Role.String(), "verbs", len(role.VerbsOf(s.o.Role)))
+	backoff := minAcceptBackoff
 	for {
 		c, err := ln.AcceptUnix()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			return fmt.Errorf("helper server: accept: %w", err)
+			if !temporaryAcceptError(err) {
+				return fmt.Errorf("helper server: accept: %w", err)
+			}
+			// Out of descriptors or memory, or an aborted connection:
+			// back off and keep serving rather than exit.
+			s.o.Log.Error(err, "accept failed; retrying", "role", s.o.Role.String(), "backoff", backoff.String())
+			if !waitBackoff(ctx, backoff) {
+				return nil
+			}
+			backoff = min(2*backoff, maxAcceptBackoff)
+			continue
 		}
+		backoff = minAcceptBackoff
 		s.mu.Lock()
-		if s.active >= role.MaxConnections {
+		if s.active >= role.MaxConnections && !guard.Off(guard.HelperConnectionBudget) {
 			s.mu.Unlock()
 			s.refuseOverBudget(c)
 			continue
 		}
 		s.active++
 		s.mu.Unlock()
+		if s.o.accepted != nil {
+			s.o.accepted()
+		}
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -217,14 +251,100 @@ func (s *Server) Serve(ctx context.Context) error {
 				s.mu.Lock()
 				s.active--
 				s.mu.Unlock()
+				if s.o.released != nil {
+					s.o.released()
+				}
 			}()
 			s.handle(c)
 		}()
 	}
 }
 
+// closeQueue bounds the descriptors waiting for the closer.
+const closeQueue = 64
+
+// fuseSuperMagic is the f_type of a FUSE file system.
+const fuseSuperMagic = 0x65735546
+
+// onFUSE reports whether fd is on a FUSE file system (or cannot be told),
+// whose close sends a FLUSH that only the file system daemon answers.
+func onFUSE(fd int) bool {
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(fd, &st); err != nil {
+		return true
+	}
+	return st.Type == fuseSuperMagic
+}
+
+// closeFDs closes received descriptors without letting one wedge the
+// connection: a descriptor on FUSE (or of an unknown file system) goes to
+// the closer goroutine; the others are closed here. A full queue (the
+// closer is itself blocked) leaves no choice but closing here. The closer
+// therefore bounds, but does not remove, the wedge: one blocked close plus
+// closeQueue queued descriptors are absorbed, and the next one blocks this
+// connection's goroutine. Verbs that accept descriptors must also cap them
+// per peer.
+func (s *Server) closeFDs(fds []int) {
+	for _, fd := range fds {
+		if !s.o.isFUSE(fd) {
+			_ = unix.Close(fd)
+			continue
+		}
+		select {
+		case s.closeQ <- fd:
+		default:
+			_ = unix.Close(fd)
+		}
+	}
+}
+
+// closer closes the descriptors of closeQ until it is closed.
+func (s *Server) closer() {
+	for fd := range s.closeQ {
+		_ = unix.Close(fd)
+		if s.o.closedFD != nil {
+			s.o.closedFD(fd)
+		}
+	}
+}
+
+// Accept retry backoff.
+const (
+	minAcceptBackoff = 5 * time.Millisecond
+	maxAcceptBackoff = time.Second
+)
+
+// temporaryAcceptError reports an accept failure the helper outlives: a
+// descriptor, buffer or memory shortage, an aborted connection or an
+// interrupted call. Anything else ends Serve (and systemd restarts the
+// helper).
+func temporaryAcceptError(err error) bool {
+	for _, e := range []error{unix.EMFILE, unix.ENFILE, unix.ENOBUFS, unix.ENOMEM, unix.ECONNABORTED, unix.EINTR, unix.EAGAIN} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// waitBackoff waits d, or until ctx ends (false).
+func waitBackoff(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 // refuseOverBudget answers BUSY to a connection over the connection budget
-// and closes it, without reading it. It is counted, not logged.
+// and closes it, without reading it, so the accept loop never blocks on
+// it. It is counted, not logged. A client whose request is already queued
+// may read a connection reset instead of the BUSY answer (closing a socket
+// with unread data resets its peer); the agent's client treats both as the
+// helper being unavailable.
 func (s *Server) refuseOverBudget(c *net.UnixConn) {
 	defer func() { _ = c.Close() }()
 	s.auditor.RateLimited(role.VerbNone)
@@ -242,20 +362,27 @@ type exchange struct {
 	req   *pb.Request
 	fds   []int
 	verb  role.Verb
+	// dispatched: the request reached its verb's handler.
+	dispatched bool
+	// accepted is the wall-clock time of the accept.
+	accepted time.Time
 }
 
 // handle serves one connection.
 func (s *Server) handle(c *net.UnixConn) {
 	x := &exchange{c: c, start: s.o.Now()}
 	defer func() {
-		wire.CloseFDs(x.fds)
+		s.closeFDs(x.fds)
 		_ = c.Close()
 	}()
-	_ = c.SetDeadline(time.Now().Add(s.o.RequestTimeout)) // I/O deadlines run on the wall clock
+	// I/O deadlines run on the wall clock. A peer gets a short wait for its
+	// request; the verb's own deadline applies once it is known.
+	x.accepted = time.Now()
+	_ = c.SetDeadline(x.accepted.Add(s.o.FirstMessageTimeout))
 	status, reason, resp := s.serve(x)
 	// No verb of this version keeps a received descriptor: all are closed
 	// before the answer, so a peer that has the answer knows they are gone.
-	wire.CloseFDs(x.fds)
+	s.closeFDs(x.fds)
 	x.fds = nil
 	if status == pb.Status_BUSY && reason == role.ReasonRateLimited {
 		s.auditor.RateLimited(x.verb)
@@ -263,7 +390,7 @@ func (s *Server) handle(c *net.UnixConn) {
 		return
 	}
 	// The record is written before the answer leaves.
-	x.rec.Verb, x.rec.Status, x.rec.Reason = x.verb, status, reason
+	x.rec.Verb, x.rec.Status, x.rec.Reason, x.rec.Dispatched = x.verb, status, reason, x.dispatched
 	x.rec.Duration = s.o.Now().Sub(x.start)
 	s.auditor.Record(x.rec)
 	s.send(x, status, reason, resp)
@@ -283,6 +410,9 @@ func (s *Server) send(x *exchange, status pb.Status, reason string, resp *pb.Res
 		s.o.Log.Error(err, "cannot encode a response", "verb", x.verb.String())
 		return
 	}
+	// The answer gets its own short write deadline: the request's deadline
+	// may be what ended the exchange (a peer that sent nothing in time).
+	_ = x.c.SetWriteDeadline(time.Now().Add(busyWriteTimeout))
 	if err := wire.Send(x.c, b, nil); err != nil {
 		s.o.Log.V(1).Info("cannot send a response", "verb", x.verb.String(), "error", err.Error())
 	}
@@ -296,11 +426,12 @@ func (s *Server) serve(x *exchange) (pb.Status, string, *pb.Response) {
 	// (not decoded) whatever the peer, so that a refusal reaches the peer
 	// instead of a reset of a connection closed with its request unread.
 	peer, perr := s.o.Peers.Peer(x.c)
-	if perr == nil {
+	// A failed read may still carry the credentials, for the record.
+	if peer != nil {
 		x.rec.PeerUID, x.rec.PeerPID, x.rec.StartTime = peer.UID, peer.PID, peer.StartTime
 		x.rec.CgroupID, x.rec.CgroupPath, x.rec.Label, x.rec.Method = peer.CgroupID, peer.CgroupPath, peer.Label, peer.Method.String()
 	}
-	msg, fds, rerr := wire.Recv(x.c, wire.MaxRequest, role.MaxFDs(s.o.Role))
+	msg, fds, rerr := wire.RecvClosing(x.c, wire.MaxRequest, role.MaxFDs(s.o.Role), s.closeFDs)
 	x.fds = fds
 	// Peer, uid and label: before any byte of the request is decoded.
 	if perr != nil {
@@ -325,6 +456,7 @@ func (s *Server) serve(x *exchange) (pb.Status, string, *pb.Response) {
 	x.req = req
 	x.rec.RequestID, x.rec.OpID = req.GetRequestId(), req.GetOpId()
 	x.verb = role.VerbOf(req)
+	_ = x.c.SetDeadline(x.accepted.Add(role.Deadline(x.verb)))
 
 	// The peer's unit must be one of the verb's expected units.
 	if !guard.Off(guard.HelperPeerUnit) {
@@ -340,7 +472,7 @@ func (s *Server) serve(x *exchange) (pb.Status, string, *pb.Response) {
 	// File descriptors travel with SPAWN only; any others are closed
 	// (handle closes x.fds on every path) and the request refused.
 	if len(x.fds) > 0 && x.verb != role.VerbSpawn && !guard.Off(guard.HelperFDOnlySpawn) {
-		wire.CloseFDs(x.fds)
+		s.closeFDs(x.fds)
 		x.fds = nil
 		return pb.Status_BAD_REQUEST, role.ReasonUnexpectedFDs, nil
 	}
@@ -371,6 +503,7 @@ func (s *Server) serve(x *exchange) (pb.Status, string, *pb.Response) {
 
 // dispatch answers a checked request.
 func (s *Server) dispatch(x *exchange) (pb.Status, string, *pb.Response) {
+	x.dispatched = true
 	switch x.verb {
 	case role.VerbIdentify:
 		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Identity{Identity: &pb.Identity{

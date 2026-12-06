@@ -39,6 +39,8 @@ limitations under the License.
 package role
 
 import (
+	"time"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 )
@@ -247,6 +249,28 @@ const (
 	MaxDataConnections = MaxConnections - ControlConnections
 )
 
+// Deadlines of one connection.
+const (
+	// FirstMessageTimeout bounds the wait for a connection's request:
+	// a peer that connects and sends nothing frees its slot quickly.
+	FirstMessageTimeout = time.Second
+	// DefaultDeadline bounds a connection after its request arrived.
+	DefaultDeadline = 5 * time.Second
+	// MaxWaitTimeout is the longest WAIT long-poll a request may ask.
+	MaxWaitTimeout = 30 * time.Second
+	// waitDeadline leaves WAIT room past its longest long-poll.
+	waitDeadline = MaxWaitTimeout + DefaultDeadline
+)
+
+// Deadline is how long a connection carrying v may take from its accept:
+// WAIT's long-poll needs more than the other verbs.
+func Deadline(v Verb) time.Duration {
+	if v == VerbWait {
+		return waitDeadline
+	}
+	return DefaultDeadline
+}
+
 // Rate is a token bucket: PerSec tokens a second, at most Burst.
 type Rate struct {
 	// PerSec is the sustained rate.
@@ -255,8 +279,15 @@ type Rate struct {
 	Burst int
 }
 
+// StateChangingRate is the per-verb rate of each state-changing verb: far
+// above what the agent needs (a few requests per operation), low enough
+// that a flood of them cannot rotate the audit out of the journal.
+var StateChangingRate = Rate{PerSec: 50, Burst: 100}
+
 // RateLimit returns the rate limit of v; ok is false for a verb bounded by
-// the connection budget only.
+// the connection budget only. Every verb has one: the cheap reads, WAIT,
+// and each state-changing verb (StateChangingRate). A request over its
+// limit changes nothing; it is answered BUSY and counted in the summary.
 func RateLimit(v Verb) (Rate, bool) {
 	switch v {
 	case VerbIdentify, VerbScopeStatus, VerbScanVMM:
@@ -264,11 +295,16 @@ func RateLimit(v Verb) (Rate, bool) {
 	case VerbWait:
 		return Rate{PerSec: 20, Burst: 40}, true
 	}
+	if StateChanging(v) {
+		return StateChangingRate, true
+	}
 	return Rate{}, false
 }
 
-// StateChanging reports whether v changes host state. Every such request,
-// and every refusal of one, is logged individually and never suppressed.
+// StateChanging reports whether v changes host state. Every such request
+// that reaches its verb's handler is logged individually and never
+// suppressed; one refused before that (peer, decode, role, lane, rate)
+// changed nothing and is audited like any other refusal.
 func StateChanging(v Verb) bool {
 	switch v {
 	case VerbEnsureScope, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf, VerbReserveSlot,

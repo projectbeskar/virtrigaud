@@ -76,11 +76,9 @@ type fakePeers struct {
 func (f *fakePeers) Peer(*net.UnixConn) (*peercred.Peer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.err != nil {
-		return nil, f.err
-	}
 	p := f.peer
-	return &p, nil
+	// Like the real reader, a failed read may carry what it read first.
+	return &p, f.err
 }
 
 func (f *fakePeers) set(p peercred.Peer, err error) {
@@ -296,8 +294,9 @@ func TestServerIdentify(t *testing.T) {
 	}
 }
 
-// TestPeerUID: a peer with another uid is refused before its request is
-// read.
+// TestPeerUID: a peer with another uid is refused; its request is received
+// but never decoded, so even a malformed one is answered PEER_REFUSED, not
+// BAD_REQUEST.
 func TestPeerUID(t *testing.T) {
 	h := start(t, role.VMM, nil)
 	p := agentPeer()
@@ -307,6 +306,26 @@ func TestPeerUID(t *testing.T) {
 	p.UID = 0
 	h.peers.set(p, nil)
 	expect(t, "root", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonUID)
+	// A malformed payload from a wrong uid: the uid check comes first.
+	p.UID = 1000
+	h.peers.set(p, nil)
+	c, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: h.path, Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := wire.Send(c, []byte{wire.ProtocolVersion, 0xff, 0xff, 0xff}, nil); err != nil {
+		t.Fatal(err)
+	}
+	msg, _, err := wire.Recv(c, wire.MaxResponse, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := wire.DecodeResponse(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "malformed payload from a wrong uid", resp, pb.Status_PEER_REFUSED, role.ReasonUID)
 }
 
 // TestPeerUnitProc: a peer in another unit, or below the agent's unit, is
@@ -364,6 +383,18 @@ func TestPeerUnreadableRefused(t *testing.T) {
 	expect(t, "unit directory unreadable", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonUnit)
 	h.peers.set(peercred.Peer{UID: 564, PID: 1}, nil)
 	expect(t, "no method", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonUnit)
+}
+
+// TestPeerRefusalRecordsCredentials: a peer whose read failed after its
+// credentials is refused, and the record names its uid and pid.
+func TestPeerRefusalRecordsCredentials(t *testing.T) {
+	h := start(t, role.VMM, nil)
+	h.peers.set(peercred.Peer{UID: 1000, PID: 77}, errors.New("SO_PEERPIDFD: EMFILE"))
+	expect(t, "partial read", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonPeerUnreadable)
+	recs := h.logs.records(msgRequest)
+	if len(recs) != 1 || recs[0]["peer_uid"] != float64(1000) || recs[0]["peer_pid"] != float64(77) {
+		t.Errorf("records = %v", recs)
+	}
 }
 
 // TestPeerLabel: with an agent label configured, a peer with another label,
@@ -657,9 +688,11 @@ func TestServerAuditOnePerRequest(t *testing.T) {
 	}
 }
 
-// TestServerAuditStateChangingUnsampled: once the audit budget of cheap
-// requests is spent, their records are suppressed (and counted), while
-// every state-changing request, and every refusal of one, is still logged.
+// TestServerAuditStateChangingUnsampled: once the audit budget is spent,
+// cheap requests and every refusal before a verb's handler (a state-changing
+// verb outside the role, or refused for the control lane, included) are
+// suppressed and counted, while every state-changing request that reaches
+// its handler is still logged.
 func TestServerAuditStateChangingUnsampled(t *testing.T) {
 	saved := auditBudget
 	auditBudget = role.Rate{PerSec: 1, Burst: 3}
@@ -671,30 +704,79 @@ func TestServerAuditStateChangingUnsampled(t *testing.T) {
 	if n := len(h.logs.records(msgRequest)); n != 3 {
 		t.Fatalf("%d records of cheap requests, want the budget of 3", n)
 	}
-	h.call(t, role.VerbCreateLeaf, nil)  // state-changing, served (not implemented)
-	h.call(t, role.VerbRelabel, nil)     // state-changing, refused (not in role)
-	h.call(t, role.VerbReserveSlot, nil) // state-changing, served
+	h.call(t, role.VerbCreateLeaf, nil)  // state-changing, reaches its handler
+	h.call(t, role.VerbRelabel, nil)     // state-changing, refused before (not in role)
+	h.call(t, role.VerbReserveSlot, nil) // state-changing, reaches its handler
 	recs := h.logs.records(msgRequest)
-	if len(recs) != 6 {
-		t.Fatalf("%d records, want 6: a state-changing request was suppressed", len(recs))
+	if len(recs) != 5 {
+		t.Fatalf("%d records, want 5: a dispatched state-changing request was suppressed, or a refusal was not", len(recs))
 	}
-	for i, verb := range []string{"CREATE_LEAF", "RELABEL", "RESERVE_SLOT"} {
+	for i, verb := range []string{"CREATE_LEAF", "RESERVE_SLOT"} {
 		if recs[3+i]["verb"] != verb {
 			t.Errorf("record %d = %v, want %s", 3+i, recs[3+i]["verb"], verb)
 		}
 	}
-	// A state-changing refusal for the control lane is logged too.
-	h2, release := heldData(t, role.MaxDataConnections, nil)
-	before := len(h2.logs.records(msgRequest))
-	h2.call(t, role.VerbReserveSlot, nil)
-	if got := h2.logs.records(msgRequest); len(got) != before+1 || got[len(got)-1]["reason"] != role.ReasonControlReserved {
-		t.Errorf("the BUSY refusal of RESERVE_SLOT was not logged")
-	}
-	release()
 	h.s.auditor.Summary()
 	sum := h.logs.records(msgSummary)
-	if len(sum) != 1 || sum[0]["suppressed"] != float64(2) {
-		t.Errorf("summary = %v, want 2 suppressed", sum)
+	if len(sum) != 1 || sum[0]["suppressed"] != float64(3) || asMap(sum[0]["refused"])["RELABEL/VERB_NOT_IN_ROLE"] != float64(1) {
+		t.Errorf("summary = %v, want 3 suppressed and the refusal counted", sum)
+	}
+	// A state-changing request refused for the control lane changed
+	// nothing: it is audited within the budget, not always.
+	h2, release := heldData(t, role.MaxDataConnections, nil)
+	recsBefore := len(h2.logs.records(msgRequest))
+	h2.call(t, role.VerbReserveSlot, nil)
+	if got := h2.logs.records(msgRequest); len(got) != recsBefore+1 || got[len(got)-1]["reason"] != role.ReasonControlReserved {
+		t.Errorf("the BUSY refusal within the budget was not logged")
+	}
+	release()
+}
+
+// TestServerAuditPeerRefusalBudget: refusals of the peer before decoding
+// keep a budget of their own, so a flood of other requests does not hide
+// them.
+func TestServerAuditPeerRefusalBudget(t *testing.T) {
+	saved := auditBudget
+	auditBudget = role.Rate{PerSec: 1, Burst: 2}
+	t.Cleanup(func() { auditBudget = saved })
+	h := start(t, role.VMM, nil)
+	for i := 0; i < 4; i++ {
+		h.call(t, role.VerbScanVMM, nil)
+	}
+	before := len(h.logs.records(msgRequest))
+	p := agentPeer()
+	p.UID = 1000
+	h.peers.set(p, nil)
+	expect(t, "impersonation", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonUID)
+	recs := h.logs.records(msgRequest)
+	if len(recs) != before+1 || recs[len(recs)-1]["reason"] != role.ReasonUID || recs[len(recs)-1]["peer_uid"] != float64(1000) {
+		t.Errorf("the peer refusal was suppressed with the other records: %d -> %d", before, len(recs))
+	}
+}
+
+// TestServerRateLimitStateChanging: each state-changing verb has its own
+// bucket; a request over it is answered BUSY, gets no record (it changed
+// nothing) and is counted; another state-changing verb is unaffected.
+func TestServerRateLimitStateChanging(t *testing.T) {
+	h := start(t, role.VMM, nil)
+	rate := role.StateChangingRate
+	for i := 0; i < rate.Burst; i++ {
+		expect(t, "within the burst", h.call(t, role.VerbCreateLeaf, nil), pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented)
+	}
+	expect(t, "over the burst", h.call(t, role.VerbCreateLeaf, nil), pb.Status_BUSY, role.ReasonRateLimited)
+	if n := len(h.logs.records(msgRequest)); n != rate.Burst {
+		t.Errorf("%d records, want %d: a rate-limited request was logged", n, rate.Burst)
+	}
+	expect(t, "another verb", h.call(t, role.VerbKillLeaf, nil), pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented)
+	h.clock.add(time.Second)
+	for i := 0; i < rate.PerSec; i++ {
+		expect(t, "after a second", h.call(t, role.VerbCreateLeaf, nil), pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented)
+	}
+	expect(t, "over the rate", h.call(t, role.VerbCreateLeaf, nil), pb.Status_BUSY, role.ReasonRateLimited)
+	h.s.auditor.Summary()
+	sums := h.logs.records(msgSummary)
+	if len(sums) != 1 || asMap(sums[0]["rate_limited"])["CREATE_LEAF"] != float64(2) {
+		t.Errorf("summary = %v, want 2 rate-limited CREATE_LEAF", sums)
 	}
 }
 
@@ -719,6 +801,134 @@ func TestServerSummary(t *testing.T) {
 	}
 	if len(asMap(sums[1]["served"])) != 0 {
 		t.Errorf("second summary did not start a new period: %v", sums[1])
+	}
+}
+
+// TestServerFUSEDescriptorsClosedAside: a received descriptor on FUSE
+// (whose close may block on its daemon) is closed by the closer, not in
+// the connection, and is closed all the same.
+func TestServerFUSEDescriptorsClosedAside(t *testing.T) {
+	closed := make(chan int, 16)
+	h := start(t, role.VMM, func(o *Options) {
+		o.isFUSE = func(int) bool { return true }
+		o.closedFD = func(fd int) { closed <- fd }
+	})
+	send := pipes(t, 2)
+	before := refs(t, send)
+	expect(t, "IDENTIFY with FUSE descriptors", h.call(t, role.VerbIdentify, send), pb.Status_BAD_REQUEST, role.ReasonUnexpectedFDs)
+	for i := 0; i < len(send); i++ {
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the closer closed %d of %d descriptors", i, len(send))
+		}
+	}
+	if after := refs(t, send); after != before {
+		t.Errorf("open descriptors %d -> %d", before, after)
+	}
+	// A pipe is not on FUSE.
+	if onFUSE(send[0]) {
+		t.Error("a pipe reads as FUSE")
+	}
+}
+
+// TestServerConnectionBudget: with 16 connections held (silent peers), a
+// 17th is refused BUSY (lanes_full) without blocking the accept loop, and
+// once the holders go the helper serves again.
+func TestServerConnectionBudget(t *testing.T) {
+	accepted := make(chan struct{}, 64)
+	released := make(chan struct{}, 64)
+	h := start(t, role.VMM, func(o *Options) {
+		o.FirstMessageTimeout = 5 * time.Second
+		o.accepted = func() { accepted <- struct{}{} }
+		o.released = func() { released <- struct{}{} }
+	})
+	dial := func() *net.UnixConn {
+		c, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: h.path, Net: "unixpacket"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	wait := func(ch chan struct{}, n int, what string) {
+		for i := 0; i < n; i++ {
+			select {
+			case <-ch:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("only %d of %d connections %s", i, n, what)
+			}
+		}
+	}
+	var holders []*net.UnixConn
+	for i := 0; i < role.MaxConnections; i++ {
+		holders = append(holders, dial())
+	}
+	wait(accepted, role.MaxConnections, "accepted")
+	over := dial()
+	defer func() { _ = over.Close() }()
+	_ = over.SetDeadline(time.Now().Add(2 * time.Second))
+	msg, _, err := wire.Recv(over, wire.MaxResponse, 0)
+	if err != nil {
+		t.Fatalf("the 17th connection got no answer: %v", err)
+	}
+	resp, err := wire.DecodeResponse(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "17th connection", resp, pb.Status_BUSY, role.ReasonLanesFull)
+	for _, c := range holders {
+		_ = c.Close()
+	}
+	wait(released, role.MaxConnections, "released")
+	expect(t, "after the holders left", h.call(t, role.VerbIdentify, nil), pb.Status_OK, "")
+}
+
+// TestServerFirstMessageTimeout: a peer that connects and sends nothing
+// is answered BAD_REQUEST and loses its slot after the short first-message
+// wait, not after a verb's deadline.
+func TestServerFirstMessageTimeout(t *testing.T) {
+	h := start(t, role.Scope, func(o *Options) { o.FirstMessageTimeout = 50 * time.Millisecond })
+	c, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: h.path, Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	begin := time.Now()
+	_ = c.SetDeadline(begin.Add(role.DefaultDeadline))
+	msg, _, err := wire.Recv(c, wire.MaxResponse, 0)
+	if err != nil {
+		t.Fatalf("no answer to a silent connection: %v", err)
+	}
+	resp, err := wire.DecodeResponse(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "silent peer", resp, pb.Status_BAD_REQUEST, role.ReasonDecode)
+	if d := time.Since(begin); d >= role.DefaultDeadline {
+		t.Errorf("the silent connection was held %v", d)
+	}
+}
+
+// TestTemporaryAcceptError: descriptor, buffer and memory shortages and
+// aborted connections are retried; anything else ends Serve.
+func TestTemporaryAcceptError(t *testing.T) {
+	for _, e := range []error{unix.EMFILE, unix.ENFILE, unix.ENOBUFS, unix.ENOMEM, unix.ECONNABORTED} {
+		if !temporaryAcceptError(&net.OpError{Op: "accept", Err: os.NewSyscallError("accept4", e)}) {
+			t.Errorf("%v is not retried", e)
+		}
+	}
+	for _, e := range []error{unix.EBADF, unix.EINVAL, unix.ENOTSOCK, errors.New("x")} {
+		if temporaryAcceptError(&net.OpError{Op: "accept", Err: e}) {
+			t.Errorf("%v is retried", e)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if waitBackoff(ctx, time.Hour) {
+		t.Error("waitBackoff outlived its context")
+	}
+	if !waitBackoff(context.Background(), time.Millisecond) {
+		t.Error("waitBackoff did not wait")
 	}
 }
 

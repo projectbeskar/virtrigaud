@@ -13,6 +13,9 @@
 # /proc/<pid>/cgroup to check its unit, which ProtectProc=invisible would
 # hide. Hiding other processes from a role that is host root buys nothing.
 #
+# It makes itself non-dumpable at start, so that the other roles, which are
+# cut off from /run, cannot reach PID 1 through its /proc/<pid>/root.
+#
 # This version answers IDENTIFY only; the scope verbs are reserved.
 [Unit]
 Description=VirtRigaud host helper (scope) (development builds only)

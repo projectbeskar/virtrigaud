@@ -68,6 +68,12 @@ func Send(c *net.UnixConn, msg []byte, fds []int) error {
 // descriptor is closed, so the caller never owns one it did not accept. An
 // empty read (the peer closed) is io.EOF.
 func Recv(c *net.UnixConn, max, maxFDs int) ([]byte, []int, error) {
+	return RecvClosing(c, max, maxFDs, CloseFDs)
+}
+
+// RecvClosing is Recv with the closer of the descriptors of a refused
+// message given by the caller (a server that must not block on a close).
+func RecvClosing(c *net.UnixConn, max, maxFDs int, closeFDs func([]int)) ([]byte, []int, error) {
 	if c == nil {
 		return nil, nil, errors.New("recv: no connection")
 	}
@@ -93,7 +99,7 @@ func Recv(c *net.UnixConn, max, maxFDs int) ([]byte, []int, error) {
 	}
 	fds, cerr := controlFDs(oob[:max0(oobn)])
 	fail := func(err error) ([]byte, []int, error) {
-		CloseFDs(fds)
+		closeFDs(fds)
 		return nil, nil, err
 	}
 	switch {

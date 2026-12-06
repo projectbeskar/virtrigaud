@@ -2408,10 +2408,11 @@ reaches systemd (PID 1) can have it start any service, whatever its own
 capabilities, so the `scope` role is host root by design; its whole input is
 "make sure the scope exists" and "read it back", with no parameters and no
 file descriptors. The `vmm` and `fs` roles cannot reach PID 1 or the system bus
-by path. On a host without SELinux that is defence in depth only: the roles
+by path, and every role is non-dumpable, so no role can go through another's
+`/proc/<pid>/root`. On a host without SELinux that is defence in depth only: the roles
 run as root, a compromised `vmm` role can start a process in the agent's
 cgroup under the agent's uid (and so pass another role's peer checks), and a
-root process may reach another root process's `/run` through `/proc`. The
+root process may reach the `/run` of another root process on the host (not a helper) through `/proc`. The
 roles therefore trust one another on such hosts. Only an enforcing SELinux
 policy that confines each role (planned, not part of this version) makes the
 split a real boundary, and only the peer label check (below) stops the
@@ -2438,10 +2439,17 @@ impersonation.
 - Each role serves at most 16 connections at once, of which 4 are kept for
   the control verbs (`IDENTIFY`, `SCOPE_STATUS`, `ENSURE_SCOPE`, `KILL_LEAF`,
   `KILL_HELPERS`, `REMOVE_LEAF`): long waits can never stop a kill. A data verb
-  that would take a kept connection gets `BUSY` (`control_lane_reserved`).
-- Rate limits per verb: `IDENTIFY`, `SCOPE_STATUS` and `SCAN_VMM` 10/s
-  (burst 20), `WAIT` 20/s (burst 40); over the limit, `BUSY`
-  (`rate_limited`).
+  that would take a kept connection gets `BUSY` (`control_lane_reserved`). A
+  connection over the 16 is answered `BUSY` (`lanes_full`) without being
+  read; a client whose request is already queued may read a connection
+  reset instead, which the agent treats the same (`helper_unavailable`).
+- A connection must send its request within 1 s; after that the verb's own
+  deadline applies: 5 s, or 35 s for `WAIT` (its long-poll is at most
+  30 s).
+- Rate limits per verb, each verb its own bucket: `IDENTIFY`, `SCOPE_STATUS`
+  and `SCAN_VMM` 10/s (burst 20), `WAIT` 20/s (burst 40), every
+  state-changing verb 50/s (burst 100). Over the limit, `BUSY`
+  (`rate_limited`); the request changes nothing.
 
 ### Authentication
 
@@ -2468,7 +2476,11 @@ The agent, before it sends anything, requires the server end of the
 connection to be root (`SO_PEERCRED`) and, when the configuration names a
 label for the role, to have it. The sockets live in `/run/virtrigaud-helper`,
 made by tmpfiles as `0750 root virtrigaud-agent`, so only root can place a
-socket there. At `IDENTIFY` the agent also requires the protocol version, the
+socket there. Under socket activation the listening socket is systemd's, so
+`SO_PEERCRED` names its creator (PID 1): the uid-0 check proves the socket is
+systemd's in that directory, not which process serves it. The label check
+is the stronger one, because systemd labels the socket from the service
+executable's context. At `IDENTIFY` the agent also requires the protocol version, the
 role it dialled, and the digest of the helper configuration to equal its own
 reading of the file.
 
@@ -2480,25 +2492,43 @@ changes nothing.
 
 ### Capability self-check
 
-At start each helper reads its own `/proc/self/status` and `securebits` and
+At start each helper first makes itself non-dumpable (`PR_SET_DUMPABLE` 0).
+It then reads its own `/proc/self/status`, `securebits` and dumpable flag and
 exits 2 (which its unit does not restart) unless it runs as root under
-no-new-privileges and a seccomp filter, its bounding and permitted sets are
-exactly its role's, nothing is inheritable or ambient and no securebits are
-set. The `scope` and `vmm` roles then clear their effective set on every
-thread (`capset` through `syscall.AllThreadsSyscall`, which needs
-`CGO_ENABLED=0`) and check again: they keep their capabilities permitted only
-to hand them to a process they start. The `fs` role keeps them effective.
+no-new-privileges and a seccomp filter, is not dumpable, its bounding and
+permitted sets are exactly its role's, nothing is inheritable or ambient and
+no securebits are set. The `scope` and `vmm` roles then clear their effective
+set on every thread (`capset` through `syscall.AllThreadsSyscall`) and check
+again, reading every thread's `CapEff`: they keep their capabilities
+permitted only to hand them to a process they start. The `fs` role keeps them
+effective.
+
+Why non-dumpable: every role runs as root. A root process may open another
+root process's `/proc/<pid>/root` when its effective set covers the target's
+permitted set, and the `vmm` role's permitted set covers the `scope` role's.
+Without the flag, a compromised `vmm` role could reach systemd's private
+socket through `/proc/<scope pid>/root/run/systemd/private`, past its own
+`/run` cut-off. A non-dumpable process's `/proc` entries need
+`CAP_SYS_PTRACE`, which no role holds. Other root processes on the host
+(outside the helpers) are not covered by this.
+
+The helper must be built without cgo: `make build-helper` builds it with
+`CGO_ENABLED=0`. A build with cgo cannot clear the effective set on every
+thread, so `vrtg-helper serve` refuses with exit 2 before anything else.
 
 ### Audit
 
 Every answered request is one journal record (`"audit": true`, a
 `message_id` per verb) with the request and operation ids, the peer's uid,
 pid, start time, cgroup and label, how the unit was read, the verb, the
-status, the reason and the duration. Records of requests that change no state
-(and refusals before the verb is known) are kept to 100 a second (burst 200);
-beyond that they are counted as suppressed. Every state-changing request, and
-every refusal of one, is always logged. Requests refused by their rate limit
-are counted, not logged. A summary record every 60 seconds counts per verb
+status, the reason and the duration. Every state-changing request that
+reaches its verb's handler is always logged. Every other record (requests
+that change no state, and every refusal before the handler: peer, decode,
+role, connection lane) is kept to 100 a second (burst 200); beyond that it is
+counted as suppressed. Refusals of the peer before the verb is known have a
+small budget of their own (20 a second, burst 40), so that a flood of other
+requests cannot reduce failed impersonation attempts to a count. Requests
+refused by their rate limit are counted, not logged: they changed nothing. A summary record every 60 seconds counts per verb
 the requests served, refused (by status) and rate-limited, and the suppressed
 records. journald's rate limit stays on for the helpers
 (`LogRateLimitIntervalSec=30s`, `LogRateLimitBurst=20000`), sized above all of

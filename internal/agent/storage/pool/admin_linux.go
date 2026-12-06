@@ -206,7 +206,8 @@ func (s *AdminServer) peerOf(c *net.UnixConn) (*Peer, error) {
 	pidfd := -1
 	if err := raw.Control(func(fd uintptr) {
 		cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		pidfd = peercred.PeerPidfd(int(fd))
+		// The pool's pid check is advisory: an error reads as no pidfd.
+		pidfd, _ = peercred.PeerPidfd(int(fd))
 	}); err != nil {
 		return nil, err
 	}

@@ -147,6 +147,9 @@ func TestConfigUnknownKeys(t *testing.T) {
 		{"unit with a path", edited(t, func(m map[string]any) {
 			obj(obj(m, "agent"), "units")["default"] = []any{"../x.service"}
 		})},
+		{"template unit", edited(t, func(m map[string]any) {
+			obj(obj(m, "agent"), "units")["default"] = []any{"vrtg-agent@x.service"}
+		})},
 		{"shutdown units before VMs", edited(t, func(m map[string]any) {
 			obj(obj(m, "agent"), "units")["shutdownKill"] = []any{"vrtg-vm-shutdown.service"}
 		})},

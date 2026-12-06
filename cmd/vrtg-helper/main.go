@@ -117,6 +117,12 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 		_, _ = fmt.Fprintf(stderr, "--role=%q is not scope, vmm or fs\n", *roleName)
 		return exitConfig
 	}
+	// A build with cgo cannot clear the effective capability set on every
+	// thread: refuse before anything else (build with make build-helper).
+	if server.CgoEnabled {
+		_, _ = fmt.Fprintln(stderr, "vrtg-helper was built with cgo; build it with CGO_ENABLED=0 (make build-helper)")
+		return exitConfig
+	}
 	probe := hostcheck.System{}
 	path := *cfgPath
 	if path == "" {
@@ -131,7 +137,7 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 		log.Error(err, "helper configuration refused", "role", r.String())
 		return exitConfig
 	}
-	st, err := server.SelfCheck(r, server.ReadCapState, server.ClearEffective)
+	st, err := server.SelfCheck(r, server.DefaultSelfCheckOps())
 	if err != nil {
 		log.Error(err, "the helper's privileges are not its role's", "role", r.String(),
 			"bounding", fmt.Sprintf("%#x", st.Bnd), "permitted", fmt.Sprintf("%#x", st.Prm),

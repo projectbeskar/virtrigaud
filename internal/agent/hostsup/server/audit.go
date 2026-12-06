@@ -50,6 +50,11 @@ const (
 // reach the journal.
 var auditBudget = role.Rate{PerSec: 100, Burst: 200}
 
+// peerRefusalBudget is a budget of its own for refusals of the peer before
+// its request is decoded (unreadable peer, uid, label): a flood of other
+// requests cannot reduce failed impersonation attempts to a count.
+var peerRefusalBudget = role.Rate{PerSec: 20, Burst: 40}
+
 // messageIDs are the journal MESSAGE_ID of each verb's records.
 var messageIDs = map[role.Verb]string{
 	role.VerbNone:            "d63f98826da145da9df12a9a72597ef4",
@@ -95,6 +100,9 @@ type Record struct {
 	Reason string
 	// Duration is how long the request took.
 	Duration time.Duration
+	// Dispatched says the request reached its verb's handler (it passed
+	// the peer, decode, role, lane and rate checks).
+	Dispatched bool
 }
 
 // Auditor writes the audit records of a helper and keeps the counters of
@@ -106,6 +114,7 @@ type Auditor struct {
 
 	mu          sync.Mutex
 	budget      *bucket
+	peerBudget  *bucket
 	served      map[string]uint64
 	refused     map[string]uint64
 	rateLimited map[string]uint64
@@ -116,7 +125,7 @@ type Auditor struct {
 // NewAuditor returns an auditor for role r.
 func NewAuditor(log logr.Logger, r role.Role, now func() time.Time) *Auditor {
 	t := now()
-	a := &Auditor{log: log, role: r, now: now, budget: newBucket(auditBudget, t), since: t}
+	a := &Auditor{log: log, role: r, now: now, budget: newBucket(auditBudget, t), peerBudget: newBucket(peerRefusalBudget, t), since: t}
 	a.reset()
 	return a
 }
@@ -127,8 +136,9 @@ func (a *Auditor) reset() {
 }
 
 // Record counts a response and writes its record: always for a
-// state-changing verb, otherwise within the audit budget (beyond it the
-// record is counted as suppressed in the summary).
+// state-changing verb that reached its handler, otherwise within the audit
+// budget (beyond it the record is counted as suppressed in the summary).
+// A refusal before the handler changed nothing, so it shares the budget.
 func (a *Auditor) Record(r Record) {
 	a.mu.Lock()
 	if r.Status == pb.Status_OK {
@@ -136,8 +146,12 @@ func (a *Auditor) Record(r Record) {
 	} else {
 		a.refused[r.Verb.String()+"/"+r.Status.String()]++
 	}
-	always := role.StateChanging(r.Verb) && !guard.Off(guard.HelperAuditStateChanging)
-	write := always || a.budget.take(a.now())
+	always := r.Dispatched && role.StateChanging(r.Verb) && !guard.Off(guard.HelperAuditStateChanging)
+	b := a.budget
+	if r.Verb == role.VerbNone && r.Status == pb.Status_PEER_REFUSED {
+		b = a.peerBudget
+	}
+	write := always || b.take(a.now())
 	if !write {
 		a.suppressed++
 	}

@@ -291,6 +291,19 @@ build: gen-crds generate fmt vet ## Build manager binary.
 	# metrics.SetupMetrics + VMSnapshot + VMMigration controllers (see #113).
 	go build -ldflags "$(LDFLAGS)" -o bin/manager ./cmd/manager
 
+# The per-host agent's privileged host helper (development builds only). It
+# must be built without cgo: with cgo it cannot clear its effective
+# capability set on every thread and refuses to serve. hack/helper-nocgo.sh
+# names the build tag (this file must not).
+
+.PHONY: build-helper
+build-helper: ## Build the development-only host helper (bin/vrtg-helper) with CGO_ENABLED=0
+	LDFLAGS="$(LDFLAGS)" ./hack/helper-nocgo.sh build
+
+.PHONY: test-helper-nocgo
+test-helper-nocgo: ## Test the host helper's capability code without cgo, as the helper is built (needs a non-root user)
+	./hack/helper-nocgo.sh test
+
 .PHONY: build-provider-libvirt
 build-provider-libvirt: proto ## Build libvirt provider binary
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/provider-libvirt ./cmd/provider-libvirt

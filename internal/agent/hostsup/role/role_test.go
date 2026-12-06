@@ -90,12 +90,12 @@ func TestRoleTableComplete(t *testing.T) {
 	if !slices.Equal(changing, []Verb{VerbEnsureScope, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf, VerbSpawn, VerbReserveSlot, VerbSetProjectQuota, VerbClearQuota, VerbRelabel}) {
 		t.Errorf("state-changing = %v", changing)
 	}
-	if !slices.Equal(limited, []Verb{VerbIdentify, VerbScopeStatus, VerbScanVMM, VerbWait}) {
+	if !slices.Equal(limited, Verbs()) {
 		t.Errorf("rate-limited = %v", limited)
 	}
-	for _, v := range limited {
-		if StateChanging(v) {
-			t.Errorf("%s is rate-limited and state-changing: a state-changing request must never be suppressed", v)
+	for _, v := range Verbs() {
+		if r, _ := RateLimit(v); StateChanging(v) && r != StateChangingRate {
+			t.Errorf("%s: state-changing with rate %+v, want %+v", v, r, StateChangingRate)
 		}
 	}
 	// Every status has a reason set; every reason fits the wire bound.
@@ -160,6 +160,23 @@ func TestExpectedUnits(t *testing.T) {
 	// The caller's slice is not modified.
 	if len(u.Default) != 1 {
 		t.Error("ExpectedUnits changed its input")
+	}
+}
+
+// TestDeadline: WAIT's connection outlives its longest long-poll; every
+// other verb has the default; the first message is awaited for less.
+func TestDeadline(t *testing.T) {
+	for _, v := range Verbs() {
+		d := Deadline(v)
+		switch {
+		case v == VerbWait && d <= MaxWaitTimeout:
+			t.Errorf("WAIT deadline %v does not outlive the %v long-poll", d, MaxWaitTimeout)
+		case v != VerbWait && d != DefaultDeadline:
+			t.Errorf("%s deadline %v", v, d)
+		}
+		if FirstMessageTimeout >= d {
+			t.Errorf("%s: the first-message wait %v is not shorter than %v", v, FirstMessageTimeout, d)
+		}
 	}
 }
 

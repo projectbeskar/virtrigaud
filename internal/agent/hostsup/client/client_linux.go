@@ -248,6 +248,13 @@ func (c *Client) call(ctx context.Context, r role.Role, req *pb.Request) (*pb.Re
 
 // authenticate checks that the server end is root and, when a label is
 // configured for the role, has that label.
+//
+// Under socket activation (Accept=no) the listening socket is systemd's, so
+// SO_PEERCRED names its creator, PID 1: the uid-0 check then proves what
+// the root-owned 0750 socket directory already guarantees (only root can
+// place a socket there), not which process serves. SO_PEERSEC is the
+// stronger check: systemd labels the socket from the service executable's
+// context.
 func (c *Client) authenticate(conn *net.UnixConn, r role.Role) error {
 	if guard.Off(guard.ClientServerAuth) {
 		return nil

@@ -5,9 +5,12 @@
 # reserves workload slots and starts workloads through the launcher. It
 # keeps CAP_SETUID, CAP_SETGID and CAP_SETPCAP permitted for the launcher and
 # clears its own effective set at start. It cannot reach PID 1 or the system
-# bus by path (TemporaryFileSystem=/run:ro); on a host without SELinux that
-# is defence in depth only, since a root process may reach another root
-# process's /run through /proc.
+# bus by path (TemporaryFileSystem=/run:ro).
+# Every helper makes itself non-dumpable at start, so no other helper
+# role can reach its /proc/<pid>/root (and through the scope role, PID 1).
+# That does not cover other root processes on the host: on a host without
+# SELinux the cut-off is defence in depth only, since this root process may
+# still reach such a process's /run through /proc.
 #
 # This version answers IDENTIFY only; the other verbs are reserved.
 [Unit]
