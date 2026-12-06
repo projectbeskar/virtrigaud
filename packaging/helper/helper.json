@@ -1,0 +1,14 @@
+{
+  "protocolVersion": 1,
+  "agent": {"uid": 564, "units": {"default": ["vrtg-agent.service"], "shutdownKill": []}, "selinuxLabel": ""},
+  "helperLabels": {"scope": "", "vmm": "", "fs": ""},
+  "signerUID": 565,
+  "anchorUID": 566,
+  "slotUIDs": {"base": 3000000, "count": 16},
+  "vmUIDs": {"base": 1000000, "count": 65536},
+  "pools": [{"name": "default", "mount": "/srv/vrtg/default", "fsUUID": "", "poolUUID": ""}],
+  "projectIDs": {"base": 100000, "count": 65536, "maxBytesPerBinding": 1099511627776},
+  "selinux": {"user": "system_u", "role": "object_r", "sensitivity": "s0", "types": {"vmImage": "", "vmDir": ""}, "categories": {"min": 0, "max": 1023}},
+  "leaves": {"maxHelperLeaves": 20, "memoryMaxBytes": 2684354560, "pidsMax": 64},
+  "slots": 16
+}
