@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"net"
 
-	"golang.org/x/sys/unix"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/peercred"
 )
 
 // serverUID returns the uid of the process at the other end of a UNIX
@@ -32,19 +32,5 @@ func serverUID(c net.Conn) (uint32, error) {
 	if !ok {
 		return 0, fmt.Errorf("not a UNIX socket connection")
 	}
-	raw, err := uc.SyscallConn()
-	if err != nil {
-		return 0, err
-	}
-	var cred *unix.Ucred
-	var cerr error
-	if err := raw.Control(func(fd uintptr) {
-		cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-	}); err != nil {
-		return 0, err
-	}
-	if cerr != nil {
-		return 0, cerr
-	}
-	return cred.Uid, nil
+	return peercred.ServerUID(uc)
 }
