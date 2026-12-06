@@ -1259,6 +1259,8 @@ const (
 	HelperFSQuotaBelowUsage Name = "helper-fs-quota-below-usage"
 	// HelperFSGrowSameProject: the filesystem helper changes the limit of a published binding only when the directory already carries the project id; it never assigns one there.
 	HelperFSGrowSameProject Name = "helper-fs-grow-same-project"
+	// HelperFSPoolFilesystemRoot: the filesystem helper acts on a pool only when the pool root is a mount root showing the root of its filesystem, not an unmounted mount point or a bind of a sub-directory.
+	HelperFSPoolFilesystemRoot Name = "helper-fs-pool-filesystem-root"
 )
 
 // All lists every guard, in a fixed order.
@@ -1438,6 +1440,6 @@ func All() []Name {
 		HelperFSPathGrammar, HelperFSTargetIdentity, HelperFSTargetType, HelperFSTargetOwner, HelperFSTargetNlink,
 		HelperFSReopenNonblock, HelperFSProjectRange, HelperFSProjectOwner, HelperFSQuotaNonzero, HelperFSQuotaMax,
 		HelperFSQuotaOverflow, HelperFSQuotaAllLimits, HelperFSLabelTypeKind, HelperFSLabelReadback, HelperFSSELinuxRequired,
-		FSHelperVerifyAfterRelabel, HelperFSQuotaBelowUsage, HelperFSGrowSameProject,
+		FSHelperVerifyAfterRelabel, HelperFSQuotaBelowUsage, HelperFSGrowSameProject, HelperFSPoolFilesystemRoot,
 	}
 }

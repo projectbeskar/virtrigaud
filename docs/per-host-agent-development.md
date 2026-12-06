@@ -2596,9 +2596,14 @@ read with `FS_IOC_GETFSUUID`; on kernels without it, from the XFS geometry
 other filesystem without the ioctl is refused `UNSUPPORTED_HOST` (`probe`).
 The pool marker `.vrtg-pool` must be a regular file owned by the agent with
 one link, at most 4096 bytes, of format version 1 with that `pool_uuid`.
-A mismatch is `TARGET_MISMATCH` (`pool_identity`). Whether the mount point
-is a mount root is not checked: the unit's `ReadWritePaths=` makes it one in
-the helper's namespace even when the pool filesystem is not mounted.
+The pool must also be the root of its filesystem: the mount it is reached
+through (`statx` mount id) must be rooted at the mount point and show the
+filesystem's root (`/` in the root field of `/proc/self/mountinfo`). The
+unit's `ReadWritePaths=` makes the mount point a mount root in any case, but
+the bind of an unmounted mount point, or of a sub-directory of some
+filesystem, shows that directory rather than `/`. A kernel that reports no
+mount id is refused `UNSUPPORTED_HOST` (`probe`). A mismatch is
+`TARGET_MISMATCH` (`pool_identity`).
 
 **Target.** The path is resolved with `openat2` beneath the pool (no
 symbolic or magic links, no mount crossing) to a path-only (`O_PATH`)

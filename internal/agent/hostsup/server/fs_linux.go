@@ -33,10 +33,11 @@ package server
 //  2. The pool's mount point is opened (no symbolic link in it), and the
 //     filesystem under it is checked to be the configured one by its UUID
 //     (FS_IOC_GETFSUUID; on older kernels the XFS geometry, or for ext4 the
-//     statfs fsid, which ext4 derives from the UUID). The mount point being
-//     a mount root proves nothing: the unit's ReadWritePaths= makes it one
-//     in the helper's namespace even when the pool filesystem is not
-//     mounted.
+//     statfs fsid, which ext4 derives from the UUID), and the pool root
+//     must be a mount root whose mount table entry shows the filesystem's
+//     root, so an unmounted mount point (which the unit's ReadWritePaths=
+//     still binds into a mount root) or a bind of a sub-directory is
+//     refused.
 //  3. The pool's marker is checked: an agent-owned regular file with one
 //     link whose pool_uuid is the configured one.
 //  4. The target is resolved with openat2 under the pool descriptor
@@ -56,6 +57,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
@@ -365,6 +368,9 @@ func (f *fsRole) open(t *pb.Target) (*opened, error) {
 			o.close()
 		}
 	}()
+	if err := f.checkFilesystemRoot(o.pool); err != nil {
+		return nil, err
+	}
 	if err := f.checkFSUUID(o.pool, fsID); err != nil {
 		return nil, err
 	}
@@ -381,6 +387,49 @@ func (f *fsRole) open(t *pb.Target) (*opened, error) {
 // poolMismatch is the refusal of a pool that is not the configured one.
 func poolMismatch(format string, args ...any) error {
 	return refuse(pb.Status_TARGET_MISMATCH, role.ReasonPoolIdentity, fmt.Errorf(format, args...))
+}
+
+// checkFilesystemRoot checks that the pool root is the root of a mount
+// whose root is the root of its filesystem (the mountinfo root field is
+// "/"). The unit's ReadWritePaths= binds the pool path onto itself, which
+// makes it a mount root in any case; the bind of a mounted pool still has
+// the filesystem root as its root, while the bind of an unmounted mount
+// point or of a sub-directory of some filesystem does not.
+func (f *fsRole) checkFilesystemRoot(poolFD int) error {
+	id, isRoot, err := f.ops.mountOf(poolFD)
+	if err != nil {
+		return err
+	}
+	if guard.Off(guard.HelperFSPoolFilesystemRoot) {
+		return nil
+	}
+	if !isRoot {
+		return poolMismatch("the pool is not the root of a mount")
+	}
+	info, err := f.ops.mountinfo()
+	if err != nil {
+		return fmt.Errorf("read the mount table: %w", err)
+	}
+	root, ok := mountRoot(info, id)
+	if !ok {
+		return poolMismatch("the pool's mount %d is not in the mount table", id)
+	}
+	if root != "/" {
+		return poolMismatch("the pool's mount shows %q of its filesystem, not its root", root)
+	}
+	return nil
+}
+
+// mountRoot returns the root field of mount id in a mountinfo table.
+func mountRoot(info []byte, id uint64) (string, bool) {
+	want := strconv.FormatUint(id, 10)
+	for _, line := range strings.Split(string(info), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 5 && fields[0] == want {
+			return fields[3], true
+		}
+	}
+	return "", false
 }
 
 // checkFSUUID checks that the filesystem of the pool root is the one with

@@ -21,6 +21,8 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -71,6 +73,10 @@ const (
 	maxLabelXattr = 4096
 	// procSelfFD is where the helper reopens its own descriptors.
 	procSelfFD = "/proc/self/fd/"
+	// procSelfMountinfo is the helper's own mount table.
+	procSelfMountinfo = "/proc/self/mountinfo"
+	// maxMountinfo bounds the mount table read.
+	maxMountinfo = 4 << 20
 )
 
 // fsxattr is struct fsxattr (28 bytes).
@@ -153,6 +159,11 @@ type fsOps struct {
 	getLabel func(fd int) ([]byte, error)
 	// fsync flushes a descriptor.
 	fsync func(fd int) error
+	// mountOf returns the id of the mount a descriptor is reached through
+	// and whether the descriptor is that mount's root.
+	mountOf func(fd int) (id uint64, isRoot bool, err error)
+	// mountinfo reads the helper's mount table.
+	mountinfo func() ([]byte, error)
 }
 
 // realFSOps are the system's.
@@ -199,8 +210,40 @@ func realFSOps() *fsOps {
 			}
 			return buf[:n], nil
 		},
-		fsync: unix.Fsync,
+		fsync:     unix.Fsync,
+		mountOf:   mountOf,
+		mountinfo: readMountinfo,
 	}
+}
+
+// mountOf reads STATX_MNT_ID and STATX_ATTR_MOUNT_ROOT of fd; a kernel that
+// reports either not is errIoctlUnsupported (the pool cannot be checked).
+func mountOf(fd int) (uint64, bool, error) {
+	var st unix.Statx_t
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID, &st); err != nil {
+		return 0, false, fmt.Errorf("statx the pool: %w", err)
+	}
+	if st.Mask&unix.STATX_MNT_ID == 0 || st.Attributes_mask&unix.STATX_ATTR_MOUNT_ROOT == 0 {
+		return 0, false, fmt.Errorf("statx reports no mount id or mount root: %w", errIoctlUnsupported)
+	}
+	return st.Mnt_id, st.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0, nil
+}
+
+// readMountinfo reads /proc/self/mountinfo, at most maxMountinfo bytes.
+func readMountinfo() ([]byte, error) {
+	f, err := os.Open(procSelfMountinfo)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxMountinfo+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxMountinfo {
+		return nil, fmt.Errorf("the mount table is larger than %d bytes", maxMountinfo)
+	}
+	return b, nil
 }
 
 // openPool opens the clean absolute path mount from "/" with openat2,

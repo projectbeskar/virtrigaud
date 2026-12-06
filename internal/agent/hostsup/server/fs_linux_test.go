@@ -73,6 +73,8 @@ type fsFake struct {
 	setErr    error
 	uidOf     map[uint64]uint32
 	statxHook func(st *unix.Statx_t)
+	notRoot   bool
+	mtab      string
 }
 
 func inodeOf(fd int) uint64 {
@@ -86,6 +88,19 @@ func inodeOf(fd int) uint64 {
 // ops returns the real calls with the privileged ones replaced.
 func (f *fsFake) ops() *fsOps {
 	o := realFSOps()
+	o.mountOf = func(int) (uint64, bool, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return 42, !f.notRoot, nil
+	}
+	o.mountinfo = func() ([]byte, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.mtab != "" {
+			return []byte(f.mtab), nil
+		}
+		return []byte("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n42 1 8:2 / /srv/pool rw - xfs /dev/sdb rw\n"), nil
+	}
 	o.fsUUID = func(int) ([16]byte, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -841,4 +856,54 @@ func TestFSSetQuotaNotBelowUsage(t *testing.T) {
 	expect(t, "unlimited, below usage", h.send(t, setQuotaReq(tg, 1005, 512), nil), pb.Status_OUT_OF_RANGE, role.ReasonBelowUsage)
 	stg := h.mkdir(t, fsTestStaging)
 	expect(t, "unused id", h.send(t, setQuotaReq(stg, 1006, 512), nil), pb.Status_OK, "")
+}
+
+// TestFSPoolFilesystemRoot: the pool must be the root of a mount that shows
+// the root of its filesystem; a mount point that is not mounted (its
+// self-bind shows a directory of the root filesystem), a bind of a
+// sub-directory and a path that is no mount root are refused.
+func TestFSPoolFilesystemRoot(t *testing.T) {
+	for name, set := range map[string]func(f *fsFake){
+		"not a mount root": func(f *fsFake) { f.notRoot = true },
+		"unmounted mount point": func(f *fsFake) {
+			f.mtab = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n42 1 8:1 /srv/pool /srv/pool rw - ext4 /dev/sda1 rw\n"
+		},
+		"sub-directory bind": func(f *fsFake) { f.mtab = "42 1 8:2 /images /srv/pool rw - xfs /dev/sdb rw\n" },
+		"not in the table":   func(f *fsFake) { f.mtab = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := startFS(t, nil)
+			h.fake.mu.Lock()
+			set(h.fake)
+			h.fake.mu.Unlock()
+			expect(t, name, h.send(t, setQuotaReq(h.mkdir(t, fsTestStaging), 1005, 1<<20), nil), pb.Status_TARGET_MISMATCH, role.ReasonPoolIdentity)
+			if n := len(h.quotas()); n != 0 {
+				t.Errorf("%d quota requests", n)
+			}
+		})
+	}
+	if root, ok := mountRoot([]byte("7 1 0:5 / /x rw - tmpfs t rw\n70 7 0:6 /a\\040b /y rw - xfs d rw\n"), 70); !ok || root != "/a\\040b" {
+		t.Errorf("mountRoot = %q, %v", root, ok)
+	}
+	// The real calls: / is a mount root on any host, and its mount is in
+	// the table.
+	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	id, isRoot, err := mountOf(fd)
+	if errors.Is(err, errIoctlUnsupported) {
+		t.Skip("the kernel reports no mount id")
+	}
+	if err != nil || !isRoot {
+		t.Fatalf("mountOf(/) = %d, %v, %v", id, isRoot, err)
+	}
+	info, err := readMountinfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := mountRoot(info, id); !ok {
+		t.Errorf("mount %d of / is not in the mount table", id)
+	}
 }
