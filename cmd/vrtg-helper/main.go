@@ -1,0 +1,168 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command vrtg-helper is a privileged host helper of the VirtRigaud per-host
+// agent (development builds only; a release build refuses every command).
+// One binary serves three roles, each from its own systemd unit and socket:
+// scope (the VM scope, the only role that talks to systemd), vmm (leaf
+// cgroups, kills, workload slots and spawns) and fs (project quotas and
+// labels). The agent, which holds no privilege, asks a helper over a local
+// SOCK_SEQPACKET socket; the helper authenticates the agent and audits every
+// request.
+//
+// This version answers IDENTIFY only; every other verb is reserved and
+// answers NOT_IMPLEMENTED.
+//
+// Commands:
+//
+//	serve --role=scope|vmm|fs [--config=PATH]
+//	          serve the role on the socket systemd passes
+//	          (vrtg-helper-<role>.socket); exits 2 on a configuration or
+//	          privilege error, which the unit does not restart
+//	version   print the version
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/go-logr/logr"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
+	hsconfig "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/server"
+	"github.com/projectbeskar/virtrigaud/internal/version"
+)
+
+const usage = `usage: vrtg-helper <command> [flags]
+
+commands:
+  serve --role=scope|vmm|fs [--config=PATH]   serve a host helper role (systemd socket activation)
+  version                                    print the version
+`
+
+// Exit statuses.
+const (
+	exitOK = 0
+	// exitFailure: a runtime failure; systemd restarts the helper.
+	exitFailure = 1
+	// exitConfig: a configuration or privilege error; the unit does not
+	// restart it (RestartPreventExitStatus=2).
+	exitConfig = 2
+)
+
+func main() {
+	os.Exit(realMain(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// realMain runs a command and returns the exit status.
+func realMain(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		_, _ = fmt.Fprint(stderr, usage)
+		return exitConfig
+	}
+	switch args[0] {
+	case "serve":
+		return serveCommand(args[1:], stderr, newLogger(stderr))
+	case "version":
+		_, _ = fmt.Fprintln(stdout, version.String())
+		return exitOK
+	case "help", "-h", "--help":
+		_, _ = fmt.Fprint(stdout, usage)
+		return exitOK
+	}
+	_, _ = fmt.Fprintf(stderr, "unknown command %q\n%s", args[0], usage)
+	return exitConfig
+}
+
+// serveCommand loads the configuration, checks the helper's privileges for
+// its role, and serves until SIGTERM or SIGINT.
+func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	roleName := fs.String("role", "", "the helper role: scope, vmm or fs")
+	cfgPath := fs.String("config", "", "the helper configuration (default: "+hsconfig.EtcPath+", else "+hsconfig.ImagePath+")")
+	if err := fs.Parse(args); err != nil {
+		return exitConfig
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintf(stderr, "unexpected arguments %v\n", fs.Args())
+		return exitConfig
+	}
+	r := role.Parse(*roleName)
+	if r == role.Unknown {
+		_, _ = fmt.Fprintf(stderr, "--role=%q is not scope, vmm or fs\n", *roleName)
+		return exitConfig
+	}
+	probe := hostcheck.System{}
+	path := *cfgPath
+	if path == "" {
+		var err error
+		if path, err = hsconfig.Find(probe, hsconfig.DefaultPaths); err != nil {
+			log.Error(err, "no helper configuration", "role", r.String())
+			return exitConfig
+		}
+	}
+	cfg, err := hsconfig.Load(probe, path)
+	if err != nil {
+		log.Error(err, "helper configuration refused", "role", r.String())
+		return exitConfig
+	}
+	st, err := server.SelfCheck(r, server.ReadCapState, server.ClearEffective)
+	if err != nil {
+		log.Error(err, "the helper's privileges are not its role's", "role", r.String(),
+			"bounding", fmt.Sprintf("%#x", st.Bnd), "permitted", fmt.Sprintf("%#x", st.Prm),
+			"inheritable", fmt.Sprintf("%#x", st.Inh), "ambient", fmt.Sprintf("%#x", st.Amb),
+			"effective", fmt.Sprintf("%#x", st.Eff), "securebits", st.Securebits)
+		return exitConfig
+	}
+	ln, err := server.ListenerFromEnv()
+	if err != nil {
+		log.Error(err, "no listening socket from systemd", "role", r.String())
+		return exitConfig
+	}
+	s, err := server.New(server.Options{
+		Role: r, Config: cfg, Listener: ln, Log: log, Version: version.String(),
+		SeccompFilters: uint32(max(st.SeccompFilters, 0)), // #nosec G115 -- a small non-negative count
+	})
+	if err != nil {
+		_ = ln.Close()
+		log.Error(err, "cannot start the helper server", "role", r.String())
+		return exitConfig
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	if err := s.Serve(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		log.Error(err, "the helper server failed", "role", r.String())
+		return exitFailure
+	}
+	return exitOK
+}
+
+// newLogger returns a structured JSON logger on w, for the system journal.
+func newLogger(w io.Writer) logr.Logger {
+	return logr.FromSlogHandler(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
