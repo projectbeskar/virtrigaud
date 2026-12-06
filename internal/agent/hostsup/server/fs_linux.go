@@ -212,6 +212,12 @@ func (f *fsRole) setQuota(r *pb.SetProjectQuota) error {
 	if cur.Projid != 0 && cur.Projid != r.GetProjectId() && !guard.Off(guard.HelperFSProjectOwner) {
 		return refuse(pb.Status_TARGET_MISMATCH, role.ReasonProject, fmt.Errorf("the directory has project id %d", cur.Projid))
 	}
+	// A grow changes the limit of a published binding and never assigns
+	// an id: its existing files would not take it (inheritance applies to
+	// new entries only), so the quota would cover almost nothing.
+	if fsverb.IsPublishedBinding(t.GetRel()) && cur.Projid != r.GetProjectId() && !guard.Off(guard.HelperFSGrowSameProject) {
+		return refuse(pb.Status_TARGET_MISMATCH, role.ReasonProject, errors.New("a published binding without its project id"))
+	}
 	if err := f.checkNotBelowUsage(o.pool, r.GetProjectId(), blocks); err != nil {
 		return err
 	}

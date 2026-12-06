@@ -2617,7 +2617,9 @@ most `maxBytesPerBinding`; it is set in 512-byte blocks, rounded up, and a
 limit that would overflow is refused (`OUT_OF_RANGE`, `range`). Without a
 range or a maximum the verbs answer `UNSUPPORTED_HOST` (`unconfigured`).
 `SET_PROJECT_QUOTA` acts only on a directory without a project id or with
-the same one (it is idempotent), `CLEAR_PROJECT_QUOTA` only on a directory
+the same one (it is idempotent); on a published binding (a grow) the
+directory must already carry the id, since its existing files would not take
+a new one. `CLEAR_PROJECT_QUOTA` acts only on a directory
 that carries the id; otherwise `TARGET_MISMATCH` (`project`). The limit is
 written with `quotactl_fd` (`Q_XSETQLIM`) on the pool root, with the block
 and inode soft and hard limits all written (soft and inode limits 0), so an

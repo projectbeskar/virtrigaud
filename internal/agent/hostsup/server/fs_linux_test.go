@@ -347,6 +347,9 @@ func TestFSSetQuota(t *testing.T) {
 	// Idempotent: the same id again.
 	expect(t, "again", h.send(t, setQuotaReq(tg, 1005, 1<<30), nil), pb.Status_OK, "")
 	grow := h.mkdir(t, "vms/vm-1/"+fsTestB32)
+	h.fake.mu.Lock()
+	h.fake.projects[grow.GetIno()] = fsxattr{Projid: 1006, Xflags: fsXflagProjinherit}
+	h.fake.mu.Unlock()
 	expect(t, "grow", h.send(t, setQuotaReq(grow, 1006, 2<<30), nil), pb.Status_OK, "")
 	recs := h.logs.records(msgRequest)
 	if len(recs) == 0 || recs[len(recs)-1]["target"] != fsTestPool+":vms/vm-1/"+fsTestB32 || recs[len(recs)-1]["state_changing"] != true {
@@ -373,6 +376,9 @@ func TestFSSetQuotaRefusals(t *testing.T) {
 	expect(t, "trash", h.send(t, setQuotaReq(trash, 1005, 1<<20), nil), pb.Status_BAD_REQUEST, role.ReasonGrammar)
 	file := h.mkfile(t, fsTestStaging+"/disk.raw")
 	expect(t, "a file", h.send(t, setQuotaReq(file, 1005, 1<<20), nil), pb.Status_BAD_REQUEST, role.ReasonGrammar)
+	// A grow never assigns an id to a published binding.
+	grow := h.mkdir(t, "vms/vm-1/"+fsTestB32)
+	expect(t, "grow without id", h.send(t, setQuotaReq(grow, 1005, 1<<20), nil), pb.Status_TARGET_MISMATCH, role.ReasonProject)
 	if q := h.quotas(); len(q) != 0 {
 		t.Errorf("quota set by a refused request: %+v", q)
 	}

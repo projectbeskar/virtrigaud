@@ -96,6 +96,10 @@ func CheckSetQuota(rel string, kind uint32) error {
 		"set a project quota on %q (kind %d)", rel, kind)
 }
 
+// IsPublishedBinding reports whether rel is a published binding directory
+// (vms/<vm>/<binding>).
+func IsPublishedBinding(rel string) bool { return bindingRE.MatchString(rel) }
+
 // CheckClearQuota accepts a binding directory in the trash (or the trash
 // directory of its operation) or one being staged.
 func CheckClearQuota(rel string, kind uint32) error {

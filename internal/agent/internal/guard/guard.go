@@ -1257,6 +1257,8 @@ const (
 	FSHelperVerifyAfterRelabel Name = "fshelper-verify-after-relabel"
 	// HelperFSQuotaBelowUsage: the filesystem helper never lowers a project's hard limit below the project's current usage.
 	HelperFSQuotaBelowUsage Name = "helper-fs-quota-below-usage"
+	// HelperFSGrowSameProject: the filesystem helper changes the limit of a published binding only when the directory already carries the project id; it never assigns one there.
+	HelperFSGrowSameProject Name = "helper-fs-grow-same-project"
 )
 
 // All lists every guard, in a fixed order.
@@ -1436,6 +1438,6 @@ func All() []Name {
 		HelperFSPathGrammar, HelperFSTargetIdentity, HelperFSTargetType, HelperFSTargetOwner, HelperFSTargetNlink,
 		HelperFSReopenNonblock, HelperFSProjectRange, HelperFSProjectOwner, HelperFSQuotaNonzero, HelperFSQuotaMax,
 		HelperFSQuotaOverflow, HelperFSQuotaAllLimits, HelperFSLabelTypeKind, HelperFSLabelReadback, HelperFSSELinuxRequired,
-		FSHelperVerifyAfterRelabel, HelperFSQuotaBelowUsage,
+		FSHelperVerifyAfterRelabel, HelperFSQuotaBelowUsage, HelperFSGrowSameProject,
 	}
 }
