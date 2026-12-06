@@ -2618,7 +2618,7 @@ filesystem that reports no birth time is refused `UNSUPPORTED_HOST`
 
 **Quotas.** The project id must be inside the configured `projectIDs`
 range (never 0), and the hard limit above 0 (0 would mean unlimited) and at
-most `maxBytesPerBinding`; it is set in 512-byte blocks, rounded up, and a
+most `maxBytesPerBinding` (which the configuration caps at 2^60 bytes); it is set in 512-byte blocks, rounded up, and a
 limit that would overflow is refused (`OUT_OF_RANGE`, `range`). Without a
 range or a maximum the verbs answer `UNSUPPORTED_HOST` (`unconfigured`).
 `SET_PROJECT_QUOTA` acts only on a directory without a project id or with

@@ -338,3 +338,16 @@ func TestConfigPoolHiddenDirsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigMaxBytesPerBindingCapped: the per-binding limit is at most
+// 2^60 bytes, below what the kernel's quota formats accept.
+func TestConfigMaxBytesPerBindingCapped(t *testing.T) {
+	ok := edited(t, func(m map[string]any) { obj(m, "projectIDs")["maxBytesPerBinding"] = uint64(MaxBytesPerBinding) })
+	if _, err := Parse(ok); err != nil {
+		t.Errorf("2^60 refused: %v", err)
+	}
+	bad := edited(t, func(m map[string]any) { obj(m, "projectIDs")["maxBytesPerBinding"] = uint64(MaxBytesPerBinding) + 1 })
+	if _, err := Parse(bad); !errors.Is(err, ErrInvalid) {
+		t.Errorf("2^60+1: %v", err)
+	}
+}

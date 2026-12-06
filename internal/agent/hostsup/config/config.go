@@ -52,6 +52,9 @@ const (
 	ImagePath = "/usr/share/virtrigaud/helper.json"
 	// MaxBytes bounds the file.
 	MaxBytes = 64 << 10
+	// MaxBytesPerBinding caps projectIDs.maxBytesPerBinding (1 EiB), well
+	// below the largest limit a kernel quota format accepts.
+	MaxBytesPerBinding = 1 << 60
 	// ProtocolVersion is the only protocol version this build speaks.
 	ProtocolVersion = 1
 	// maxLabel bounds a security label.
@@ -287,6 +290,9 @@ func (c *Config) Validate() error {
 	}
 	if c.ProjectIDs.Count > 0 && (c.ProjectIDs.Base == 0 || overflows(c.ProjectIDs.Base, c.ProjectIDs.Count)) {
 		return invalid("projectIDs must start above 0 and end below 2^32")
+	}
+	if c.ProjectIDs.MaxBytesPerBinding > MaxBytesPerBinding {
+		return invalid("projectIDs.maxBytesPerBinding must be at most 2^60")
 	}
 	s := c.SELinux
 	if !labelPart.MatchString(s.User) || !labelPart.MatchString(s.Role) || !labelPart.MatchString(s.Types.VMImage) ||
