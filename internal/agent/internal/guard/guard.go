@@ -120,6 +120,10 @@ const (
 	SourceThrottle Name = "source-throttle"
 	// HandshakeCap: at most a fixed number of TLS handshakes run at once.
 	HandshakeCap Name = "handshake-cap"
+	// RefusalLinger: a connection whose client certificate the agent refused
+	// after the client's last flight is half-closed and drained, not closed
+	// outright, so that the client reads the alert instead of a reset.
+	RefusalLinger Name = "refusal-linger"
 	// HostKeyUnreadable: the agent refuses to start when it can read the
 	// host key file.
 	HostKeyUnreadable Name = "host-key-unreadable"
@@ -1213,7 +1217,7 @@ func All() []Name {
 		LockFile, MarkerCheck, QuarantineRewrite, WitnessScan, CommitErrorQuarantine, KnownBeforeMismatch,
 		CloseAfterIOError, UnknownEnrolmentNotDefinite, FreezeResumeRecover, FreezeResumeReenrol,
 		ClockFloorNeverLower, ClockFloorReadOnlyOpen, SignerPeerCheck, SignerClientPeerCheck, SignerDigestCheck,
-		SignerRateLimit, SignerVerify, HostKeyUnreadable, SourceThrottle, HandshakeCap,
+		SignerRateLimit, SignerVerify, HostKeyUnreadable, SourceThrottle, HandshakeCap, RefusalLinger,
 		DeletedOnlyFromVMTombstone, LookupBeforeEnrolment, RecoveredOpsRun, InventoryValidate, InventoryOnlyWhenAsked,
 		EnrolKeyNeverReplaced, EnrolCSRKeyType, EnrolCSRURIs, EnrolRequestKey, EnrolNoReplace, EnrolSameEnrolment,
 		EnrolLoaderCheck, EnrolEpochAhead, ReenrolEpochAhead, ConfirmForActive, ConfirmOnlyFrozen,

@@ -149,8 +149,9 @@ func TLSConfig(creds *CredentialStore) *tls.Config { return tlsConfig(creds, nil
 // the Provider identity issuer but names no allowed Provider (a URI that is
 // not a Provider identity with a UID, or a Provider not in the trust
 // configuration). In TLS 1.3 that refusal comes after the client finished
-// its handshake, so the client sees only a closed connection; the hook is
-// what lets the agent say why.
+// its handshake, so the client sees only a certificate alert (the connection
+// lingers until it is read; see refusalLinger); the hook is what lets the
+// agent say why.
 func tlsConfig(creds *CredentialStore, onHello func(net.Conn) error, onRefused func(error)) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
@@ -549,7 +550,7 @@ func New(opts Options) (*Server, error) {
 // The reason names the rule and the Provider identity, never a key.
 func (s *Server) providerRefused(err error) {
 	if ok, n := s.refusedPr.allow(s.opts.Now()); ok {
-		s.opts.Log.Error(err, "refused a Provider client certificate after the TLS handshake; the Provider sees a closed connection",
+		s.opts.Log.Error(err, "refused a Provider client certificate after the TLS handshake; the Provider sees only a certificate alert",
 			"suppressedSinceLast", n)
 	}
 }
@@ -564,7 +565,7 @@ func (s *Server) Serve(lis net.Listener) error {
 }
 
 // Shutdown stops accepting calls and waits for running calls to finish until
-// ctx ends, then closes every connection.
+// ctx ends, then closes every connection, lingering refused ones included.
 func (s *Server) Shutdown(ctx context.Context) {
 	done := make(chan struct{})
 	go func() {
@@ -577,6 +578,9 @@ func (s *Server) Shutdown(ctx context.Context) {
 		s.grpc.Stop()
 		<-done
 	}
+	// Refused connections lingering for their client (see refusalLinger)
+	// are not gRPC's; end them too.
+	s.throttle.stop()
 }
 
 // MutatingMethods returns the full names of the Provider methods that carry

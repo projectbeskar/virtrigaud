@@ -371,6 +371,19 @@ one signature.
 - A refused connection or handshake never reaches the signer. Refusals are
   logged once per 30 seconds with the count held back, as is the "no signed
   answer" error.
+- A handshake refused after the client sent its certificate (in TLS 1.3 the
+  agent checks the client certificate after the client finished its
+  handshake) is not closed outright. The agent shuts its side of the
+  connection after the alert and reads and discards what the client sends
+  until the client hangs up. Otherwise the client's writes, already under way,
+  would meet a reset, and a gRPC client could close the connection before
+  reading the alert, so a refused Provider would report the agent as
+  unreachable. A refused connection lingers for at most 2 seconds and 64 KiB,
+  holds no handshake slot, at most 64 linger at once, and stopping the agent
+  ends them; beyond that, or
+  for a silent client, a handshake refused before the client's certificate,
+  or a client that stalls during the handshake, the connection is closed
+  outright.
 - Signed answers are limited per Provider identity (the verified client
   certificate's URI): 10 per second, burst 20; a read above that is answered
   without a signed answer, and the signer is not asked. Answers to `Hello`
