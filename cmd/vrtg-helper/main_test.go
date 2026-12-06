@@ -22,8 +22,11 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/server"
 )
@@ -63,5 +66,42 @@ func TestDevCommands(t *testing.T) {
 		if code := realMain(args, &stdout, &stderr); code != 2 {
 			t.Errorf("%v: exit %d, want 2\n%s", args, code, stderr.String())
 		}
+	}
+}
+
+// TestAnchorCommand: the anchor refuses arguments, and refuses to run
+// without a pipe as descriptor 3 (in this test process, descriptor 3 is not
+// one).
+func TestAnchorCommand(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := anchorCommand([]string{"extra"}, &stderr); code != 1 {
+		t.Errorf("with an argument: exit %d", code)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(3, &st); err == nil && st.Mode&unix.S_IFMT == unix.S_IFIFO {
+		t.Skip("descriptor 3 of this test process is a pipe")
+	}
+	if code := realMain([]string{"anchor"}, &bytes.Buffer{}, &stderr); code != 1 {
+		t.Errorf("without a lifeline: exit %d", code)
+	}
+}
+
+// TestRuntimeLimit: the helper bounds GOMAXPROCS at start, whatever the
+// environment says, and the anchor runs on one.
+func TestRuntimeLimit(t *testing.T) {
+	t.Setenv("GOMAXPROCS", "64")
+	old := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(old) })
+	limitRuntime(server.MaxProcs)
+	if got := runtime.GOMAXPROCS(0); got != server.MaxProcs || got < 2 || got > 4 {
+		t.Errorf("GOMAXPROCS = %d, want %d (2 to 4)", got, server.MaxProcs)
+	}
+	var stderr bytes.Buffer
+	_ = realMain([]string{"serve", "--role=bogus"}, &bytes.Buffer{}, &stderr)
+	if got := runtime.GOMAXPROCS(0); got != server.MaxProcs {
+		t.Errorf("serve left GOMAXPROCS = %d", got)
+	}
+	if anchorMaxProcs != 1 {
+		t.Errorf("anchor GOMAXPROCS %d", anchorMaxProcs)
 	}
 }

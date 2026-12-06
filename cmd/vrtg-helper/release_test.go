@@ -28,7 +28,7 @@ import (
 // nothing: every command, and none, exits 1 with a message naming the
 // development build.
 func TestReleaseBuildRefusesHelper(t *testing.T) {
-	for _, args := range [][]string{nil, {"serve"}, {"serve", "--role=vmm"}, {"serve", "--role=scope", "--config=/etc/virtrigaud/helper.json"}, {"version"}, {"help"}} {
+	for _, args := range [][]string{nil, {"serve"}, {"serve", "--role=vmm"}, {"serve", "--role=scope", "--config=/etc/virtrigaud/helper.json"}, {"version"}, {"help"}, {"anchor"}} {
 		var stdout, stderr bytes.Buffer
 		code := realMain(args, &stdout, &stderr)
 		if code != 1 || !strings.Contains(stderr.String(), "available only in development builds") || stdout.Len() != 0 {

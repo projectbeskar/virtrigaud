@@ -32,9 +32,10 @@ limitations under the License.
 // one audit record, except requests refused by their rate limit, which are
 // counted in the periodic summary.
 //
-// This version serves IDENTIFY and the filesystem role's verbs
-// (fs_linux.go). Every other verb of the role answers NOT_IMPLEMENTED; a
-// verb of another role answers VERB_NOT_IN_ROLE.
+// This version serves IDENTIFY, the filesystem role's verbs (fs_linux.go),
+// the scope role's VM scope verbs and the vmm role's leaf and scan verbs.
+// Every other verb of the role answers NOT_IMPLEMENTED; a verb of another
+// role answers VERB_NOT_IN_ROLE.
 package server
 
 import (
@@ -116,6 +117,12 @@ type Options struct {
 	// IdleExit, when positive, ends Serve (nil) once no connection has been
 	// open for that long; only the fs role may set it (role.IdleExit).
 	IdleExit time.Duration
+	// Scope configures the scope role's VM scope verbs (nil: they answer
+	// NOT_IMPLEMENTED).
+	Scope *ScopeOptions
+	// VMM configures the vmm role's leaf and scan verbs (nil: they answer
+	// NOT_IMPLEMENTED).
+	VMM *VMMOptions
 
 	// idleChecked, in tests, runs each time the idle timer fires, with
 	// whether the server is exiting.
@@ -131,6 +138,8 @@ type Options struct {
 	closedFD func(fd int)
 	// fs, in tests, replaces the filesystem role's system calls.
 	fs *fsOps
+	// beforeEncode, in tests, changes a response before it is encoded.
+	beforeEncode func(*pb.Response)
 }
 
 // Server is a running helper server.
@@ -149,6 +158,10 @@ type Server struct {
 	active int
 	data   int
 	wg     sync.WaitGroup
+
+	// scope and vmm serve the VM scope and leaf verbs of their roles.
+	scope *scopeBackend
+	vmm   *vmmBackend
 }
 
 // New checks the options and returns a server.
@@ -191,10 +204,12 @@ func New(o Options) (*Server, error) {
 	if err := checkIdleExit(o.Role, o.IdleExit); err != nil {
 		return nil, err
 	}
-	return &Server{
+	s := &Server{
 		o: o, auditor: NewAuditor(o.Log, o.Role, o.Now), limiter: NewLimiter(o.Now), digest: o.Config.Digest(),
 		closeQ: make(chan int, closeQueue), activity: make(chan struct{}, 1),
-	}, nil
+	}
+	s.initVM()
+	return s, nil
 }
 
 // Serve runs the helper until ctx ends; it returns nil after ctx ends and
@@ -409,18 +424,24 @@ func (s *Server) handle(c *net.UnixConn) {
 	x.fds = nil
 	if status == pb.Status_BUSY && reason == role.ReasonRateLimited {
 		s.auditor.RateLimited(x.verb)
-		s.send(x, status, reason, nil)
+		b, _, _ := s.encode(x, status, reason, nil)
+		s.send(x, b)
 		return
 	}
-	// The record is written before the answer leaves.
+	// The answer is encoded first, so that the record carries what the peer
+	// gets; the record is written before the answer leaves.
+	b, status, reason := s.encode(x, status, reason, resp)
 	x.rec.Verb, x.rec.Status, x.rec.Reason, x.rec.Dispatched = x.verb, status, reason, x.dispatched
 	x.rec.Duration = s.o.Now().Sub(x.start)
 	s.auditor.Record(x.rec)
-	s.send(x, status, reason, resp)
+	s.send(x, b)
 }
 
-// send writes the response.
-func (s *Server) send(x *exchange, status pb.Status, reason string, resp *pb.Response) {
+// encode encodes the response. A response that cannot be encoded (too
+// large, or holding invalid UTF-8) is replaced by a fixed INTERNAL answer,
+// whose status and reason it returns, so the peer always gets an answer and
+// the audit the true outcome.
+func (s *Server) encode(x *exchange, status pb.Status, reason string, resp *pb.Response) ([]byte, pb.Status, string) {
 	if resp == nil {
 		resp = &pb.Response{}
 	}
@@ -428,9 +449,27 @@ func (s *Server) send(x *exchange, status pb.Status, reason string, resp *pb.Res
 	if x.req != nil {
 		resp.RequestId = x.req.GetRequestId()
 	}
+	if s.o.beforeEncode != nil {
+		s.o.beforeEncode(resp)
+	}
 	b, err := wire.EncodeResponse(resp)
-	if err != nil {
-		s.o.Log.Error(err, "cannot encode a response", "verb", x.verb.String())
+	if err == nil {
+		return b, status, reason
+	}
+	s.o.Log.Error(err, "cannot encode a response; answering INTERNAL", "verb", x.verb.String(), "status", status.String())
+	if guard.Off(guard.HelperEncodeFallback) {
+		return nil, status, reason
+	}
+	fixed := &pb.Response{RequestId: resp.GetRequestId(), Status: pb.Status_INTERNAL, Reason: role.ReasonInternal}
+	if b, err = wire.EncodeResponse(fixed); err != nil {
+		return nil, pb.Status_INTERNAL, role.ReasonInternal
+	}
+	return b, pb.Status_INTERNAL, role.ReasonInternal
+}
+
+// send writes an encoded response (nothing for nil).
+func (s *Server) send(x *exchange, b []byte) {
+	if b == nil {
 		return
 	}
 	// The answer gets its own short write deadline: the request's deadline
@@ -539,6 +578,9 @@ func (s *Server) dispatch(x *exchange) (pb.Status, string, *pb.Response) {
 	}
 	if isFSVerb(x.verb) {
 		return s.dispatchFS(x)
+	}
+	if status, reason, resp, ok := s.dispatchVM(x); ok {
+		return status, reason, resp
 	}
 	// Every other verb of the role is reserved: a later version serves it.
 	return pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented, nil

@@ -1,0 +1,292 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package server
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/wire"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+)
+
+// The host-wide VMM scan (SCAN_VMM) is corroboration only: a process it
+// reports is evidence that a VMM may run outside its leaf, never proof that
+// none runs. It reads, per process, only stat, status and cgroup (never exe
+// or fd, which need ptrace access), skips kernel threads, and reports a
+// process when its uid is in the VM or slot range, or when it runs as root
+// under a known workload name, and it is not in the leaf such a process
+// belongs in. A process of another uid is never reported by its command
+// name alone: any process can set its own name. The scan is bounded in
+// entries and time, and callers within a second share one scan.
+
+// Scan bounds.
+const (
+	// DefaultScanBudget bounds one scan; past it the answer is unknown.
+	DefaultScanBudget = 2 * time.Second
+	// DefaultScanEvery is the shortest time between two scans.
+	DefaultScanEvery = time.Second
+	// maxScanEntries bounds the processes reported.
+	maxScanEntries = 256
+	// defaultProc is the proc file system.
+	defaultProc = "/proc"
+	// pfKthread is PF_KTHREAD in a stat flags field.
+	pfKthread = 0x00200000
+	// maxProcFile bounds a /proc file read.
+	maxProcFile = 16 << 10
+	// statFlagsField and statStartField index the fields after the command
+	// name: field 9 (flags) and field 22 (start time) of stat.
+	statFlagsField = 6
+	statStartField = 19
+)
+
+// knownWorkloads are the command names (truncated to 15 bytes by the
+// kernel) of the workloads the helpers start.
+var knownWorkloads = []string{"cloud-hyperviso", "qemu-img", "vrtg-launcher"}
+
+// procInfo is what the scan reads of one process.
+type procInfo struct {
+	pid    int
+	start  uint64
+	uids   [4]uint32
+	comm   string
+	cgroup string
+	kernel bool
+}
+
+// scan serves SCAN_VMM.
+func (v *vmmBackend) scan() *pb.ScanResult {
+	v.scanMu.Lock()
+	defer v.scanMu.Unlock()
+	now := v.o.Now()
+	if v.lastScan != nil && now.Sub(v.lastAt) < v.o.ScanEvery {
+		return v.lastScan
+	}
+	res := scanProc(v.o.Proc, v.cfg, now.Add(v.o.ScanBudget), v.o.Now)
+	v.lastScan, v.lastAt = res, now
+	return res
+}
+
+// scanProc walks a proc file system until deadline.
+func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() time.Time) *pb.ScanResult {
+	res := &pb.ScanResult{}
+	size := 0
+	ents, err := os.ReadDir(proc)
+	if err != nil {
+		res.Unknown = true
+		return res
+	}
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		if !now().Before(deadline) {
+			res.Unknown = true
+			return res
+		}
+		p, err := readProc(proc, pid)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // the process exited
+		}
+		if err != nil {
+			res.Unknown = true
+			continue
+		}
+		if p.kernel || !reportable(p, cfg) {
+			continue
+		}
+		if len(res.Entries) == maxScanEntries {
+			res.Overflow = true
+			break
+		}
+		e := &pb.ScanEntry{
+			Pid: int32(p.pid), StartTime: p.start, Uid: p.uids[0], // #nosec G115 -- a pid fits in int32
+			Cgroup: safeString(p.cgroup, readbackValueMaxBytes), Comm: safeString(p.comm, maxComm),
+		}
+		// Each entry costs its own size plus its tag and length (at most 3
+		// bytes for an entry under 16 KiB).
+		n := proto.Size(e) + 3
+		if size+n > scanBudget && !guard.Off(guard.VMMScanEncodedSize) {
+			res.Overflow = true
+			break
+		}
+		size += n
+		res.Entries = append(res.Entries, e)
+	}
+	return res
+}
+
+// scanBudget is the most the scan's entries may take of a response: the
+// response bound less room for the request id, status, reason and flags.
+const scanBudget = wire.MaxResponse - 256
+
+// maxComm bounds a rendered command name (15 bytes, each escaped to 4).
+const maxComm = 64
+
+// safeString renders s as valid UTF-8, bounded to max bytes. Valid text is
+// kept as it is (cut at a rune boundary). Otherwise every byte of an
+// invalid sequence is written as \xNN and every backslash as \x5c, so the
+// rendering is unambiguous (a name holding the text "\xff" differs from one
+// holding the byte 0xff), and the cut falls between two escapes or runes,
+// never inside an escape.
+func safeString(s string, max int) string {
+	if utf8.ValidString(s) {
+		return truncate(s, max)
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		tok := s[i : i+n]
+		switch {
+		case r == utf8.RuneError && n <= 1:
+			tok, n = fmt.Sprintf(`\x%02x`, s[i]), 1
+		case r == '\\' && !guard.Off(guard.VMMScanEscapeUnambiguous):
+			tok = `\x5c`
+		}
+		if b.Len()+len(tok) > max {
+			break
+		}
+		b.WriteString(tok)
+		i += n
+	}
+	return b.String()
+}
+
+// inRange reports whether id is in r.
+func inRange(id uint32, r config.Range) bool {
+	return r.Count > 0 && id >= r.Base && uint64(id) < uint64(r.Base)+uint64(r.Count)
+}
+
+// reportable applies the match rule and the expected-leaf rule.
+func reportable(p procInfo, cfg *config.Config) bool {
+	vm, slot, root := false, false, true
+	for _, id := range p.uids {
+		vm = vm || inRange(id, cfg.VMUIDs)
+		slot = slot || inRange(id, cfg.SlotUIDs)
+		root = root && id == 0
+	}
+	known := slices.Contains(knownWorkloads, p.comm)
+	if guard.Off(guard.VMMScanMatchRule) {
+		root = true
+	}
+	rootWorkload := root && known
+	if !vm && !slot && !rootWorkload {
+		return false
+	}
+	vmLeaf := inLeaf(p.cgroup, layout.VMsDir)
+	helperLeaf := inLeaf(p.cgroup, layout.HelpersDir)
+	switch {
+	case vm:
+		return !vmLeaf
+	case slot:
+		return !helperLeaf
+	}
+	return !vmLeaf && !helperLeaf
+}
+
+// inLeaf reports whether a cgroup path is a leaf (or below one) of the
+// scope directory parent.
+func inLeaf(cgroup, parent string) bool {
+	rest, ok := strings.CutPrefix(cgroup, layout.ScopeCgroupPath+"/"+parent+"/")
+	return ok && rest != ""
+}
+
+// readProc reads stat, status and cgroup of one process.
+func readProc(proc string, pid int) (procInfo, error) {
+	dir := filepath.Join(proc, strconv.Itoa(pid))
+	p := procInfo{pid: pid}
+	stat, err := readBounded(filepath.Join(dir, "stat"))
+	if err != nil {
+		return p, err
+	}
+	if err := parseStat(stat, &p); err != nil {
+		return p, err
+	}
+	status, err := readBounded(filepath.Join(dir, "status"))
+	if err != nil {
+		return p, err
+	}
+	if p.uids, err = statusIDs(status, "Uid:"); err != nil {
+		return p, err
+	}
+	cg, err := readBounded(filepath.Join(dir, "cgroup"))
+	if err != nil {
+		return p, err
+	}
+	for _, line := range strings.Split(string(cg), "\n") {
+		if rest, ok := strings.CutPrefix(line, "0::"); ok {
+			p.cgroup = rest
+		}
+	}
+	return p, nil
+}
+
+// parseStat reads the command name, flags and start time of a stat line.
+// The command name may hold any byte, ')' included: it ends at the last
+// ')'.
+func parseStat(b []byte, p *procInfo) error {
+	s := string(b)
+	open, end := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+	if open < 0 || end < open {
+		return errors.New("malformed stat")
+	}
+	p.comm = s[open+1 : end]
+	f := strings.Fields(s[end+1:])
+	if len(f) <= statStartField {
+		return errors.New("short stat")
+	}
+	flags, err := strconv.ParseUint(f[statFlagsField], 10, 64)
+	if err != nil {
+		return fmt.Errorf("stat flags: %w", err)
+	}
+	if p.start, err = strconv.ParseUint(f[statStartField], 10, 64); err != nil {
+		return fmt.Errorf("stat start time: %w", err)
+	}
+	p.kernel = flags&pfKthread != 0
+	return nil
+}
+
+// readBounded reads a small file.
+func readBounded(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxProcFile))
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}

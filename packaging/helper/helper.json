@@ -10,5 +10,6 @@
   "projectIDs": {"base": 100000, "count": 65536, "maxBytesPerBinding": 1099511627776},
   "selinux": {"user": "system_u", "role": "object_r", "sensitivity": "s0", "types": {"vmImage": "", "vmDir": ""}, "categories": {"min": 0, "max": 1023}},
   "leaves": {"maxHelperLeaves": 20, "memoryMaxBytes": 2684354560, "pidsMax": 64},
-  "slots": 16
+  "slots": 16,
+  "vmScope": {"stateMount": "/", "stateFSUUID": "00000000-0000-0000-0000-000000000000"}
 }

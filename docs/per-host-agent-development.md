@@ -2397,10 +2397,13 @@ each from its own unit and socket:
 | `vmm` | `vrtg-helper-vmm.{service,socket}` | `IDENTIFY`, `CREATE_LEAF`, `KILL_LEAF`, `KILL_HELPERS`, `REMOVE_LEAF`, `RESERVE_SLOT`, `SPAWN`, `WAIT`, `SCAN_VMM` | `CAP_SETUID CAP_SETGID CAP_SETPCAP` (not effective) | no: `/run` is hidden (`TemporaryFileSystem=/run:ro`) |
 | `fs` | `vrtg-helper-fs.{service,socket}` | `IDENTIFY`, `SET_PROJECT_QUOTA`, `CLEAR_PROJECT_QUOTA`, `RELABEL` | `CAP_SYS_ADMIN CAP_FOWNER CAP_DAC_READ_SEARCH` | no: `/run` is hidden |
 
-**This version serves `IDENTIFY` and the `fs` role's verbs** (see
-[Filesystem role](#filesystem-role)). Every other verb is in the protocol
-from the start, so that a helper and an agent of different versions refuse an
-unknown verb by its number, and answers `NOT_IMPLEMENTED`. A verb of another
+**This version serves `IDENTIFY`, the `fs` role's verbs** (see
+[Filesystem role](#filesystem-role)), **the `scope` role's `ENSURE_SCOPE` and
+`SCOPE_STATUS`, and the `vmm` role's `CREATE_LEAF`, `KILL_LEAF`,
+`KILL_HELPERS`, `REMOVE_LEAF` and `SCAN_VMM`** (see
+[The VM scope](#the-vm-scope-development-builds)). Every other verb is in the
+protocol from the start, so that a helper and an agent of different versions
+refuse an unknown verb by its number, and answers `NOT_IMPLEMENTED`. A verb of another
 role answers `VERB_NOT_IN_ROLE`. A release build of `vrtg-helper` refuses every
 command and exits 1.
 
@@ -2446,13 +2449,16 @@ impersonation.
   reset instead, which the agent treats the same (`helper_unavailable`).
 - A connection must send its request within 1 s; after that the verb's own
   deadline applies: 5 s, or 35 s for `WAIT` (its long-poll is at most
-  30 s).
+  30 s), 65 s for `KILL_LEAF` and `KILL_HELPERS` (their wait is at most
+  60 s) and 60 s for `ENSURE_SCOPE`.
 - Rate limits per verb, each verb its own bucket: `IDENTIFY`, `SCOPE_STATUS`
-  and `SCAN_VMM` 10/s (burst 20), `WAIT` 20/s (burst 40), every
-  state-changing verb 50/s (burst 100). On top of that, the state-changing
-  verbs of one role share a cap of 50/s (burst 200), so the records that are
-  always written stay bounded for the whole role. Over a limit, `BUSY`
-  (`rate_limited`); the request changes nothing.
+  and `SCAN_VMM` 10/s (burst 20), `WAIT` 20/s (burst 40), `ENSURE_SCOPE`
+  1/s (burst 5), every other state-changing verb 50/s (burst 100). On top of
+  that, the state-changing verbs of one role share a cap of 50/s (burst
+  200), so the records that are always written stay bounded for the whole
+  role. Over a limit, `BUSY` (`rate_limited`); the request changes nothing.
+- An answer that cannot be encoded (too large, or not valid UTF-8) is
+  replaced by a fixed `INTERNAL` answer, and the audit records `INTERNAL`.
 
 ### Authentication
 
@@ -2544,23 +2550,41 @@ Each helper unit runs `vrtg-helper serve --role=<role>` as root with its
 role's bounding set, `NoNewPrivileges=yes`, no ambient capabilities,
 `ProtectSystem=strict`, a private network (`AF_UNIX` only), `ProtectProc=default`
 (so the `/proc` fallback of the peer check can read the agent; the pidfd path
-needs no `/proc`), in `vrtg.slice`, and denies by name the calls its
+needs no `/proc`; the `scope` role also has `ProcSubset=all`, for the boot id
+under `/proc/sys`), in `vrtg.slice`, and denies by name the calls its
 capabilities would make dangerous:
 `open_by_handle_at name_to_handle_at @mount @debug ptrace process_vm_readv
 process_vm_writev kcmp pidfd_getfd bpf perf_event_open @swap @reboot @module
 @raw-io kexec_load kexec_file_load`. Each socket is
 `/run/virtrigaud-helper/<role>.sock`, `root:virtrigaud-agent` `0660`. The agent
 unit wants the three sockets and starts after them (`Wants=`, never
-`Requires=`).
+`Requires=`). A test checks every host path each role opens by default
+against that role's sandbox (`ProcSubset`, `ProtectProc`, `ReadWritePaths`,
+`ProtectControlGroups`, `TemporaryFileSystem`).
+
+Every role sets `GOMAXPROCS` to 2 at start, whatever the environment says,
+which bounds its threads on any CPU count: 2 running Go code, the system
+monitor, 2 garbage collector workers and one per connection blocked in a
+system call (16), 21 in all. `TasksMax` is sized from that bound with a
+margin: 64 for `vmm`, 32 for `fs`, and 40 for `scope`, which also holds the
+anchor's threads until the anchor moves into the scope. The anchor runs on
+one.
 
 The helpers and the agent read `/etc/virtrigaud/helper.json`, else
 `/usr/share/virtrigaud/helper.json` (`packaging/helper/helper.json` is a
 development sample). The file and every directory above it must be owned by
 root, writable by root only and not symbolic links; unknown keys are refused.
 The agent, signer and anchor uids and the slot and VM uid ranges must not
-overlap, and none may be 0. Pools may not be under `/run`, `/home`, `/root`, `/tmp`, `/var/tmp`, `/proc`, `/sys` or `/dev`, which the helper units hide or replace. A pool UUID of only zeros is refused. The `fs` role
+overlap, and none may be 0. Pools may not be under `/run`, `/home`, `/root`, `/tmp`, `/var/tmp`, `/proc`, `/sys` or `/dev`, which the helper units hide or replace, and neither may `vmScope.stateMount`. A pool UUID of only zeros is refused. The `fs` role
 uses the pools, the project ids and the label map; the leaf limits are
-validated and stored for later verbs.
+validated and stored for later verbs. `vmScope.stateMount` names the mount
+point of the file system that holds the agent's state directory (`/` when it
+is on the root file system), and `vmScope.stateFSUUID` its filesystem UUID.
+The sample leaves each pool's `fsUUID` empty and ships the placeholder
+`00000000-0000-0000-0000-000000000000` for `vmScope.stateFSUUID`: **set each
+to the real filesystem UUID** (`blkid` or `findmnt -no UUID <mount point>`).
+The `scope` role never creates a scope while the state mount is unset or any
+of these UUIDs is empty or still the placeholder.
 
 ### Filesystem role
 
@@ -2751,6 +2775,227 @@ inode by pool, path and the device, inode and birth time read on the
 agent's descriptor. The agent's storage does not use them yet.
 
 The audit record of a filesystem request that reaches its verb names the target as `<pool>:<path>`.
+
+### The VM scope (development builds)
+
+Every VM monitor and every helper workload runs in one transient systemd
+scope, `vrtg-vms.scope`, in the static slice `vrtg.slice`:
+
+```
+/sys/fs/cgroup/vrtg.slice/
+└── vrtg-vms.scope/          delegated; cgroup.max.descendants bounded
+    ├── anchor/              the anchor process
+    ├── helpers/<op32>/      one leaf per helper operation (memory.max, pids.max)
+    └── vms/<vm-uid>/        one leaf per VM (none yet)
+```
+
+**`ENSURE_SCOPE`** (role `scope`, one at a time):
+
+1. If the unit is active and its directory present, the scope is read back
+   and its layout repaired: a process of the anchor's uid in the scope root
+   is moved into `anchor/` (any other process there is a conflict,
+   `SCOPE_CONFLICT`, and nothing is moved); an empty `anchor/` gets a new
+   anchor started directly into it; the controllers (`cpu memory pids`) are
+   enabled; `helpers/` (`memory pids`) and `vms/` (`cpu memory pids`) are
+   created; and the descendant bounds are set: `helpers/` slots + 4, `vms/`
+   0 (no VM leaf can exist yet, whatever asks), the scope 3 + slots + 4.
+2. A scope is created only when it is missing on both signals: systemd has no
+   such unit (or has it inactive) and the directory is absent. Any other
+   combination is `SCOPE_UNKNOWN` (`unreadable`) or `SCOPE_CONFLICT`.
+3. The agent's state mount and every configured pool must be mounted: the
+   topmost mount at the configured path, a mount of a whole file system (the
+   mount table's root field `/`, so not a bind mount of a subdirectory), not
+   an automount point; the path is opened once, that descriptor must be on
+   the mount's device, and the same descriptor carries the configured
+   filesystem UUID, proved on the mounted file system itself
+   (`internal/agent/hostsup/fsident`):
+   `FS_IOC_GETFSUUID`, else on XFS the file system geometry's UUID, else on
+   ext4 the `f_fsid` ext4 derives from its UUID; any other file system, or
+   one these routes cannot read, is refused. Never a userspace cache such as
+   udev's database. Otherwise `UNSUPPORTED_HOST` (`mount`). A btrfs subvolume
+   is refused too: its device number differs from the mount's. After a
+   failed creation, the `scope` role answers the same failure again, without
+   a new attempt, for 5 s, whatever the agent asks.
+4. An anchor is started (below), still held by its lifeline.
+5. The scope is started with the anchor, by pidfd where systemd takes one
+   (`PIDFDs`), else by pid, and its start job awaited (10 s). A unit that
+   already exists means another creator won: the scope is read again, never
+   created twice.
+6. Every mandatory property is read back, and the scope must hold exactly
+   the anchor. Any failure closes the anchor's lifeline: the anchor exits,
+   the scope empties and systemd collects it. Only an anchor that does not
+   exit in time, alone in the scope root, is killed through the scope root's
+   `cgroup.kill`; a scope root holding anything else is never killed.
+7. The anchor moves to `anchor/`; the layout is completed; the anchor is told
+   the scope is complete; the answer is the boot id and the scope's cgroup id
+   (the directory's inode, unique within a boot).
+
+`SCOPE_STATUS` does the reading of step 1 and changes nothing; it reports a
+missing scope as `SCOPE_UNKNOWN` (`scope_missing`) and the layout's state as
+`layout.anchor`, `layout.complete` and `layout.mount_order`.
+
+**A pool added after the scope exists.** systemd cannot add an ordering to
+a running scope through the methods the `scope` role may send, so an
+existing scope's `After=` is compared with the base set only
+(`remote-fs.target`, `systemd-sysext.service`). A configured mount unit the
+scope is not ordered after (a pool added later) is reported as
+`layout.mount_order` = `uncovered <mount units>` in the answer of both
+`ENSURE_SCOPE` and `SCOPE_STATUS`, and logged once per change by the helper
+and by the agent's watcher. It is neither a conflict nor an incomplete layout:
+the scope keeps running, and at shutdown it may stop after that pool's mount.
+Re-creating the scope (which stops every VM) adds the ordering; that stays
+an operator action. A new scope is always ordered after every configured
+mount.
+
+**Scope properties.** Mandatory, each compared by its own rule when read
+back:
+
+| Property | Value | Rule |
+|----------|-------|------|
+| `Slice` | `vrtg.slice` | equal |
+| `Delegate` | `yes` | equal |
+| `DelegateControllers` | `cpu memory pids` | the set read back holds these |
+| `OOMPolicy` | `continue` | equal |
+| `RefuseManualStop` | `yes` | equal |
+| `ManagedOOMPreference` | `omit` | equal |
+| `CollectMode` | `inactive-or-failed` (a failed scope is collected too) | equal |
+| `After` | `remote-fs.target`, `systemd-sysext.service`, the mount units of the state mount and the pools | the set read back holds these (systemd adds implicit ones) |
+| `Before` | `vrtg-vm-shutdown.service` | the set read back holds it |
+| `ControlGroup` | `/vrtg.slice/vrtg-vms.scope` | equal |
+
+The anchor's `PIDs`/`PIDFDs` cannot be read back; the scope's `cgroup.procs`
+is checked instead. A mandatory property that systemd refuses, or that does
+not read back, is `UNSUPPORTED_HOST` (`scope_property`); an existing scope that
+does not read back is `SCOPE_CONFLICT` (`scope_property`). Optional:
+`WantsMountsFor` (systemd 256 and later) and `TimeoutStopUSec` (90 s). The
+scope is ordered before the VM shutdown unit, so at shutdown it stops only
+after that unit's graceful stop of the VMs has ended (up to its own 330 s):
+the two waits add up, and what is left by then is a VM monitor that did not
+stop gracefully and the anchor, so the scope's wait is kept short on
+purpose (a test checks it against the shutdown unit). The
+`scope` role probes each once per process in a throwaway
+`vrtg-probe-<name>.scope` holding a throwaway anchor, deciding on the D-Bus
+error name only (`InvalidArgs`, `PropertyReadOnly`, `UnknownProperty`: not
+accepted); any other error leaves the probe undecided, fails the creation
+with `UNSUPPORTED_HOST` (`probe`) and is not cached. Dropped optional
+properties are listed in the answer.
+
+**Mounts: `After=`, never `RequiresMountsFor=`.** `RequiresMountsFor=` adds
+`Requires=` on each mount unit, which carries an explicit stop or restart of
+a pool's mount unit to the scope and stops every VM of the host, whatever
+pool it uses (`RefuseManualStop` does not cover it). `After=` alone does
+nothing for a scope created at runtime, which is why the `scope` role checks
+the mounts itself before it creates the scope.
+
+**The anchor.** `vrtg-helper anchor`, started by the `scope` role as user
+`virtrigaud-anchor` (sysusers id 566, the configuration's `anchorUID`) with no
+capability, no supplementary group, no-new-privileges, an empty environment,
+`/dev/null` for its streams and one more descriptor, fd 3, the read end of a
+pipe: its lifeline. On the byte that says the scope is complete it closes the
+lifeline and sleeps forever; on end of file (the helper gave up on the scope,
+or died before finishing) it exits. No failed creation leaves an anchor
+behind, and nobody needs the right to kill it. It refuses to run as root.
+The `scope` role keeps `CAP_SETUID CAP_SETGID` permitted and raises them to
+effective only while it starts an anchor.
+
+**systemd.** Only the `scope` role talks to systemd, peer to peer over
+`/run/systemd/private` (no message bus). It can send exactly
+`org.freedesktop.systemd1.Manager.StartTransientUnit`, `.GetUnit`,
+`.Subscribe` and `.Unsubscribe`, and `org.freedesktop.DBus.Properties.Get` and
+`.GetAll`, and reads one signal, `JobRemoved`; there is no generic call, and a
+test enumerates what the client can send. The D-Bus library is linked by that
+client only: no agent build links it.
+
+### Leaves, kills and the VMM scan (development builds)
+
+The `vmm` role's leaf verbs name a leaf by kind and name only: a helper leaf
+is `helpers/<op32>` (32 lower-case hex digits), a VM leaf `vms/<vm-uid>`
+(`[0-9a-z-]{1,128}`). The anchor, the scope root and the parents cannot be
+named, and each role writes only its own control files: `vmm`
+`cgroup.kill`, `memory.max`, `pids.max` and `cpu.weight`; `scope`
+`cgroup.procs`, `cgroup.subtree_control`, `cgroup.max.descendants` and
+`cgroup.kill` (the scope root's, only when it holds the lone anchor and no
+child cgroup). A process moved into `anchor/` during a repair is pinned by
+a pidfd and must still be alive after the move. Every leaf verb carries
+the scope generation the agent expects (the scope's cgroup id); the scope
+directory is opened once per request, its inode compared with it
+(`SCOPE_GENERATION` otherwise, and for a request that names none), and every
+leaf is reached from that one descriptor.
+
+- `CREATE_LEAF`: a helper leaf with `memory.max` and `pids.max` (the
+  configured maxima by default; above them `OUT_OF_RANGE`), idempotent. A VM
+  leaf is `NOT_YET`. At most `leaves.maxHelperLeaves` helper leaves
+  (`OUT_OF_RANGE`, `leaf_count`, as is the kernel's descendant bound).
+- `KILL_LEAF`, `KILL_HELPERS`: `cgroup.kill`, then a wait (change
+  notification on `cgroup.events`, re-read at least every 100 ms) until the
+  leaf is unpopulated, at most the requested wait (10 s by default, 60 s at
+  most; `TIMEOUT` past it). An absent leaf is already dead. `KILL_HELPERS`
+  without an operation id kills all of `helpers/` at once.
+- `REMOVE_LEAF`: an empty leaf is removed; a populated one is `LEAF_BUSY`;
+  an absent one is already removed.
+- `SCAN_VMM`: corroboration only. It reads `stat`, `status` and `cgroup` of
+  every process (never `exe` or `fd`), skips kernel threads, and reports a
+  process outside its leaf when its uid is in the VM or slot range, or when
+  it runs as root under a workload's command name; never another uid by its
+  command name alone (any process can set its name). At most 256 entries
+  (`overflow` beyond), 2 s (`unknown` beyond, or on any unreadable process),
+  and callers within one second share one scan.
+
+### The scope watcher and the real fence (development builds)
+
+The agent watches the scope (`internal/agent/hostsup/scopewatch`): every pass
+compares the scope directory (read-only, cgroup v2 checked, its inode) with
+the `scope` role's `SCOPE_STATUS`:
+
+| Directory | `SCOPE_STATUS` | Verdict | Action |
+|-----------|----------------|---------|--------|
+| present, inode X | the same scope X, this boot | verified (replaced when X is a new generation of this boot) | a generation the journal lacks is recorded; an incomplete layout is repaired through `ENSURE_SCOPE` |
+| absent (the slice readable) | unit missing | missing | `ENSURE_SCOPE`, retried after 5 s doubling to 60 s |
+| present / absent | unit missing / scope present | conflict | nothing; logged |
+| unreadable, or any other answer | | unreadable | nothing |
+
+The real fence (`vmmfence.Scope`) answers only while the watcher has
+verified the scope within two passes, and only for the directory of that
+generation: a VM is absent when its leaf is absent under a readable `vms/`
+or unpopulated; a kill is the `vmm` role's, after which the agent reads the
+leaf again itself; the scope is quiet (for pool adoption) only while both
+`vms/` and `helpers/` are unpopulated. Any error is unknown, never absent. A helper workload
+runner (`internal/agent/storage/helper`) can be built only next to the real
+fence (`helper.New` takes `*vmmfence.Scope`): the default fence's helper kill
+succeeds without doing anything, which is true only while no runner exists.
+The agent daemon does not run the watcher or the real fence yet; it keeps
+the development fence.
+
+**Before the agent runs the scope.** The wiring of the watcher and the
+real fence into the agent daemon is a later change. It must:
+
+- identify every helper role (protocol version, role, configuration
+  digest) before the watcher's first pass, and refuse to start otherwise;
+- ask for the scope even when `vrtg.slice` does not exist yet: the watcher
+  alone reads a missing slice as unreadable and never asks the helper that
+  would realise it;
+- keep opening the store with the scope schema's options for as long as the
+  store holds a scope record, even once the helpers are no longer
+  configured: otherwise the agent refuses its own store;
+- refuse to place a VM disk or start a VM on a pool the scope is not ordered
+  after (`layout.mount_order` uncovered), rather than only logging it;
+- raise the room for VM leaves (both the scope's and `vms/`'s descendant
+  bounds, which are 0 for VM leaves now) in the same change that lets VM
+  leaves be created; a test fails if one changes without the other;
+- treat a repaired scope whose cgroup id changed as a new generation (the
+  watcher already re-reads the directory after a repair).
+
+**Scope generation record and rollback.** The watcher records each
+generation it verifies in the agent's store (bucket `hs_scope`, schema 5):
+boot id, cgroup id, when, the dropped optional properties and the helper's
+version; it keeps the latest and at most 8 of the current boot. Opening a
+store with the schema does not raise its `min_reader_version`; the
+transaction that writes the first record raises it to 5. So an agent that
+never ran with the helpers can still be rolled back. **Once a scope record
+exists, rolling the agent back to a build without schema 5 needs a fresh
+store**: the older agent refuses the store ("needs a newer agent"), and a
+fresh store is used only on a host that runs no VM (see
+[Store size](#store-size) for the procedure).
 
 ## Host key signer
 

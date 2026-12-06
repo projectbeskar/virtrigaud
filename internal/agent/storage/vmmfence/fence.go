@@ -32,8 +32,8 @@ limitations under the License.
 //     whole package is part of the development build only (virtrigaud_dev),
 //     so no release binary can link it.
 //
-// The real fence (the VM scope, the per-VM leaf, the privileged kill and the
-// helper leaves) comes with the Cloud Hypervisor executor.
+// Scope (scope_linux.go) is the real fence: the VM scope, the per-VM leaf,
+// the vmm helper's kill and the helper leaves.
 //
 // The evidence is of "no VMM now", never of "never ran": it licenses a
 // mutation, not a conclusion that an effect did not happen.
@@ -83,7 +83,8 @@ func (Unknown) KillAndWait(context.Context, string) error {
 }
 
 // KillHelpers succeeds: without a fence there is no helper runner, so no
-// helper leaf can exist.
+// helper leaf can exist. That holds because a runner is built only next to
+// the real fence (helper.New takes *Scope).
 func (Unknown) KillHelpers(context.Context, []byte) error { return nil }
 
 // Dev is the development fence of the executor that keeps fake VMs: no VMM

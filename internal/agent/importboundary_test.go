@@ -132,3 +132,49 @@ func TestImportBoundaryHelper(t *testing.T) {
 		}
 	}
 }
+
+// TestImportBoundaryDBus: the D-Bus library is linked by the scope helper's
+// systemd client only. No agent build, release or development, links it or
+// that client; the agent's fence, watcher and helper client do not; in the
+// helper binary the only package that imports it is that client.
+func TestImportBoundaryDBus(t *testing.T) {
+	const module = "github.com/projectbeskar/virtrigaud/"
+	const dbus = "github.com/godbus/dbus"
+	sysdbus := module + "internal/agent/hostsup/sysdbus"
+	for _, tc := range []struct{ tags, pkg string }{
+		{"", module + "cmd/vrtg-agent"},
+		{"virtrigaud_dev", module + "cmd/vrtg-agent"},
+		{"virtrigaud_dev", module + "internal/agent/hostsup/client"},
+		{"virtrigaud_dev", module + "internal/agent/hostsup/scopewatch"},
+		{"virtrigaud_dev", module + "internal/agent/storage/vmmfence"},
+		{"virtrigaud_dev", module + "internal/agent/storage/helper"},
+	} {
+		for _, d := range goListDeps(t, tc.tags, tc.pkg) {
+			if strings.HasPrefix(d, dbus) || d == sysdbus || strings.HasSuffix(d, "internal/agent/hostsup/server") {
+				t.Errorf("%s (tags %q) links %s", tc.pkg, tc.tags, d)
+			}
+		}
+	}
+	out, err := exec.Command("go", "list", "-deps", "-tags", "virtrigaud_dev", "-f", `{{.ImportPath}} {{join .Imports " "}}`, module+"cmd/vrtg-helper").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list: %v\n%s", err, out)
+	}
+	linked := false
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || strings.HasPrefix(f[0], dbus) {
+			continue
+		}
+		for _, imp := range f[1:] {
+			if strings.HasPrefix(imp, dbus) {
+				linked = true
+				if f[0] != sysdbus {
+					t.Errorf("%s imports %s; only the scope helper's systemd client may", f[0], imp)
+				}
+			}
+		}
+	}
+	if !linked {
+		t.Error("the development helper does not link the D-Bus library: the check above checks nothing")
+	}
+}

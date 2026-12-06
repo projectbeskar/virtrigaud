@@ -5,6 +5,69 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-06 20:30] - VM scope helpers: fixes after security review (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostsup/fsident`: One mount-identity chain for every helper role, read from the mounted file system itself: `FS_IOC_GETFSUUID`, else the XFS geometry UUID, else on ext4 the UUID-derived `f_fsid`; anything else is refused.
+- `cmd/vrtg-agent`, `internal/agent/hostsup/server`: A test that checks every host path each helper role opens by default against that role's unit sandbox, a test that fails on any host path literal of the helper code missing from that table, and that each unit's `TasksMax` holds the role's thread bound plus a margin.
+- `internal/agent/internal/guard`: Mutation guards for the new checks.
+
+### Changed
+- `packaging/systemd/vrtg-helper-scope.service`, `hack/verify-systemd-units.sh`: `ProcSubset=all` on the scope role, which reads the boot id under `/proc/sys` (hidden by `ProcSubset=pid`); `TasksMax=40`.
+- `cmd/vrtg-helper`, `internal/agent/hostsup/server`: Every role sets `GOMAXPROCS` to 2 at start (the anchor 1), bounding its threads on any CPU count.
+- `internal/agent/hostsup/server`: The mount precondition requires each mount to be a whole file system (mount table root `/`) and proves the identity on the descriptor whose device it checked; it uses the shared identity chain (no udev database) and requires a filesystem UUID, not the shipped placeholder, for the state mount and every pool. `SCAN_VMM` escapes invalid UTF-8 (and then backslashes too, never cutting inside an escape) and bounds its entries by encoded size (overflow set); an answer that cannot be encoded is a fixed `INTERNAL`, audited as such. Repair moves are pinned by a pidfd; the scope root is killed only with no child cgroup; probe scopes have names unique to the process and a "unit exists" answer is undecided; probe results are read without a data race; a failed creation is answered again without a retry for 5 s; the systemd signal subscription ends right after the job; the scope's stop timeout is a short 90 s, because it runs after the VM shutdown unit's graceful stop (the scope is ordered before it, so the two waits add up); each role has its own cgroup write allow-list.
+- `internal/agent/hostsup/role`: `ENSURE_SCOPE` is limited to 1/s (burst 5).
+- `internal/agent/hostsup/scopewatch`: The watcher records the inode the directory shows after a repair, and logs an unverified scope on change with a periodic summary.
+- `internal/agent/storage/vmmfence`, `internal/agent/storage/helper`: A fence not built by `NewScope` answers unknown and is refused by `helper.New`; scope-quiet evidence covers helper leaves as well as VM leaves.
+- `internal/agent/hostsup/config`, `packaging/helper/helper.json`: Mounts under `/home`, `/root`, `/tmp` or `/var/tmp` are refused; the sample carries a placeholder UUID the operator must replace.
+- `packaging/systemd/virtrigaud-agent.sysusers.conf`: The anchor's group id is pinned to 566.
+- `docs/per-host-agent-development.md`: The identity chain, the UUID requirement, the runtime bound, and a checklist for wiring the scope into the agent daemon.
+
+### Why
+A security review found that the scope role could not read the boot id in its own sandbox, that a scan answer could fail to encode, that the mount identity relied on a userspace cache, and that the Go runtime's threads were not bounded, plus a set of smaller hardening items.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only: no release artefact ships the helpers; no CRD or public protobuf change. A helper configuration must now carry real filesystem UUIDs for the scope to be created.
+
+## [2026-12-06 18:30] - VM scope, leaves, kills and VMM scan in the host helpers (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostsup/server`: The scope role serves `ENSURE_SCOPE` and `SCOPE_STATUS`. One `vrtg-vms.scope` in `vrtg.slice` (`Delegate=yes`, `OOMPolicy=continue`, `RefuseManualStop=yes`, `ManagedOOMPreference=omit`, `CollectMode=inactive-or-failed`, `After=` the remote file systems, the system extensions and the mount units of the state mount and the pools, never `RequiresMountsFor=`), created only when the unit and its directory are both missing and only while the state mount and every pool are mounted with their configured identity; every mandatory property read back by its own rule (equal, or the set holds what was asked); optional properties probed once in throwaway scopes and decided by D-Bus error name; the anchor handed by pidfd where systemd takes one; the whole layout verified and repaired on every call (anchor moved out of the scope root, re-anchoring, controllers, `helpers/`, `vms/`, `cgroup.max.descendants` bounds); one creation at a time, and a creation that loses to another creator reads the scope again. An existing scope's `After=` is compared with the base set only: a pool added after the scope was created is reported as `layout.mount_order` (`uncovered` and the mount units) in `ENSURE_SCOPE` and `SCOPE_STATUS` and logged, never a conflict; re-creating the scope stays an operator action.
+- `internal/agent/hostsup/server`: The vmm role serves `CREATE_LEAF` (helper leaves only; a VM leaf is `NOT_YET`; limits at most the configured maxima; leaf count capped), `KILL_LEAF` and `KILL_HELPERS` (`cgroup.kill`, then a bounded wait until the leaf is unpopulated), `REMOVE_LEAF` and `SCAN_VMM` (a bounded, coalesced scan of `/proc` that reports a process by uid range or, as root, by workload name, never another uid by name alone). Leaves are named by kind and name only, every verb checks the scope generation, and only allow-listed control files are written.
+- `internal/agent/hostsup/anchor`, `cmd/vrtg-helper`: `vrtg-helper anchor`, the scope's anchor, started under its own unprivileged uid with no-new-privileges and a lifeline pipe: it holds the scope after the "complete" byte and exits on end of file, so a failed creation leaves no process and no kill right is needed.
+- `internal/agent/hostsup/sysdbus`: The scope role's systemd client, peer to peer over `/run/systemd/private`, able to send exactly six enumerated methods (`StartTransientUnit`, `GetUnit`, `Subscribe`, `Unsubscribe`, `Properties.Get`, `Properties.GetAll`) and deciding on error names only. Adds the `github.com/godbus/dbus/v5` dependency, linked by this package only.
+- `internal/agent/hostsup/cgroupfs`, `internal/agent/hostsup/layout`: Descriptor-based cgroup v2 access (one open per directory, children by `openat`, cgroup v2 checked, inotify wait on `cgroup.events` with a deadline) and the scope layout, leaf name grammars and the write allow-list.
+- `internal/agent/hostsup/client`: The agent side of the scope, leaf, kill and scan verbs.
+- `internal/agent/hostsup/scopewatch`: The agent's scope watcher: verified, replaced, missing (only on both the directory and the scope role), unreadable or conflict; `ENSURE_SCOPE` only for a missing scope (5 s backoff doubling to 60 s) or to repair an incomplete layout; each new generation recorded.
+- `internal/agent/journal`: Schema 5, the VM scope generation records (bucket `hs_scope`); the first record raises the store's minimum reader, opening the store with the schema does not.
+- `internal/agent/storage/vmmfence`: `Scope`, the real fence over the verified scope: absence read by the agent, kills by the vmm helper and re-read by the agent; any error is unknown.
+- `internal/agent/storage/helper`: The helper workload runner's constructor, which takes the real fence by type and refuses without it (running a workload is not available yet).
+- `internal/agent/internal/guard`: Mutation guards for each new check; `hack/agent-mutation.sh` kills each.
+
+### Changed
+- `internal/agent/hostsup/role`, `internal/agent/hostsup/client`: Closed reasons for the new verbs; kill verbs get a 65 s connection deadline and `ENSURE_SCOPE` 60 s; the client's per-call timeout follows the verb.
+- `internal/agent/hostsup/config`, `packaging/helper/helper.json`: Optional `vmScope.stateMount` and `vmScope.stateFSUUID`; without a state mount the scope role never creates a scope.
+- `packaging/systemd/virtrigaud-agent.sysusers.conf`: The `virtrigaud-anchor` user (fixed id 566).
+- `packaging/systemd/vrtg-helper-scope.service`: `TasksMax=32` (the anchor runs in the unit's cgroup until it moves into the scope).
+- `internal/agent/importboundary_test.go`: No agent build, release or development, links the D-Bus library; in the helper only the systemd client imports it.
+- `docs/per-host-agent-development.md`: The VM scope, leaves, kills and scan, the watcher and the real fence, and the rollback rule: once a scope record exists, rolling the agent back below schema 5 needs a fresh store.
+
+### Why
+VM monitors and helper workloads need one VM scope that survives the agent and is never stopped by a mount change, and the storage layer needs a real no-VMM fence; the agent holds no privilege, so the scope and the leaf kills move into the scope and vmm helpers, with every input closed and every failure fail-closed.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only: no release artefact ships the helpers; no CRD or public protobuf change. The agent daemon does not run the watcher or the real fence yet.
+
 ## [2026-12-06 19:34] - Host helper filesystem role: review fixes (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -638,9 +638,10 @@ func TestUpholdsDropIn(t *testing.T) {
 	}
 }
 
-// TestSysusersFixedIDs: both users have fixed ids in the system range, so
-// that they keep the ids owning their persistent state directories where
-// /etc/passwd is rebuilt at every boot; the two ids differ.
+// TestSysusersFixedIDs: every user has a fixed id in the system range, so
+// that the agent and the signer keep the ids owning their persistent state
+// directories where /etc/passwd is rebuilt at every boot, and the anchor
+// keeps the id the helper configuration names; the ids differ.
 func TestSysusersFixedIDs(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(unitDir, "virtrigaud-agent.sysusers.conf"))
 	if err != nil {
@@ -652,7 +653,14 @@ func TestSysusersFixedIDs(t *testing.T) {
 		if len(f) < 3 || f[0] != "u" {
 			continue
 		}
-		id, err := strconv.Atoi(f[2])
+		uidPart, gidPart, hasGID := strings.Cut(f[2], ":")
+		if hasGID && gidPart != uidPart {
+			t.Errorf("user %s: group id %s differs from its user id", f[1], gidPart)
+		}
+		if f[1] == "virtrigaud-anchor" && !hasGID {
+			t.Errorf("user %s: the group id is not pinned (the helper starts it with gid = uid)", f[1])
+		}
+		id, err := strconv.Atoi(uidPart)
 		if err != nil {
 			t.Errorf("user %s: id %q is not a fixed number", f[1], f[2])
 			continue
@@ -662,8 +670,10 @@ func TestSysusersFixedIDs(t *testing.T) {
 		}
 		ids[f[1]] = id
 	}
-	if len(ids) != 2 || ids["virtrigaud-agent"] == 0 || ids["virtrigaud-signer"] == 0 || ids["virtrigaud-agent"] == ids["virtrigaud-signer"] {
-		t.Errorf("ids = %v, want two distinct fixed ids for both users", ids)
+	if len(ids) != 3 || ids["virtrigaud-agent"] == 0 || ids["virtrigaud-signer"] == 0 || ids["virtrigaud-anchor"] == 0 ||
+		ids["virtrigaud-agent"] == ids["virtrigaud-signer"] || ids["virtrigaud-anchor"] == ids["virtrigaud-agent"] ||
+		ids["virtrigaud-anchor"] == ids["virtrigaud-signer"] {
+		t.Errorf("ids = %v, want three distinct fixed ids for the agent, the signer and the VM scope anchor", ids)
 	}
 }
 

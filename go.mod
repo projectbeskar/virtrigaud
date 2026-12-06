@@ -44,6 +44,7 @@ require (
 
 require (
 	github.com/blang/semver/v4 v4.0.0
+	github.com/godbus/dbus/v5 v5.2.2
 	go.etcd.io/bbolt v1.4.3
 	golang.org/x/net v0.62.0
 	golang.org/x/sync v0.24.0

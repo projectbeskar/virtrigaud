@@ -12,11 +12,25 @@
 # the peer's cgroup through its pidfd, the helper reads the agent's
 # /proc/<pid>/cgroup to check its unit, which ProtectProc=invisible would
 # hide. Hiding other processes from a role that is host root buys nothing.
+# ProcSubset=all: the role reads the boot id in /proc/sys/kernel/random,
+# which ProcSubset=pid hides.
 #
 # It makes itself non-dumpable at start, so that the other roles, which are
 # cut off from /run, cannot reach PID 1 through its /proc/<pid>/root.
 #
-# This version answers IDENTIFY only; the scope verbs are reserved.
+# It serves IDENTIFY, ENSURE_SCOPE and SCOPE_STATUS. It talks to systemd
+# peer to peer over /run/systemd/private, with a fixed list of methods. It
+# creates the scope only while the agent's state mount and every pool are
+# mounted with their configured identity, and orders the scope After= their
+# mount units, never RequiresMountsFor=: Requires= would carry an explicit
+# stop or restart of a pool's mount unit to the scope and stop every VM.
+#
+# The anchor (vrtg-helper anchor, user virtrigaud-anchor) runs in this
+# unit's cgroup from its start until systemd moves it into the scope; its
+# threads count against TasksMax while it is here. TasksMax=40: the helper
+# bounds GOMAXPROCS to 2 at start, so it needs at most 2 + 1 + 2 + 16 = 21
+# threads (Go code, system monitor, collector workers, one per connection
+# blocked in a system call), plus 8 for an anchor and a margin of 4 or more.
 [Unit]
 Description=VirtRigaud host helper (scope) (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
@@ -63,7 +77,7 @@ ProtectHostname=yes
 ProtectControlGroups=yes
 ReadWritePaths=/sys/fs/cgroup/vrtg.slice
 ProtectProc=default
-ProcSubset=pid
+ProcSubset=all
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
@@ -80,5 +94,5 @@ SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug ptrace proce
 SystemCallErrorNumber=EPERM
 LimitCORE=0
 UMask=0077
-TasksMax=16
+TasksMax=40
 MemoryMax=64M
