@@ -2480,14 +2480,29 @@ changes nothing.
 
 ### Capability self-check
 
-At start each helper reads its own `/proc/self/status` and `securebits` and
+At start each helper first makes itself non-dumpable (`PR_SET_DUMPABLE` 0).
+It then reads its own `/proc/self/status`, `securebits` and dumpable flag and
 exits 2 (which its unit does not restart) unless it runs as root under
-no-new-privileges and a seccomp filter, its bounding and permitted sets are
-exactly its role's, nothing is inheritable or ambient and no securebits are
-set. The `scope` and `vmm` roles then clear their effective set on every
-thread (`capset` through `syscall.AllThreadsSyscall`, which needs
-`CGO_ENABLED=0`) and check again: they keep their capabilities permitted only
-to hand them to a process they start. The `fs` role keeps them effective.
+no-new-privileges and a seccomp filter, is not dumpable, its bounding and
+permitted sets are exactly its role's, nothing is inheritable or ambient and
+no securebits are set. The `scope` and `vmm` roles then clear their effective
+set on every thread (`capset` through `syscall.AllThreadsSyscall`) and check
+again, reading every thread's `CapEff`: they keep their capabilities
+permitted only to hand them to a process they start. The `fs` role keeps them
+effective.
+
+Why non-dumpable: every role runs as root. A root process may open another
+root process's `/proc/<pid>/root` when its effective set covers the target's
+permitted set, and the `vmm` role's permitted set covers the `scope` role's.
+Without the flag, a compromised `vmm` role could reach systemd's private
+socket through `/proc/<scope pid>/root/run/systemd/private`, past its own
+`/run` cut-off. A non-dumpable process's `/proc` entries need
+`CAP_SYS_PTRACE`, which no role holds. Other root processes on the host
+(outside the helpers) are not covered by this.
+
+The helper must be built without cgo: `make build-helper` builds it with
+`CGO_ENABLED=0`. A build with cgo cannot clear the effective set on every
+thread, so `vrtg-helper serve` refuses with exit 2 before anything else.
 
 ### Audit
 

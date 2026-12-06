@@ -21,7 +21,9 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -54,6 +56,9 @@ type CapState struct {
 	Securebits int
 	// EUID is the effective uid.
 	EUID int
+	// Dumpable is the process's dumpable flag (PR_GET_DUMPABLE): 0 once
+	// the helper made itself non-dumpable.
+	Dumpable int
 }
 
 // ParseStatus fills the capability sets, the no-new-privileges flag and the
@@ -108,8 +113,34 @@ func ReadCapState() (CapState, error) {
 		return CapState{}, fmt.Errorf("read securebits: %w", err)
 	}
 	s.Securebits = bits
+	dumpable, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
+	if err != nil {
+		return CapState{}, fmt.Errorf("read the dumpable flag: %w", err)
+	}
+	s.Dumpable = dumpable
 	s.EUID = os.Geteuid()
 	return s, nil
+}
+
+// SetNotDumpable makes the process non-dumpable (PR_SET_DUMPABLE 0). Its
+// /proc entries then belong to root and need CAP_SYS_PTRACE to reach, which
+// no helper role holds. Without it, another root process whose effective
+// set covers this helper's permitted set could open this helper's
+// /proc/<pid>/root and, through the scope role's mount namespace, reach
+// systemd's private socket from a role that is cut off from /run.
+func SetNotDumpable() error {
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return fmt.Errorf("set not dumpable: %w", err)
+	}
+	return nil
+}
+
+// checkNotDumpable refuses a dumpable helper.
+func checkNotDumpable(s CapState) error {
+	if s.Dumpable != 0 && !guard.Off(guard.HelperNotDumpable) {
+		return fmt.Errorf("%w: the helper is dumpable (%d)", ErrCapabilities, s.Dumpable)
+	}
+	return nil
 }
 
 // checkStart checks the state a helper of role r must start in: root,
@@ -127,6 +158,9 @@ func checkStart(r role.Role, s CapState) error {
 		return fmt.Errorf("%w: no-new-privileges is not set", ErrCapabilities)
 	case s.Seccomp != seccompFilterMode:
 		return fmt.Errorf("%w: no seccomp filter (mode %d)", ErrCapabilities, s.Seccomp)
+	}
+	if err := checkNotDumpable(s); err != nil {
+		return err
 	}
 	// The comparison of the sets is what the unit's bounding set cannot
 	// prove by itself: a unit edited to grant more, or ambient or
@@ -153,12 +187,15 @@ func checkStart(r role.Role, s CapState) error {
 
 // checkCleared checks the state after a role that does not keep its
 // capabilities effective cleared them: effective empty, permitted unchanged.
-func checkCleared(r role.Role, s CapState) error {
+func checkCleared(r role.Role, s CapState, threadsEff uint64) error {
+	if err := checkNotDumpable(s); err != nil {
+		return err
+	}
 	if guard.Off(guard.HelperCapsetSelfCheck) {
 		return nil
 	}
-	if s.Eff != 0 {
-		return fmt.Errorf("%w: effective set %#x after clearing it", ErrCapabilities, s.Eff)
+	if s.Eff != 0 || threadsEff != 0 {
+		return fmt.Errorf("%w: effective set %#x (threads %#x) after clearing it", ErrCapabilities, s.Eff, threadsEff)
 	}
 	if s.Prm != role.CapMask(r) {
 		return fmt.Errorf("%w: permitted set %#x after clearing the effective set", ErrCapabilities, s.Prm)
@@ -166,13 +203,34 @@ func checkCleared(r role.Role, s CapState) error {
 	return nil
 }
 
-// SelfCheck checks the helper's privilege state for role r, clears the
-// effective set of a role that does not keep it (process-wide, every
-// thread), and checks again. read reads the state; clear clears the
-// effective set keeping the given permitted set. It returns the state the
-// helper serves with; any error means the helper must exit with status 2.
-func SelfCheck(r role.Role, read func() (CapState, error), clear func(permitted uint64) error) (CapState, error) {
-	s, err := read()
+// SelfCheckOps are the reads and changes SelfCheck makes, replaceable in
+// tests.
+type SelfCheckOps struct {
+	// Read reads the process's privilege state.
+	Read func() (CapState, error)
+	// NotDumpable makes the process non-dumpable.
+	NotDumpable func() error
+	// Clear clears the effective set on every thread, keeping permitted.
+	Clear func(permitted uint64) error
+	// ThreadsEffective returns the union of every thread's effective set.
+	ThreadsEffective func() (uint64, error)
+}
+
+// DefaultSelfCheckOps are the real system calls.
+func DefaultSelfCheckOps() SelfCheckOps {
+	return SelfCheckOps{Read: ReadCapState, NotDumpable: SetNotDumpable, Clear: ClearEffective, ThreadsEffective: ThreadsEffective}
+}
+
+// SelfCheck makes the helper non-dumpable, checks its privilege state for
+// role r, clears the effective set of a role that does not keep it (every
+// thread), and checks again, every thread included. It returns the state
+// the helper serves with; any error means the helper must exit with status
+// 2.
+func SelfCheck(r role.Role, ops SelfCheckOps) (CapState, error) {
+	if err := ops.NotDumpable(); err != nil {
+		return CapState{}, fmt.Errorf("%w: %v", ErrCapabilities, err)
+	}
+	s, err := ops.Read()
 	if err != nil {
 		return CapState{}, err
 	}
@@ -182,23 +240,34 @@ func SelfCheck(r role.Role, read func() (CapState, error), clear func(permitted 
 	if role.KeepsEffective(r) {
 		return s, nil
 	}
-	if err := clear(s.Prm); err != nil {
+	if err := ops.Clear(s.Prm); err != nil {
 		return s, fmt.Errorf("clear the effective capability set: %w", err)
 	}
-	after, err := read()
+	after, err := ops.Read()
 	if err != nil {
 		return s, err
 	}
-	if err := checkCleared(r, after); err != nil {
+	threads, err := ops.ThreadsEffective()
+	if err != nil {
+		return after, fmt.Errorf("%w: %v", ErrCapabilities, err)
+	}
+	if err := checkCleared(r, after, threads); err != nil {
 		return after, err
 	}
 	return after, nil
 }
 
+// ErrCgo is returned by ClearEffective in a build with cgo, where the
+// effective set cannot be cleared on every thread.
+var ErrCgo = errors.New("the host helper must be built with CGO_ENABLED=0")
+
 // ClearEffective clears the effective and inheritable capability sets of
-// every thread of the process, keeping permitted. The helper is built
-// without cgo (CGO_ENABLED=0), which syscall.AllThreadsSyscall needs.
+// every thread of the process, keeping permitted. It needs a build without
+// cgo (CGO_ENABLED=0): syscall.AllThreadsSyscall refuses otherwise.
 func ClearEffective(permitted uint64) error {
+	if CgoEnabled {
+		return ErrCgo
+	}
 	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	data := [2]unix.CapUserData{
 		{Permitted: uint32(permitted)},       // #nosec G115 -- the low 32 capability bits
@@ -210,4 +279,34 @@ func ClearEffective(permitted uint64) error {
 		return fmt.Errorf("capset: %w", errno)
 	}
 	return nil
+}
+
+// ThreadsEffective returns the union of the effective sets of every thread
+// of the process (CapEff of each /proc/self/task/<tid>/status).
+func ThreadsEffective() (uint64, error) {
+	const dir = "/proc/self/task"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("list threads: %w", err)
+	}
+	if len(entries) == 0 {
+		return 0, errors.New("list threads: none")
+	}
+	var eff uint64
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name(), "status")) // #nosec G304 -- a /proc path of this process
+		if err != nil {
+			// A thread that exited since the listing has no set.
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH) {
+				continue
+			}
+			return 0, fmt.Errorf("read thread %s: %w", e.Name(), err)
+		}
+		st, err := ParseStatus(b)
+		if err != nil {
+			return 0, fmt.Errorf("thread %s: %w", e.Name(), err)
+		}
+		eff |= st.Eff
+	}
+	return eff, nil
 }

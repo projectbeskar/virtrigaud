@@ -1207,6 +1207,12 @@ const (
 	HelperCapsetSelfCheck Name = "helper-capset-self-check"
 	// ClientServerAuth: the agent talks to a host helper only when the server end is root (and has the configured label).
 	ClientServerAuth Name = "client-server-auth"
+	// HelperNotDumpable: a host helper makes itself non-dumpable before it serves and refuses to serve unless it reads that back, so that no other root process without CAP_SYS_PTRACE can reach its /proc entries.
+	HelperNotDumpable Name = "helper-not-dumpable"
+	// HelperRateLimitStateChanging: a host helper refuses a state-changing verb above its own rate.
+	HelperRateLimitStateChanging Name = "helper-rate-limit-state-changing"
+	// HelperConnectionBudget: a host helper refuses a connection over its overall connection budget without serving it.
+	HelperConnectionBudget Name = "helper-connection-budget"
 )
 
 // All lists every guard, in a fixed order.
@@ -1381,5 +1387,6 @@ func All() []Name {
 		StorageGrowRetryCurrentEnrolment, StorageGrowRetryCommitRecheck, StorageBootRetryPoolRecheck,
 		HelperPeerUID, HelperPeerUnit, HelperPeerLabel, HelperVerbRole, HelperStrictDecodeRecursive, HelperFDOnlySpawn,
 		HelperControlLane, HelperRateLimit, HelperAuditStateChanging, HelperCapsetSelfCheck, ClientServerAuth,
+		HelperNotDumpable, HelperRateLimitStateChanging, HelperConnectionBudget,
 	}
 }
