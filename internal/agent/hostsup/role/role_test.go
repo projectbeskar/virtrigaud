@@ -163,6 +163,23 @@ func TestExpectedUnits(t *testing.T) {
 	}
 }
 
+// TestDeadline: WAIT's connection outlives its longest long-poll; every
+// other verb has the default; the first message is awaited for less.
+func TestDeadline(t *testing.T) {
+	for _, v := range Verbs() {
+		d := Deadline(v)
+		switch {
+		case v == VerbWait && d <= MaxWaitTimeout:
+			t.Errorf("WAIT deadline %v does not outlive the %v long-poll", d, MaxWaitTimeout)
+		case v != VerbWait && d != DefaultDeadline:
+			t.Errorf("%s deadline %v", v, d)
+		}
+		if FirstMessageTimeout >= d {
+			t.Errorf("%s: the first-message wait %v is not shorter than %v", v, FirstMessageTimeout, d)
+		}
+	}
+}
+
 // TestVerbOf reads the verb of a request.
 func TestVerbOf(t *testing.T) {
 	if VerbOf(&pb.Request{Verb: &pb.Request_Wait{Wait: &pb.Wait{}}}) != VerbWait || VerbOf(&pb.Request{}) != VerbNone || VerbOf(nil) != VerbNone {

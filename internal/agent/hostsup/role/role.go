@@ -39,6 +39,8 @@ limitations under the License.
 package role
 
 import (
+	"time"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 )
@@ -246,6 +248,28 @@ const (
 	// MaxDataConnections is what data verbs may hold.
 	MaxDataConnections = MaxConnections - ControlConnections
 )
+
+// Deadlines of one connection.
+const (
+	// FirstMessageTimeout bounds the wait for a connection's request:
+	// a peer that connects and sends nothing frees its slot quickly.
+	FirstMessageTimeout = time.Second
+	// DefaultDeadline bounds a connection after its request arrived.
+	DefaultDeadline = 5 * time.Second
+	// MaxWaitTimeout is the longest WAIT long-poll a request may ask.
+	MaxWaitTimeout = 30 * time.Second
+	// waitDeadline leaves WAIT room past its longest long-poll.
+	waitDeadline = MaxWaitTimeout + DefaultDeadline
+)
+
+// Deadline is how long a connection carrying v may take from its accept:
+// WAIT's long-poll needs more than the other verbs.
+func Deadline(v Verb) time.Duration {
+	if v == VerbWait {
+		return waitDeadline
+	}
+	return DefaultDeadline
+}
 
 // Rate is a token bucket: PerSec tokens a second, at most Burst.
 type Rate struct {

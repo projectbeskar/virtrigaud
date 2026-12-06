@@ -2439,6 +2439,9 @@ impersonation.
   the control verbs (`IDENTIFY`, `SCOPE_STATUS`, `ENSURE_SCOPE`, `KILL_LEAF`,
   `KILL_HELPERS`, `REMOVE_LEAF`): long waits can never stop a kill. A data verb
   that would take a kept connection gets `BUSY` (`control_lane_reserved`).
+- A connection must send its request within 1 s; after that the verb's own
+  deadline applies: 5 s, or 35 s for `WAIT` (its long-poll is at most
+  30 s).
 - Rate limits per verb, each verb its own bucket: `IDENTIFY`, `SCOPE_STATUS`
   and `SCAN_VMM` 10/s (burst 20), `WAIT` 20/s (burst 40), every
   state-changing verb 50/s (burst 100). Over the limit, `BUSY`

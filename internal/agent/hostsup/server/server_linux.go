@@ -60,8 +60,6 @@ import (
 
 // Server settings.
 const (
-	// DefaultRequestTimeout bounds one connection.
-	DefaultRequestTimeout = 5 * time.Second
 	// SELinuxEnforcePath exists when SELinux is enabled.
 	SELinuxEnforcePath = "/sys/fs/selinux/enforce"
 	// listenFDStart is the first descriptor systemd passes.
@@ -107,9 +105,10 @@ type Options struct {
 	// SeccompFilters is the number of seccomp filters the helper runs
 	// under, for IDENTIFY.
 	SeccompFilters uint32
-	// RequestTimeout bounds one connection (default
-	// DefaultRequestTimeout).
-	RequestTimeout time.Duration
+	// FirstMessageTimeout bounds the wait for a connection's request
+	// (default role.FirstMessageTimeout). After the request, the verb's
+	// role.Deadline bounds the connection.
+	FirstMessageTimeout time.Duration
 	// SummaryEvery is the audit summary period (default
 	// DefaultSummaryEvery).
 	SummaryEvery time.Duration
@@ -159,8 +158,8 @@ func New(o Options) (*Server, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	if o.RequestTimeout <= 0 {
-		o.RequestTimeout = DefaultRequestTimeout
+	if o.FirstMessageTimeout <= 0 {
+		o.FirstMessageTimeout = role.FirstMessageTimeout
 	}
 	if o.SummaryEvery <= 0 {
 		o.SummaryEvery = DefaultSummaryEvery
@@ -244,6 +243,8 @@ type exchange struct {
 	verb  role.Verb
 	// dispatched: the request reached its verb's handler.
 	dispatched bool
+	// accepted is the wall-clock time of the accept.
+	accepted time.Time
 }
 
 // handle serves one connection.
@@ -253,7 +254,10 @@ func (s *Server) handle(c *net.UnixConn) {
 		wire.CloseFDs(x.fds)
 		_ = c.Close()
 	}()
-	_ = c.SetDeadline(time.Now().Add(s.o.RequestTimeout)) // I/O deadlines run on the wall clock
+	// I/O deadlines run on the wall clock. A peer gets a short wait for its
+	// request; the verb's own deadline applies once it is known.
+	x.accepted = time.Now()
+	_ = c.SetDeadline(x.accepted.Add(s.o.FirstMessageTimeout))
 	status, reason, resp := s.serve(x)
 	// No verb of this version keeps a received descriptor: all are closed
 	// before the answer, so a peer that has the answer knows they are gone.
@@ -285,6 +289,9 @@ func (s *Server) send(x *exchange, status pb.Status, reason string, resp *pb.Res
 		s.o.Log.Error(err, "cannot encode a response", "verb", x.verb.String())
 		return
 	}
+	// The answer gets its own short write deadline: the request's deadline
+	// may be what ended the exchange (a peer that sent nothing in time).
+	_ = x.c.SetWriteDeadline(time.Now().Add(busyWriteTimeout))
 	if err := wire.Send(x.c, b, nil); err != nil {
 		s.o.Log.V(1).Info("cannot send a response", "verb", x.verb.String(), "error", err.Error())
 	}
@@ -327,6 +334,7 @@ func (s *Server) serve(x *exchange) (pb.Status, string, *pb.Response) {
 	x.req = req
 	x.rec.RequestID, x.rec.OpID = req.GetRequestId(), req.GetOpId()
 	x.verb = role.VerbOf(req)
+	_ = x.c.SetDeadline(x.accepted.Add(role.Deadline(x.verb)))
 
 	// The peer's unit must be one of the verb's expected units.
 	if !guard.Off(guard.HelperPeerUnit) {

@@ -773,6 +773,32 @@ func TestServerSummary(t *testing.T) {
 	}
 }
 
+// TestServerFirstMessageTimeout: a peer that connects and sends nothing
+// is answered BAD_REQUEST and loses its slot after the short first-message
+// wait, not after a verb's deadline.
+func TestServerFirstMessageTimeout(t *testing.T) {
+	h := start(t, role.Scope, func(o *Options) { o.FirstMessageTimeout = 50 * time.Millisecond })
+	c, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: h.path, Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	begin := time.Now()
+	_ = c.SetDeadline(begin.Add(role.DefaultDeadline))
+	msg, _, err := wire.Recv(c, wire.MaxResponse, 0)
+	if err != nil {
+		t.Fatalf("no answer to a silent connection: %v", err)
+	}
+	resp, err := wire.DecodeResponse(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "silent peer", resp, pb.Status_BAD_REQUEST, role.ReasonDecode)
+	if d := time.Since(begin); d >= role.DefaultDeadline {
+		t.Errorf("the silent connection was held %v", d)
+	}
+}
+
 // TestListenerFrom: exactly one listening SOCK_SEQPACKET socket for this
 // pid is accepted.
 func TestListenerFrom(t *testing.T) {
