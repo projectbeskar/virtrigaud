@@ -20,6 +20,7 @@ a shared cluster. The agent under test is a development build
 | [`enrolment/`](enrolment/README.md) | Enrolment end to end against a real cert-manager, with the shipped RBAC and admission samples: online and offline enrolment, revocation, renewal, re-key and fault checks. | `cmd/enrol-lab` |
 | [`soak/`](soak/README.md) | The agent killed at random points under a VM lifecycle load, with every operation's effects checked against the executor's logs and the store; store growth and sustained load. | `cmd/agent-soak` |
 | [`harness/`](harness/README.md) | The attestation harness: a lab fixture with a pristine enrolled store, a stand-in for the manager's attestation, and an in-process runner of the real agent start-up, so that the agent reaches ready from a state directory or crash image with no manager or Provider. Runs without root; the tests run on CI. | `cmd/vrtg-agent-harness` |
+| [`storage/`](storage/README.md) | Power-loss replay of the storage protocols (image cache publish, disk create, offline grow, fenced delete) with the real agent: two dm-log-writes devices (state directory and pool), every crash state each log allows, paired under the marks both logs share, each started through the harness and checked. The Go parts run on CI; the recording and replay run in disposable VMs. | `cmd/vrtg-storage-replay` |
 
 Each area's README lists its prerequisites, how to run it and what PASS
 means.

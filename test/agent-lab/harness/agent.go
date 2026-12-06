@@ -37,6 +37,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck/hostchecktest"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -69,12 +70,22 @@ type AgentOptions struct {
 	ListenAddress string
 	// Log is the agent's logger; the zero logger discards.
 	Log logr.Logger
+	// ImageSources is the image source allow-list of the storage
+	// configuration; empty denies every image download (enough for a run
+	// that only recovers).
+	ImageSources []config.ImageSource
+	// JournalPoint, when set, runs at every crash point of the agent's
+	// journal, synchronously, with the journal locked (daemon.Hooks): a
+	// power-loss replay workload uses it to pause the agent and mark its
+	// device logs at commit boundaries. It must not call the agent.
+	JournalPoint func(p journal.Point)
 }
 
 // Agent is one in-process run of the agent.
 type Agent struct {
 	addr     string
 	stateDir string
+	admin    string
 	signals  chan os.Signal
 	done     chan struct{}
 	err      error
@@ -104,6 +115,11 @@ func (a *Agent) Addr() string { return a.addr }
 
 // StateDir is the agent's state directory.
 func (a *Agent) StateDir() string { return a.stateDir }
+
+// AdminSocket is the agent's pool administration socket. It serves root
+// only: a pool registration is run as root through it (vrtg-agent pool
+// register, or pool.CallAdmin).
+func (a *Agent) AdminSocket() string { return a.admin }
 
 // Awaiting is closed when the agent starts awaiting its first attestation.
 func (a *Agent) Awaiting() <-chan struct{} { return a.awaiting }
@@ -210,7 +226,7 @@ func StartAgent(ctx context.Context, f *Fixture, o AgentOptions) (*Agent, error)
 	cleanups = append(cleanups, stopSigner)
 
 	storageCfg := filepath.Join(runDir, runStorageConfig)
-	if err := writeStorageConfig(storageCfg, o.PoolDir, filepath.Join(runDir, runAdminSocket)); err != nil {
+	if err := writeStorageConfig(storageCfg, o.PoolDir, filepath.Join(runDir, runAdminSocket), o.ImageSources); err != nil {
 		return nil, fmt.Errorf("start the agent: %w", err)
 	}
 	inv := filepath.Join(runDir, runInventory)
@@ -235,7 +251,7 @@ func StartAgent(ctx context.Context, f *Fixture, o AgentOptions) (*Agent, error)
 		return nil, fmt.Errorf("start the agent: %w", err)
 	}
 
-	a := &Agent{addr: lis.Addr().String(), stateDir: o.StateDir, signals: make(chan os.Signal, 1), done: make(chan struct{}),
+	a := &Agent{addr: lis.Addr().String(), stateDir: o.StateDir, admin: filepath.Join(runDir, runAdminSocket), signals: make(chan os.Signal, 1), done: make(chan struct{}),
 		awaiting: make(chan struct{}), started: make(chan providerv1.AgentState, 1), notes: &notes{}, cleanup: cleanup}
 	var awaitOnce sync.Once
 	opts := daemon.Options{
@@ -250,6 +266,7 @@ func StartAgent(ctx context.Context, f *Fixture, o AgentOptions) (*Agent, error)
 				default:
 				}
 			},
+			JournalPoint: o.JournalPoint,
 		},
 	}
 	ok = true
@@ -294,13 +311,16 @@ type storageConfig struct {
 	VMUIDBase   uint32               `json:"vmUIDBase"`
 	VMUIDCount  uint32               `json:"vmUIDCount"`
 	AdminSocket string               `json:"adminSocket"`
+	// ImageSources is the image source allow-list.
+	ImageSources []config.ImageSource `json:"imageSources,omitempty"`
 }
 
 // writeStorageConfig writes the storage configuration of the fixture's one
-// pool at pool, with the pool administration socket at admin.
-func writeStorageConfig(path, pool, admin string) error {
+// pool at pool, with the pool administration socket at admin and the image
+// source allow-list sources.
+func writeStorageConfig(path, pool, admin string, sources []config.ImageSource) error {
 	raw, err := json.Marshal(storageConfig{Pools: []config.StoragePool{{Name: PoolName, Path: pool}}, DefaultPool: PoolName,
-		VMUIDBase: VMUIDBase, VMUIDCount: VMUIDCount, AdminSocket: admin})
+		VMUIDBase: VMUIDBase, VMUIDCount: VMUIDCount, AdminSocket: admin, ImageSources: sources})
 	if err != nil {
 		return fmt.Errorf("encode the storage configuration: %w", err)
 	}

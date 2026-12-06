@@ -54,8 +54,44 @@ func TestCrashSequence(t *testing.T) {
 func TestReleaseBuildIgnoresTheCrashEnvironment(t *testing.T) {
 	t.Setenv(DevCrashEnv, "before-accept")
 	t.Setenv(DevAnchorRotateEnv, "128")
-	hooks, rotate := devJournalHooks(logr.Discard())
+	hooks, rotate := devJournalHooks(logr.Discard(), nil)
 	if config.DevBuild != (hooks.Crash != nil) || config.DevBuild != (rotate == 128) {
 		t.Fatalf("development build %v: crash hook %v, rotation %d", config.DevBuild, hooks.Crash != nil, rotate)
+	}
+}
+
+// TestJournalPointHook: in a development build the journal point hook sees
+// every crash point and never crashes the store by itself, and the crash
+// environment still decides; a release build ignores the hook.
+func TestJournalPointHook(t *testing.T) {
+	var seen []journal.Point
+	point := func(p journal.Point) { seen = append(seen, p) }
+	hooks, _ := devJournalHooks(logr.Discard(), point)
+	if !config.DevBuild {
+		if hooks.Crash != nil {
+			t.Fatal("a release build installed the journal point hook")
+		}
+		return
+	}
+	if hooks.Crash == nil {
+		t.Fatal("the journal point hook is not installed")
+	}
+	for _, p := range []journal.Point{journal.PointBeforeStoreCommit, journal.PointAfterStoreCommit, journal.PointAfterAnchor} {
+		if hooks.Crash(p) {
+			t.Fatalf("the point hook alone crashed the store at %s", p)
+		}
+	}
+	if len(seen) != 3 || seen[0] != journal.PointBeforeStoreCommit || seen[2] != journal.PointAfterAnchor {
+		t.Fatalf("seen %v", seen)
+	}
+
+	kills := 0
+	seen = nil
+	crash := observePoints(point, parseCrashSequence("after-anchor", func() { kills++ }).at)
+	if crash(journal.PointAfterStoreCommit) || !crash(journal.PointAfterAnchor) || kills != 1 || len(seen) != 2 {
+		t.Fatalf("with a crash sequence: kills %d, seen %v", kills, seen)
+	}
+	if observePoints(nil, nil) != nil {
+		t.Fatal("no point and no crash installs a hook")
 	}
 }

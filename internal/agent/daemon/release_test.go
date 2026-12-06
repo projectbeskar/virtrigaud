@@ -29,6 +29,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor/none"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck/hostchecktest"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 )
 
 // TestReleaseBuildRefusesTestOverrides: a release build refuses to start
@@ -36,13 +37,18 @@ import (
 func TestReleaseBuildRefusesTestOverrides(t *testing.T) {
 	cfg := &config.Config{StateDir: t.TempDir(), ListenAddress: "127.0.0.1:0", DrainTimeout: 1, Executor: config.ExecutorNone}
 	uid := uint32(1000)
-	for name, o := range map[string]daemon.Options{
-		"TrustDir": {TrustDir: "/srv/trust"},
-		"Probe":    {Probe: &hostchecktest.Fake{}},
-		"UID":      {UID: &uid},
-		"Hooks":    {Hooks: daemon.Hooks{BeforeRecover: func(context.Context) {}}},
-		"Now":      {Now: time.Now},
+	for _, c := range []struct {
+		name string
+		o    daemon.Options
+	}{
+		{"TrustDir", daemon.Options{TrustDir: "/srv/trust"}},
+		{"Probe", daemon.Options{Probe: &hostchecktest.Fake{}}},
+		{"UID", daemon.Options{UID: &uid}},
+		{"Hooks", daemon.Options{Hooks: daemon.Hooks{BeforeRecover: func(context.Context) {}}}},
+		{"Hooks", daemon.Options{Hooks: daemon.Hooks{JournalPoint: func(journal.Point) {}}}},
+		{"Now", daemon.Options{Now: time.Now}},
 	} {
+		name, o := c.name, c.o
 		o.Config, o.Executor = cfg, none.Executor{}
 		err := daemon.Run(context.Background(), o, nil)
 		if !errors.Is(err, daemon.ErrStartRefused) || !strings.Contains(err.Error(), name) {

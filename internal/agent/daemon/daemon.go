@@ -254,6 +254,16 @@ type Hooks struct {
 	// AwaitingAttestation runs when a development build starts awaiting its
 	// first attestation (step 5), once the server answers.
 	AwaitingAttestation func()
+	// JournalPoint, in a development build, runs at every crash point of
+	// the operation store's journal and never crashes it (the
+	// development crash hook of DevCrashEnv still does). Power-loss replay
+	// tests use it to pause the agent and mark their device logs at commit
+	// boundaries. It runs synchronously with the journal store's lock
+	// (journal.Store.mu) held, and at journal.PointBeforeStoreCommit also
+	// inside the bbolt write transaction: it must not call the agent or its
+	// store. A release build refuses it at start, like every hook, and its
+	// journal hook set ignores it.
+	JournalPoint func(p journal.Point)
 }
 
 // Options configures Run.
@@ -535,7 +545,7 @@ func (o Options) testOverrides() []string {
 	for name, on := range map[string]bool{
 		"Probe": o.Probe != nil, "UID": o.UID != nil, "SignerUID": o.SignerUID != nil, "AllowSignerSameUser": o.AllowSignerSameUser, "TrustDir": o.TrustDir != "", "JournalFS": o.JournalFS != nil,
 		"TrustFileOwner": o.TrustFileOwner != nil, "InventoryRoot": o.InventoryRoot != "", "Listener": o.Listener != nil, "Now": o.Now != nil,
-		"Floor": o.Floor.Wall != nil || o.Floor.Boot != nil || o.Floor.BootID != nil || o.Floor.TimeNS != nil, "Hooks": o.Hooks.BeforeRecover != nil || o.Hooks.Started != nil || o.Hooks.RenewalStep != nil || o.Hooks.HealConnected != nil || o.Hooks.AwaitingAttestation != nil,
+		"Floor": o.Floor.Wall != nil || o.Floor.Boot != nil || o.Floor.BootID != nil || o.Floor.TimeNS != nil, "Hooks": o.Hooks.BeforeRecover != nil || o.Hooks.Started != nil || o.Hooks.RenewalStep != nil || o.Hooks.HealConnected != nil || o.Hooks.AwaitingAttestation != nil || o.Hooks.JournalPoint != nil,
 		"StepDeadlines": o.StepDeadlines != nil, "CompactEvery": o.CompactEvery != 0, "MaxStoreBytes": o.MaxStoreBytes != 0,
 	} {
 		if on {
@@ -684,7 +694,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	if config.DevBuild {
 		_ = d.notifier.Notify(statusOpening)
 	}
-	hooks, rotate := devJournalHooks(d.log)
+	hooks, rotate := devJournalHooks(d.log, d.o.Hooks.JournalPoint)
 	// The fakestorage executor's local storage (development builds): its
 	// buckets, its discard hook and its step deadlines go into the store's
 	// options.

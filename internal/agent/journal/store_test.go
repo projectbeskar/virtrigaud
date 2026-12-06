@@ -467,6 +467,37 @@ func TestCrash_AfterStoreCommitBeforeAnchor(t *testing.T) {
 	}
 }
 
+// A crash before the store commit writes nothing of the step: the store
+// reopens at the previous position, without the step's writes.
+func TestCrash_BeforeStoreCommit(t *testing.T) {
+	e := newEnv(t)
+	s := e.ready()
+	put(t, s, "a", "1")
+	_ = s.Close()
+	e.crash = &journaltest.Crasher{Point: journal.PointBeforeStoreCommit, N: 1}
+	s = e.ready()
+	_, err := s.Update(context.Background(), func(tx *journal.Tx) error {
+		return tx.Put(testBucket, []byte("b"), []byte("2"))
+	})
+	if !errors.Is(err, journal.ErrCrashed) {
+		t.Fatalf("err = %v, want crash", err)
+	}
+	e.powerCut(s)
+	e.crash = nil
+	s2 := e.ready()
+	if s2.Position().Seq != 1 {
+		t.Fatalf("seq = %d, want 1", s2.Position().Seq)
+	}
+	if err := s2.View(context.Background(), func(tx *journal.Tx) error {
+		if v, err := tx.Get(testBucket, []byte("b")); err != nil || v != nil {
+			return fmt.Errorf("the crashed step's write is visible: %q %v", v, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCrash_AfterAnchorBeforeReturn(t *testing.T) {
 	e := newEnv(t)
 	e.crash = &journaltest.Crasher{Point: journal.PointAfterAnchor, N: 2}
