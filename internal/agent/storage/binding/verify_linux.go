@@ -37,6 +37,7 @@ import (
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/label"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/ready"
 )
 
@@ -130,8 +131,9 @@ func (m *Manager) checkFile(f *fsx.File, role string, vm string, uid uint32) (fs
 		}
 	}
 	if m.o.LabelFor != nil {
-		if l := m.o.LabelFor(vm, uid); l != "" {
-			if err := m.o.Labeler.Verify(f, l); err != nil {
+		if k, ok := m.o.LabelFor(vm, uid); ok {
+			k.Type = label.TypeVMImage
+			if err := m.o.Labeler.Verify(f, k); err != nil {
 				return st, err
 			}
 		}

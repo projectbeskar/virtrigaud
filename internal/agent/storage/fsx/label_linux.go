@@ -20,21 +20,36 @@ package fsx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/label"
 )
+
+// Location names an inode by its pool and its path below the pool root
+// (for example "staging/<vm>.<binding>.<op>/disk.raw.part"). A Labeler that
+// asks a privileged helper to relabel the inode passes it on: the helper
+// opens the path itself under its own pool descriptor and checks that it is
+// the same inode; it never acts on a descriptor of the agent's.
+type Location struct {
+	// Pool is the pool's name.
+	Pool string
+	// Rel is the path below the pool root.
+	Rel string
+}
 
 // Labeler is the hook through which an inode receives, and is checked
 // against, its mandatory-access-control label (SELinux type and per-VM
-// categories). Who performs the relabel, the agent or a privileged helper
-// working on an fd the agent passes, is the caller's choice, so only the
-// interface lives here. The label is set on the fd before the binding is
-// published and is part of the identity check at boot.
+// categories). The label is a structured label.Key, never a string: the
+// side that sets it and the side that checks it render it from the same
+// label map. The label is set on the inode before the binding is published
+// and is part of the identity check at boot.
 type Labeler interface {
-	// Apply sets the label want on the inode of f.
-	Apply(f *File, want string) error
-	// Verify returns nil when the inode of f carries exactly want.
-	Verify(f *File, want string) error
+	// Apply sets the label k on the inode of f, which is at at.
+	Apply(ctx context.Context, f *File, at Location, k label.Key) error
+	// Verify returns nil when the inode of f carries the label k.
+	Verify(f *File, k label.Key) error
 }
 
 // NopLabeler is the Labeler of hosts without SELinux: it sets and checks
@@ -42,18 +57,25 @@ type Labeler interface {
 type NopLabeler struct{}
 
 // Apply does nothing.
-func (NopLabeler) Apply(*File, string) error { return nil }
+func (NopLabeler) Apply(context.Context, *File, Location, label.Key) error { return nil }
 
 // Verify does nothing.
-func (NopLabeler) Verify(*File, string) error { return nil }
+func (NopLabeler) Verify(*File, label.Key) error { return nil }
 
 // XattrLabeler is a Labeler that writes and reads security.selinux directly
 // on the fd. It works for a process holding the SELinux relabel rights, or
-// as root in tests.
-type XattrLabeler struct{}
+// as root in tests; the agent itself asks the filesystem helper instead.
+type XattrLabeler struct {
+	// Map renders the label.
+	Map label.Map
+}
 
 // Apply sets security.selinux on the fd.
-func (XattrLabeler) Apply(f *File, want string) error {
+func (x XattrLabeler) Apply(_ context.Context, f *File, _ Location, k label.Key) error {
+	want, err := k.Render(x.Map)
+	if err != nil {
+		return fmt.Errorf("set label on %q: %w", f.rel, err)
+	}
 	if err := f.SetXattr(XattrSELinux, []byte(want)); err != nil {
 		if errors.Is(err, ErrUnsupported) {
 			return fmt.Errorf("%w: %w", ErrNoLabel, err)
@@ -63,14 +85,19 @@ func (XattrLabeler) Apply(f *File, want string) error {
 	return nil
 }
 
-// Verify compares security.selinux on the fd with want.
-func (XattrLabeler) Verify(f *File, want string) error {
+// Verify compares security.selinux on the fd with the label k.
+func (x XattrLabeler) Verify(f *File, k label.Key) error { return VerifyLabel(f, x.Map, k) }
+
+// VerifyLabel returns nil when the inode of f carries the label k rendered
+// with m. The comparison is by meaning (label.Key.Match), so the kernel's
+// spelling of the categories does not matter.
+func VerifyLabel(f *File, m label.Map, k label.Key) error {
 	got, err := f.Label()
 	if err != nil {
 		return err
 	}
-	if got != want {
-		return fmt.Errorf("label of %q is %q, want %q", f.rel, got, want)
+	if err := k.Match(m, got); err != nil {
+		return fmt.Errorf("label of %q: %w", f.rel, err)
 	}
 	return nil
 }

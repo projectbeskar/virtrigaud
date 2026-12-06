@@ -2,8 +2,17 @@
 # builds only: no release artefact ships the helpers or this unit.
 #
 # The fs role sets filesystem project quotas and security labels under the
-# configured storage pools (a drop-in adds each pool's mount point to
-# ReadWritePaths= in a later version). It holds CAP_SYS_ADMIN, CAP_FOWNER and
+# configured storage pools. ProtectSystem=strict leaves every pool read-only
+# until a drop-in (for example
+# /etc/systemd/system/vrtg-helper-fs.service.d/pools.conf) adds each pool's
+# mount point to ReadWritePaths=; until then the verbs answer
+# UNSUPPORTED_HOST (mount). The writable paths are bound into the helper's
+# namespace when it starts, so the helper exits after a minute without a
+# connection and socket activation starts it afresh on the next request:
+# a pool mounted or remounted since is then seen. The drop-in only orders
+# the helper after each pool's mount (After=) and restarts it with it
+# (PartOf=); it never requires a pool, so one pool down does not stop the
+# others (see docs/per-host-agent-development.md). It holds CAP_SYS_ADMIN, CAP_FOWNER and
 # CAP_DAC_READ_SEARCH and keeps them effective. It cannot reach PID 1 or the
 # system bus by path (TemporaryFileSystem=/run:ro).
 # Every helper makes itself non-dumpable at start, so no other helper
@@ -18,22 +27,30 @@
 # hide from a root process without CAP_SYS_PTRACE; the check then fails
 # closed.
 #
-# This version answers IDENTIFY only; the filesystem verbs are reserved.
+# It answers IDENTIFY, SET_PROJECT_QUOTA, CLEAR_PROJECT_QUOTA and RELABEL.
+# It never takes a descriptor from the agent: it opens each pool and target
+# itself and checks their identity first.
 [Unit]
 Description=VirtRigaud host helper (fs) (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
 Requires=vrtg-agent-setup.service vrtg-helper-fs.socket
 After=vrtg-agent-setup.service vrtg-helper-fs.socket
 Before=vrtg-vm-shutdown.service
+# Idle exits (at most five per five minutes) and restarts propagated from
+# the pools' mount units count towards the start limit, so it is higher
+# than the other roles' ten: a mount flapping more than about twenty times
+# in five minutes still stops the role until systemctl reset-failed.
 StartLimitIntervalSec=300
-StartLimitBurst=10
+StartLimitBurst=30
 
 [Service]
 Type=notify
 NotifyAccess=main
 ExecStart=/usr/lib/virtrigaud/vrtg-helper serve --role=fs
 Slice=vrtg.slice
-Restart=always
+# Restart on a failure only: the idle exit is status 0, after which
+# socket activation, not a restart, starts the helper again.
+Restart=on-failure
 RestartSec=2
 # Exit status 2 is a configuration or privilege error: restarting cannot fix
 # it.

@@ -67,7 +67,7 @@ func devOnlyHeader(t *testing.T, name string, u unit) {
 // not on scope (the only role that talks to systemd), and its slice.
 func TestHelperUnitProperties(t *testing.T) {
 	common := map[string]string{
-		"Type": "notify", "NotifyAccess": "main", "Slice": helperSlice, "Restart": "always", "RestartSec": "2",
+		"Type": "notify", "NotifyAccess": "main", "Slice": helperSlice, "RestartSec": "2",
 		"RestartPreventExitStatus": "2", "NoNewPrivileges": "yes", "AmbientCapabilities": "", "ProtectSystem": "strict",
 		"ProtectHome": "yes", "PrivateTmp": "yes", "PrivateDevices": "yes", "PrivateNetwork": "yes", "PrivateIPC": "yes",
 		"ProtectKernelTunables": "yes", "ProtectKernelModules": "yes", "ProtectKernelLogs": "yes", "ProtectClock": "yes",
@@ -77,12 +77,14 @@ func TestHelperUnitProperties(t *testing.T) {
 		"LogRateLimitIntervalSec": "30s", "LogRateLimitBurst": "20000",
 	}
 	perRole := map[string]map[string]string{
-		"scope": {"CapabilityBoundingSet": "CAP_SETUID CAP_SETGID", "ReadWritePaths": "/sys/fs/cgroup/vrtg.slice",
+		"scope": {"Restart": "always", "CapabilityBoundingSet": "CAP_SETUID CAP_SETGID", "ReadWritePaths": "/sys/fs/cgroup/vrtg.slice",
 			"ProtectProc": "default", "ProcSubset": "pid", "TasksMax": "16", "MemoryMax": "64M"},
-		"vmm": {"CapabilityBoundingSet": "CAP_SETUID CAP_SETGID CAP_SETPCAP", "ReadWritePaths": "/sys/fs/cgroup/vrtg.slice",
+		"vmm": {"Restart": "always", "CapabilityBoundingSet": "CAP_SETUID CAP_SETGID CAP_SETPCAP", "ReadWritePaths": "/sys/fs/cgroup/vrtg.slice",
 			"ProtectProc": "default", "ProcSubset": "all", "TasksMax": "64", "MemoryMax": "128M",
 			"TemporaryFileSystem": "/run:ro", "BindReadOnlyPaths": "/run/systemd/notify"},
-		"fs": {"CapabilityBoundingSet": "CAP_SYS_ADMIN CAP_FOWNER CAP_DAC_READ_SEARCH",
+		// The fs role exits with status 0 when idle; socket activation,
+		// not a restart, starts it again.
+		"fs": {"Restart": "on-failure", "CapabilityBoundingSet": "CAP_SYS_ADMIN CAP_FOWNER CAP_DAC_READ_SEARCH",
 			"ProtectProc": "default", "ProcSubset": "pid", "TasksMax": "32", "MemoryMax": "64M",
 			"TemporaryFileSystem": "/run:ro", "BindReadOnlyPaths": "/run/systemd/notify"},
 	}
@@ -128,7 +130,13 @@ func TestHelperUnitProperties(t *testing.T) {
 				t.Errorf("%s: [Service] %s = %v is set", name, key, v)
 			}
 		}
-		for key, want := range map[string]string{"StartLimitIntervalSec": "300", "StartLimitBurst": "10"} {
+		// The fs role's idle exits and pool-mount restarts count towards
+		// its start limit, so it allows more starts; every role keeps one.
+		burst := "10"
+		if r == "fs" {
+			burst = "30"
+		}
+		for key, want := range map[string]string{"StartLimitIntervalSec": "300", "StartLimitBurst": burst} {
 			if got := u.one(t, "Unit", key); got != want {
 				t.Errorf("%s: [Unit] %s = %q, want %q", name, key, got, want)
 			}

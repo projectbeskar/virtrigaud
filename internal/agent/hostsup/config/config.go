@@ -52,6 +52,9 @@ const (
 	ImagePath = "/usr/share/virtrigaud/helper.json"
 	// MaxBytes bounds the file.
 	MaxBytes = 64 << 10
+	// MaxBytesPerBinding caps projectIDs.maxBytesPerBinding (1 EiB), well
+	// below the largest limit a kernel quota format accepts.
+	MaxBytesPerBinding = 1 << 60
 	// ProtocolVersion is the only protocol version this build speaks.
 	ProtocolVersion = 1
 	// maxLabel bounds a security label.
@@ -146,7 +149,8 @@ type Pool struct {
 	Mount string `json:"mount"`
 	// FSUUID is the filesystem UUID the pool must be on.
 	FSUUID string `json:"fsUUID"`
-	// PoolUUID is the pool marker's UUID.
+	// PoolUUID is the pool marker's UUID (its pool_uuid, as 32 hex digits
+	// or as a dashed UUID).
 	PoolUUID string `json:"poolUUID"`
 }
 
@@ -200,6 +204,7 @@ type Leaves struct {
 var (
 	poolName  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	uuidRe    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	hex32Re   = regexp.MustCompile(`^[0-9a-f]{32}$`) // a pool marker's pool_uuid
 	labelPart = regexp.MustCompile(`^[a-z0-9_]{0,64}$`)
 	sensRe    = regexp.MustCompile(`^(s[0-9]{1,4})?$`)
 )
@@ -285,6 +290,9 @@ func (c *Config) Validate() error {
 	}
 	if c.ProjectIDs.Count > 0 && (c.ProjectIDs.Base == 0 || overflows(c.ProjectIDs.Base, c.ProjectIDs.Count)) {
 		return invalid("projectIDs must start above 0 and end below 2^32")
+	}
+	if c.ProjectIDs.MaxBytesPerBinding > MaxBytesPerBinding {
+		return invalid("projectIDs.maxBytesPerBinding must be at most 2^60")
 	}
 	s := c.SELinux
 	if !labelPart.MatchString(s.User) || !labelPart.MatchString(s.Role) || !labelPart.MatchString(s.Types.VMImage) ||
@@ -381,16 +389,41 @@ func (c *Config) validatePools() error {
 			return invalid("pools[%d].mount must be a clean absolute path other than /", i)
 		case underRun(p.Mount):
 			return invalid("pools[%d].mount %s is under /run, which the helpers cannot reach", i, p.Mount)
+		case hiddenFromHelpers(p.Mount):
+			return invalid("pools[%d].mount %s is under a directory the helpers' units hide or replace", i, p.Mount)
 		case mounts[p.Mount]:
 			return invalid("pools[%d].mount %s listed twice", i, p.Mount)
 		case p.FSUUID != "" && !uuidRe.MatchString(p.FSUUID):
 			return invalid("pools[%d].fsUUID is not a lower-case UUID", i)
-		case p.PoolUUID != "" && !uuidRe.MatchString(p.PoolUUID):
-			return invalid("pools[%d].poolUUID is not a lower-case UUID", i)
+		case p.PoolUUID != "" && !uuidRe.MatchString(p.PoolUUID) && !hex32Re.MatchString(p.PoolUUID):
+			return invalid("pools[%d].poolUUID is not a lower-case UUID or 32 hex digits", i)
+		case zeroUUID(p.FSUUID) || zeroUUID(p.PoolUUID):
+			return invalid("pools[%d]: an all-zero UUID identifies nothing", i)
 		}
 		names[p.Name], mounts[p.Mount] = true, true
 	}
 	return nil
+}
+
+// hiddenDirs are the directories the helper units hide or replace with
+// private ones (ProtectHome=, PrivateTmp=, the kernel file systems,
+// PrivateDevices=): a pool under one would be invisible to the filesystem
+// role, and every request would fail with a misleading reason.
+var hiddenDirs = []string{"/home", "/root", "/tmp", "/var/tmp", "/proc", "/sys", "/dev"}
+
+// hiddenFromHelpers reports whether path is one of hiddenDirs or below one.
+func hiddenFromHelpers(path string) bool {
+	for _, r := range hiddenDirs {
+		if path == r || strings.HasPrefix(path, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// zeroUUID reports whether u is a UUID of only zero digits.
+func zeroUUID(u string) bool {
+	return u != "" && strings.Trim(u, "0-") == ""
 }
 
 // underRun reports whether path is /run, /var/run or below either.

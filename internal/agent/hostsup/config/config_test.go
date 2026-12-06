@@ -291,3 +291,63 @@ func TestConfigDigestStable(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigPoolUUIDForms: a pool's marker UUID is accepted as the marker
+// writes it (32 hex digits) or as a dashed UUID, lower case only; the
+// filesystem UUID is a dashed UUID.
+func TestConfigPoolUUIDForms(t *testing.T) {
+	for _, u := range []string{"0123456789abcdef0123456789abcdef", "01234567-89ab-cdef-0123-456789abcdef", ""} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["poolUUID"] = u })); err != nil {
+			t.Errorf("poolUUID %q refused: %v", u, err)
+		}
+	}
+	for _, u := range []string{"0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcde", "x"} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["poolUUID"] = u })); !errors.Is(err, ErrInvalid) {
+			t.Errorf("poolUUID %q: %v", u, err)
+		}
+	}
+	if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["fsUUID"] = "0123456789abcdef0123456789abcdef" })); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an undashed fsUUID was accepted: %v", err)
+	}
+}
+
+// TestConfigZeroUUIDRefused: an all-zero filesystem or marker UUID is a
+// misconfiguration, never an identity.
+func TestConfigZeroUUIDRefused(t *testing.T) {
+	for key, u := range map[string]string{
+		"fsUUID": "00000000-0000-0000-0000-000000000000", "poolUUID": "00000000000000000000000000000000",
+	} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)[key] = u })); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s %q: %v", key, u, err)
+		}
+	}
+}
+
+// TestConfigPoolHiddenDirsRefused: a pool under a directory the helper
+// units hide or replace (home directories, temporary directories, the
+// kernel file systems) is refused; similar names outside them are not.
+func TestConfigPoolHiddenDirsRefused(t *testing.T) {
+	for _, mount := range []string{"/home", "/home/pool", "/root/pool", "/tmp/pool", "/var/tmp/pool", "/proc/x", "/sys/fs/x", "/dev/shm/pool", "/run/user/1000/pool"} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["mount"] = mount })); !errors.Is(err, ErrInvalid) {
+			t.Errorf("mount %q: %v", mount, err)
+		}
+	}
+	for _, mount := range []string{"/homes/pool", "/srv/tmp", "/var/lib/vrtg/pool", "/devices"} {
+		if _, err := Parse(edited(t, func(m map[string]any) { pool0(m)["mount"] = mount })); err != nil {
+			t.Errorf("mount %q refused: %v", mount, err)
+		}
+	}
+}
+
+// TestConfigMaxBytesPerBindingCapped: the per-binding limit is at most
+// 2^60 bytes, below what the kernel's quota formats accept.
+func TestConfigMaxBytesPerBindingCapped(t *testing.T) {
+	ok := edited(t, func(m map[string]any) { obj(m, "projectIDs")["maxBytesPerBinding"] = uint64(MaxBytesPerBinding) })
+	if _, err := Parse(ok); err != nil {
+		t.Errorf("2^60 refused: %v", err)
+	}
+	bad := edited(t, func(m map[string]any) { obj(m, "projectIDs")["maxBytesPerBinding"] = uint64(MaxBytesPerBinding) + 1 })
+	if _, err := Parse(bad); !errors.Is(err, ErrInvalid) {
+		t.Errorf("2^60+1: %v", err)
+	}
+}

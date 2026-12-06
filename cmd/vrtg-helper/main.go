@@ -25,8 +25,9 @@ limitations under the License.
 // SOCK_SEQPACKET socket; the helper authenticates the agent and audits every
 // request.
 //
-// This version answers IDENTIFY only; every other verb is reserved and
-// answers NOT_IMPLEMENTED.
+// This version answers IDENTIFY in every role and the filesystem verbs
+// (project quotas and labels) in the fs role; every other verb is reserved
+// and answers NOT_IMPLEMENTED.
 //
 // Commands:
 //
@@ -151,7 +152,7 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 		return exitConfig
 	}
 	s, err := server.New(server.Options{
-		Role: r, Config: cfg, Listener: ln, Log: log, Version: version.String(),
+		Role: r, Config: cfg, Listener: ln, Log: log, Version: version.String(), IdleExit: role.IdleExit(r),
 		SeccompFilters: uint32(max(st.SeccompFilters, 0)), // #nosec G115 -- a small non-negative count
 	})
 	if err != nil {

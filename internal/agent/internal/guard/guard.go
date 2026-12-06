@@ -1213,6 +1213,58 @@ const (
 	HelperRateLimitStateChanging Name = "helper-rate-limit-state-changing"
 	// HelperConnectionBudget: a host helper refuses a connection over its overall connection budget without serving it.
 	HelperConnectionBudget Name = "helper-connection-budget"
+	// HelperRateLimitStateChangingRole: a host helper caps the state-changing requests of all its verbs together, on top of each verb's own rate, so that the always-written audit records stay bounded.
+	HelperRateLimitStateChangingRole Name = "helper-rate-limit-state-changing-role"
+	// LabelStructuredCompare: a security label read back from an inode is compared by meaning (user, role, type, sensitivity, category set), not as a string, so the kernel's spelling of adjacent categories never fails a check.
+	LabelStructuredCompare Name = "label-structured-compare"
+	// LabelCategoryRange: a VM label's categories are increasing and within the configured range.
+	LabelCategoryRange Name = "label-category-range"
+	// HelperFSPoolFSUUID: the filesystem helper acts on a pool only when the filesystem under the pool's mount point has the configured filesystem UUID.
+	HelperFSPoolFSUUID Name = "helper-fs-pool-fsuuid"
+	// HelperFSPoolMarker: the filesystem helper acts on a pool only when the pool's marker is an agent-owned regular file carrying the configured pool UUID.
+	HelperFSPoolMarker Name = "helper-fs-pool-marker"
+	// HelperFSPathGrammar: the filesystem helper acts only on the paths its verb's grammar accepts.
+	HelperFSPathGrammar Name = "helper-fs-path-grammar"
+	// HelperFSTargetIdentity: the filesystem helper acts on a target only when its device, inode and birth time are the request's.
+	HelperFSTargetIdentity Name = "helper-fs-target-identity"
+	// HelperFSTargetType: the filesystem helper checks a target's type on a path-only descriptor before opening it, so a FIFO or device is never opened.
+	HelperFSTargetType Name = "helper-fs-target-type"
+	// HelperFSTargetOwner: the filesystem helper acts only on a target owned by the agent.
+	HelperFSTargetOwner Name = "helper-fs-target-owner"
+	// HelperFSTargetNlink: the filesystem helper acts only on a regular file with a single link.
+	HelperFSTargetNlink Name = "helper-fs-target-nlink"
+	// HelperFSReopenNonblock: the filesystem helper reopens a checked target non-blocking and without taking a controlling terminal.
+	HelperFSReopenNonblock Name = "helper-fs-reopen-nonblock"
+	// HelperFSProjectRange: the filesystem helper assigns and clears only project ids within the configured range.
+	HelperFSProjectRange Name = "helper-fs-project-range"
+	// HelperFSProjectOwner: the filesystem helper sets a project id only on a directory without one or with the same one, and clears only the limit of the directory's own project id.
+	HelperFSProjectOwner Name = "helper-fs-project-owner"
+	// HelperFSQuotaNonzero: the filesystem helper refuses a zero hard limit, which the kernel reads as unlimited.
+	HelperFSQuotaNonzero Name = "helper-fs-quota-nonzero"
+	// HelperFSQuotaMax: the filesystem helper refuses a hard limit above the configured per-binding maximum.
+	HelperFSQuotaMax Name = "helper-fs-quota-max"
+	// HelperFSQuotaOverflow: the filesystem helper converts a hard limit to 512-byte blocks rounding up and refuses one that overflows.
+	HelperFSQuotaOverflow Name = "helper-fs-quota-overflow"
+	// HelperFSQuotaAllLimits: the filesystem helper sets the block and inode soft and hard limits together, so an earlier user of the project id leaves no limit behind.
+	HelperFSQuotaAllLimits Name = "helper-fs-quota-all-limits"
+	// HelperFSLabelTypeKind: the filesystem helper gives directories the VM directory type and files the VM image type, never the other.
+	HelperFSLabelTypeKind Name = "helper-fs-label-type-kind"
+	// HelperFSLabelReadback: the filesystem helper reads a label back after setting it and reports a failure unless it is the requested one.
+	HelperFSLabelReadback Name = "helper-fs-label-readback"
+	// HelperFSSELinuxRequired: the filesystem helper relabels only on a host with SELinux enabled.
+	HelperFSSELinuxRequired Name = "helper-fs-selinux-required"
+	// FSHelperVerifyAfterRelabel: the agent verifies a label on its own descriptor after the filesystem helper set it.
+	FSHelperVerifyAfterRelabel Name = "fshelper-verify-after-relabel"
+	// HelperFSQuotaBelowUsage: the filesystem helper never lowers a project's hard limit below the project's current usage.
+	HelperFSQuotaBelowUsage Name = "helper-fs-quota-below-usage"
+	// HelperFSGrowSameProject: the filesystem helper changes the limit of a published binding only when the directory already carries the project id; it never assigns one there.
+	HelperFSGrowSameProject Name = "helper-fs-grow-same-project"
+	// HelperFSPoolFilesystemRoot: the filesystem helper acts on a pool only when the pool root is a mount root showing the root of its filesystem, not an unmounted mount point or a bind of a sub-directory.
+	HelperFSPoolFilesystemRoot Name = "helper-fs-pool-filesystem-root"
+	// HelperIdleExitFSOnly: only the filesystem helper exits when idle; the scope role (the anchor's lifeline) and the vmm role (the workloads' parent) never do.
+	HelperIdleExitFSOnly Name = "helper-idle-exit-fs-only"
+	// HelperIdleExitNoConnection: a helper exits when idle only while no connection is open, so an accepted request is always served first.
+	HelperIdleExitNoConnection Name = "helper-idle-exit-no-connection"
 )
 
 // All lists every guard, in a fixed order.
@@ -1388,5 +1440,11 @@ func All() []Name {
 		HelperPeerUID, HelperPeerUnit, HelperPeerLabel, HelperVerbRole, HelperStrictDecodeRecursive, HelperFDOnlySpawn,
 		HelperControlLane, HelperRateLimit, HelperAuditStateChanging, HelperCapsetSelfCheck, ClientServerAuth,
 		HelperNotDumpable, HelperRateLimitStateChanging, HelperConnectionBudget,
+		HelperRateLimitStateChangingRole, LabelStructuredCompare, LabelCategoryRange, HelperFSPoolFSUUID, HelperFSPoolMarker,
+		HelperFSPathGrammar, HelperFSTargetIdentity, HelperFSTargetType, HelperFSTargetOwner, HelperFSTargetNlink,
+		HelperFSReopenNonblock, HelperFSProjectRange, HelperFSProjectOwner, HelperFSQuotaNonzero, HelperFSQuotaMax,
+		HelperFSQuotaOverflow, HelperFSQuotaAllLimits, HelperFSLabelTypeKind, HelperFSLabelReadback, HelperFSSELinuxRequired,
+		FSHelperVerifyAfterRelabel, HelperFSQuotaBelowUsage, HelperFSGrowSameProject, HelperFSPoolFilesystemRoot,
+		HelperIdleExitFSOnly, HelperIdleExitNoConnection,
 	}
 }

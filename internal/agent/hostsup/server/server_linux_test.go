@@ -446,7 +446,7 @@ func TestServerNotImplemented(t *testing.T) {
 	for _, r := range role.All() {
 		h := start(t, r, nil)
 		for _, v := range role.VerbsOf(r) {
-			if v == role.VerbIdentify {
+			if v == role.VerbIdentify || isFSVerb(v) {
 				continue
 			}
 			expect(t, r.String()+" "+v.String(), h.call(t, v, nil), pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented)

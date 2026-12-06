@@ -32,8 +32,9 @@ limitations under the License.
 // one audit record, except requests refused by their rate limit, which are
 // counted in the periodic summary.
 //
-// This version serves IDENTIFY only. Every other verb of the role answers
-// NOT_IMPLEMENTED; a verb of another role answers VERB_NOT_IN_ROLE.
+// This version serves IDENTIFY and the filesystem role's verbs
+// (fs_linux.go). Every other verb of the role answers NOT_IMPLEMENTED; a
+// verb of another role answers VERB_NOT_IN_ROLE.
 package server
 
 import (
@@ -112,7 +113,13 @@ type Options struct {
 	// SummaryEvery is the audit summary period (default
 	// DefaultSummaryEvery).
 	SummaryEvery time.Duration
+	// IdleExit, when positive, ends Serve (nil) once no connection has been
+	// open for that long; only the fs role may set it (role.IdleExit).
+	IdleExit time.Duration
 
+	// idleChecked, in tests, runs each time the idle timer fires, with
+	// whether the server is exiting.
+	idleChecked func(exiting bool)
 	// hold, in tests, runs while a data verb holds its connection slot.
 	hold func(role.Verb)
 	// accepted and released, in tests, run when a connection takes and
@@ -122,6 +129,8 @@ type Options struct {
 	// system; closedFD runs after the closer closed one.
 	isFUSE   func(fd int) bool
 	closedFD func(fd int)
+	// fs, in tests, replaces the filesystem role's system calls.
+	fs *fsOps
 }
 
 // Server is a running helper server.
@@ -133,6 +142,8 @@ type Server struct {
 
 	// closeQ feeds the closer of descriptors whose close may block.
 	closeQ chan int
+	// activity wakes the idle watch on every accept and release.
+	activity chan struct{}
 
 	mu     sync.Mutex
 	active int
@@ -177,9 +188,12 @@ func New(o Options) (*Server, error) {
 	if o.isFUSE == nil {
 		o.isFUSE = onFUSE
 	}
+	if err := checkIdleExit(o.Role, o.IdleExit); err != nil {
+		return nil, err
+	}
 	return &Server{
 		o: o, auditor: NewAuditor(o.Log, o.Role, o.Now), limiter: NewLimiter(o.Now), digest: o.Config.Digest(),
-		closeQ: make(chan int, closeQueue),
+		closeQ: make(chan int, closeQueue), activity: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -206,6 +220,13 @@ func (s *Server) Serve(ctx context.Context) error {
 		sumStop()
 		s.wg.Wait()
 	}()
+	if s.o.IdleExit > 0 {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.idleWatch(sumCtx, ln)
+		}()
+	}
 	if s.o.Config.Agent.SELinuxLabel == "" && s.o.SELinuxEnabled() {
 		s.o.Log.Info("SELinux is enabled but the configuration names no agent label: the peer label is not checked", "role", s.o.Role.String())
 	}
@@ -241,6 +262,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		s.active++
 		s.mu.Unlock()
+		s.touch()
 		if s.o.accepted != nil {
 			s.o.accepted()
 		}
@@ -251,6 +273,7 @@ func (s *Server) Serve(ctx context.Context) error {
 				s.mu.Lock()
 				s.active--
 				s.mu.Unlock()
+				s.touch()
 				if s.o.released != nil {
 					s.o.released()
 				}
@@ -513,6 +536,9 @@ func (s *Server) dispatch(x *exchange) (pb.Status, string, *pb.Response) {
 			OwnSeccompFilters: s.o.SeccompFilters,
 			ConfigDigest:      s.digest,
 		}}}
+	}
+	if isFSVerb(x.verb) {
+		return s.dispatchFS(x)
 	}
 	// Every other verb of the role is reserved: a later version serves it.
 	return pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented, nil
