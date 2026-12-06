@@ -76,11 +76,9 @@ type fakePeers struct {
 func (f *fakePeers) Peer(*net.UnixConn) (*peercred.Peer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.err != nil {
-		return nil, f.err
-	}
 	p := f.peer
-	return &p, nil
+	// Like the real reader, a failed read may carry what it read first.
+	return &p, f.err
 }
 
 func (f *fakePeers) set(p peercred.Peer, err error) {
@@ -364,6 +362,18 @@ func TestPeerUnreadableRefused(t *testing.T) {
 	expect(t, "unit directory unreadable", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonUnit)
 	h.peers.set(peercred.Peer{UID: 564, PID: 1}, nil)
 	expect(t, "no method", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonUnit)
+}
+
+// TestPeerRefusalRecordsCredentials: a peer whose read failed after its
+// credentials is refused, and the record names its uid and pid.
+func TestPeerRefusalRecordsCredentials(t *testing.T) {
+	h := start(t, role.VMM, nil)
+	h.peers.set(peercred.Peer{UID: 1000, PID: 77}, errors.New("SO_PEERPIDFD: EMFILE"))
+	expect(t, "partial read", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonPeerUnreadable)
+	recs := h.logs.records(msgRequest)
+	if len(recs) != 1 || recs[0]["peer_uid"] != float64(1000) || recs[0]["peer_pid"] != float64(77) {
+		t.Errorf("records = %v", recs)
+	}
 }
 
 // TestPeerLabel: with an agent label configured, a peer with another label,

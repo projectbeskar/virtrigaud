@@ -318,7 +318,8 @@ func (s *Server) serve(x *exchange) (pb.Status, string, *pb.Response) {
 	// (not decoded) whatever the peer, so that a refusal reaches the peer
 	// instead of a reset of a connection closed with its request unread.
 	peer, perr := s.o.Peers.Peer(x.c)
-	if perr == nil {
+	// A failed read may still carry the credentials, for the record.
+	if peer != nil {
 		x.rec.PeerUID, x.rec.PeerPID, x.rec.StartTime = peer.UID, peer.PID, peer.StartTime
 		x.rec.CgroupID, x.rec.CgroupPath, x.rec.Label, x.rec.Method = peer.CgroupID, peer.CgroupPath, peer.Label, peer.Method.String()
 	}
