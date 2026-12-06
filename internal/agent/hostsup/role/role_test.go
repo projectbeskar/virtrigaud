@@ -90,12 +90,12 @@ func TestRoleTableComplete(t *testing.T) {
 	if !slices.Equal(changing, []Verb{VerbEnsureScope, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf, VerbSpawn, VerbReserveSlot, VerbSetProjectQuota, VerbClearQuota, VerbRelabel}) {
 		t.Errorf("state-changing = %v", changing)
 	}
-	if !slices.Equal(limited, []Verb{VerbIdentify, VerbScopeStatus, VerbScanVMM, VerbWait}) {
+	if !slices.Equal(limited, Verbs()) {
 		t.Errorf("rate-limited = %v", limited)
 	}
-	for _, v := range limited {
-		if StateChanging(v) {
-			t.Errorf("%s is rate-limited and state-changing: a state-changing request must never be suppressed", v)
+	for _, v := range Verbs() {
+		if r, _ := RateLimit(v); StateChanging(v) && r != StateChangingRate {
+			t.Errorf("%s: state-changing with rate %+v, want %+v", v, r, StateChangingRate)
 		}
 	}
 	// Every status has a reason set; every reason fits the wire bound.

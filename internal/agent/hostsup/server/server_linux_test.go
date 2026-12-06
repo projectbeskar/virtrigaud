@@ -657,9 +657,11 @@ func TestServerAuditOnePerRequest(t *testing.T) {
 	}
 }
 
-// TestServerAuditStateChangingUnsampled: once the audit budget of cheap
-// requests is spent, their records are suppressed (and counted), while
-// every state-changing request, and every refusal of one, is still logged.
+// TestServerAuditStateChangingUnsampled: once the audit budget is spent,
+// cheap requests and every refusal before a verb's handler (a state-changing
+// verb outside the role, or refused for the control lane, included) are
+// suppressed and counted, while every state-changing request that reaches
+// its handler is still logged.
 func TestServerAuditStateChangingUnsampled(t *testing.T) {
 	saved := auditBudget
 	auditBudget = role.Rate{PerSec: 1, Burst: 3}
@@ -671,30 +673,57 @@ func TestServerAuditStateChangingUnsampled(t *testing.T) {
 	if n := len(h.logs.records(msgRequest)); n != 3 {
 		t.Fatalf("%d records of cheap requests, want the budget of 3", n)
 	}
-	h.call(t, role.VerbCreateLeaf, nil)  // state-changing, served (not implemented)
-	h.call(t, role.VerbRelabel, nil)     // state-changing, refused (not in role)
-	h.call(t, role.VerbReserveSlot, nil) // state-changing, served
+	h.call(t, role.VerbCreateLeaf, nil)  // state-changing, reaches its handler
+	h.call(t, role.VerbRelabel, nil)     // state-changing, refused before (not in role)
+	h.call(t, role.VerbReserveSlot, nil) // state-changing, reaches its handler
 	recs := h.logs.records(msgRequest)
-	if len(recs) != 6 {
-		t.Fatalf("%d records, want 6: a state-changing request was suppressed", len(recs))
+	if len(recs) != 5 {
+		t.Fatalf("%d records, want 5: a dispatched state-changing request was suppressed, or a refusal was not", len(recs))
 	}
-	for i, verb := range []string{"CREATE_LEAF", "RELABEL", "RESERVE_SLOT"} {
+	for i, verb := range []string{"CREATE_LEAF", "RESERVE_SLOT"} {
 		if recs[3+i]["verb"] != verb {
 			t.Errorf("record %d = %v, want %s", 3+i, recs[3+i]["verb"], verb)
 		}
 	}
-	// A state-changing refusal for the control lane is logged too.
-	h2, release := heldData(t, role.MaxDataConnections, nil)
-	before := len(h2.logs.records(msgRequest))
-	h2.call(t, role.VerbReserveSlot, nil)
-	if got := h2.logs.records(msgRequest); len(got) != before+1 || got[len(got)-1]["reason"] != role.ReasonControlReserved {
-		t.Errorf("the BUSY refusal of RESERVE_SLOT was not logged")
-	}
-	release()
 	h.s.auditor.Summary()
 	sum := h.logs.records(msgSummary)
-	if len(sum) != 1 || sum[0]["suppressed"] != float64(2) {
-		t.Errorf("summary = %v, want 2 suppressed", sum)
+	if len(sum) != 1 || sum[0]["suppressed"] != float64(3) || asMap(sum[0]["refused"])["RELABEL/VERB_NOT_IN_ROLE"] != float64(1) {
+		t.Errorf("summary = %v, want 3 suppressed and the refusal counted", sum)
+	}
+	// A state-changing request refused for the control lane changed
+	// nothing: it is audited within the budget, not always.
+	h2, release := heldData(t, role.MaxDataConnections, nil)
+	recsBefore := len(h2.logs.records(msgRequest))
+	h2.call(t, role.VerbReserveSlot, nil)
+	if got := h2.logs.records(msgRequest); len(got) != recsBefore+1 || got[len(got)-1]["reason"] != role.ReasonControlReserved {
+		t.Errorf("the BUSY refusal within the budget was not logged")
+	}
+	release()
+}
+
+// TestServerRateLimitStateChanging: each state-changing verb has its own
+// bucket; a request over it is answered BUSY, gets no record (it changed
+// nothing) and is counted; another state-changing verb is unaffected.
+func TestServerRateLimitStateChanging(t *testing.T) {
+	h := start(t, role.VMM, nil)
+	rate := role.StateChangingRate
+	for i := 0; i < rate.Burst; i++ {
+		expect(t, "within the burst", h.call(t, role.VerbCreateLeaf, nil), pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented)
+	}
+	expect(t, "over the burst", h.call(t, role.VerbCreateLeaf, nil), pb.Status_BUSY, role.ReasonRateLimited)
+	if n := len(h.logs.records(msgRequest)); n != rate.Burst {
+		t.Errorf("%d records, want %d: a rate-limited request was logged", n, rate.Burst)
+	}
+	expect(t, "another verb", h.call(t, role.VerbKillLeaf, nil), pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented)
+	h.clock.add(time.Second)
+	for i := 0; i < rate.PerSec; i++ {
+		expect(t, "after a second", h.call(t, role.VerbCreateLeaf, nil), pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented)
+	}
+	expect(t, "over the rate", h.call(t, role.VerbCreateLeaf, nil), pb.Status_BUSY, role.ReasonRateLimited)
+	h.s.auditor.Summary()
+	sums := h.logs.records(msgSummary)
+	if len(sums) != 1 || asMap(sums[0]["rate_limited"])["CREATE_LEAF"] != float64(2) {
+		t.Errorf("summary = %v, want 2 rate-limited CREATE_LEAF", sums)
 	}
 }
 

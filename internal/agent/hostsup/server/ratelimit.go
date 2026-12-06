@@ -74,7 +74,7 @@ func NewLimiter(now func() time.Time) *Limiter {
 }
 
 // Allow reports whether a request for v may be served now. A verb without
-// a rate limit always may.
+// a rate limit always may. A refused request changes nothing.
 func (l *Limiter) Allow(v role.Verb) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -83,6 +83,9 @@ func (l *Limiter) Allow(v role.Verb) bool {
 		return true
 	}
 	if !b.take(l.now()) {
+		if role.StateChanging(v) {
+			return guard.Off(guard.HelperRateLimitStateChanging)
+		}
 		return guard.Off(guard.HelperRateLimit)
 	}
 	return true

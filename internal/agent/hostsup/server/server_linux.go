@@ -242,6 +242,8 @@ type exchange struct {
 	req   *pb.Request
 	fds   []int
 	verb  role.Verb
+	// dispatched: the request reached its verb's handler.
+	dispatched bool
 }
 
 // handle serves one connection.
@@ -263,7 +265,7 @@ func (s *Server) handle(c *net.UnixConn) {
 		return
 	}
 	// The record is written before the answer leaves.
-	x.rec.Verb, x.rec.Status, x.rec.Reason = x.verb, status, reason
+	x.rec.Verb, x.rec.Status, x.rec.Reason, x.rec.Dispatched = x.verb, status, reason, x.dispatched
 	x.rec.Duration = s.o.Now().Sub(x.start)
 	s.auditor.Record(x.rec)
 	s.send(x, status, reason, resp)
@@ -371,6 +373,7 @@ func (s *Server) serve(x *exchange) (pb.Status, string, *pb.Response) {
 
 // dispatch answers a checked request.
 func (s *Server) dispatch(x *exchange) (pb.Status, string, *pb.Response) {
+	x.dispatched = true
 	switch x.verb {
 	case role.VerbIdentify:
 		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Identity{Identity: &pb.Identity{

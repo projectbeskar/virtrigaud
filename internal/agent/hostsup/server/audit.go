@@ -95,6 +95,9 @@ type Record struct {
 	Reason string
 	// Duration is how long the request took.
 	Duration time.Duration
+	// Dispatched says the request reached its verb's handler (it passed
+	// the peer, decode, role, lane and rate checks).
+	Dispatched bool
 }
 
 // Auditor writes the audit records of a helper and keeps the counters of
@@ -127,8 +130,9 @@ func (a *Auditor) reset() {
 }
 
 // Record counts a response and writes its record: always for a
-// state-changing verb, otherwise within the audit budget (beyond it the
-// record is counted as suppressed in the summary).
+// state-changing verb that reached its handler, otherwise within the audit
+// budget (beyond it the record is counted as suppressed in the summary).
+// A refusal before the handler changed nothing, so it shares the budget.
 func (a *Auditor) Record(r Record) {
 	a.mu.Lock()
 	if r.Status == pb.Status_OK {
@@ -136,7 +140,7 @@ func (a *Auditor) Record(r Record) {
 	} else {
 		a.refused[r.Verb.String()+"/"+r.Status.String()]++
 	}
-	always := role.StateChanging(r.Verb) && !guard.Off(guard.HelperAuditStateChanging)
+	always := r.Dispatched && role.StateChanging(r.Verb) && !guard.Off(guard.HelperAuditStateChanging)
 	write := always || a.budget.take(a.now())
 	if !write {
 		a.suppressed++
