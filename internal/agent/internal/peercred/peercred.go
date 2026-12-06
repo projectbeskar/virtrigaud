@@ -229,10 +229,10 @@ func ParseCgroupV2(b []byte) (string, error) {
 	return path, nil
 }
 
-// ParseStatusIDs returns the thread group id (Tgid) and the real uid (the
-// first Uid field) of a /proc/<pid>/status file. A missing or malformed
-// line is an error.
-func ParseStatusIDs(b []byte) (tgid int64, ruid uint32, err error) {
+// ParseStatusIDs returns the thread group id (Tgid) and the four uids of
+// the Uid line (real, effective, saved set, file system) of a
+// /proc/<pid>/status file. A missing or malformed line is an error.
+func ParseStatusIDs(b []byte) (tgid int64, uids [4]uint32, err error) {
 	var haveTgid, haveUID bool
 	for _, line := range strings.Split(string(b), "\n") {
 		k, v, ok := strings.Cut(line, ":")
@@ -243,28 +243,31 @@ func ParseStatusIDs(b []byte) (tgid int64, ruid uint32, err error) {
 		switch k {
 		case "Tgid":
 			if len(f) != 1 {
-				return 0, 0, errors.New("parse status: malformed Tgid")
+				return 0, uids, errors.New("parse status: malformed Tgid")
 			}
 			n, perr := strconv.ParseInt(f[0], 10, 64)
 			if perr != nil || n <= 0 {
-				return 0, 0, errors.New("parse status: malformed Tgid")
+				return 0, uids, errors.New("parse status: malformed Tgid")
 			}
 			tgid, haveTgid = n, true
 		case "Uid":
-			if len(f) != 4 {
-				return 0, 0, errors.New("parse status: malformed Uid")
+			if len(f) != len(uids) {
+				return 0, uids, errors.New("parse status: malformed Uid")
 			}
-			n, perr := strconv.ParseUint(f[0], 10, 32)
-			if perr != nil {
-				return 0, 0, errors.New("parse status: malformed Uid")
+			for i := range uids {
+				n, perr := strconv.ParseUint(f[i], 10, 32)
+				if perr != nil {
+					return 0, uids, errors.New("parse status: malformed Uid")
+				}
+				uids[i] = uint32(n)
 			}
-			ruid, haveUID = uint32(n), true
+			haveUID = true
 		}
 	}
 	if !haveTgid || !haveUID {
-		return 0, 0, errors.New("parse status: no Tgid or Uid line")
+		return 0, uids, errors.New("parse status: no Tgid or Uid line")
 	}
-	return tgid, ruid, nil
+	return tgid, uids, nil
 }
 
 // ParseStartTime returns the start time (field 22) of a /proc/<pid>/stat

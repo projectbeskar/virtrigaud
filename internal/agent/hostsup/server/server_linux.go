@@ -279,7 +279,11 @@ func onFUSE(fd int) bool {
 // closeFDs closes received descriptors without letting one wedge the
 // connection: a descriptor on FUSE (or of an unknown file system) goes to
 // the closer goroutine; the others are closed here. A full queue (the
-// closer is itself blocked) leaves no choice but closing here.
+// closer is itself blocked) leaves no choice but closing here. The closer
+// therefore bounds, but does not remove, the wedge: one blocked close plus
+// closeQueue queued descriptors are absorbed, and the next one blocks this
+// connection's goroutine. Verbs that accept descriptors must also cap them
+// per peer.
 func (s *Server) closeFDs(fds []int) {
 	for _, fd := range fds {
 		if !s.o.isFUSE(fd) {

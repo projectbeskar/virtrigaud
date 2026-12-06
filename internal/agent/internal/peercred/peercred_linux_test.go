@@ -423,6 +423,8 @@ func TestPeerThreadRefused(t *testing.T) {
 	}{
 		{"thread", statusFile(testPID+1, 564)},
 		{"other real uid", statusFile(testPID, 0)},
+		{"other effective uid", "Tgid:\t" + strconv.Itoa(testPID) + "\nUid:\t564\t0\t564\t564\n"},
+		{"other file system uid", "Tgid:\t" + strconv.Itoa(testPID) + "\nUid:\t564\t564\t564\t0\n"},
 		{"no Tgid", "Uid:\t564\t564\t564\t564\n"},
 		{"malformed Uid", "Tgid:\t4242\nUid:\t564\n"},
 	} {
@@ -436,8 +438,24 @@ func TestPeerThreadRefused(t *testing.T) {
 			}
 		}
 	}
-	if tgid, uid, err := ParseStatusIDs([]byte(statusFile(testPID, 564))); err != nil || tgid != testPID || uid != 564 {
-		t.Errorf("ParseStatusIDs = %d, %d, %v", tgid, uid, err)
+	if tgid, uids, err := ParseStatusIDs([]byte(statusFile(testPID, 564))); err != nil || tgid != testPID || uids != [4]uint32{564, 564, 564, 564} {
+		t.Errorf("ParseStatusIDs = %d, %v, %v", tgid, uids, err)
+	}
+}
+
+// TestPidfdInfoUnsupported: the errors of a kernel that cannot answer
+// PIDFD_GET_INFO (including EINVAL before 6.13) fall back to the pidfd and
+// /proc read; any other error refuses the peer.
+func TestPidfdInfoUnsupported(t *testing.T) {
+	for _, e := range []error{unix.ENOTTY, unix.EOPNOTSUPP, unix.EINVAL} {
+		if !pidfdInfoUnsupported(e) {
+			t.Errorf("%v: not treated as unsupported", e)
+		}
+	}
+	for _, e := range []error{unix.ESRCH, unix.EBADF, unix.EPERM, unix.EFAULT, nil} {
+		if pidfdInfoUnsupported(e) {
+			t.Errorf("%v: treated as unsupported", e)
+		}
 	}
 }
 

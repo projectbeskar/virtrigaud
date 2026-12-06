@@ -201,29 +201,33 @@ func (r *SysReader) startTime(pid int32) (uint64, error) {
 }
 
 // checkStatus reads /proc/<pid>/status and requires Tgid == pid (a process,
-// not a thread id, which /proc also resolves) and the real uid equal to the
-// connecting uid.
+// not a thread id, which /proc also resolves) and all four uids (real,
+// effective, saved set, file system) equal to the connecting uid. The
+// connection carries the effective uid; requiring all four refuses a
+// process that changed identity part way.
 func (r *SysReader) checkStatus(pid int32, uid uint32) error {
 	b, err := r.sys.readFile(r.procPath(pid, "status"))
 	if err != nil {
 		return fmt.Errorf("read peer status: %w", err)
 	}
-	tgid, ruid, err := ParseStatusIDs(b)
+	tgid, uids, err := ParseStatusIDs(b)
 	if err != nil {
 		return fmt.Errorf("read peer status: %w", err)
 	}
 	if tgid != int64(pid) {
 		return fmt.Errorf("read peer status: pid %d is a thread of %d", pid, tgid)
 	}
-	if ruid != uid {
-		return fmt.Errorf("read peer status: real uid %d, the connection's is %d", ruid, uid)
+	for _, u := range uids {
+		if u != uid {
+			return fmt.Errorf("read peer status: uids %v, the connection's is %d", uids, uid)
+		}
 	}
 	return nil
 }
 
 // readProc fills the start time and the cgroup path of p from /proc, after
 // checking that the pid is a process (not a thread of another one) whose
-// real uid is the connecting uid.
+// uids are all the connecting uid.
 func (r *SysReader) readProc(p *Peer, uid uint32) error {
 	if err := r.checkStatus(p.PID, uid); err != nil {
 		return err
@@ -313,7 +317,7 @@ func PidfdPID(pidfd int, proc string) int {
 func pidfdCgroup(pidfd int) (int32, uint64, error) {
 	info := unix.PidfdInfo{Mask: unix.PIDFD_INFO_CGROUPID}
 	if err := unix.IoctlPidfdInfo(pidfd, &info); err != nil {
-		if errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EOPNOTSUPP) {
+		if pidfdInfoUnsupported(err) {
 			return 0, 0, errNoPidfdInfo
 		}
 		return 0, 0, fmt.Errorf("pidfd info: %w", err)
@@ -322,6 +326,16 @@ func pidfdCgroup(pidfd int) (int32, uint64, error) {
 		return 0, 0, errNoPidfdInfo
 	}
 	return int32(info.Pid), info.Cgroupid, nil // #nosec G115 -- a pid fits in int32
+}
+
+// pidfdInfoUnsupported reports whether a PIDFD_GET_INFO error means the
+// kernel cannot answer it: ENOTTY or EOPNOTSUPP where the ioctl is unknown,
+// and EINVAL on kernels that know pidfd ioctls but not this one (before
+// 6.13). Such a peer falls back to /proc while its pidfd is held, which
+// still verifies the pid afterwards and checks the status ids, so this is
+// not a downgrade to the unpinned read. Every other error refuses the peer.
+func pidfdInfoUnsupported(err error) bool {
+	return errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL)
 }
 
 // peerSec reads a socket's peer label; no label (ENOPROTOOPT: no security
