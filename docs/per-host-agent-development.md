@@ -2408,10 +2408,11 @@ reaches systemd (PID 1) can have it start any service, whatever its own
 capabilities, so the `scope` role is host root by design; its whole input is
 "make sure the scope exists" and "read it back", with no parameters and no
 file descriptors. The `vmm` and `fs` roles cannot reach PID 1 or the system bus
-by path. On a host without SELinux that is defence in depth only: the roles
+by path, and every role is non-dumpable, so no role can go through another's
+`/proc/<pid>/root`. On a host without SELinux that is defence in depth only: the roles
 run as root, a compromised `vmm` role can start a process in the agent's
 cgroup under the agent's uid (and so pass another role's peer checks), and a
-root process may reach another root process's `/run` through `/proc`. The
+root process may reach the `/run` of another root process on the host (not a helper) through `/proc`. The
 roles therefore trust one another on such hosts. Only an enforcing SELinux
 policy that confines each role (planned, not part of this version) makes the
 split a real boundary, and only the peer label check (below) stops the
@@ -2438,7 +2439,10 @@ impersonation.
 - Each role serves at most 16 connections at once, of which 4 are kept for
   the control verbs (`IDENTIFY`, `SCOPE_STATUS`, `ENSURE_SCOPE`, `KILL_LEAF`,
   `KILL_HELPERS`, `REMOVE_LEAF`): long waits can never stop a kill. A data verb
-  that would take a kept connection gets `BUSY` (`control_lane_reserved`).
+  that would take a kept connection gets `BUSY` (`control_lane_reserved`). A
+  connection over the 16 is answered `BUSY` (`lanes_full`) without being
+  read; a client whose request is already queued may read a connection
+  reset instead, which the agent treats the same (`helper_unavailable`).
 - A connection must send its request within 1 s; after that the verb's own
   deadline applies: 5 s, or 35 s for `WAIT` (its long-poll is at most
   30 s).
@@ -2472,7 +2476,11 @@ The agent, before it sends anything, requires the server end of the
 connection to be root (`SO_PEERCRED`) and, when the configuration names a
 label for the role, to have it. The sockets live in `/run/virtrigaud-helper`,
 made by tmpfiles as `0750 root virtrigaud-agent`, so only root can place a
-socket there. At `IDENTIFY` the agent also requires the protocol version, the
+socket there. Under socket activation the listening socket is systemd's, so
+`SO_PEERCRED` names its creator (PID 1): the uid-0 check proves the socket is
+systemd's in that directory, not which process serves it. The label check
+is the stronger one, because systemd labels the socket from the service
+executable's context. At `IDENTIFY` the agent also requires the protocol version, the
 role it dialled, and the digest of the helper configuration to equal its own
 reading of the file.
 

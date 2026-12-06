@@ -6,6 +6,11 @@
 # ReadWritePaths= in a later version). It holds CAP_SYS_ADMIN, CAP_FOWNER and
 # CAP_DAC_READ_SEARCH and keeps them effective. It cannot reach PID 1 or the
 # system bus by path (TemporaryFileSystem=/run:ro).
+# Every helper makes itself non-dumpable at start, so no other helper
+# role can reach its /proc/<pid>/root (and through the scope role, PID 1).
+# That does not cover other root processes on the host: on a host without
+# SELinux the cut-off is defence in depth only, since this root process may
+# still reach such a process's /run through /proc.
 #
 # ProtectProc=default with ProcSubset=pid: where the kernel cannot report the
 # peer's cgroup through its pidfd, the helper reads the agent's
