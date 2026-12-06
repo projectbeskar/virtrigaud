@@ -12,10 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/agent/hostsup/server`: `SET_PROJECT_QUOTA` reads the id's usage (`Q_XGETQUOTA`) and refuses a limit that lowers the current one below it (`OUT_OF_RANGE`, `below_usage`); a grow on a published binding never assigns a project id; each pool must be a mount root showing its filesystem's root in `/proc/self/mountinfo` (an unmounted mount point or a sub-directory bind is refused); a pool mount point that cannot be opened is `UNSUPPORTED_HOST` (`mount`); a request refused by the grammar leaves no agent text in the audit record or log.
 - `internal/agent/hostsup/config`, `internal/agent/hostsup/fsverb`: An all-zero filesystem or marker UUID is refused; pools under `/home`, `/root`, `/tmp`, `/var/tmp`, `/proc`, `/sys` and `/dev` are refused like `/run`; `maxBytesPerBinding` is capped at 2^60.
 - `internal/agent/storage/fshelper`: An inode without a birth time is never named for the helper.
-- `internal/agent/internal/guard`: Guards for the usage check, the grow rule and the filesystem-root check.
+- `internal/agent/internal/guard`: Guards for the usage check, the grow rule, the filesystem-root check and the idle exit (fs role only, never with a connection open).
 
 ### Changed
-- `docs/per-host-agent-development.md`, `packaging/systemd/vrtg-helper-fs.service`: The pool drop-in also orders the helper after each pool's mount and ties it to the mount unit (`RequiresMountsFor=`, `BindsTo=`, `PartOf=`); a manual remount needs a helper restart; a note that project quotas do not bind a file's owner, so VM uids must never own binding files; the list of what still needs a real host.
+- `internal/agent/hostsup/server`, `internal/agent/hostsup/role`, `cmd/vrtg-helper`: The fs role exits after a minute with no open connection (it serves every accepted request first) so that socket activation starts it with a fresh view of the pools; the scope and vmm roles never exit when idle, and a server built for them with an idle exit is refused.
+- `docs/per-host-agent-development.md`, `packaging/systemd/vrtg-helper-fs.service`: The pool drop-in only orders the helper after each pool's mount and restarts it with it (`After=`, `PartOf=`), never requires a pool, so one pool down does not stop the others; the fs unit restarts on failure only and allows 30 starts in five minutes, with how a flapping mount still trips it and how to recover; a note that project quotas do not bind a file's owner, so VM uids must never own binding files; the list of what still needs a real host.
 
 ### Why
 An independent security review of the filesystem role asked for these.
