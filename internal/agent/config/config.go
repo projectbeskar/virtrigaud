@@ -106,6 +106,8 @@ const (
 	// FlagDevStorageConfig names the development-only local storage
 	// configuration file flag.
 	FlagDevStorageConfig = "dev-storage-config"
+	// FlagDevHostHelper names the development-only host helper flag.
+	FlagDevHostHelper = "dev-host-helper"
 )
 
 // ExecutorNone is the no-op executor's name.
@@ -117,6 +119,14 @@ const ExecutorFake = "fake"
 // ExecutorFakeStorage is the development-only executor of fake VMs on real
 // local storage (Linux only).
 const ExecutorFakeStorage = "fakestorage"
+
+// Values of FlagDevHostHelper.
+const (
+	// HostHelperOff: the agent does not talk to the host helpers.
+	HostHelperOff = "off"
+	// HostHelperIdentify: the agent identifies every host helper at start.
+	HostHelperIdentify = "identify"
+)
 
 // ErrDevOnly is returned when a release build is asked for a
 // development-only setting.
@@ -167,6 +177,12 @@ type Config struct {
 	// image sources, the development VM uid range); required by the
 	// fakestorage executor (development builds only).
 	DevStorageConfig string
+	// DevHostHelper says what the agent does with the privileged host
+	// helpers at start (development builds only): unset or HostHelperOff,
+	// nothing; HostHelperIdentify, ask each helper who it is and refuse to
+	// start unless every one authenticates as root and matches the
+	// protocol version and the helper configuration.
+	DevHostHelper string
 }
 
 // Register registers the agent's flags on fs with their defaults and returns
@@ -187,6 +203,7 @@ func Register(fs *flag.FlagSet) *Config {
 	fs.IntVar(&c.AuditRetainEvents, FlagAuditRetainEvents, 0, "development builds only: the newest audit events the operation store keeps (0: 100000); the system journal keeps every event")
 	fs.Int64Var(&c.AuditRetainBytes, FlagAuditRetainBytes, 0, "development builds only: the record bytes of the audit events the operation store keeps (0: 32 MiB)")
 	fs.StringVar(&c.DevStorageConfig, FlagDevStorageConfig, "", "development builds only: the local storage configuration file (pools, image sources, VM uid range) of the fakestorage executor")
+	fs.StringVar(&c.DevHostHelper, FlagDevHostHelper, "", "development builds only: off, or identify (at start, identify the privileged host helpers and refuse to start unless each one authenticates and matches)")
 	return c
 }
 
@@ -241,6 +258,14 @@ func (c *Config) Validate() error {
 	}
 	if c.DevStorageConfig != "" && !DevBuild {
 		return fmt.Errorf("--%s: %w", FlagDevStorageConfig, ErrDevOnly)
+	}
+	if c.DevHostHelper != "" {
+		if !DevBuild {
+			return fmt.Errorf("--%s: %w", FlagDevHostHelper, ErrDevOnly)
+		}
+		if c.DevHostHelper != HostHelperOff && c.DevHostHelper != HostHelperIdentify {
+			return fmt.Errorf("--%s=%q is not %s or %s", FlagDevHostHelper, c.DevHostHelper, HostHelperOff, HostHelperIdentify)
+		}
 	}
 	for name, v := range map[string]int64{FlagAuditRetainEvents: int64(c.AuditRetainEvents), FlagAuditRetainBytes: c.AuditRetainBytes} {
 		switch {

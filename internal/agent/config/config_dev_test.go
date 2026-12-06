@@ -56,3 +56,16 @@ func TestDevBuildSettings(t *testing.T) {
 		t.Fatalf("enrolment = %+v, %v", en, err)
 	}
 }
+
+// TestHelperFlagDev: a development build accepts off and identify for the
+// host helper flag and refuses anything else.
+func TestHelperFlagDev(t *testing.T) {
+	for _, v := range []string{config.HostHelperOff, config.HostHelperIdentify} {
+		if err := parse(t, "--dev-host-helper="+v).Validate(); err != nil {
+			t.Errorf("--dev-host-helper=%s: %v", v, err)
+		}
+	}
+	if err := parse(t, "--dev-host-helper=on").Validate(); err == nil {
+		t.Error("--dev-host-helper=on accepted")
+	}
+}
