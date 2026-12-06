@@ -18,6 +18,7 @@ package server
 
 import (
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"sync"
@@ -69,6 +70,28 @@ const (
 	// refusalLogEvery is the shortest interval between two log lines of the
 	// same kind of refusal; the lines carry the count suppressed since.
 	refusalLogEvery = 30 * time.Second
+)
+
+// Lingering on a refused connection. In TLS 1.3 the agent refuses a client
+// certificate after the client finished its handshake, and the client is
+// already writing (a gRPC client sends its preface and settings at once).
+// Were the agent to close the socket outright, the kernel would answer those
+// writes with a reset; the client's write fails, and gRPC closes the
+// connection before its reader reads the agent's alert, so a refused
+// Provider sees an unreachable agent instead of a refusal. The agent instead
+// half-closes the connection after the alert and drains it until the client
+// hangs up, within bounds: only a connection whose client sent its last
+// flight lingers (not a silent one, nor one refused before or stalled during
+// the handshake), for refusalLinger and refusalDrainLimit bytes at most, and
+// no more than maxLingering at once (beyond that it is closed outright). A
+// lingering connection holds no handshake slot.
+const (
+	// refusalLinger bounds how long a refused connection lingers.
+	refusalLinger = 2 * time.Second
+	// refusalDrainLimit bounds what a lingering connection reads.
+	refusalDrainLimit = 64 << 10
+	// maxLingering bounds the connections lingering at once.
+	maxLingering = 64
 )
 
 // Throttle configures the pre-handshake throttle; a zero field takes its
@@ -240,12 +263,19 @@ type throttle struct {
 	sourceGate, slotGate logGate
 	sourceRefused        atomic.Uint64
 	slotRefused          atomic.Uint64
+	// lingering counts the refused connections lingering now; lingerSet
+	// holds them (under lingerMu), so that Shutdown can end them.
+	lingering atomic.Int32
+	lingerMu  sync.Mutex
+	lingerSet map[*acceptedConn]struct{}
+	stopped   bool
 }
 
 func newThrottle(cfg Throttle, log logr.Logger, now func() time.Time) *throttle {
 	cfg = cfg.withDefaults()
 	return &throttle{cfg: cfg, sources: newSourceLimiter(cfg.PerSourceRate, cfg.PerSourceBurst),
 		slots: make(chan struct{}, cfg.MaxHandshakes), log: log, now: now, hsBySource: map[string]int{},
+		lingerSet:  map[*acceptedConn]struct{}{},
 		sourceGate: logGate{every: refusalLogEvery}, slotGate: logGate{every: refusalLogEvery}}
 }
 
@@ -268,7 +298,7 @@ func (l *throttleListener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		if l.t.sources.allow(sourceOf(c), l.t.now()) {
-			return c, nil
+			return &acceptedConn{Conn: c, t: l.t}, nil
 		}
 		_ = c.Close()
 		l.t.sourceRefused.Add(1)
@@ -276,6 +306,91 @@ func (l *throttleListener) Accept() (net.Conn, error) {
 			l.t.log.Info("connection refused before the handshake: source above its rate", "suppressedSinceLast", n,
 				"refusedTotal", l.t.sourceRefused.Load())
 		}
+	}
+}
+
+// acceptedConn is a connection the throttle let through. Closing it closes
+// the socket, unless it lingers (see linger and refusalLinger): its own
+// close then comes when the client hangs up or the linger ends, and gRPC's
+// close of a connection whose handshake failed does nothing.
+type acceptedConn struct {
+	net.Conn
+	t        *throttle
+	once     sync.Once
+	lingered atomic.Bool
+}
+
+// Close implements net.Conn.
+func (c *acceptedConn) Close() error {
+	if c.lingered.Load() {
+		return nil
+	}
+	return c.Conn.Close()
+}
+
+// linger closes the connection after a refused handshake without resetting
+// it: the write side is shut (the alert already written is followed by a
+// FIN) and what the client sends is read and discarded until it hangs up,
+// for refusalLinger and refusalDrainLimit bytes at most. Beyond maxLingering
+// lingering connections, or on a connection that cannot half-close, it
+// closes the connection outright.
+func (c *acceptedConn) linger() {
+	c.once.Do(func() {
+		cw, ok := c.Conn.(interface{ CloseWrite() error })
+		if !ok || guard.Off(guard.RefusalLinger) {
+			_ = c.Conn.Close()
+			return
+		}
+		if !c.t.startLinger(c) {
+			_ = c.Conn.Close()
+			return
+		}
+		c.lingered.Store(true)
+		_ = cw.CloseWrite()
+		go func() {
+			defer c.t.endLinger(c)
+			defer func() { _ = c.Conn.Close() }()
+			_ = c.SetReadDeadline(c.t.now().Add(refusalLinger))
+			_, _ = io.CopyN(io.Discard, c.Conn, refusalDrainLimit)
+		}()
+	})
+}
+
+// startLinger registers c as lingering; it refuses beyond maxLingering and
+// once the server stopped.
+func (t *throttle) startLinger(c *acceptedConn) bool {
+	t.lingerMu.Lock()
+	defer t.lingerMu.Unlock()
+	if t.stopped || t.lingering.Load() >= maxLingering {
+		return false
+	}
+	t.lingering.Add(1)
+	t.lingerSet[c] = struct{}{}
+	return true
+}
+
+// endLinger removes c from the lingering connections.
+func (t *throttle) endLinger(c *acceptedConn) {
+	t.lingerMu.Lock()
+	defer t.lingerMu.Unlock()
+	if _, ok := t.lingerSet[c]; ok {
+		delete(t.lingerSet, c)
+		t.lingering.Add(-1)
+	}
+}
+
+// stop closes every lingering connection and refuses new lingers: a stopped
+// server leaves no connection behind.
+func (t *throttle) stop() {
+	t.lingerMu.Lock()
+	t.stopped = true
+	conns := make([]*acceptedConn, 0, len(t.lingerSet))
+	for c := range t.lingerSet {
+		conns = append(conns, c)
+	}
+	t.lingerMu.Unlock()
+	for _, c := range conns {
+		_ = c.Conn.Close()
 	}
 }
 
@@ -293,6 +408,28 @@ type conn struct {
 
 	mu   sync.Mutex
 	held bool
+	// wrote is set once the server wrote anything (its first flight);
+	// flight once the client sent anything after that (its last flight,
+	// which carries its certificate); done once the handshake succeeded.
+	wrote, flight, done atomic.Bool
+}
+
+// Read implements net.Conn.
+func (c *conn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 && !c.done.Load() && c.wrote.Load() {
+		c.flight.Store(true)
+	}
+	return n, err
+}
+
+// Write implements net.Conn.
+func (c *conn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if n > 0 && !c.done.Load() {
+		c.wrote.Store(true)
+	}
+	return n, err
 }
 
 // acquire takes a handshake slot for this connection; it is called when the
@@ -334,8 +471,15 @@ func (c *conn) acquire() error {
 // credentials close a connection whose handshake failed before
 // ServerHandshake returns, so a client could otherwise see the close and
 // reconnect while the slot was still held.
+//
+// A handshake that fails after the client sent its last flight (the agent
+// refused its certificate) lingers instead of closing (see refusalLinger).
 func (c *conn) Close() error {
 	c.release()
+	if a, ok := c.Conn.(*acceptedConn); ok && !c.done.Load() && c.flight.Load() {
+		a.linger()
+		return nil
+	}
 	return c.Conn.Close()
 }
 
@@ -401,7 +545,11 @@ func (c *cappedCreds) ServerHandshake(raw net.Conn) (net.Conn, credentials.AuthI
 	cn := &conn{Conn: raw, t: c.t, source: sourceOf(raw)}
 	defer cn.release()
 	_ = raw.SetReadDeadline(c.t.now().Add(c.t.cfg.HelloTimeout))
-	return c.TransportCredentials.ServerHandshake(cn)
+	out, info, err := c.TransportCredentials.ServerHandshake(cn)
+	if err == nil {
+		cn.done.Store(true)
+	}
+	return out, info, err
 }
 
 // Clone implements credentials.TransportCredentials.

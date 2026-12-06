@@ -40,6 +40,46 @@ The agent must keep no privilege while VM scopes, workload spawns, quotas and la
 - [ ] Documentation only
 - Development builds only: no release artefact ships the helper or its units; no CRD or public protobuf change.
 
+## [2026-12-06 12:00] - Per-host agent: a refused Provider reads the certificate alert, not a reset
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/server/throttle.go`: In TLS 1.3 the agent refuses a Provider's client certificate after the Provider has finished its handshake, while the Provider is already writing its gRPC preface and settings. The agent closed the socket outright, so those writes met a TCP reset. The Provider's gRPC transport could then close the connection before reading the agent's TLS alert, and a refused Provider reported the host as `AgentUnreachable` instead of `ProviderCertificateRefused`. A handshake that fails after the client sent its last flight now lingers. The agent shuts its side after the alert and reads and discards what the client sends until it hangs up: at most 2 seconds and 64 KiB, at most 64 connections at once (beyond that the connection is closed outright), holding no handshake slot, and `Server.Shutdown` ends the lingering connections. A silent client, a handshake refused before the client's certificate (the handshake cap, a host key signer that is away) and a client that stalls during the handshake are still closed outright.
+
+### Added
+- `internal/agent/internal/guard/guard.go`: The `refusal-linger` mutation guard, killed by `TestRefusedProviderReadsTheAlert`.
+- `internal/agent/server/throttle_e2e_test.go`, `linger_internal_test.go`: Tests that a refused Provider's writes land and that it reads the alert and the agent's end of stream, that only a refusal after the client's last flight lingers, and that a linger ends when the client hangs up, after 2 seconds, after 64 KiB, that no more than 64 connections linger at once, and that stopping the server ends them.
+
+### Changed
+- `internal/agent/server/server.go`: The refusal log line now says the Provider sees only a certificate alert. `Shutdown` also closes lingering refused connections, which gRPC does not track.
+- `docs/per-host-agent-development.md`, `docs/clustered-agent-provider-development.md`: Describe the linger and its bounds.
+
+### Why
+A Provider refused by an agent should say so. Before this change it sometimes reported an unreachable agent, which sends an operator looking at the network instead of at the Provider's identity or the agent's trust configuration.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Agent rollout needed for the effect. The Provider is unchanged and still reports `AgentUnreachable` (never a refusal without the alert) against an agent built before this change. No proto, CRD or store schema change.
+
+## [2026-12-05 20:00] - Fix flaky test: Cloud Hypervisor Provider certificate refusal (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/providers/cloudhypervisor/helpers_test.go`, `robustness_test.go`: `TestAgentRefusingTheProviderCertificateHasItsOwnCause` sometimes saw only one `ProviderCertificateRefused` answer. In TLS 1.3 the fake agent refuses the client certificate after the Provider has finished its handshake. It then closed the socket at once. The Provider's gRPC transport was still writing its preface and settings, and those writes could hit the reset of the closed socket and fail. gRPC then closed the connection before its reader had read the TLS alert, and the call was reported as `AgentUnreachable`. Those failures also counted toward the host's circuit breaker, which could open and answer `BreakerOpen` for the remaining calls. A fake agent that refuses clients now half-closes its connection after the alert and drains it until the Provider hangs up, so the alert is always delivered. The test raises the breaker threshold out of reach and requires every call, reads and mutations alike, to be `ProviderCertificateRefused`, where before it accepted unreachable answers. It still checks that the agent receives no call. The Provider was not changed: it already classified correctly whenever the alert arrived.
+
+### Why
+The race made CI fail intermittently on main and on unrelated pull requests.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Test-only change, development builds only (`virtrigaud_dev`).
+
 ## [2026-12-04 14:30] - Storage power-loss replay tooling for the per-host agent (development builds only)
 **Author:** @wrkode (William Rizzo)
 

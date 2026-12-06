@@ -107,9 +107,17 @@ type countingListener struct {
 	accepted atomic.Int32
 	open     atomic.Int32
 	refuse   atomic.Bool
-	mu       sync.Mutex
-	conns    map[*countedConn]struct{}
+	// linger makes Close half-close a connection and drain it until the
+	// client hangs up (lingerLimit at most) before closing it; see
+	// countedConn.lingerClose.
+	linger bool
+	mu     sync.Mutex
+	conns  map[*countedConn]struct{}
 }
+
+// lingerLimit bounds how long a lingering connection waits for the client to
+// hang up.
+const lingerLimit = 10 * time.Second
 
 type countedConn struct {
 	net.Conn
@@ -118,13 +126,44 @@ type countedConn struct {
 }
 
 func (c *countedConn) Close() error {
+	first := false
 	c.once.Do(func() {
+		first = true
 		c.l.open.Add(-1)
 		c.l.mu.Lock()
 		delete(c.l.conns, c)
 		c.l.mu.Unlock()
 	})
+	if c.l.linger {
+		if first {
+			c.lingerClose()
+		}
+		return nil
+	}
 	return c.Conn.Close()
+}
+
+// lingerClose closes c so that a TLS alert written just before always
+// reaches the client. A TLS 1.3 server refuses the client certificate after
+// the client finished its handshake; the gRPC client then writes its preface
+// and settings while its reader waits for the server's. Were the socket
+// closed, those writes would be answered with a reset and fail, and gRPC
+// would close the connection under its reader before the reader got to the
+// alert (the Provider then reports AgentUnreachable). The connection is
+// instead half-closed (the alert is followed by a FIN) and drained until the
+// client hangs up, then closed.
+func (c *countedConn) lingerClose() {
+	tcp, ok := c.Conn.(*net.TCPConn)
+	if !ok {
+		_ = c.Conn.Close()
+		return
+	}
+	_ = tcp.CloseWrite()
+	go func() {
+		defer func() { _ = tcp.Close() }()
+		_ = tcp.SetReadDeadline(time.Now().Add(lingerLimit))
+		_, _ = io.Copy(io.Discard, tcp)
+	}()
 }
 
 func (l *countingListener) Accept() (net.Conn, error) {
@@ -234,7 +273,9 @@ func newFakeAgent(t *testing.T, p *pki, name string, o fakeAgentOptions) *fakeAg
 	f.apiVersion.Store(answer.AgentAPIVersion)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	f.lis = &countingListener{Listener: l, conns: map[*countedConn]struct{}{}}
+	// An agent refusing the client lingers on its connections, so that its
+	// alert always reaches the Provider.
+	f.lis = &countingListener{Listener: l, conns: map[*countedConn]struct{}{}, linger: o.refuseClient}
 	srvTLS := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.Raw}, PrivateKey: key}},

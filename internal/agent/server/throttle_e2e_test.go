@@ -20,8 +20,10 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +32,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
+	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
 	agentv1 "github.com/projectbeskar/virtrigaud/proto/rpc/agent/v1"
 )
 
@@ -149,5 +152,46 @@ func TestStalledHandshakeReleasesItsSlot(t *testing.T) {
 	defer func() { _ = cc.Close() }()
 	if resp, err := agentv1.NewAgentServiceClient(cc).Hello(ctx(t), &agentv1.HelloRequest{AnswerNonce: nonce(1), CallerApiVersion: 1}); err != nil || resp.GetHostAnswer() == nil {
 		t.Fatalf("Hello from another source = %v, %v", resp, err)
+	}
+}
+
+// TestRefusedProviderReadsTheAlert: in TLS 1.3 the agent refuses a Provider
+// certificate after the client finished its handshake, while the client is
+// already writing (a gRPC client sends its preface and settings at once).
+// The agent half-closes the connection after its alert and drains it, so the
+// client's writes still land, it reads the certificate alert and then the
+// agent's end of stream, never a reset. Closed outright, the socket answers
+// the client's writes with a reset: its writes fail, and a gRPC client then
+// closes the connection before it reads the alert.
+func TestRefusedProviderReadsTheAlert(t *testing.T) {
+	e := newEnvWith(t, server.Throttle{})
+	noUID := e.pki.ProviderCert(t, nil, trusttest.ProviderIdentity().String())
+	raw, err := net.Dial("tcp", e.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
+	c := tls.Client(raw, e.clientTLS(&noUID, tls.VersionTLS13))
+	if err := c.Handshake(); err != nil {
+		t.Fatalf("the client's side of the handshake: %v", err)
+	}
+	preface := []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+	if _, err := c.Write(preface); err != nil {
+		t.Fatalf("write after the handshake: %v", err)
+	}
+	if _, err := c.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "remote error: tls: bad certificate") {
+		t.Fatalf("read after the handshake = %v, want the agent's certificate alert", err)
+	}
+	// The agent has refused the certificate. Give a reset time to come
+	// back, then write again: on a lingering connection the writes land.
+	time.Sleep(100 * time.Millisecond)
+	for i := 0; i < 3; i++ {
+		if _, err := raw.Write(preface); err != nil {
+			t.Fatalf("write %d after the refusal: %v (the agent reset the connection)", i, err)
+		}
+	}
+	if n, err := raw.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("read after the alert = %d, %v, want the agent's end of stream", n, err)
 	}
 }

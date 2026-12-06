@@ -832,7 +832,7 @@ func TestHelloHasItsOwnAnswerBudget(t *testing.T) {
 // certificate whose URI lacks the Provider UID chains to the Provider
 // identity issuer, so the TLS 1.3 handshake completes on the client's side;
 // the agent then refuses it and logs why (rate-limited), since the client
-// sees only a closed connection. The call never reaches the agent.
+// sees only a certificate alert. The call never reaches the agent.
 func TestProviderCertificateWithoutUIDIsRefusedAndLogged(t *testing.T) {
 	logs := &logLines{}
 	e := newEnvWith(t, server.Throttle{}, func(o *server.Options) { o.Log, o.LogProviderRefusals = funcrLogger(logs), true })
@@ -840,8 +840,7 @@ func TestProviderCertificateWithoutUIDIsRefusedAndLogged(t *testing.T) {
 	c := agentv1.NewAgentServiceClient(e.dial(&noUID, 0))
 	for i := 0; i < 3; i++ {
 		_, err := c.Hello(ctx(t), &agentv1.HelloRequest{AnswerNonce: nonce(5), CallerApiVersion: 1})
-		// The client sees the agent's alert, or a reset when the agent
-		// closed the connection before the client's own write.
+		// The client sees the agent's alert (TestRefusedProviderReadsTheAlert).
 		if status.Code(err) != codes.Unavailable {
 			t.Fatalf("Hello with a certificate without the Provider UID: %v", err)
 		}
