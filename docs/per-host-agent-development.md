@@ -2439,9 +2439,10 @@ impersonation.
   the control verbs (`IDENTIFY`, `SCOPE_STATUS`, `ENSURE_SCOPE`, `KILL_LEAF`,
   `KILL_HELPERS`, `REMOVE_LEAF`): long waits can never stop a kill. A data verb
   that would take a kept connection gets `BUSY` (`control_lane_reserved`).
-- Rate limits per verb: `IDENTIFY`, `SCOPE_STATUS` and `SCAN_VMM` 10/s
-  (burst 20), `WAIT` 20/s (burst 40); over the limit, `BUSY`
-  (`rate_limited`).
+- Rate limits per verb, each verb its own bucket: `IDENTIFY`, `SCOPE_STATUS`
+  and `SCAN_VMM` 10/s (burst 20), `WAIT` 20/s (burst 40), every
+  state-changing verb 50/s (burst 100). Over the limit, `BUSY`
+  (`rate_limited`); the request changes nothing.
 
 ### Authentication
 
@@ -2509,11 +2510,14 @@ thread, so `vrtg-helper serve` refuses with exit 2 before anything else.
 Every answered request is one journal record (`"audit": true`, a
 `message_id` per verb) with the request and operation ids, the peer's uid,
 pid, start time, cgroup and label, how the unit was read, the verb, the
-status, the reason and the duration. Records of requests that change no state
-(and refusals before the verb is known) are kept to 100 a second (burst 200);
-beyond that they are counted as suppressed. Every state-changing request, and
-every refusal of one, is always logged. Requests refused by their rate limit
-are counted, not logged. A summary record every 60 seconds counts per verb
+status, the reason and the duration. Every state-changing request that
+reaches its verb's handler is always logged. Every other record (requests
+that change no state, and every refusal before the handler: peer, decode,
+role, connection lane) is kept to 100 a second (burst 200); beyond that it is
+counted as suppressed. Refusals of the peer before the verb is known have a
+small budget of their own (20 a second, burst 40), so that a flood of other
+requests cannot reduce failed impersonation attempts to a count. Requests
+refused by their rate limit are counted, not logged: they changed nothing. A summary record every 60 seconds counts per verb
 the requests served, refused (by status) and rate-limited, and the suppressed
 records. journald's rate limit stays on for the helpers
 (`LogRateLimitIntervalSec=30s`, `LogRateLimitBurst=20000`), sized above all of

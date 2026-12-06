@@ -701,6 +701,28 @@ func TestServerAuditStateChangingUnsampled(t *testing.T) {
 	release()
 }
 
+// TestServerAuditPeerRefusalBudget: refusals of the peer before decoding
+// keep a budget of their own, so a flood of other requests does not hide
+// them.
+func TestServerAuditPeerRefusalBudget(t *testing.T) {
+	saved := auditBudget
+	auditBudget = role.Rate{PerSec: 1, Burst: 2}
+	t.Cleanup(func() { auditBudget = saved })
+	h := start(t, role.VMM, nil)
+	for i := 0; i < 4; i++ {
+		h.call(t, role.VerbScanVMM, nil)
+	}
+	before := len(h.logs.records(msgRequest))
+	p := agentPeer()
+	p.UID = 1000
+	h.peers.set(p, nil)
+	expect(t, "impersonation", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonUID)
+	recs := h.logs.records(msgRequest)
+	if len(recs) != before+1 || recs[len(recs)-1]["reason"] != role.ReasonUID || recs[len(recs)-1]["peer_uid"] != float64(1000) {
+		t.Errorf("the peer refusal was suppressed with the other records: %d -> %d", before, len(recs))
+	}
+}
+
 // TestServerRateLimitStateChanging: each state-changing verb has its own
 // bucket; a request over it is answered BUSY, gets no record (it changed
 // nothing) and is counted; another state-changing verb is unaffected.
