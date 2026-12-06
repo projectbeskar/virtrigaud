@@ -104,6 +104,11 @@ jobs:
       - name: Vet and test (development build)
         run: make test-dev
 
+      # The host helper is built and tested without cgo, as it ships: the
+      # race-detector run above needs cgo, where the helper refuses to serve.
+      - name: Build and test the host helper without cgo
+        run: make build-helper test-helper-nocgo
+
   # ADR-0008 Tier 2: exercise go-libvirt against a REAL libvirtd via the built-in
   # test:///default driver (no KVM, no qemu, no privilege). This is what proves
   # go-libvirt parses a live daemon's DomainGetXMLDesc into the right libvirtxml
