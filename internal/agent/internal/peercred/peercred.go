@@ -103,7 +103,9 @@ type Peer struct {
 
 // Reader reads the peer of a connection.
 type Reader interface {
-	// Peer reads the peer of c. Any failure is an error.
+	// Peer reads the peer of c. Any failure is an error; with an error the
+	// returned Peer, when not nil, carries only what was read before the
+	// failure, for an audit record, never for a decision.
 	Peer(c *net.UnixConn) (*Peer, error)
 }
 
@@ -223,6 +225,44 @@ func ParseCgroupV2(b []byte) (string, error) {
 		return "", fmt.Errorf("parse cgroup: %q is not an absolute path", path)
 	}
 	return path, nil
+}
+
+// ParseStatusIDs returns the thread group id (Tgid) and the real uid (the
+// first Uid field) of a /proc/<pid>/status file. A missing or malformed
+// line is an error.
+func ParseStatusIDs(b []byte) (tgid int64, ruid uint32, err error) {
+	var haveTgid, haveUID bool
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(v)
+		switch k {
+		case "Tgid":
+			if len(f) != 1 {
+				return 0, 0, errors.New("parse status: malformed Tgid")
+			}
+			n, perr := strconv.ParseInt(f[0], 10, 64)
+			if perr != nil || n <= 0 {
+				return 0, 0, errors.New("parse status: malformed Tgid")
+			}
+			tgid, haveTgid = n, true
+		case "Uid":
+			if len(f) != 4 {
+				return 0, 0, errors.New("parse status: malformed Uid")
+			}
+			n, perr := strconv.ParseUint(f[0], 10, 32)
+			if perr != nil {
+				return 0, 0, errors.New("parse status: malformed Uid")
+			}
+			ruid, haveUID = uint32(n), true
+		}
+	}
+	if !haveTgid || !haveUID {
+		return 0, 0, errors.New("parse status: no Tgid or Uid line")
+	}
+	return tgid, ruid, nil
 }
 
 // ParseStartTime returns the start time (field 22) of a /proc/<pid>/stat

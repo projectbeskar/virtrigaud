@@ -47,9 +47,10 @@ var errNoPidfdInfo = errors.New("no pidfd cgroup id")
 type sysOps struct {
 	// ucred reads SO_PEERCRED.
 	ucred func(fd int) (*unix.Ucred, error)
-	// peerPidfd returns a pidfd of the peer, or -1 when the kernel or the
-	// architecture offers none.
-	peerPidfd func(fd int) int
+	// peerPidfd returns a pidfd of the peer, or -1 with no error when the
+	// kernel or the architecture offers none; any other failure is an
+	// error.
+	peerPidfd func(fd int) (int, error)
 	// pidfdCgroup returns the pid and cgroup id a pidfd names, or
 	// errNoPidfdInfo when the kernel cannot tell.
 	pidfdCgroup func(pidfd int) (pid int32, cgroupID uint64, err error)
@@ -90,7 +91,8 @@ func NewReader(o Options) *SysReader {
 	return &SysReader{o: o, sys: defaultSys(o.Proc)}
 }
 
-// Peer implements Reader.
+// Peer implements Reader. On an error after the credentials were read, the
+// returned Peer carries them (UID, GID, PID), for the audit record only.
 func (r *SysReader) Peer(c *net.UnixConn) (*Peer, error) {
 	if c == nil {
 		return nil, errors.New("read peer: no connection")
@@ -100,18 +102,18 @@ func (r *SysReader) Peer(c *net.UnixConn) (*Peer, error) {
 		return nil, fmt.Errorf("read peer: %w", err)
 	}
 	var (
-		cred         *unix.Ucred
-		cerr, lerr   error
-		label        string
-		pidfd        = -1
-		controlError error
+		cred             *unix.Ucred
+		cerr, lerr, perr error
+		label            string
+		pidfd            = -1
+		controlError     error
 	)
 	controlError = raw.Control(func(fd uintptr) {
 		cred, cerr = r.sys.ucred(int(fd))
 		if cerr != nil {
 			return
 		}
-		pidfd = r.sys.peerPidfd(int(fd))
+		pidfd, perr = r.sys.peerPidfd(int(fd))
 		label, lerr = r.sys.peerSec(int(fd))
 	})
 	if pidfd >= 0 {
@@ -122,12 +124,18 @@ func (r *SysReader) Peer(c *net.UnixConn) (*Peer, error) {
 		return nil, fmt.Errorf("read peer: %w", controlError)
 	case cerr != nil:
 		return nil, fmt.Errorf("read peer credentials: %w", cerr)
-	case lerr != nil:
-		return nil, fmt.Errorf("read peer label: %w", lerr)
-	case cred.Pid <= 0:
-		return nil, errors.New("read peer: no peer process")
 	}
 	p := &Peer{UID: cred.Uid, GID: cred.Gid, PID: cred.Pid, Label: label}
+	switch {
+	case perr != nil:
+		// A failure that is not "no pidfd on this kernel" must not
+		// downgrade the read to the weakest method.
+		return p, fmt.Errorf("read peer pidfd: %w", perr)
+	case lerr != nil:
+		return p, fmt.Errorf("read peer label: %w", lerr)
+	case cred.Pid <= 0:
+		return p, errors.New("read peer: no peer process")
+	}
 	if pidfd >= 0 {
 		pid, cg, err := r.sys.pidfdCgroup(pidfd)
 		switch {
@@ -135,20 +143,24 @@ func (r *SysReader) Peer(c *net.UnixConn) (*Peer, error) {
 			p.Method = MethodPidfdInfo
 			p.CgroupID = cg
 			p.PIDVerified = pid == cred.Pid && cg != 0
-			// The start time is for the audit record only on this path:
-			// the process may be invisible under ProtectProc=invisible.
+			// The start time is for the audit record only on this path
+			// (the process may be invisible under ProtectProc=invisible),
+			// and is kept only when the pidfd still names the pid after
+			// the read, so that it never belongs to a reused pid.
 			if b, err := r.sys.readFile(r.procPath(cred.Pid, "stat")); err == nil {
-				p.StartTime, _ = ParseStartTime(b)
+				if st, err := ParseStartTime(b); err == nil && r.sys.pidfdPID(pidfd) == int(cred.Pid) {
+					p.StartTime = st
+				}
 			}
 			return p, nil
 		case !errors.Is(err, errNoPidfdInfo):
-			return nil, fmt.Errorf("read peer pidfd: %w", err)
+			return p, fmt.Errorf("read peer pidfd: %w", err)
 		}
 		// The kernel has a pidfd but no cgroup id in it: /proc, held by
 		// the pidfd.
 		p.Method = MethodPidfdProc
-		if err := r.readProc(p); err != nil {
-			return nil, err
+		if err := r.readProc(p, cred.Uid); err != nil {
+			return p, err
 		}
 		p.PIDVerified = r.sys.pidfdPID(pidfd) == int(cred.Pid)
 		return p, nil
@@ -157,14 +169,14 @@ func (r *SysReader) Peer(c *net.UnixConn) (*Peer, error) {
 	p.Method = MethodPidProc
 	before, err := r.startTime(cred.Pid)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
-	if err := r.readProc(p); err != nil {
-		return nil, err
+	if err := r.readProc(p, cred.Uid); err != nil {
+		return p, err
 	}
 	after, err := r.startTime(cred.Pid)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	p.PIDVerified = before == after
 	return p, nil
@@ -188,8 +200,34 @@ func (r *SysReader) startTime(pid int32) (uint64, error) {
 	return v, nil
 }
 
-// readProc fills the start time and the cgroup path of p from /proc.
-func (r *SysReader) readProc(p *Peer) error {
+// checkStatus reads /proc/<pid>/status and requires Tgid == pid (a process,
+// not a thread id, which /proc also resolves) and the real uid equal to the
+// connecting uid.
+func (r *SysReader) checkStatus(pid int32, uid uint32) error {
+	b, err := r.sys.readFile(r.procPath(pid, "status"))
+	if err != nil {
+		return fmt.Errorf("read peer status: %w", err)
+	}
+	tgid, ruid, err := ParseStatusIDs(b)
+	if err != nil {
+		return fmt.Errorf("read peer status: %w", err)
+	}
+	if tgid != int64(pid) {
+		return fmt.Errorf("read peer status: pid %d is a thread of %d", pid, tgid)
+	}
+	if ruid != uid {
+		return fmt.Errorf("read peer status: real uid %d, the connection's is %d", ruid, uid)
+	}
+	return nil
+}
+
+// readProc fills the start time and the cgroup path of p from /proc, after
+// checking that the pid is a process (not a thread of another one) whose
+// real uid is the connecting uid.
+func (r *SysReader) readProc(p *Peer, uid uint32) error {
+	if err := r.checkStatus(p.PID, uid); err != nil {
+		return err
+	}
 	st, err := r.startTime(p.PID)
 	if err != nil {
 		return err
@@ -225,17 +263,28 @@ func readSmall(path string) ([]byte, error) {
 	return b[:n], nil
 }
 
-// PeerPidfd returns a pidfd of a socket's peer process (SO_PEERPIDFD), or -1
-// when the kernel or the architecture does not offer one.
-func PeerPidfd(fd int) int {
+// PeerPidfd returns a pidfd of a socket's peer process (SO_PEERPIDFD). It
+// returns -1 and no error when the architecture numbers the option
+// differently or the kernel does not know it (ENOPROTOOPT); any other
+// failure is an error, never a silent "no pidfd".
+func PeerPidfd(fd int) (int, error) {
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
-		return -1
+		return -1, nil
 	}
-	pidfd, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, soPeerPidfd)
-	if err != nil || pidfd < 0 {
-		return -1
+	return pidfdFromSockopt(unix.GetsockoptInt(fd, unix.SOL_SOCKET, soPeerPidfd))
+}
+
+// pidfdFromSockopt maps the result of the SO_PEERPIDFD getsockopt.
+func pidfdFromSockopt(pidfd int, err error) (int, error) {
+	switch {
+	case errors.Is(err, unix.ENOPROTOOPT):
+		return -1, nil
+	case err != nil:
+		return -1, fmt.Errorf("SO_PEERPIDFD: %w", err)
+	case pidfd < 0:
+		return -1, fmt.Errorf("SO_PEERPIDFD returned %d", pidfd)
 	}
-	return pidfd
+	return pidfd, nil
 }
 
 // PidfdPID returns the pid a pidfd names now (its fdinfo "Pid:" line), or -1
@@ -264,7 +313,7 @@ func PidfdPID(pidfd int, proc string) int {
 func pidfdCgroup(pidfd int) (int32, uint64, error) {
 	info := unix.PidfdInfo{Mask: unix.PIDFD_INFO_CGROUPID}
 	if err := unix.IoctlPidfdInfo(pidfd, &info); err != nil {
-		if errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) {
+		if errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EOPNOTSUPP) {
 			return 0, 0, errNoPidfdInfo
 		}
 		return 0, 0, fmt.Errorf("pidfd info: %w", err)
