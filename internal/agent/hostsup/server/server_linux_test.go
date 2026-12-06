@@ -783,6 +783,34 @@ func TestServerSummary(t *testing.T) {
 	}
 }
 
+// TestServerFUSEDescriptorsClosedAside: a received descriptor on FUSE
+// (whose close may block on its daemon) is closed by the closer, not in
+// the connection, and is closed all the same.
+func TestServerFUSEDescriptorsClosedAside(t *testing.T) {
+	closed := make(chan int, 16)
+	h := start(t, role.VMM, func(o *Options) {
+		o.isFUSE = func(int) bool { return true }
+		o.closedFD = func(fd int) { closed <- fd }
+	})
+	send := pipes(t, 2)
+	before := refs(t, send)
+	expect(t, "IDENTIFY with FUSE descriptors", h.call(t, role.VerbIdentify, send), pb.Status_BAD_REQUEST, role.ReasonUnexpectedFDs)
+	for i := 0; i < len(send); i++ {
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the closer closed %d of %d descriptors", i, len(send))
+		}
+	}
+	if after := refs(t, send); after != before {
+		t.Errorf("open descriptors %d -> %d", before, after)
+	}
+	// A pipe is not on FUSE.
+	if onFUSE(send[0]) {
+		t.Error("a pipe reads as FUSE")
+	}
+}
+
 // TestServerConnectionBudget: with 16 connections held (silent peers), a
 // 17th is refused BUSY (lanes_full) without blocking the accept loop, and
 // once the holders go the helper serves again.

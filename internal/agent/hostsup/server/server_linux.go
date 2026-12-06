@@ -118,6 +118,10 @@ type Options struct {
 	// accepted and released, in tests, run when a connection takes and
 	// gives back its slot in the connection budget.
 	accepted, released func()
+	// isFUSE, in tests, replaces the check of a received descriptor's file
+	// system; closedFD runs after the closer closed one.
+	isFUSE   func(fd int) bool
+	closedFD func(fd int)
 }
 
 // Server is a running helper server.
@@ -126,6 +130,9 @@ type Server struct {
 	auditor *Auditor
 	limiter *Limiter
 	digest  []byte
+
+	// closeQ feeds the closer of descriptors whose close may block.
+	closeQ chan int
 
 	mu     sync.Mutex
 	active int
@@ -167,8 +174,12 @@ func New(o Options) (*Server, error) {
 	if o.SummaryEvery <= 0 {
 		o.SummaryEvery = DefaultSummaryEvery
 	}
+	if o.isFUSE == nil {
+		o.isFUSE = onFUSE
+	}
 	return &Server{
 		o: o, auditor: NewAuditor(o.Log, o.Role, o.Now), limiter: NewLimiter(o.Now), digest: o.Config.Digest(),
+		closeQ: make(chan int, closeQueue),
 	}, nil
 }
 
@@ -179,6 +190,12 @@ func (s *Server) Serve(ctx context.Context) error {
 	ln := s.o.Listener
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
+	// The closer runs outside the wait group: a close blocked on a FUSE
+	// file cannot be cancelled. It ends when closeQ is closed below, once
+	// every connection is done; a close still blocked then ends with the
+	// file system's answer or the process.
+	go s.closer()
+	defer close(s.closeQ)
 	sumCtx, sumStop := context.WithCancel(ctx)
 	s.wg.Add(1)
 	go func() {
@@ -240,6 +257,50 @@ func (s *Server) Serve(ctx context.Context) error {
 			}()
 			s.handle(c)
 		}()
+	}
+}
+
+// closeQueue bounds the descriptors waiting for the closer.
+const closeQueue = 64
+
+// fuseSuperMagic is the f_type of a FUSE file system.
+const fuseSuperMagic = 0x65735546
+
+// onFUSE reports whether fd is on a FUSE file system (or cannot be told),
+// whose close sends a FLUSH that only the file system daemon answers.
+func onFUSE(fd int) bool {
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(fd, &st); err != nil {
+		return true
+	}
+	return st.Type == fuseSuperMagic
+}
+
+// closeFDs closes received descriptors without letting one wedge the
+// connection: a descriptor on FUSE (or of an unknown file system) goes to
+// the closer goroutine; the others are closed here. A full queue (the
+// closer is itself blocked) leaves no choice but closing here.
+func (s *Server) closeFDs(fds []int) {
+	for _, fd := range fds {
+		if !s.o.isFUSE(fd) {
+			_ = unix.Close(fd)
+			continue
+		}
+		select {
+		case s.closeQ <- fd:
+		default:
+			_ = unix.Close(fd)
+		}
+	}
+}
+
+// closer closes the descriptors of closeQ until it is closed.
+func (s *Server) closer() {
+	for fd := range s.closeQ {
+		_ = unix.Close(fd)
+		if s.o.closedFD != nil {
+			s.o.closedFD(fd)
+		}
 	}
 }
 
@@ -307,7 +368,7 @@ type exchange struct {
 func (s *Server) handle(c *net.UnixConn) {
 	x := &exchange{c: c, start: s.o.Now()}
 	defer func() {
-		wire.CloseFDs(x.fds)
+		s.closeFDs(x.fds)
 		_ = c.Close()
 	}()
 	// I/O deadlines run on the wall clock. A peer gets a short wait for its
@@ -317,7 +378,7 @@ func (s *Server) handle(c *net.UnixConn) {
 	status, reason, resp := s.serve(x)
 	// No verb of this version keeps a received descriptor: all are closed
 	// before the answer, so a peer that has the answer knows they are gone.
-	wire.CloseFDs(x.fds)
+	s.closeFDs(x.fds)
 	x.fds = nil
 	if status == pb.Status_BUSY && reason == role.ReasonRateLimited {
 		s.auditor.RateLimited(x.verb)
@@ -366,7 +427,7 @@ func (s *Server) serve(x *exchange) (pb.Status, string, *pb.Response) {
 		x.rec.PeerUID, x.rec.PeerPID, x.rec.StartTime = peer.UID, peer.PID, peer.StartTime
 		x.rec.CgroupID, x.rec.CgroupPath, x.rec.Label, x.rec.Method = peer.CgroupID, peer.CgroupPath, peer.Label, peer.Method.String()
 	}
-	msg, fds, rerr := wire.Recv(x.c, wire.MaxRequest, role.MaxFDs(s.o.Role))
+	msg, fds, rerr := wire.RecvClosing(x.c, wire.MaxRequest, role.MaxFDs(s.o.Role), s.closeFDs)
 	x.fds = fds
 	// Peer, uid and label: before any byte of the request is decoded.
 	if perr != nil {
@@ -407,7 +468,7 @@ func (s *Server) serve(x *exchange) (pb.Status, string, *pb.Response) {
 	// File descriptors travel with SPAWN only; any others are closed
 	// (handle closes x.fds on every path) and the request refused.
 	if len(x.fds) > 0 && x.verb != role.VerbSpawn && !guard.Off(guard.HelperFDOnlySpawn) {
-		wire.CloseFDs(x.fds)
+		s.closeFDs(x.fds)
 		x.fds = nil
 		return pb.Status_BAD_REQUEST, role.ReasonUnexpectedFDs, nil
 	}
