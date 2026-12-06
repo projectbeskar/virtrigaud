@@ -1181,6 +1181,28 @@ const (
 	PoolAdminResumeInput Name = "pool-admin-resume-input"
 	// StorageGrowMarkerRederive: the open-resize mark repair derives the mark again from the resize records under the binding's lock, in the transaction that writes it.
 	StorageGrowMarkerRederive Name = "storage-grow-marker-rederive"
+	// HelperPeerUID: a host helper serves only a peer with the agent's uid.
+	HelperPeerUID Name = "helper-peer-uid"
+	// HelperPeerUnit: a host helper serves only a peer whose systemd unit is one of the verb's expected units, read in a way tied to the connecting process.
+	HelperPeerUnit Name = "helper-peer-unit"
+	// HelperPeerLabel: a host helper configured with the agent's security label serves only a peer with that label.
+	HelperPeerLabel Name = "helper-peer-label"
+	// HelperVerbRole: a host helper refuses a verb outside its role, after the bounded decode and before any validation or action.
+	HelperVerbRole Name = "helper-verb-role"
+	// HelperStrictDecodeRecursive: the host helper protocol refuses an unknown field, an undefined enum value or an unset oneof at every depth, not only at the top level.
+	HelperStrictDecodeRecursive Name = "helper-strict-decode-recursive"
+	// HelperFDOnlySpawn: a host helper closes every file descriptor received with any request but a spawn, and refuses the request.
+	HelperFDOnlySpawn Name = "helper-fd-only-spawn"
+	// HelperControlLane: a host helper keeps connections for the control verbs that the data verbs cannot take.
+	HelperControlLane Name = "helper-control-lane"
+	// HelperRateLimit: a host helper refuses a rate-limited verb above its rate.
+	HelperRateLimit Name = "helper-rate-limit"
+	// HelperAuditStateChanging: a host helper logs every state-changing request and every refusal of one, never sampled or suppressed.
+	HelperAuditStateChanging Name = "helper-audit-state-changing"
+	// HelperCapsetSelfCheck: a host helper refuses to serve unless its capability sets, securebits and no-new-privileges state are exactly its role's.
+	HelperCapsetSelfCheck Name = "helper-capset-self-check"
+	// ClientServerAuth: the agent talks to a host helper only when the server end is root (and has the configured label).
+	ClientServerAuth Name = "client-server-auth"
 )
 
 // All lists every guard, in a fixed order.
@@ -1353,5 +1375,7 @@ func All() []Name {
 		StorageGrowHoldRetryable, StorageGrowHoldHard, StorageGrowMarkerSet, StorageGrowMarkerCleared, StorageGrowMarkerReconcile,
 		StorageGrowRetryRecheck, StorageGrowRetryHardRefused, StorageGrowRetryNoExtend, StorageGrowMarkerRederive, PoolAdminResumeInput,
 		StorageGrowRetryCurrentEnrolment, StorageGrowRetryCommitRecheck, StorageBootRetryPoolRecheck,
+		HelperPeerUID, HelperPeerUnit, HelperPeerLabel, HelperVerbRole, HelperStrictDecodeRecursive, HelperFDOnlySpawn,
+		HelperControlLane, HelperRateLimit, HelperAuditStateChanging, HelperCapsetSelfCheck, ClientServerAuth,
 	}
 }
