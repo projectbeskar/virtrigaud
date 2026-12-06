@@ -2646,15 +2646,68 @@ categories does not matter; a different label is `INTERNAL`
 (`label_readback`). The agent verifies labels at boot the same way.
 
 **Pool mounts in the unit.** `ProtectSystem=strict` leaves every pool
-read-only for the helper until a drop-in adds its mount point, for example
+read-only for the helper until a drop-in adds its mount point. systemd makes
+that path writable by binding it onto itself in the helper's own mount
+namespace when the helper starts, so the helper must start after the pool is
+mounted and restart whenever the pool is unmounted or mounted again;
+otherwise it keeps seeing the empty mount-point directory, or the old
+filesystem, and refuses every verb (and keeps the old filesystem busy). For
+a pool at `/srv/vrtg/default` (mount unit `srv-vrtg-default.mount`, see
+`systemd-escape -p --suffix=mount /srv/vrtg/default`), for example
 `/etc/systemd/system/vrtg-helper-fs.service.d/pools.conf`:
 
 ```ini
+[Unit]
+# Start only with the pool mounted (Requires= and After= its mount unit).
+RequiresMountsFor=/srv/vrtg/default
+# Stop when the pool is unmounted, restart when its mount unit restarts.
+BindsTo=srv-vrtg-default.mount
+PartOf=srv-vrtg-default.mount
+
 [Service]
 ReadWritePaths=/srv/vrtg/default
 ```
 
-Without it the verbs answer `UNSUPPORTED_HOST` (`mount`).
+Repeat the three lines and the path for each pool. Without the
+`ReadWritePaths=` line the verbs answer `UNSUPPORTED_HOST` (`mount`). After a
+remount that systemd does not see as a stop and start of the mount unit (for
+example a manual `mount --bind` over the pool), restart the helper
+(`systemctl restart vrtg-helper-fs.service`).
+
+**Threat-model notes.**
+
+- Project quotas bound what a binding may use, not what the agent may do.
+  The owner of a file or directory may change its project id itself (the
+  kernel checks only that the caller owns the inode), so the agent can move
+  its own files out of any quota; the helper's project checks catch agent
+  bugs, they are not a boundary against the agent. For the same reason a
+  VM's uid must never own a file or directory in a binding: it reaches its
+  disks through ACL entries and descriptors only. When the agent's storage
+  starts using quotas, check that no path creates a binding file owned by a
+  VM uid, and that a project id is reused only after the trash directory
+  holding its files is fully removed.
+
+**Not yet shown on a real host.** These run only in unit tests with fakes
+and need a disposable machine with root and real XFS and ext4 filesystems
+with project quotas:
+
+- `quotactl_fd` with `Q_XSETQLIM` and `Q_XGETQUOTA` on the pool root, on XFS
+  and ext4, read back with the filesystem's quota tools (limits in 512-byte
+  blocks, soft and inode limits cleared, a limit below usage refused);
+- the project id and inheritance set on a binding directory, and new files
+  inheriting the id;
+- the filesystem UUID read by `FS_IOC_GETFSUUID`, by the XFS geometry and by
+  the ext4 fsid, each compared with `blkid`;
+- a label set and read back under enforcing SELinux, for adjacent and other
+  category pairs;
+- the unit sandbox: the pool drop-in, `UNSUPPORTED_HOST` (`mount`) without
+  it, the `/proc/self/fd` reopen under `ProcSubset=pid`, and the system call
+  filter allowing every call the role makes;
+- a pool mounted after the helper started (the drop-in makes the helper wait
+  for it; without the ordering the helper refuses with `pool_identity`);
+- a pool remounted while the helper runs (the helper is restarted with the
+  mount unit; after a manual remount it refuses until restarted);
+- a FIFO and a hard link in a target's place, on the real pool, as the role.
 
 **Agent side.** `internal/agent/storage/fshelper` has a labeler that asks
 the helper to set a label and then checks it on the agent's own descriptor,

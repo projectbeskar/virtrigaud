@@ -6,7 +6,11 @@
 # until a drop-in (for example
 # /etc/systemd/system/vrtg-helper-fs.service.d/pools.conf) adds each pool's
 # mount point to ReadWritePaths=; until then the verbs answer
-# UNSUPPORTED_HOST (mount). It holds CAP_SYS_ADMIN, CAP_FOWNER and
+# UNSUPPORTED_HOST (mount). The same drop-in orders the helper after each
+# pool's mount and ties it to the mount unit (RequiresMountsFor=, BindsTo=,
+# PartOf=), because the writable path is bound into the helper's namespace
+# when it starts: a pool mounted or remounted later is not seen until the
+# helper restarts (see docs/per-host-agent-development.md). It holds CAP_SYS_ADMIN, CAP_FOWNER and
 # CAP_DAC_READ_SEARCH and keeps them effective. It cannot reach PID 1 or the
 # system bus by path (TemporaryFileSystem=/run:ro).
 # Every helper makes itself non-dumpable at start, so no other helper
