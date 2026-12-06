@@ -43,7 +43,8 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/label"
 )
 
-// ErrKind: the inode is neither a directory nor a regular file.
+// ErrKind is returned for an inode that is neither a directory nor a regular
+// file.
 var ErrKind = errors.New("fshelper: not a directory or a regular file")
 
 // Relabeler is the helper call a Labeler uses (client.Client in the agent).
