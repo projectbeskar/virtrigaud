@@ -39,6 +39,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/label"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/ready"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/seed"
@@ -463,7 +464,7 @@ func (c *createRun) checkSpace(context.Context) error {
 
 // mkStaging creates staging/<vm>.<binding>.<op>, agent-owned, with the
 // binding directory's ACL (the VM uid may only search it).
-func (c *createRun) mkStaging(context.Context) error {
+func (c *createRun) mkStaging(ctx context.Context) error {
 	sd, err := c.root.OpenDir(dirStaging)
 	if err != nil {
 		return err
@@ -477,7 +478,7 @@ func (c *createRun) mkStaging(context.Context) error {
 	if err := stg.ApplyACL(fsx.ModelADirACL(c.spec.VMUnixUID)); err != nil {
 		return err
 	}
-	if err := c.m.label(stg, c.spec.VMUID, c.spec.VMUnixUID); err != nil {
+	if err := c.m.label(ctx, stg, c.at(""), label.TypeVMDir, c.spec.VMUID, c.spec.VMUnixUID); err != nil {
 		return err
 	}
 	if err := c.m.syncPoint(sd, guard.StorageSyncStagingMkdir); err != nil {
@@ -501,16 +502,26 @@ func (c *createRun) newFile(name, role string) (*stagedFile, error) {
 	return sf, nil
 }
 
+// at is the location of name in the staging directory ("" for the staging
+// directory itself).
+func (c *createRun) at(name string) fsx.Location {
+	rel := dirStaging + "/" + c.name
+	if name != "" {
+		rel += "/" + name
+	}
+	return fsx.Location{Pool: c.spec.Pool, Rel: rel}
+}
+
 // seal stamps the file, sets its complete ACL (never fchmod after it) and
 // label, fsyncs it at the named durability point and renames it into place.
-func (c *createRun) seal(sf *stagedFile, g guard.Name) error {
+func (c *createRun) seal(ctx context.Context, sf *stagedFile, g guard.Name) error {
 	if err := sf.f.SetXattr(StampXattr, []byte(stampOf(c.spec.BindingID, c.ref.OpID))); err != nil {
 		return err
 	}
 	if err := sf.f.ApplyACL(fileACL(sf.role, c.spec.VMUnixUID)); err != nil {
 		return err
 	}
-	if err := c.m.label(sf.f, c.spec.VMUID, c.spec.VMUnixUID); err != nil {
+	if err := c.m.label(ctx, sf.f, c.at(sf.name+partSuffix), label.TypeVMImage, c.spec.VMUID, c.spec.VMUnixUID); err != nil {
 		return err
 	}
 	if err := c.m.syncPoint(sf.f, g); err != nil {
@@ -540,7 +551,7 @@ func (c *createRun) mkRoot(ctx context.Context) error {
 		return err
 	}
 	sf.size = c.rootSize
-	return c.seal(sf, guard.StorageSyncDisk)
+	return c.seal(ctx, sf, guard.StorageSyncDisk)
 }
 
 // mkData creates the empty, sparse data disks.
@@ -559,7 +570,7 @@ func (c *createRun) mkData(ctx context.Context) error {
 			return err
 		}
 		sf.size = d.Size
-		if err := c.seal(sf, guard.StorageSyncDataDisk); err != nil {
+		if err := c.seal(ctx, sf, guard.StorageSyncDataDisk); err != nil {
 			return err
 		}
 	}
@@ -580,7 +591,7 @@ func (w *fileWriter) Write(p []byte) (int, error) {
 
 // mkSeed streams the seed image from memory into seed.iso, hashing it on the
 // way: no plaintext copy of the request exists anywhere else.
-func (c *createRun) mkSeed(context.Context) error {
+func (c *createRun) mkSeed(ctx context.Context) error {
 	sf, err := c.newFile(ready.SeedName, ready.RoleSeed)
 	if err != nil {
 		return err
@@ -591,7 +602,7 @@ func (c *createRun) mkSeed(context.Context) error {
 		return err
 	}
 	sf.size, sf.sha = uint64(n), hex.EncodeToString(h.Sum(nil)) // #nosec G115 -- n is positive
-	return c.seal(sf, guard.StorageSyncSeed)
+	return c.seal(ctx, sf, guard.StorageSyncSeed)
 }
 
 // syncStaging makes the renames of the files durable.
@@ -847,13 +858,15 @@ func (m *Manager) recordFault(ctx context.Context, poolName string, ref StepRef,
 	}
 }
 
-// label sets the VM's MAC label on f, when the host labels files.
-func (m *Manager) label(f *fsx.File, vm string, uid uint32) error {
+// label sets the VM's MAC label of type t on f, which is at at, when the
+// host labels files.
+func (m *Manager) label(ctx context.Context, f *fsx.File, at fsx.Location, t label.Type, vm string, uid uint32) error {
 	if m.o.LabelFor == nil {
 		return nil
 	}
-	if l := m.o.LabelFor(vm, uid); l != "" {
-		return m.o.Labeler.Apply(f, l)
+	if k, ok := m.o.LabelFor(vm, uid); ok {
+		k.Type = t
+		return m.o.Labeler.Apply(ctx, f, at, k)
 	}
 	return nil
 }

@@ -35,6 +35,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/label"
 )
 
 // recorder collects trace events.
@@ -399,18 +401,22 @@ func TestLabelHooks(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = f.Close() }()
 
+	k := label.Key{Type: label.TypeVMImage, C1: 1, C2: 2}
+	m := label.Map{User: "system_u", Role: "object_r", Sensitivity: "s0", VMImage: "vrtg_vm_image_t", VMDir: "vrtg_vm_dir_t", CatMax: 1023}
 	var lb Labeler = NopLabeler{}
-	require.NoError(t, lb.Apply(f, "any"))
-	require.NoError(t, lb.Verify(f, "any"))
+	require.NoError(t, lb.Apply(context.Background(), f, Location{Pool: "p", Rel: "l"}, k))
+	require.NoError(t, lb.Verify(f, k))
 
 	if _, err := f.Label(); err == nil {
 		t.Skip("the runner has SELinux labels; the labelled paths run in the enforcing testbed guest")
 	} else {
 		assert.ErrorIs(t, err, ErrNoLabel)
 	}
-	lb = XattrLabeler{}
-	err = lb.Apply(f, "system_u:object_r:vrtg_vm_image_t:s0:c1,c2")
+	lb = XattrLabeler{Map: m}
+	err = lb.Apply(context.Background(), f, Location{Pool: "p", Rel: "l"}, k)
 	require.Error(t, err, "an unprivileged process cannot set a security label on this host")
+	require.ErrorIs(t, lb.Verify(f, k), ErrNoLabel)
+	require.Error(t, XattrLabeler{}.Apply(context.Background(), f, Location{}, k), "an unconfigured map renders no label")
 }
 
 func TestFsyncFaultLatchIsSticky(t *testing.T) {

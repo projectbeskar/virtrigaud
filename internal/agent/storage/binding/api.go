@@ -32,6 +32,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/label"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
@@ -432,8 +433,10 @@ type Options struct {
 	// Labeler sets and checks the MAC label of disks and seeds; nil is
 	// fsx.NopLabeler (hosts without SELinux).
 	Labeler fsx.Labeler
-	// LabelFor returns the label of a VM's files; nil gives none.
-	LabelFor func(vmUID string, vmUnixUID uint32) string
+	// LabelFor returns the categories of a VM's label (the Key's Type is
+	// ignored: the binding directory gets label.TypeVMDir and its files
+	// label.TypeVMImage); ok false, or a nil LabelFor, gives no label.
+	LabelFor func(vmUID string, vmUnixUID uint32) (k label.Key, ok bool)
 	// HeadroomBytes and HeadroomPercent are the free space a create must
 	// leave; zero means the defaults.
 	HeadroomBytes   uint64

@@ -93,7 +93,7 @@ func accCreate(t *testing.T, r *Root, vmuid uint32) {
 	defer func() { _ = bind.Close() }()
 	require.NoError(t, bind.ApplyACL(ModelADirACL(vmuid)))
 	if l := os.Getenv("FSX_ACCEPT_DIRLABEL"); l != "" {
-		require.NoError(t, XattrLabeler{}.Apply(bind, l))
+		require.NoError(t, bind.SetXattr(XattrSELinux, []byte(l)))
 	}
 
 	disk, err := bind.CreateFile("disk.raw", 0o600)
@@ -112,8 +112,8 @@ func accCreate(t *testing.T, r *Root, vmuid uint32) {
 	require.NoError(t, seed.SetXattr("user.vrtg.stamp", []byte("acc")))
 
 	if l := os.Getenv("FSX_ACCEPT_LABEL"); l != "" {
-		require.NoError(t, XattrLabeler{}.Apply(disk, l))
-		require.NoError(t, XattrLabeler{}.Apply(seed, l))
+		require.NoError(t, disk.SetXattr(XattrSELinux, []byte(l)))
+		require.NoError(t, seed.SetXattr(XattrSELinux, []byte(l)))
 	}
 	for _, f := range []*File{disk, seed} {
 		require.NoError(t, f.Sync())
@@ -142,7 +142,9 @@ func accVerify(t *testing.T, r *Root, vmuid uint32) {
 		require.NoError(t, err, rel)
 		t.Logf("ACC %s: acl=%s mode=%#o uid=%d nlink=%d btime=%s", rel, acl, st.Perm(), st.UID, st.Nlink, st.Btime.UTC())
 		if l := os.Getenv("FSX_ACCEPT_LABEL"); l != "" && rel != accDir {
-			require.NoError(t, XattrLabeler{}.Verify(f, l), rel)
+			got, err := f.Label()
+			require.NoError(t, err, rel)
+			require.Equal(t, l, got, rel)
 		}
 		require.NoError(t, f.Close())
 	}
