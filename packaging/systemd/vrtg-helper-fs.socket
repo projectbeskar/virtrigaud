@@ -1,0 +1,26 @@
+# Reference socket of the VirtRigaud host helper role "fs". Development
+# builds only: no release artefact ships the helpers or this unit.
+#
+# systemd listens on the socket and starts vrtg-helper-fs.service on the
+# first connection (Accept=no: one helper process serves every connection).
+# The socket node is root's with the agent's group, mode 0660; its directory
+# /run/virtrigaud-helper is made by tmpfiles.d (root, group the agent's, mode
+# 0750), because systemd would create a missing parent directory as root:root
+# and the agent could not reach the socket. Only root can create a socket
+# there, which is what the agent relies on when it checks that the server
+# end of a connection is root.
+[Unit]
+Description=VirtRigaud host helper socket (fs) (development builds only)
+Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
+Requires=vrtg-agent-setup.service
+After=vrtg-agent-setup.service systemd-tmpfiles-setup.service
+
+[Socket]
+ListenSequentialPacket=/run/virtrigaud-helper/fs.sock
+SocketUser=root
+SocketGroup=virtrigaud-agent
+SocketMode=0660
+Accept=no
+
+[Install]
+WantedBy=sockets.target

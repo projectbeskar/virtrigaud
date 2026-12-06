@@ -1,0 +1,81 @@
+# Reference unit of the VirtRigaud host helper role "scope". Development
+# builds only: no release artefact ships the helpers or this unit.
+#
+# The scope role keeps the VM scope (vrtg.slice/vrtg-vms.scope) and is the
+# only helper that talks to systemd. Any root process that reaches PID 1 can
+# have it start any service, so this role is host root whatever its
+# capability set: its whole input is "make sure the scope exists" and "read
+# it back", with no parameters and no file descriptors. It keeps CAP_SETUID
+# and CAP_SETGID permitted (not effective) for the scope's anchor process.
+#
+# /proc stays visible (ProtectProc=default): where the kernel cannot report
+# the peer's cgroup through its pidfd, the helper reads the agent's
+# /proc/<pid>/cgroup to check its unit, which ProtectProc=invisible would
+# hide. Hiding other processes from a role that is host root buys nothing.
+#
+# This version answers IDENTIFY only; the scope verbs are reserved.
+[Unit]
+Description=VirtRigaud host helper (scope) (development builds only)
+Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
+Requires=vrtg-agent-setup.service vrtg-helper-scope.socket
+After=vrtg-agent-setup.service vrtg-helper-scope.socket
+Before=vrtg-vm-shutdown.service
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/lib/virtrigaud/vrtg-helper serve --role=scope
+Slice=vrtg.slice
+Restart=always
+RestartSec=2
+# Exit status 2 is a configuration or privilege error: restarting cannot fix
+# it.
+RestartPreventExitStatus=2
+# journald's rate limit is kept, sized above the helper's own per-verb
+# limits and audit budget: a flood of requests is counted in the helper's
+# summary record instead of rotating the audit trail out of the journal.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=20000
+
+# Hardening. The helper runs as root (no User=) with exactly the bounding
+# set below; it checks at start that its bounding and permitted sets are its
+# role's, that nothing is inheritable or ambient and that no securebits are
+# set, and exits 2 otherwise.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ReadWritePaths=/sys/fs/cgroup/vrtg.slice
+ProtectProc=default
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# Calls that the role's capabilities would make dangerous are denied by
+# name, whatever the system call groups above contain on this systemd
+# version: open_by_handle_at with CAP_DAC_READ_SEARCH opens any inode of a
+# file system past the mount namespace.
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug ptrace process_vm_readv process_vm_writev kcmp pidfd_getfd bpf perf_event_open @swap @reboot @module @raw-io kexec_load kexec_file_load
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+UMask=0077
+TasksMax=16
+MemoryMax=64M
