@@ -46,6 +46,9 @@ const (
 	// ReasonLabelReadback: a label read back after setting it is not the
 	// requested one.
 	ReasonLabelReadback = "label_readback"
+	// ReasonBelowUsage: a new hard limit would lower a project's limit
+	// below what the project already uses.
+	ReasonBelowUsage = "below_usage"
 )
 
 // fsReasons extends the closed reason sets with the filesystem verbs'.
@@ -54,6 +57,7 @@ var fsReasons = map[pb.Status][]string{
 	pb.Status_TARGET_MISMATCH:  {ReasonPoolIdentity, ReasonProject},
 	pb.Status_UNSUPPORTED_HOST: {ReasonUnconfigured},
 	pb.Status_INTERNAL:         {ReasonLabelReadback},
+	pb.Status_OUT_OF_RANGE:     {ReasonBelowUsage},
 }
 
 func init() {

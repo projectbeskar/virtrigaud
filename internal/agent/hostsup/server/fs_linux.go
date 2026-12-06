@@ -212,6 +212,9 @@ func (f *fsRole) setQuota(r *pb.SetProjectQuota) error {
 	if cur.Projid != 0 && cur.Projid != r.GetProjectId() && !guard.Off(guard.HelperFSProjectOwner) {
 		return refuse(pb.Status_TARGET_MISMATCH, role.ReasonProject, fmt.Errorf("the directory has project id %d", cur.Projid))
 	}
+	if err := f.checkNotBelowUsage(o.pool, r.GetProjectId(), blocks); err != nil {
+		return err
+	}
 	if err := f.ops.setQuota(o.pool, diskQuota(r.GetProjectId(), blocks)); err != nil {
 		return err
 	}
@@ -221,6 +224,28 @@ func (f *fsRole) setQuota(r *pb.SetProjectQuota) error {
 		return err
 	}
 	return f.ops.fsync(o.target)
+}
+
+// checkNotBelowUsage refuses a new hard limit of blocks for project id when
+// it lowers the current limit (an unlimited id counts as the highest limit)
+// below what the id already uses: the VM would fail its writes. Raising a
+// limit, or lowering one that still covers the usage, is accepted; only
+// CLEAR_PROJECT_QUOTA removes a limit. An id the filesystem has no record
+// of uses nothing.
+func (f *fsRole) checkNotBelowUsage(poolFD int, id uint32, blocks uint64) error {
+	cur, err := f.ops.getQuota(poolFD, id)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	lowers := cur.BlkHardlimit == 0 || blocks < cur.BlkHardlimit
+	if lowers && blocks < cur.Bcount && !guard.Off(guard.HelperFSQuotaBelowUsage) {
+		return refuse(pb.Status_OUT_OF_RANGE, role.ReasonBelowUsage,
+			fmt.Errorf("a hard limit of %d blocks is below the project's usage of %d blocks", blocks, cur.Bcount))
+	}
+	return nil
 }
 
 // clearQuota removes every limit of the directory's project id: afterwards

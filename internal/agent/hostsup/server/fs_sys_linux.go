@@ -52,6 +52,9 @@ const (
 	// quotaCmdXSetQLim is QCMD(Q_XSETQLIM, PRJQUOTA): Q_XSETQLIM is
 	// XQM_CMD(4) = ('X' << 8) + 4, PRJQUOTA is 2.
 	quotaCmdXSetQLim = (('X'<<8)+4)<<8 | 2
+	// quotaCmdXGetQuota is QCMD(Q_XGETQUOTA, PRJQUOTA): Q_XGETQUOTA is
+	// XQM_CMD(3).
+	quotaCmdXGetQuota = (('X'<<8)+3)<<8 | 2
 	// fs_disk_quota versions and flags.
 	fsDquotVersion = 1
 	fsProjQuota    = 2
@@ -141,6 +144,10 @@ type fsOps struct {
 	setProject func(fd int, a fsxattr) error
 	// setQuota runs quotactl_fd(Q_XSETQLIM, PRJQUOTA) on the pool root.
 	setQuota func(poolFD int, q *fsDiskQuota) error
+	// getQuota runs quotactl_fd(Q_XGETQUOTA, PRJQUOTA) on the pool root:
+	// the id's limits and usage (ENOENT when the filesystem has no record
+	// of the id).
+	getQuota func(poolFD int, id uint32) (fsDiskQuota, error)
 	// setLabel and getLabel write and read security.selinux.
 	setLabel func(fd int, value []byte) error
 	getLabel func(fd int) ([]byte, error)
@@ -173,6 +180,15 @@ func realFSOps() *fsOps {
 				return fmt.Errorf("quotactl_fd Q_XSETQLIM: %w", e)
 			}
 			return nil
+		},
+		getQuota: func(poolFD int, id uint32) (fsDiskQuota, error) {
+			var q fsDiskQuota
+			// #nosec G103 -- the kernel fills the fs_disk_quota structure
+			_, _, e := unix.Syscall6(unix.SYS_QUOTACTL_FD, uintptr(poolFD), quotaCmdXGetQuota, uintptr(id), uintptr(unsafe.Pointer(&q)), 0, 0)
+			if e != 0 {
+				return q, fmt.Errorf("quotactl_fd Q_XGETQUOTA: %w", e)
+			}
+			return q, nil
 		},
 		setLabel: func(fd int, value []byte) error { return unix.Fsetxattr(fd, xattrSELinux, value, 0) },
 		getLabel: func(fd int) ([]byte, error) {

@@ -67,6 +67,7 @@ type fsFake struct {
 	xfsUUID   [16]byte
 	projects  map[uint64]fsxattr
 	quotas    []fsDiskQuota
+	usage     map[uint32]fsDiskQuota
 	labels    map[uint64][]byte
 	readback  func([]byte) []byte
 	setErr    error
@@ -140,6 +141,15 @@ func (f *fsFake) ops() *fsOps {
 		f.quotas = append(f.quotas, *q)
 		return nil
 	}
+	o.getQuota = func(_ int, id uint32) (fsDiskQuota, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		q, ok := f.usage[id]
+		if !ok {
+			return q, unix.ENOENT
+		}
+		return q, nil
+	}
 	o.setLabel = func(fd int, v []byte) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -201,7 +211,7 @@ func startFSOn(t *testing.T, mod func(c *config.Config), selinux bool) *fsh {
 			t.Fatal(err)
 		}
 	}
-	fake := &fsFake{uuid: fsUUIDBytes(t, fsTestFS), projects: map[uint64]fsxattr{}, labels: map[uint64][]byte{}, uidOf: map[uint64]uint32{}}
+	fake := &fsFake{uuid: fsUUIDBytes(t, fsTestFS), projects: map[uint64]fsxattr{}, labels: map[uint64][]byte{}, uidOf: map[uint64]uint32{}, usage: map[uint32]fsDiskQuota{}}
 	cfg := testConfig(t, func(c *config.Config) {
 		c.Agent.UID = uid
 		c.Pools = []config.Pool{{Name: fsTestPool, Mount: pool, FSUUID: fsTestFS, PoolUUID: fsTestMark}}
@@ -800,4 +810,29 @@ func TestFSClientEndToEnd(t *testing.T) {
 	if !errors.As(err, &se) || se.Status != pb.Status_TARGET_MISMATCH || se.Reason != role.ReasonProject {
 		t.Errorf("clear another id: %v", err)
 	}
+}
+
+// TestFSSetQuotaNotBelowUsage: a limit that lowers the current one below the
+// project's usage is refused; a raise, a lower limit that still covers the
+// usage, and a first limit on an unused id are accepted. An unlimited id
+// counts as the highest limit.
+func TestFSSetQuotaNotBelowUsage(t *testing.T) {
+	h := startFS(t, nil)
+	tg := h.mkdir(t, "vms/vm-1/"+fsTestB32)
+	h.fake.mu.Lock()
+	h.fake.projects[tg.GetIno()] = fsxattr{Projid: 1005}
+	h.fake.usage[1005] = fsDiskQuota{ID: 1005, BlkHardlimit: 4096, Bcount: 2048} // 2 MiB limit, 1 MiB used
+	h.fake.mu.Unlock()
+	expect(t, "below usage", h.send(t, setQuotaReq(tg, 1005, 1<<20-512), nil), pb.Status_OUT_OF_RANGE, role.ReasonBelowUsage)
+	if n := len(h.quotas()); n != 0 {
+		t.Fatalf("%d quota requests after a refusal", n)
+	}
+	expect(t, "lower, still covers", h.send(t, setQuotaReq(tg, 1005, 1<<20), nil), pb.Status_OK, "")
+	expect(t, "raise", h.send(t, setQuotaReq(tg, 1005, 4<<20), nil), pb.Status_OK, "")
+	h.fake.mu.Lock()
+	h.fake.usage[1005] = fsDiskQuota{ID: 1005, BlkHardlimit: 0, Bcount: 2048} // unlimited
+	h.fake.mu.Unlock()
+	expect(t, "unlimited, below usage", h.send(t, setQuotaReq(tg, 1005, 512), nil), pb.Status_OUT_OF_RANGE, role.ReasonBelowUsage)
+	stg := h.mkdir(t, fsTestStaging)
+	expect(t, "unused id", h.send(t, setQuotaReq(stg, 1006, 512), nil), pb.Status_OK, "")
 }

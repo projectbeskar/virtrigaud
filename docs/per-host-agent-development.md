@@ -2622,7 +2622,10 @@ that carries the id; otherwise `TARGET_MISMATCH` (`project`). The limit is
 written with `quotactl_fd` (`Q_XSETQLIM`) on the pool root, with the block
 and inode soft and hard limits all written (soft and inode limits 0), so an
 earlier user of the id leaves no limit or grace period behind; the limit is
-set before the id is given to the directory. Clearing makes the id
+set before the id is given to the directory. A limit that would lower the
+id's current limit (an unlimited id counts as the highest) below what the
+id already uses (`Q_XGETQUOTA`) is refused `OUT_OF_RANGE` (`below_usage`):
+the VM would fail its writes. Clearing makes the id
 unlimited and leaves the id on the directory: the agent may reuse an id
 only once the trash directory holding its files is fully removed, or a new
 binding would inherit their usage. A filesystem without project quotas

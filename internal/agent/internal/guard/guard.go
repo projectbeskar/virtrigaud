@@ -1255,6 +1255,8 @@ const (
 	HelperFSSELinuxRequired Name = "helper-fs-selinux-required"
 	// FSHelperVerifyAfterRelabel: the agent verifies a label on its own descriptor after the filesystem helper set it.
 	FSHelperVerifyAfterRelabel Name = "fshelper-verify-after-relabel"
+	// HelperFSQuotaBelowUsage: the filesystem helper never lowers a project's hard limit below the project's current usage.
+	HelperFSQuotaBelowUsage Name = "helper-fs-quota-below-usage"
 )
 
 // All lists every guard, in a fixed order.
@@ -1434,6 +1436,6 @@ func All() []Name {
 		HelperFSPathGrammar, HelperFSTargetIdentity, HelperFSTargetType, HelperFSTargetOwner, HelperFSTargetNlink,
 		HelperFSReopenNonblock, HelperFSProjectRange, HelperFSProjectOwner, HelperFSQuotaNonzero, HelperFSQuotaMax,
 		HelperFSQuotaOverflow, HelperFSQuotaAllLimits, HelperFSLabelTypeKind, HelperFSLabelReadback, HelperFSSELinuxRequired,
-		FSHelperVerifyAfterRelabel,
+		FSHelperVerifyAfterRelabel, HelperFSQuotaBelowUsage,
 	}
 }
