@@ -64,6 +64,7 @@ VM. Neither build links Kubernetes or the VirtRigaud API packages.
 | `--executor` | `none` | `none`, or `fake` in a development build. |
 | `--dev-trust-dir` | (empty: `/usr/share/virtrigaud/trust`) | Development builds only: another trust configuration directory. The start-up checks still apply to it. |
 | `--dev-enrolment-file` | (empty) | Development builds only: the development enrolment file. |
+| `--dev-host-helper` | (empty: off) | Development builds only: `off`, or `identify`: at start, identify the three privileged host helpers and refuse to start unless each one authenticates and matches (see [Host helpers](#host-helpers-development-builds)). A release build refuses the flag with any value. |
 
 `shutdown-vms` also takes `--timeout` (default `5m`).
 
@@ -2369,6 +2370,152 @@ nothing that starts a process.
   components. A manager's policy of accepted origins, and an allow-list of
   digests, are the counters; neither is in the agent.
 
+## Host helpers (development builds)
+
+The agent holds no privilege and never will: it cannot create a cgroup, start
+a process under another user, signal a process it does not own, set a quota or
+relabel a file. Work that needs privilege goes to small root helpers that the
+agent asks over local sockets. One binary, `vrtg-helper`, serves three roles,
+each from its own unit and socket:
+
+| Role | Unit and socket | Verbs | Capabilities (bounding = permitted) | Reaches PID 1 |
+|------|-----------------|-------|-------------------------------------|---------------|
+| `scope` | `vrtg-helper-scope.{service,socket}` | `IDENTIFY`, `ENSURE_SCOPE`, `SCOPE_STATUS` | `CAP_SETUID CAP_SETGID` (not effective) | yes: it keeps the VM scope through systemd |
+| `vmm` | `vrtg-helper-vmm.{service,socket}` | `IDENTIFY`, `CREATE_LEAF`, `KILL_LEAF`, `KILL_HELPERS`, `REMOVE_LEAF`, `RESERVE_SLOT`, `SPAWN`, `WAIT`, `SCAN_VMM` | `CAP_SETUID CAP_SETGID CAP_SETPCAP` (not effective) | no: `/run` is hidden (`TemporaryFileSystem=/run:ro`) |
+| `fs` | `vrtg-helper-fs.{service,socket}` | `IDENTIFY`, `SET_PROJECT_QUOTA`, `CLEAR_PROJECT_QUOTA`, `RELABEL` | `CAP_SYS_ADMIN CAP_FOWNER CAP_DAC_READ_SEARCH` | no: `/run` is hidden |
+
+**This version serves `IDENTIFY` only.** Every other verb is in the protocol
+from the start, so that a helper and an agent of different versions refuse an
+unknown verb by its number, and answers `NOT_IMPLEMENTED`. A verb of another
+role answers `VERB_NOT_IN_ROLE`. A release build of `vrtg-helper` refuses every
+command and exits 1.
+
+**What the split contains, and what it does not.** Any root process that
+reaches systemd (PID 1) can have it start any service, whatever its own
+capabilities, so the `scope` role is host root by design; its whole input is
+"make sure the scope exists" and "read it back", with no parameters and no
+file descriptors. The `vmm` and `fs` roles cannot reach PID 1 or the system bus
+by path. On a host without SELinux that is defence in depth only: the roles
+run as root, a compromised `vmm` role can start a process in the agent's
+cgroup under the agent's uid (and so pass another role's peer checks), and a
+root process may reach another root process's `/run` through `/proc`. The
+roles therefore trust one another on such hosts. Only an enforcing SELinux
+policy that confines each role (planned, not part of this version) makes the
+split a real boundary, and only the peer label check (below) stops the
+impersonation.
+
+### Protocol
+
+- `AF_UNIX` `SOCK_SEQPACKET`, one request and one response per connection.
+  Each message is one byte of protocol version (1) and one protobuf message
+  (`internal/agent/hostsup/hostsuppb/hostsup.proto`, internal, regenerated
+  with `make proto-agent-hostsup`). A request is at most 4 KiB, a response at
+  most 16 KiB.
+- Decoding is strict on both sides: an unknown field at any depth (every
+  nested message and list element), an enum value the schema does not
+  define, a request without a verb, a string over 256 bytes (512 for a
+  target's relative path), a bytes field over 64 bytes or a list over 16
+  entries (256 in a scan result) is refused. A truncated message or control
+  area, credentials, or any control message but `SCM_RIGHTS` is refused.
+- File descriptors travel only with `SPAWN` (at most 8, received
+  close-on-exec). Descriptors sent with any other verb are closed and the
+  request is refused `BAD_REQUEST` (`unexpected_fds`); a role without `SPAWN`
+  refuses any descriptor.
+- Statuses and reasons are closed sets (`internal/agent/hostsup/role`).
+- Each role serves at most 16 connections at once, of which 4 are kept for
+  the control verbs (`IDENTIFY`, `SCOPE_STATUS`, `ENSURE_SCOPE`, `KILL_LEAF`,
+  `KILL_HELPERS`, `REMOVE_LEAF`): long waits can never stop a kill. A data verb
+  that would take a kept connection gets `BUSY` (`control_lane_reserved`).
+- Rate limits per verb: `IDENTIFY`, `SCOPE_STATUS` and `SCAN_VMM` 10/s
+  (burst 20), `WAIT` 20/s (burst 40); over the limit, `BUSY`
+  (`rate_limited`).
+
+### Authentication
+
+The helper, for every connection, before it answers:
+
+1. reads the peer: its credentials (`SO_PEERCRED`), its unit and its label
+   (`SO_PEERSEC`). The unit is read from the peer's pidfd cgroup id
+   (`SO_PEERPIDFD` and `PIDFD_GET_INFO`, compared with the inode of
+   `/sys/fs/cgroup/system.slice/<unit>`), which needs no `/proc`; on a kernel
+   without it, from `/proc/<pid>/cgroup` while the pidfd still names the
+   process, or bracketed by two equal reads of the process start time. Any
+   read error refuses the peer (`PEER_REFUSED`, `peer_unreadable` or
+   `unit`), never passes it;
+2. requires the agent's uid (`uid`), and, when the configuration names an
+   agent label, that label (`label`); this happens before any byte of the
+   request is decoded;
+3. after decoding, requires the peer's unit to be one of the verb's expected
+   units: `vrtg-agent.service` for every verb (the VM shutdown unit is added
+   for the kill and scope status verbs only once VMs run through the helpers;
+   the configuration refuses it before then);
+4. requires the verb to be in its role, before any validation or action.
+
+The agent, before it sends anything, requires the server end of the
+connection to be root (`SO_PEERCRED`) and, when the configuration names a
+label for the role, to have it. The sockets live in `/run/virtrigaud-helper`,
+made by tmpfiles as `0750 root virtrigaud-agent`, so only root can place a
+socket there. At `IDENTIFY` the agent also requires the protocol version, the
+role it dialled, and the digest of the helper configuration to equal its own
+reading of the file.
+
+With `--dev-host-helper=identify` the agent identifies all three roles at
+start and refuses to start with reason `UnsupportedHost` and one of
+`helper_unauthenticated`, `helper_version`, `helper_config` or
+`helper_unavailable` (no helper answered, or it refused). The default, off,
+changes nothing.
+
+### Capability self-check
+
+At start each helper reads its own `/proc/self/status` and `securebits` and
+exits 2 (which its unit does not restart) unless it runs as root under
+no-new-privileges and a seccomp filter, its bounding and permitted sets are
+exactly its role's, nothing is inheritable or ambient and no securebits are
+set. The `scope` and `vmm` roles then clear their effective set on every
+thread (`capset` through `syscall.AllThreadsSyscall`, which needs
+`CGO_ENABLED=0`) and check again: they keep their capabilities permitted only
+to hand them to a process they start. The `fs` role keeps them effective.
+
+### Audit
+
+Every answered request is one journal record (`"audit": true`, a
+`message_id` per verb) with the request and operation ids, the peer's uid,
+pid, start time, cgroup and label, how the unit was read, the verb, the
+status, the reason and the duration. Records of requests that change no state
+(and refusals before the verb is known) are kept to 100 a second (burst 200);
+beyond that they are counted as suppressed. Every state-changing request, and
+every refusal of one, is always logged. Requests refused by their rate limit
+are counted, not logged. A summary record every 60 seconds counts per verb
+the requests served, refused (by status) and rate-limited, and the suppressed
+records. journald's rate limit stays on for the helpers
+(`LogRateLimitIntervalSec=30s`, `LogRateLimitBurst=20000`), sized above all of
+this, so that a flood of cheap requests cannot rotate the audit out of the
+journal.
+
+### Units and configuration
+
+Each helper unit runs `vrtg-helper serve --role=<role>` as root with its
+role's bounding set, `NoNewPrivileges=yes`, no ambient capabilities,
+`ProtectSystem=strict`, a private network (`AF_UNIX` only), `ProtectProc=default`
+(so the `/proc` fallback of the peer check can read the agent; the pidfd path
+needs no `/proc`), in `vrtg.slice`, and denies by name the calls its
+capabilities would make dangerous:
+`open_by_handle_at name_to_handle_at @mount @debug ptrace process_vm_readv
+process_vm_writev kcmp pidfd_getfd bpf perf_event_open @swap @reboot @module
+@raw-io kexec_load kexec_file_load`. Each socket is
+`/run/virtrigaud-helper/<role>.sock`, `root:virtrigaud-agent` `0660`. The agent
+unit wants the three sockets and starts after them (`Wants=`, never
+`Requires=`).
+
+The helpers and the agent read `/etc/virtrigaud/helper.json`, else
+`/usr/share/virtrigaud/helper.json` (`packaging/helper/helper.json` is a
+development sample). The file and every directory above it must be owned by
+root, writable by root only and not symbolic links; unknown keys are refused.
+The agent, signer and anchor uids and the slot and VM uid ranges must not
+overlap, and none may be 0. Pools may not be under `/run`. Fields used by
+later verbs (pools, project ids, the label map, leaf limits) are validated
+and stored now.
+
 ## Host key signer
 
 The host private key lives in a separate process, `vrtg-agent signer`, that
@@ -2607,6 +2754,8 @@ extension) and install as:
 | `multi-user.target.d/virtrigaud-agent.conf` | `/usr/lib/systemd/system/multi-user.target.d/virtrigaud-agent.conf` |
 | `virtrigaud-agent.sysusers.conf` | `/usr/lib/sysusers.d/virtrigaud-agent.conf` |
 | `virtrigaud-agent.tmpfiles.conf` | `/usr/lib/tmpfiles.d/virtrigaud-agent.conf` |
+| `vrtg.slice`, `vrtg-helper-{scope,vmm,fs}.socket`, `vrtg-helper-{scope,vmm,fs}.service` (development builds only; see [Host helpers](#host-helpers-development-builds)) | `/usr/lib/systemd/system/` |
+| `packaging/helper/helper.json` (development sample, outside this directory) | `/usr/share/virtrigaud/helper.json` or `/etc/virtrigaud/helper.json` |
 
 Every unit that filters system calls sets `SystemCallErrorNumber=EPERM`: a
 filtered call fails with `EPERM` instead of killing the process (systemd's
