@@ -50,7 +50,11 @@ func socketPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = c.Close() })
-		return c.(*net.UnixConn)
+		uc, ok := c.(*net.UnixConn)
+		if !ok {
+			t.Fatalf("%T is not a UNIX connection", c)
+		}
+		return uc
 	}
 	return conn(fds[0]), conn(fds[1])
 }

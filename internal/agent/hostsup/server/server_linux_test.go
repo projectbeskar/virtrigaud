@@ -24,6 +24,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -141,6 +142,15 @@ func (l *logs) records(msg string) []map[string]any {
 	return out
 }
 
+// asMap returns v as an object, or an empty one.
+func asMap(v any) map[string]any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return map[string]any{}
+	}
+	return m
+}
+
 // noNotify discards notifications.
 type noNotify struct{}
 
@@ -192,16 +202,6 @@ func start(t *testing.T, r role.Role, mod func(o *Options)) *harness {
 		}
 	})
 	return h
-}
-
-// newID returns a random 16-byte id.
-func newID(t *testing.T) []byte {
-	t.Helper()
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-	return b
 }
 
 // verbs returns a request body for every verb.
@@ -621,7 +621,7 @@ func TestServerRateLimit(t *testing.T) {
 	if len(sums) != 1 {
 		t.Fatalf("%d summaries", len(sums))
 	}
-	if got := sums[0]["rate_limited"].(map[string]any)["IDENTIFY"]; got != float64(2) {
+	if got := asMap(sums[0]["rate_limited"])["IDENTIFY"]; got != float64(2) {
 		t.Errorf("rate_limited IDENTIFY = %v, want 2", got)
 	}
 }
@@ -645,7 +645,7 @@ func TestServerAuditOnePerRequest(t *testing.T) {
 	for i, r := range recs {
 		if r["verb"] != want[i].verb || r["status"] != want[i].status || r["audit"] != true || r["peer_pid"] != float64(1234) ||
 			r["peer_start_time"] != float64(99) || r["peer_label"] != "lbl" || r["peer_cgroup"] != peercred.UnitCgroupPath(agentUnit) ||
-			len(r["request_id"].(string)) != 32 {
+			len(fmt.Sprint(r["request_id"])) != 32 {
 			t.Errorf("record %d = %v", i, r)
 		}
 		if id, _ := r["message_id"].(string); len(id) != 32 {
@@ -713,11 +713,11 @@ func TestServerSummary(t *testing.T) {
 		t.Fatalf("%d summaries", len(sums))
 	}
 	s := sums[0]
-	if s["served"].(map[string]any)["IDENTIFY"] != float64(2) || s["refused"].(map[string]any)["WAIT/VERB_NOT_IN_ROLE"] != float64(1) ||
+	if asMap(s["served"])["IDENTIFY"] != float64(2) || asMap(s["refused"])["WAIT/VERB_NOT_IN_ROLE"] != float64(1) ||
 		s["message_id"] != summaryMessageID || s["period_s"] != float64(60) || s["role"] != "scope" {
 		t.Errorf("summary = %v", s)
 	}
-	if len(sums[1]["served"].(map[string]any)) != 0 {
+	if len(asMap(sums[1]["served"])) != 0 {
 		t.Errorf("second summary did not start a new period: %v", sums[1])
 	}
 }

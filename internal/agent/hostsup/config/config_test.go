@@ -57,8 +57,28 @@ func edited(t *testing.T, f func(m map[string]any)) []byte {
 	return b
 }
 
-// obj returns the nested object at key.
-func obj(m map[string]any, key string) map[string]any { return m[key].(map[string]any) }
+// obj returns the nested object at key (an empty one when it is not an
+// object, which the test then notices).
+func obj(m map[string]any, key string) map[string]any {
+	o, ok := m[key].(map[string]any)
+	if !ok {
+		return map[string]any{}
+	}
+	return o
+}
+
+// pool0 returns the first pool object.
+func pool0(m map[string]any) map[string]any {
+	l, ok := m["pools"].([]any)
+	if !ok || len(l) == 0 {
+		return map[string]any{}
+	}
+	o, ok := l[0].(map[string]any)
+	if !ok {
+		return map[string]any{}
+	}
+	return o
+}
 
 // TestConfigSample: the shipped sample parses, with disjoint ranges.
 func TestConfigSample(t *testing.T) {
@@ -119,7 +139,7 @@ func TestConfigUnknownKeys(t *testing.T) {
 		{"top level", edited(t, func(m map[string]any) { m["extra"] = 1 })},
 		{"nested", edited(t, func(m map[string]any) { obj(m, "agent")["extra"] = 1 })},
 		{"in a list", edited(t, func(m map[string]any) {
-			m["pools"].([]any)[0].(map[string]any)["extra"] = 1
+			pool0(m)["extra"] = 1
 		})},
 		{"trailing", append(sample(t), []byte(`{}`)...)},
 		{"protocol", edited(t, func(m map[string]any) { m["protocolVersion"] = 2 })},
@@ -131,8 +151,8 @@ func TestConfigUnknownKeys(t *testing.T) {
 			obj(obj(m, "agent"), "units")["shutdownKill"] = []any{"vrtg-vm-shutdown.service"}
 		})},
 		{"label with a space", edited(t, func(m map[string]any) { obj(m, "agent")["selinuxLabel"] = "a b" })},
-		{"bad pool name", edited(t, func(m map[string]any) { m["pools"].([]any)[0].(map[string]any)["name"] = "A/B" })},
-		{"bad fs uuid", edited(t, func(m map[string]any) { m["pools"].([]any)[0].(map[string]any)["fsUUID"] = "x" })},
+		{"bad pool name", edited(t, func(m map[string]any) { pool0(m)["name"] = "A/B" })},
+		{"bad fs uuid", edited(t, func(m map[string]any) { pool0(m)["fsUUID"] = "x" })},
 		{"zero leaves", edited(t, func(m map[string]any) { obj(m, "leaves")["pidsMax"] = 0 })},
 		{"category range", edited(t, func(m map[string]any) { obj(obj(m, "selinux"), "categories")["max"] = 2000 })},
 		{"too large", bytes.Repeat([]byte(" "), MaxBytes+1)},
@@ -149,20 +169,20 @@ func TestConfigUnknownKeys(t *testing.T) {
 // the helpers) is refused, as is a duplicate or unclean mount point.
 func TestConfigPoolUnderRunRefused(t *testing.T) {
 	for _, mount := range []string{"/run", "/run/pool", "/var/run/pool", "/", "relative", "/srv/../run/x"} {
-		b := edited(t, func(m map[string]any) { m["pools"].([]any)[0].(map[string]any)["mount"] = mount })
+		b := edited(t, func(m map[string]any) { pool0(m)["mount"] = mount })
 		if _, err := Parse(b); !errors.Is(err, ErrInvalid) {
 			t.Errorf("mount %q: %v", mount, err)
 		}
 	}
 	dup := edited(t, func(m map[string]any) {
-		p := m["pools"].([]any)[0].(map[string]any)
+		p := pool0(m)
 		m["pools"] = []any{p, map[string]any{"name": "other", "mount": p["mount"], "fsUUID": "", "poolUUID": ""}}
 	})
 	if _, err := Parse(dup); !errors.Is(err, ErrInvalid) {
 		t.Errorf("duplicate mount: %v", err)
 	}
 	if _, err := Parse(edited(t, func(m map[string]any) {
-		m["pools"].([]any)[0].(map[string]any)["mount"] = "/srv/runner"
+		pool0(m)["mount"] = "/srv/runner"
 	})); err != nil {
 		t.Errorf("/srv/runner refused: %v", err)
 	}
