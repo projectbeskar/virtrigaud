@@ -115,6 +115,9 @@ type Options struct {
 
 	// hold, in tests, runs while a data verb holds its connection slot.
 	hold func(role.Verb)
+	// accepted and released, in tests, run when a connection takes and
+	// gives back its slot in the connection budget.
+	accepted, released func()
 }
 
 // Server is a running helper server.
@@ -202,13 +205,16 @@ func (s *Server) Serve(ctx context.Context) error {
 			return fmt.Errorf("helper server: accept: %w", err)
 		}
 		s.mu.Lock()
-		if s.active >= role.MaxConnections {
+		if s.active >= role.MaxConnections && !guard.Off(guard.HelperConnectionBudget) {
 			s.mu.Unlock()
 			s.refuseOverBudget(c)
 			continue
 		}
 		s.active++
 		s.mu.Unlock()
+		if s.o.accepted != nil {
+			s.o.accepted()
+		}
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -216,6 +222,9 @@ func (s *Server) Serve(ctx context.Context) error {
 				s.mu.Lock()
 				s.active--
 				s.mu.Unlock()
+				if s.o.released != nil {
+					s.o.released()
+				}
 			}()
 			s.handle(c)
 		}()
@@ -223,7 +232,11 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 // refuseOverBudget answers BUSY to a connection over the connection budget
-// and closes it, without reading it. It is counted, not logged.
+// and closes it, without reading it, so the accept loop never blocks on
+// it. It is counted, not logged. A client whose request is already queued
+// may read a connection reset instead of the BUSY answer (closing a socket
+// with unread data resets its peer); the agent's client treats both as the
+// helper being unavailable.
 func (s *Server) refuseOverBudget(c *net.UnixConn) {
 	defer func() { _ = c.Close() }()
 	s.auditor.RateLimited(role.VerbNone)

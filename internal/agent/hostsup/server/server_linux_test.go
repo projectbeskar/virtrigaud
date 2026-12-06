@@ -773,6 +773,57 @@ func TestServerSummary(t *testing.T) {
 	}
 }
 
+// TestServerConnectionBudget: with 16 connections held (silent peers), a
+// 17th is refused BUSY (lanes_full) without blocking the accept loop, and
+// once the holders go the helper serves again.
+func TestServerConnectionBudget(t *testing.T) {
+	accepted := make(chan struct{}, 64)
+	released := make(chan struct{}, 64)
+	h := start(t, role.VMM, func(o *Options) {
+		o.FirstMessageTimeout = 5 * time.Second
+		o.accepted = func() { accepted <- struct{}{} }
+		o.released = func() { released <- struct{}{} }
+	})
+	dial := func() *net.UnixConn {
+		c, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: h.path, Net: "unixpacket"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	wait := func(ch chan struct{}, n int, what string) {
+		for i := 0; i < n; i++ {
+			select {
+			case <-ch:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("only %d of %d connections %s", i, n, what)
+			}
+		}
+	}
+	var holders []*net.UnixConn
+	for i := 0; i < role.MaxConnections; i++ {
+		holders = append(holders, dial())
+	}
+	wait(accepted, role.MaxConnections, "accepted")
+	over := dial()
+	defer func() { _ = over.Close() }()
+	_ = over.SetDeadline(time.Now().Add(2 * time.Second))
+	msg, _, err := wire.Recv(over, wire.MaxResponse, 0)
+	if err != nil {
+		t.Fatalf("the 17th connection got no answer: %v", err)
+	}
+	resp, err := wire.DecodeResponse(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "17th connection", resp, pb.Status_BUSY, role.ReasonLanesFull)
+	for _, c := range holders {
+		_ = c.Close()
+	}
+	wait(released, role.MaxConnections, "released")
+	expect(t, "after the holders left", h.call(t, role.VerbIdentify, nil), pb.Status_OK, "")
+}
+
 // TestServerFirstMessageTimeout: a peer that connects and sends nothing
 // is answered BAD_REQUEST and loses its slot after the short first-message
 // wait, not after a verb's deadline.
