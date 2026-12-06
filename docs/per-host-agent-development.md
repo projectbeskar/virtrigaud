@@ -2590,7 +2590,8 @@ holds the binding's lock; the helper takes no lock of its own.
 pool's filesystem UUID (`fsUUID`) and its marker's UUID (`poolUUID`, 32 hex
 digits as in the marker, or dashed); otherwise `UNSUPPORTED_HOST`
 (`unconfigured`). The mount point is opened without following a symbolic
-link anywhere in its path. The filesystem under it must have that UUID:
+link anywhere in its path; a missing mount point, or one reached through a
+link, is `UNSUPPORTED_HOST` (`mount`). The filesystem under it must have that UUID:
 read with `FS_IOC_GETFSUUID`; on kernels without it, from the XFS geometry
 (XFS), or as the `statfs` fsid that ext4 derives from the UUID (ext4); any
 other filesystem without the ioctl is refused `UNSUPPORTED_HOST` (`probe`).

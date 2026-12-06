@@ -935,3 +935,20 @@ func TestFSAuditTargetOnlyAfterGrammar(t *testing.T) {
 		t.Errorf("target %v", got)
 	}
 }
+
+// TestFSPoolMountMissing: a configured mount point that is missing, or
+// reached through a symbolic link, is a host problem (UNSUPPORTED_HOST,
+// mount), not a mismatch of the agent's target.
+func TestFSPoolMountMissing(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "gone")
+	h := startFS(t, nil)
+	tg := h.mkdir(t, fsTestStaging)
+	h2 := startFS(t, func(c *config.Config) { c.Pools[0].Mount = gone })
+	expect(t, "missing", h2.send(t, setQuotaReq(tg, 1005, 1<<20), nil), pb.Status_UNSUPPORTED_HOST, role.ReasonMount)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(h.pool, link); err != nil {
+		t.Fatal(err)
+	}
+	h3 := startFS(t, func(c *config.Config) { c.Pools[0].Mount = link })
+	expect(t, "symlink", h3.send(t, setQuotaReq(tg, 1005, 1<<20), nil), pb.Status_UNSUPPORTED_HOST, role.ReasonMount)
+}

@@ -361,7 +361,9 @@ func (f *fsRole) open(t *pb.Target) (*opened, error) {
 	}
 	o := &opened{pool: -1, target: -1}
 	if o.pool, err = f.ops.openPool(pool.Mount); err != nil {
-		return nil, err
+		// A missing mount point or a link in its path is the host's
+		// configuration, not the agent's request.
+		return nil, refuse(pb.Status_UNSUPPORTED_HOST, role.ReasonMount, err)
 	}
 	ok := false
 	defer func() {
