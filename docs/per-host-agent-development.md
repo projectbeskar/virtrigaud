@@ -2655,32 +2655,51 @@ categories does not matter; a different label is `INTERNAL`
 
 **Pool mounts in the unit.** `ProtectSystem=strict` leaves every pool
 read-only for the helper until a drop-in adds its mount point. systemd makes
-that path writable by binding it onto itself in the helper's own mount
-namespace when the helper starts, so the helper must start after the pool is
-mounted and restart whenever the pool is unmounted or mounted again;
-otherwise it keeps seeing the empty mount-point directory, or the old
-filesystem, and refuses every verb (and keeps the old filesystem busy). For
-a pool at `/srv/vrtg/default` (mount unit `srv-vrtg-default.mount`, see
+that path writable when the helper starts, in the helper's own mount
+namespace, so the helper sees a pool only as it was mounted at that start.
+The `fs` role therefore exits after a minute without an open connection
+(`role.FSIdleExit`; it serves every request it accepted first) and socket
+activation starts it again, in a fresh namespace, on the next request: a
+pool mounted or mounted again since is then seen. Until then the
+filesystem-root check refuses an unmounted pool (`pool_identity`). The
+`scope` and `vmm` roles never exit when idle: the scope role holds the VM
+scope anchor's lifeline, and the vmm role is the parent of the workloads it
+started.
+
+One `fs` helper serves every pool, so the drop-in must never make it require
+a pool: one pool unmounted would stop the helper for all pools, and a
+request would start that pool's mount again against the operator's stop.
+Per pool, order the helper after the mount and restart it with the mount,
+nothing more. For a pool at `/srv/vrtg/default` (mount unit
+`srv-vrtg-default.mount`, see
 `systemd-escape -p --suffix=mount /srv/vrtg/default`), for example
 `/etc/systemd/system/vrtg-helper-fs.service.d/pools.conf`:
 
 ```ini
 [Unit]
-# Start only with the pool mounted (Requires= and After= its mount unit).
-RequiresMountsFor=/srv/vrtg/default
-# Stop when the pool is unmounted, restart when its mount unit restarts.
-BindsTo=srv-vrtg-default.mount
+# Wait for a pool being mounted at boot; never require it.
+After=srv-vrtg-default.mount
+# Stop or restart with the mount unit, so no stale view outlives it.
 PartOf=srv-vrtg-default.mount
 
 [Service]
 ReadWritePaths=/srv/vrtg/default
 ```
 
-Repeat the three lines and the path for each pool. Without the
-`ReadWritePaths=` line the verbs answer `UNSUPPORTED_HOST` (`mount`). After a
+Repeat the two `[Unit]` lines and the path for each pool. Without the
+`ReadWritePaths=` line the verbs answer `UNSUPPORTED_HOST` (`mount`). A
 remount that systemd does not see as a stop and start of the mount unit (for
-example a manual `mount --bind` over the pool), restart the helper
-(`systemctl restart vrtg-helper-fs.service`).
+example a manual `mount --bind` over the pool) is picked up at the next
+idle exit; `systemctl restart vrtg-helper-fs.service` picks it up at once.
+
+**Start limit.** The `fs` unit restarts on a failure only (the idle exit is
+status 0) and allows 30 starts in 5 minutes, against 10 for the other roles,
+because idle exits (at most five in five minutes) and restarts propagated
+by `PartOf=` from the pools' mount units count towards it. A pool whose
+mount unit restarts more than about twenty times in five minutes can still
+put the role in `start-limit-hit`, and then its socket stops activating it
+for every pool until `systemctl reset-failed vrtg-helper-fs.service
+vrtg-helper-fs.socket`.
 
 **Threat-model notes.**
 
@@ -2711,10 +2730,18 @@ with project quotas:
 - the unit sandbox: the pool drop-in, `UNSUPPORTED_HOST` (`mount`) without
   it, the `/proc/self/fd` reopen under `ProcSubset=pid`, and the system call
   filter allowing every call the role makes;
-- a pool mounted after the helper started (the drop-in makes the helper wait
-  for it; without the ordering the helper refuses with `pool_identity`);
+- a pool mounted after the helper started (refused with `pool_identity`
+  until the next idle exit, then served);
 - a pool remounted while the helper runs (the helper is restarted with the
-  mount unit; after a manual remount it refuses until restarted);
+  mount unit; after a manual remount it is served again after the next idle
+  exit);
+- one pool unmounted while other pools are in use (the other pools are
+  still served, and the stopped pool's mount is not started again);
+- a pool's mount unit restarted more than ten times in five minutes (the
+  role is not wedged below the documented limit, and `reset-failed`
+  recovers it above);
+- the idle exit under socket activation: a request racing the exit is
+  served by the next start, and the scope and vmm roles never exit;
 - a FIFO and a hard link in a target's place, on the real pool, as the role.
 
 **Agent side.** `internal/agent/storage/fshelper` has a labeler that asks
