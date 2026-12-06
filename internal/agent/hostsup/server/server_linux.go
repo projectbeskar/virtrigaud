@@ -32,8 +32,9 @@ limitations under the License.
 // one audit record, except requests refused by their rate limit, which are
 // counted in the periodic summary.
 //
-// This version serves IDENTIFY only. Every other verb of the role answers
-// NOT_IMPLEMENTED; a verb of another role answers VERB_NOT_IN_ROLE.
+// This version serves IDENTIFY and the filesystem role's verbs
+// (fs_linux.go). Every other verb of the role answers NOT_IMPLEMENTED; a
+// verb of another role answers VERB_NOT_IN_ROLE.
 package server
 
 import (
@@ -122,6 +123,8 @@ type Options struct {
 	// system; closedFD runs after the closer closed one.
 	isFUSE   func(fd int) bool
 	closedFD func(fd int)
+	// fs, in tests, replaces the filesystem role's system calls.
+	fs *fsOps
 }
 
 // Server is a running helper server.
@@ -513,6 +516,9 @@ func (s *Server) dispatch(x *exchange) (pb.Status, string, *pb.Response) {
 			OwnSeccompFilters: s.o.SeccompFilters,
 			ConfigDigest:      s.digest,
 		}}}
+	}
+	if isFSVerb(x.verb) {
+		return s.dispatchFS(x)
 	}
 	// Every other verb of the role is reserved: a later version serves it.
 	return pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented, nil

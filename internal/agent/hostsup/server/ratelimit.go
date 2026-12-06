@@ -54,17 +54,21 @@ func (b *bucket) take(now time.Time) bool {
 	return true
 }
 
-// Limiter applies the per-verb rate limits of role.RateLimit.
+// Limiter applies the per-verb rate limits of role.RateLimit and, on top
+// of them, role.StateChangingRoleRate to the state-changing verbs together
+// (a helper serves one role, so one limiter is one role's).
 type Limiter struct {
 	mu      sync.Mutex
 	now     func() time.Time
 	buckets map[role.Verb]*bucket
+	// changing is the bucket shared by every state-changing verb.
+	changing *bucket
 }
 
 // NewLimiter returns a limiter with full buckets.
 func NewLimiter(now func() time.Time) *Limiter {
-	l := &Limiter{now: now, buckets: map[role.Verb]*bucket{}}
 	t := now()
+	l := &Limiter{now: now, buckets: map[role.Verb]*bucket{}, changing: newBucket(role.StateChangingRoleRate, t)}
 	for _, v := range role.Verbs() {
 		if r, ok := role.RateLimit(v); ok {
 			l.buckets[v] = newBucket(r, t)
@@ -82,11 +86,17 @@ func (l *Limiter) Allow(v role.Verb) bool {
 	if !ok {
 		return true
 	}
-	if !b.take(l.now()) {
+	now := l.now()
+	if !b.take(now) {
 		if role.StateChanging(v) {
 			return guard.Off(guard.HelperRateLimitStateChanging)
 		}
 		return guard.Off(guard.HelperRateLimit)
+	}
+	if role.StateChanging(v) && !l.changing.take(now) && !guard.Off(guard.HelperRateLimitStateChangingRole) {
+		// Refused by the role's cap: the verb's own token is given back.
+		b.tokens++
+		return false
 	}
 	return true
 }
