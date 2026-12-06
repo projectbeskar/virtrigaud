@@ -228,7 +228,7 @@ func (s *Server) Serve(ctx context.Context) error {
 func (s *Server) refuseOverBudget(c *net.UnixConn) {
 	defer func() { _ = c.Close() }()
 	s.auditor.RateLimited(role.VerbNone)
-	_ = c.SetWriteDeadline(s.o.Now().Add(busyWriteTimeout))
+	_ = c.SetWriteDeadline(time.Now().Add(busyWriteTimeout)) // I/O deadlines run on the wall clock
 	if b, err := wire.EncodeResponse(&pb.Response{Status: pb.Status_BUSY, Reason: role.ReasonLanesFull}); err == nil {
 		_ = wire.Send(c, b, nil)
 	}
@@ -251,7 +251,7 @@ func (s *Server) handle(c *net.UnixConn) {
 		wire.CloseFDs(x.fds)
 		_ = c.Close()
 	}()
-	_ = c.SetDeadline(x.start.Add(s.o.RequestTimeout))
+	_ = c.SetDeadline(time.Now().Add(s.o.RequestTimeout)) // I/O deadlines run on the wall clock
 	status, reason, resp := s.serve(x)
 	// No verb of this version keeps a received descriptor: all are closed
 	// before the answer, so a peer that has the answer knows they are gone.
