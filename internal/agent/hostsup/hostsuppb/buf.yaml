@@ -1,0 +1,16 @@
+# buf module for the per-host agent's internal host helper protocol.
+# Not part of the public proto module; see hostsup.proto.
+version: v1
+lint:
+  use:
+    - STANDARD
+  except:
+    # The package name is not a directory path in this repository.
+    - PACKAGE_DIRECTORY_MATCH
+    # The Status values keep their short names (OK, BAD_REQUEST, ...): they
+    # are the closed statuses the helper and the agent log and compare by
+    # name. Only the numbers go on the wire.
+    - ENUM_VALUE_PREFIX
+breaking:
+  use:
+    - FILE

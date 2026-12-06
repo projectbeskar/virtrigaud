@@ -307,6 +307,9 @@ jobs:
       - name: Generate protobuf
         run: make proto
 
+      - name: Generate the agent's internal host helper protocol
+        run: make proto-agent-hostsup
+
       - name: Verify no changes
         run: |
           # Reset go.mod changes caused by go mod tidy in CI
