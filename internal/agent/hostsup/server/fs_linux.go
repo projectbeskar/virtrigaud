@@ -240,6 +240,12 @@ func (f *fsRole) setQuota(r *pb.SetProjectQuota) error {
 // limit, or lowering one that still covers the usage, is accepted; only
 // CLEAR_PROJECT_QUOTA removes a limit. An id the filesystem has no record
 // of uses nothing.
+//
+// The usage read and the limit write are two calls, not one atomic step: a
+// VM writing to the binding between them can leave the id marginally above
+// a lowered limit. That is inherent and accepted; the check is a guard
+// against lowering a limit far below what is used, not a guarantee (the
+// agent's grow path only ever raises a limit).
 func (f *fsRole) checkNotBelowUsage(poolFD int, id uint32, blocks uint64) error {
 	cur, err := f.ops.getQuota(poolFD, id)
 	if errors.Is(err, unix.ENOENT) {
