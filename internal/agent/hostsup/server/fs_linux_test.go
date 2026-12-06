@@ -20,6 +20,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -35,11 +36,13 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/fsverb"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/wire"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/label"
 )
 
 const (
@@ -763,5 +766,38 @@ func TestFSOpenPoolRefusesSymlink(t *testing.T) {
 	if fd, err := openPool(filepath.Join(dir, "link")); err == nil || !strings.Contains(err.Error(), "open pool") {
 		_ = unix.Close(fd)
 		t.Errorf("a symbolic link was followed: %v", err)
+	}
+}
+
+// TestFSClientEndToEnd: the agent's client and the helper agree on the
+// wire: a quota set, a relabel and a refusal travel end to end.
+func TestFSClientEndToEnd(t *testing.T) {
+	h := startFS(t, nil)
+	dir := t.TempDir()
+	if err := os.Symlink(h.path, filepath.Join(dir, "fs.sock")); err != nil {
+		t.Fatal(err)
+	}
+	c := client.New(client.Options{Dir: dir,
+		ServerUID:   func(*net.UnixConn) (uint32, error) { return 0, nil },
+		ServerLabel: func(*net.UnixConn) (string, error) { return "", nil }})
+	ct := func(tg *pb.Target) client.Target {
+		return client.Target{Pool: tg.Pool, Rel: tg.Rel, Dev: tg.Dev, Ino: tg.Ino, BtimeNs: tg.BtimeNs, Kind: tg.Kind}
+	}
+	ctx := context.Background()
+	stg := h.mkdir(t, fsTestStaging)
+	if err := c.SetProjectQuota(ctx, ct(stg), 1007, 10<<20); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.project(stg); p.Projid != 1007 {
+		t.Errorf("project %+v", p)
+	}
+	file := h.mkfile(t, fsTestStaging+"/seed.iso.part")
+	if err := c.Relabel(ctx, ct(file), label.Key{Type: label.TypeVMImage, C1: 1, C2: 2}); err != nil {
+		t.Fatal(err)
+	}
+	err := c.ClearProjectQuota(ctx, ct(stg), 1008)
+	var se *client.StatusError
+	if !errors.As(err, &se) || se.Status != pb.Status_TARGET_MISMATCH || se.Reason != role.ReasonProject {
+		t.Errorf("clear another id: %v", err)
 	}
 }
