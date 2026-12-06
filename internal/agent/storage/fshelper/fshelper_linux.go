@@ -92,9 +92,16 @@ func (l *Labeler) Verify(f *fsx.File, k label.Key) error { return fsx.VerifyLabe
 // pool and path, and the device, inode, birth time and kind read on f. An
 // inode without a birth time cannot be named.
 func TargetOf(f *fsx.File, at fsx.Location) (client.Target, error) {
+	// fsx.File.Statx already fails with fsx.ErrNoBtime when the kernel
+	// reports no birth time; the zero time is refused here too, so a
+	// garbage identity (the zero time's UnixNano is undefined) is never
+	// sent.
 	st, err := f.Statx()
 	if err != nil {
 		return client.Target{}, fmt.Errorf("name %s:%s for the helper: %w", at.Pool, at.Rel, err)
+	}
+	if st.Btime.IsZero() {
+		return client.Target{}, fmt.Errorf("name %s:%s for the helper: %w", at.Pool, at.Rel, fsx.ErrNoBtime)
 	}
 	var kind uint32
 	switch {
