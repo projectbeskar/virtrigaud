@@ -17,6 +17,8 @@ limitations under the License.
 package role
 
 import (
+	"time"
+
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 )
 
@@ -28,6 +30,28 @@ import (
 // The burst is above one verb's burst, so a burst of one verb does not
 // starve another.
 var StateChangingRoleRate = Rate{PerSec: 50, Burst: 200}
+
+// FSIdleExit is how long the fs role stays up with no connection open
+// before it exits; socket activation starts it again on the next request.
+// The pools' writable paths are bound into a helper's mount namespace when
+// it starts, so a fresh start is what picks up a pool mounted (or mounted
+// again) since: an idle exit keeps that view at most this stale without
+// tying the one helper to any single pool's mount unit. A minute outlasts
+// the few requests of one storage operation, and keeps the starts it adds
+// to at most five per five minutes, well inside the unit's start limit.
+const FSIdleExit = 60 * time.Second
+
+// IdleExit returns how long role r may stay idle before it exits; 0 means
+// never. Only the fs role exits when idle: the scope role holds the VM
+// scope anchor's lifeline, whose end would end the anchor and the scope,
+// and the vmm role is the parent of the workloads it spawned and keeps
+// their exit status.
+func IdleExit(r Role) time.Duration {
+	if r == FS {
+		return FSIdleExit
+	}
+	return 0
+}
 
 // The reasons of the filesystem verbs.
 const (

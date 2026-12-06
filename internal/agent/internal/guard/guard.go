@@ -1261,6 +1261,10 @@ const (
 	HelperFSGrowSameProject Name = "helper-fs-grow-same-project"
 	// HelperFSPoolFilesystemRoot: the filesystem helper acts on a pool only when the pool root is a mount root showing the root of its filesystem, not an unmounted mount point or a bind of a sub-directory.
 	HelperFSPoolFilesystemRoot Name = "helper-fs-pool-filesystem-root"
+	// HelperIdleExitFSOnly: only the filesystem helper exits when idle; the scope role (the anchor's lifeline) and the vmm role (the workloads' parent) never do.
+	HelperIdleExitFSOnly Name = "helper-idle-exit-fs-only"
+	// HelperIdleExitNoConnection: a helper exits when idle only while no connection is open, so an accepted request is always served first.
+	HelperIdleExitNoConnection Name = "helper-idle-exit-no-connection"
 )
 
 // All lists every guard, in a fixed order.
@@ -1441,5 +1445,6 @@ func All() []Name {
 		HelperFSReopenNonblock, HelperFSProjectRange, HelperFSProjectOwner, HelperFSQuotaNonzero, HelperFSQuotaMax,
 		HelperFSQuotaOverflow, HelperFSQuotaAllLimits, HelperFSLabelTypeKind, HelperFSLabelReadback, HelperFSSELinuxRequired,
 		FSHelperVerifyAfterRelabel, HelperFSQuotaBelowUsage, HelperFSGrowSameProject, HelperFSPoolFilesystemRoot,
+		HelperIdleExitFSOnly, HelperIdleExitNoConnection,
 	}
 }

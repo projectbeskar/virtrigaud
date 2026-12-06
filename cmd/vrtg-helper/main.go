@@ -152,7 +152,7 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 		return exitConfig
 	}
 	s, err := server.New(server.Options{
-		Role: r, Config: cfg, Listener: ln, Log: log, Version: version.String(),
+		Role: r, Config: cfg, Listener: ln, Log: log, Version: version.String(), IdleExit: role.IdleExit(r),
 		SeccompFilters: uint32(max(st.SeccompFilters, 0)), // #nosec G115 -- a small non-negative count
 	})
 	if err != nil {

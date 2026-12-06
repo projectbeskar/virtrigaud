@@ -113,7 +113,13 @@ type Options struct {
 	// SummaryEvery is the audit summary period (default
 	// DefaultSummaryEvery).
 	SummaryEvery time.Duration
+	// IdleExit, when positive, ends Serve (nil) once no connection has been
+	// open for that long; only the fs role may set it (role.IdleExit).
+	IdleExit time.Duration
 
+	// idleChecked, in tests, runs each time the idle timer fires, with
+	// whether the server is exiting.
+	idleChecked func(exiting bool)
 	// hold, in tests, runs while a data verb holds its connection slot.
 	hold func(role.Verb)
 	// accepted and released, in tests, run when a connection takes and
@@ -136,6 +142,8 @@ type Server struct {
 
 	// closeQ feeds the closer of descriptors whose close may block.
 	closeQ chan int
+	// activity wakes the idle watch on every accept and release.
+	activity chan struct{}
 
 	mu     sync.Mutex
 	active int
@@ -180,9 +188,12 @@ func New(o Options) (*Server, error) {
 	if o.isFUSE == nil {
 		o.isFUSE = onFUSE
 	}
+	if err := checkIdleExit(o.Role, o.IdleExit); err != nil {
+		return nil, err
+	}
 	return &Server{
 		o: o, auditor: NewAuditor(o.Log, o.Role, o.Now), limiter: NewLimiter(o.Now), digest: o.Config.Digest(),
-		closeQ: make(chan int, closeQueue),
+		closeQ: make(chan int, closeQueue), activity: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -209,6 +220,13 @@ func (s *Server) Serve(ctx context.Context) error {
 		sumStop()
 		s.wg.Wait()
 	}()
+	if s.o.IdleExit > 0 {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.idleWatch(sumCtx, ln)
+		}()
+	}
 	if s.o.Config.Agent.SELinuxLabel == "" && s.o.SELinuxEnabled() {
 		s.o.Log.Info("SELinux is enabled but the configuration names no agent label: the peer label is not checked", "role", s.o.Role.String())
 	}
@@ -244,6 +262,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		s.active++
 		s.mu.Unlock()
+		s.touch()
 		if s.o.accepted != nil {
 			s.o.accepted()
 		}
@@ -254,6 +273,7 @@ func (s *Server) Serve(ctx context.Context) error {
 				s.mu.Lock()
 				s.active--
 				s.mu.Unlock()
+				s.touch()
 				if s.o.released != nil {
 					s.o.released()
 				}
