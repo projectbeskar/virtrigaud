@@ -361,12 +361,12 @@ func TestParseStartTime(t *testing.T) {
 
 // TestValidUnitName refuses anything but a plain service unit name.
 func TestValidUnitName(t *testing.T) {
-	for _, ok := range []string{"vrtg-agent.service", "a@b.service", "x_y:z.service"} {
+	for _, ok := range []string{"vrtg-agent.service", "x_y:z.service"} {
 		if !ValidUnitName(ok) {
 			t.Errorf("%q refused", ok)
 		}
 	}
-	for _, bad := range []string{"", ".service", "a/b.service", "../x.service", "a.socket", "a b.service", "a..b.service"} {
+	for _, bad := range []string{"", ".service", "a@b.service", "vrtg-agent@x.service", "a/b.service", "../x.service", "a.socket", "a b.service", "a..b.service"} {
 		if ValidUnitName(bad) {
 			t.Errorf("%q accepted", bad)
 		}

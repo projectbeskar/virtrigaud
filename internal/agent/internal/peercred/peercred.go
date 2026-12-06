@@ -137,8 +137,10 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// ValidUnitName reports whether name is a plain service unit name: no path
-// separator, no "..", ending in ".service".
+// ValidUnitName reports whether name is a plain, non-template service unit
+// name: no path separator, no "..", no "@" (an instance of a template unit
+// lives under system-<template>.slice, never directly under system.slice,
+// so it could never match), ending in ".service".
 func ValidUnitName(name string) bool {
 	if !strings.HasSuffix(name, ".service") || len(name) > 255 || len(name) <= len(".service") {
 		return false
@@ -146,7 +148,7 @@ func ValidUnitName(name string) bool {
 	for _, r := range name {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		case r == '-', r == '_', r == '.', r == '@', r == ':':
+		case r == '-', r == '_', r == '.', r == ':':
 		default:
 			return false
 		}
