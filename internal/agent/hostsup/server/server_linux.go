@@ -196,14 +196,26 @@ func (s *Server) Serve(ctx context.Context) error {
 		s.o.Log.Error(err, "cannot notify systemd")
 	}
 	s.o.Log.Info("host helper serving", "role", s.o.Role.String(), "verbs", len(role.VerbsOf(s.o.Role)))
+	backoff := minAcceptBackoff
 	for {
 		c, err := ln.AcceptUnix()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			return fmt.Errorf("helper server: accept: %w", err)
+			if !temporaryAcceptError(err) {
+				return fmt.Errorf("helper server: accept: %w", err)
+			}
+			// Out of descriptors or memory, or an aborted connection:
+			// back off and keep serving rather than exit.
+			s.o.Log.Error(err, "accept failed; retrying", "role", s.o.Role.String(), "backoff", backoff.String())
+			if !waitBackoff(ctx, backoff) {
+				return nil
+			}
+			backoff = min(2*backoff, maxAcceptBackoff)
+			continue
 		}
+		backoff = minAcceptBackoff
 		s.mu.Lock()
 		if s.active >= role.MaxConnections && !guard.Off(guard.HelperConnectionBudget) {
 			s.mu.Unlock()
@@ -228,6 +240,37 @@ func (s *Server) Serve(ctx context.Context) error {
 			}()
 			s.handle(c)
 		}()
+	}
+}
+
+// Accept retry backoff.
+const (
+	minAcceptBackoff = 5 * time.Millisecond
+	maxAcceptBackoff = time.Second
+)
+
+// temporaryAcceptError reports an accept failure the helper outlives: a
+// descriptor, buffer or memory shortage, an aborted connection or an
+// interrupted call. Anything else ends Serve (and systemd restarts the
+// helper).
+func temporaryAcceptError(err error) bool {
+	for _, e := range []error{unix.EMFILE, unix.ENFILE, unix.ENOBUFS, unix.ENOMEM, unix.ECONNABORTED, unix.EINTR, unix.EAGAIN} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// waitBackoff waits d, or until ctx ends (false).
+func waitBackoff(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
 

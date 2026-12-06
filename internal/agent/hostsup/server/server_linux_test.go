@@ -860,6 +860,29 @@ func TestServerFirstMessageTimeout(t *testing.T) {
 	}
 }
 
+// TestTemporaryAcceptError: descriptor, buffer and memory shortages and
+// aborted connections are retried; anything else ends Serve.
+func TestTemporaryAcceptError(t *testing.T) {
+	for _, e := range []error{unix.EMFILE, unix.ENFILE, unix.ENOBUFS, unix.ENOMEM, unix.ECONNABORTED} {
+		if !temporaryAcceptError(&net.OpError{Op: "accept", Err: os.NewSyscallError("accept4", e)}) {
+			t.Errorf("%v is not retried", e)
+		}
+	}
+	for _, e := range []error{unix.EBADF, unix.EINVAL, unix.ENOTSOCK, errors.New("x")} {
+		if temporaryAcceptError(&net.OpError{Op: "accept", Err: e}) {
+			t.Errorf("%v is retried", e)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if waitBackoff(ctx, time.Hour) {
+		t.Error("waitBackoff outlived its context")
+	}
+	if !waitBackoff(context.Background(), time.Millisecond) {
+		t.Error("waitBackoff did not wait")
+	}
+}
+
 // TestListenerFrom: exactly one listening SOCK_SEQPACKET socket for this
 // pid is accepted.
 func TestListenerFrom(t *testing.T) {
