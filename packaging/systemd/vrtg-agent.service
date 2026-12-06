@@ -34,6 +34,12 @@
 # directories and refuses to let it start when its user's id no longer owns
 # its state directory; restarting that unit restarts this one too.
 #
+# It wants the sockets of the privileged host helpers
+# (vrtg-helper-{scope,vmm,fs}.socket) and starts after them, so that a helper
+# is reachable when the agent asks it (socket activation starts the helper
+# itself on the first connection). Wants=, not Requires=: a helper restart
+# never restarts the agent. The agent itself keeps no privilege.
+#
 # Start-up opens and recovers the operation store before READY=1. A large
 # store on slow storage can take longer than systemd's default start
 # timeout, so the unit sets its own (TimeoutStartSec=).
@@ -41,8 +47,10 @@
 Description=VirtRigaud per-host agent (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
 Wants=network-online.target vrtg-agent-signer.service
+Wants=vrtg-helper-scope.socket vrtg-helper-vmm.socket vrtg-helper-fs.socket
 Requires=vrtg-agent-setup.service
 After=network-online.target local-fs.target vrtg-agent-setup.service vrtg-agent-signer.service
+After=vrtg-helper-scope.socket vrtg-helper-vmm.socket vrtg-helper-fs.socket
 StartLimitIntervalSec=300
 StartLimitBurst=10
 

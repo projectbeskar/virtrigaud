@@ -49,3 +49,16 @@ func TestReleaseBuildRefusesDevelopmentSettings(t *testing.T) {
 		t.Fatalf("LoadDevEnrolment = %v", err)
 	}
 }
+
+// TestHelperFlagRelease: a release build refuses the host helper flag with
+// any value, even off.
+func TestHelperFlagRelease(t *testing.T) {
+	for _, v := range []string{"identify", "off", "x"} {
+		if err := parse(t, "--dev-host-helper="+v).Validate(); !errors.Is(err, config.ErrDevOnly) {
+			t.Errorf("--dev-host-helper=%s: %v, want ErrDevOnly", v, err)
+		}
+	}
+	if err := parse(t).Validate(); err != nil {
+		t.Errorf("unset: %v", err)
+	}
+}

@@ -19,6 +19,12 @@
 #    runtime directory kept across restarts of the unit);
 #  - the shutdown, boot-start and setup units are never start-limited; the
 #    agent and the signer (Restart=always) keep a start limit.
+#  - the host helper units (development builds only) deny the calls their
+#    capabilities make dangerous by name (open_by_handle_at first), keep
+#    journald's rate limit (never 0), and the vmm and fs roles are cut off
+#    from PID 1 (TemporaryFileSystem=/run:ro) while the scope role is not;
+#    the helpers' socket directory is made by tmpfiles as root, group the
+#    agent's, 0750.
 #
 # The units start a binary under /usr/lib/virtrigaud that does not exist on a
 # build machine, so each unit is copied to a temporary directory with that
@@ -41,7 +47,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 
 units=()
-for f in "${UNIT_DIR}"/*.service; do
+for f in "${UNIT_DIR}"/*.service "${UNIT_DIR}"/*.socket "${UNIT_DIR}"/*.slice; do
 	name="$(basename "${f}")"
 	sed -E "s#${BINARY_PATH}[A-Za-z0-9_.-]+#/usr/bin/true#g" "${f}" >"${tmp}/${name}"
 	units+=("${tmp}/${name}")
@@ -173,6 +179,40 @@ else
 		problem "multi-user.target drop-in upholds the agent or the signer: a maintenance stop would be undone"
 		;;
 	esac
+fi
+for role in scope vmm fs; do
+	helper="${UNIT_DIR}/vrtg-helper-${role}.service"
+	if [ ! -f "${helper}" ]; then
+		problem "missing vrtg-helper-${role}.service"
+		continue
+	fi
+	if ! value "${helper}" SystemCallFilter | grep -q '^~open_by_handle_at '; then
+		problem "vrtg-helper-${role}.service: no named deny list starting with open_by_handle_at"
+	fi
+	if [ "$(value "${helper}" SystemCallFilter | tail -n 1 | cut -c1)" != "~" ]; then
+		problem "vrtg-helper-${role}.service: the deny list is not the last SystemCallFilter= (a later allow re-adds a denied call)"
+	fi
+	limit="$(value "${helper}" LogRateLimitIntervalSec)"
+	if [ -z "${limit}" ] || [ "${limit}" = "0" ]; then
+		problem "vrtg-helper-${role}.service: journald's rate limit is off: a flood could rotate the audit out"
+	fi
+	cutoff="$(value "${helper}" TemporaryFileSystem)"
+	case "${role}" in
+	scope)
+		[ -z "${cutoff}" ] || problem "vrtg-helper-scope.service: cut off from /run: the scope role must reach systemd"
+		;;
+	*)
+		[ "${cutoff}" = "/run:ro" ] || problem "vrtg-helper-${role}.service: not cut off from PID 1 (TemporaryFileSystem=/run:ro)"
+		;;
+	esac
+	sock="${UNIT_DIR}/vrtg-helper-${role}.socket"
+	if [ "$(value "${sock}" ListenSequentialPacket)" != "/run/virtrigaud-helper/${role}.sock" ] ||
+		[ "$(value "${sock}" SocketMode)" != "0660" ] || [ "$(value "${sock}" SocketGroup)" != "virtrigaud-agent" ]; then
+		problem "vrtg-helper-${role}.socket: not a 0660 root:virtrigaud-agent SOCK_SEQPACKET socket in /run/virtrigaud-helper"
+	fi
+done
+if ! grep -qE '^d[[:space:]]+/run/virtrigaud-helper[[:space:]]+0750[[:space:]]+root[[:space:]]+virtrigaud-agent[[:space:]]+-$' "${UNIT_DIR}/virtrigaud-agent.tmpfiles.conf"; then
+	problem "virtrigaud-agent.tmpfiles.conf: no 'd /run/virtrigaud-helper 0750 root virtrigaud-agent -': the agent could not reach the helper sockets"
 fi
 if [ "${fail}" -ne 0 ]; then
 	exit 1

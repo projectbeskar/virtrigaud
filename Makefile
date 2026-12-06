@@ -266,6 +266,15 @@ AGENT_JOURNAL_PROTO_DIR = internal/agent/journal/journalpb
 proto-agent-journal: buf ## Lint and generate the per-host agent's internal journal record types (not in the public proto module)
 	cd $(AGENT_JOURNAL_PROTO_DIR) && $(BUF) lint && $(BUF) generate
 
+# The per-host agent's internal host helper protocol (development builds
+# only). It is not part of the public proto module and travels only over
+# local sockets on one host; see its hostsup.proto.
+AGENT_HOSTSUP_PROTO_DIR = internal/agent/hostsup/hostsuppb
+
+.PHONY: proto-agent-hostsup
+proto-agent-hostsup: buf ## Lint and generate the per-host agent's internal host helper protocol (not in the public proto module)
+	cd $(AGENT_HOSTSUP_PROTO_DIR) && $(BUF) lint && $(BUF) generate
+
 .PHONY: proto-lint
 proto-lint: buf ## Lint protocol buffer definitions
 	cd $(PROTO_DIR) && $(BUF) lint

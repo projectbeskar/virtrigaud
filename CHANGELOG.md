@@ -5,6 +5,41 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-06 14:08] - Privileged host helper skeleton and its protocol (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostsup/hostsuppb`: The internal protocol between the per-host agent and its privileged host helpers (`hostsup.proto`, not in the public proto module): every verb of the three roles reserved from the start, closed statuses, and a `make proto-agent-hostsup` target checked by the Verify Generated Files CI job.
+- `internal/agent/hostsup/wire`: SOCK_SEQPACKET framing (one version byte and one message, a request at most 4 KiB, a response at most 16 KiB); file descriptors by SCM_RIGHTS only, received close-on-exec; truncated messages or control data, credentials and excess descriptors refused, with every received descriptor closed. Strict decoding refuses unknown fields, undefined enum values and unset oneofs at every depth, over-long strings, bytes and lists, and malformed request ids.
+- `internal/agent/hostsup/role`: The role table (scope, vmm, fs): verbs per role, capabilities, the control lane (4 of 16 connections kept for the kill, scope and identify verbs), per-verb rate limits, state-changing verbs, expected peer units per verb, and the closed reasons per status.
+- `internal/agent/hostsup/config`: `helper.json`, read only from a root-owned file chain; unknown keys refused; agent, signer and anchor uids and the slot and VM uid ranges disjoint and never root; pools refused under `/run`; a canonical digest the agent compares at identify.
+- `internal/agent/internal/peercred`: Fail-closed reads of a UNIX socket peer: credentials, the systemd unit by the pidfd cgroup id first (no `/proc` needed) and by `/proc` only while the process is shown to be the one that connected, and the security label; `ServerUID` and `ServerLabel` for clients.
+- `internal/agent/hostsup/server`: The helper side: socket activation with exactly one listener; the peer's uid and label checked before decoding and its unit per verb; the role checked before any action; descriptors refused on anything but spawn; the control lane; rate limits; one audit record per answer with state-changing requests never suppressed, a budget for the others and a summary every 60 s; the capability self-check (bounding = permitted = the role's set, nothing inheritable or ambient, no securebits, root, no-new-privileges, a seccomp filter), clearing the effective set on every thread for the scope and vmm roles. It answers `IDENTIFY`; every other verb answers `NOT_IMPLEMENTED`.
+- `internal/agent/hostsup/client`: The agent side: the server end must be root (and have the configured label) before anything is sent; protocol version, role and configuration digest checked at identify; typed errors.
+- `cmd/vrtg-helper`: `serve --role=scope|vmm|fs [--config=PATH]` and `version`; configuration and privilege errors exit 2. A release build refuses every command with exit 1.
+- `packaging/systemd`: `vrtg.slice`, `vrtg-helper-{scope,vmm,fs}.{socket,service}` (root with the role's bounding set, no-new-privileges, journald's rate limit kept, a named deny list starting with `open_by_handle_at`, `/run` hidden for vmm and fs so they cannot reach PID 1), and a tmpfiles entry making `/run/virtrigaud-helper` `0750 root virtrigaud-agent`.
+- `packaging/helper/helper.json`: A development sample configuration with disjoint ranges.
+- `internal/agent/internal/guard`: Mutation guards for the helper peer uid, unit and label checks, the role check, recursive strict decoding, descriptors only on spawn, the control lane, the rate limit, unsuppressed audit of state-changing requests, the capability self-check, and the client's server authentication; `hack/agent-mutation.sh` kills each.
+
+### Changed
+- `internal/agent/config`: `--dev-host-helper=off|identify` (development builds only; a release build refuses it with any value).
+- `internal/agent/daemon`: With `--dev-host-helper=identify` the agent identifies every helper role after the host checks and refuses to start (`UnsupportedHost`: `helper_unauthenticated`, `helper_version`, `helper_config` or `helper_unavailable`) unless each one authenticates and matches. Off by default.
+- `internal/agent/hostcheck`: `CheckRootOwnedFile` for a configuration file and its directory chain.
+- `internal/agent/storage/pool`: The admin socket and the pool CLI use the shared peercred pidfd and server uid helpers.
+- `packaging/systemd/vrtg-agent.service`: `Wants=` and `After=` on the three helper sockets; nothing else changes and the agent keeps no capability.
+- `cmd/vrtg-agent`, `hack/verify-systemd-units.sh`, `internal/agent/importboundary_test.go`: Checks of the helper units, sockets, slice and tmpfiles entry, and of the import boundary (the helper links no network, TLS, gRPC or Kubernetes code; a release agent links no helper server or client).
+- `docs/per-host-agent-development.md`: A "Host helpers (development builds)" section, the flag and the unit files.
+
+### Why
+The agent must keep no privilege while VM scopes, workload spawns, quotas and labels need some. This is the first step of moving that work into small root helpers: the protocol, authentication in both directions, the audit and the units, with every privileged verb reserved and refused until it is implemented.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only: no release artefact ships the helper or its units; no CRD or public protobuf change.
+
 ## [2026-12-04 14:30] - Storage power-loss replay tooling for the per-host agent (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -682,6 +682,12 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	}
 	d.creds = server.NewCredentialStore(creds)
 	d.log.Info("host checks passed", "host", creds.Identity.HostURI)
+	// The privileged host helpers (development builds, when asked): each
+	// one must authenticate and match before the agent serves anything.
+	if err := d.checkHostHelpers(ctx); err != nil {
+		d.log.Error(err, "start refused", "reason", hostcheck.ReasonUnsupportedHost)
+		return fmt.Errorf("%w: %s: %v", ErrStartRefused, hostcheck.ReasonUnsupportedHost, err)
+	}
 	var renewals server.Renewals
 	if config.DevBuild {
 		d.renewal = newRenewer(ctx, d)

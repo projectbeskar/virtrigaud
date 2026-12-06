@@ -1,0 +1,338 @@
+// Copyright 2026.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Protocol between the per-host agent and its privileged host helpers
+// (development builds only).
+//
+// INTERNAL AND UNSTABLE. This file is not part of the public proto module, the
+// provider SDK or any network protocol. The messages travel over local
+// AF_UNIX SOCK_SEQPACKET sockets between two processes on the same host.
+//
+// Wire: one SOCK_SEQPACKET message is one byte of protocol version (1)
+// followed by one encoded Request or Response. One request and one response
+// per connection. A request is at most 4 KiB, a response at most 16 KiB.
+//
+// Decoding is strict on both sides: an unknown field anywhere in a message
+// (at any depth, in any list element), an enum value the schema does not
+// define, a request whose verb is not set, an over-long string or list, or a
+// message over its size bound is refused. No message carries a free-form
+// argument vector, path, environment, label string or unit property.
+//
+// Every verb is reserved here from the start, so that a helper and an agent
+// of different versions refuse an unknown verb by its number instead of
+// misreading it. A helper answers NOT_IMPLEMENTED for a verb it does not
+// serve yet.
+//
+// Evolution rules: additive only. A field number is never reused and never
+// changes type. A change of meaning raises the protocol version, which the
+// agent compares at IDENTIFY.
+//
+// Regenerate with `make proto-agent-hostsup`.
+syntax = "proto3";
+
+package virtrigaud.hostsup.v1;
+
+option go_package = "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb";
+
+// Request is the one request of a connection.
+message Request {
+  // request_id is exactly 16 random bytes; the response echoes it.
+  bytes request_id = 1;
+  // op_id is empty or exactly 16 bytes: the agent operation the request
+  // belongs to.
+  bytes op_id = 2;
+  // scope_generation is the cgroup id of the VM scope the agent expects,
+  // for the verbs of the vmm role (0: none).
+  uint64 scope_generation = 3;
+  // verb is the request. Exactly one must be set.
+  oneof verb {
+    Identify identify = 10;
+    EnsureScope ensure_scope = 11;
+    ScopeStatus scope_status = 12;
+    CreateLeaf create_leaf = 13;
+    KillLeaf kill_leaf = 14;
+    KillHelpers kill_helpers = 15;
+    RemoveLeaf remove_leaf = 16;
+    Spawn spawn = 17;
+    ScanVMM scan_vmm = 18;
+    ReserveSlot reserve_slot = 19;
+    Wait wait = 20;
+    SetProjectQuota set_quota = 30;
+    ClearProjectQuota clear_quota = 31;
+    Relabel relabel = 32;
+  }
+  reserved 21 to 29, 33 to 49;
+}
+
+// LeafKind is the kind of a leaf cgroup under the VM scope.
+enum LeafKind {
+  LEAF_KIND_UNSPECIFIED = 0;
+  LEAF_KIND_HELPER = 1;
+  LEAF_KIND_VM = 2;
+}
+
+// Identify asks a helper who it is.
+message Identify {}
+
+// EnsureScope asks the scope role to make sure the VM scope exists.
+message EnsureScope {}
+
+// ScopeStatus asks the scope role to read the VM scope back.
+message ScopeStatus {}
+
+// LeafLimits are the resource limits of a leaf.
+message LeafLimits {
+  uint64 memory_max = 1;
+  uint32 pids_max = 2;
+  uint32 cpu_weight = 3;
+}
+
+// CreateLeaf creates a leaf cgroup.
+message CreateLeaf {
+  LeafKind kind = 1;
+  string name = 2;
+  LeafLimits limits = 3;
+}
+
+// KillLeaf kills every process of a leaf and waits until it is empty.
+message KillLeaf {
+  LeafKind kind = 1;
+  string name = 2;
+  // deadline_ms is at most 60000.
+  uint32 deadline_ms = 3;
+}
+
+// KillHelpers kills the helper leaves of one operation (empty op_id: all).
+message KillHelpers {
+  bytes op_id = 1;
+  uint32 deadline_ms = 2;
+}
+
+// RemoveLeaf removes an empty leaf.
+message RemoveLeaf {
+  LeafKind kind = 1;
+  string name = 2;
+}
+
+// ReserveSlot reserves a slot uid for the operation of Request.op_id.
+message ReserveSlot {}
+
+// Profile names a launcher profile.
+enum Profile {
+  PROFILE_UNSPECIFIED = 0;
+  PROFILE_SELFTEST = 1;
+  PROFILE_QEMU_IMG_INFO = 2;
+  PROFILE_QEMU_IMG_CONVERT = 3;
+}
+
+// SpawnParam is one typed parameter of a profile.
+message SpawnParam {
+  uint32 slot = 1;
+  oneof value {
+    uint64 number = 2;
+    uint32 enum_value = 3;
+  }
+}
+
+// SpawnLimits are the resource limits of a spawned workload.
+message SpawnLimits {
+  uint64 rlimit_as = 1;
+  uint32 rlimit_cpu_s = 2;
+  uint64 rlimit_fsize = 3;
+  uint64 memory_max = 4;
+  uint32 pids_max = 5;
+}
+
+// Spawn starts a workload through the launcher in a leaf. The only verb
+// that may carry file descriptors.
+message Spawn {
+  LeafKind kind = 1;
+  string leaf = 2;
+  // reservation_id is 16 bytes.
+  bytes reservation_id = 3;
+  Profile profile = 4;
+  uint32 profile_version = 5;
+  repeated SpawnParam params = 6;
+  SpawnLimits limits = 7;
+  // vm_uid is for the VM kind only.
+  uint32 vm_uid = 8;
+  // fd_count must equal the number of file descriptors passed.
+  uint32 fd_count = 9;
+}
+
+// ScanVMM asks for the host-wide scan of VMM processes.
+message ScanVMM {}
+
+// Wait waits for the workload of Request.op_id to exit.
+message Wait {
+  // timeout_ms is at most 30000.
+  uint32 timeout_ms = 1;
+}
+
+// Target names a file under a pool.
+message Target {
+  string pool = 1;
+  string rel = 2;
+  uint64 dev = 3;
+  uint64 ino = 4;
+  int64 btime_ns = 5;
+  uint32 kind = 6;
+}
+
+// SetProjectQuota sets a project id and its hard limit on a target.
+message SetProjectQuota {
+  Target target = 1;
+  uint32 project_id = 2;
+  uint64 hard_bytes = 3;
+}
+
+// ClearProjectQuota removes the limit of a project id.
+message ClearProjectQuota {
+  Target target = 1;
+  uint32 project_id = 2;
+}
+
+// LabelType names a security label type.
+enum LabelType {
+  LABEL_TYPE_UNSPECIFIED = 0;
+  LABEL_TYPE_VM_IMAGE = 1;
+  LABEL_TYPE_VM_DIR = 2;
+}
+
+// Relabel sets the security label of a target.
+message Relabel {
+  Target target = 1;
+  LabelType type = 2;
+  uint32 c1 = 3;
+  uint32 c2 = 4;
+}
+
+// Status is the closed outcome of a request.
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  OK = 1;
+  BAD_REQUEST = 2;
+  VERB_NOT_IN_ROLE = 3;
+  PEER_REFUSED = 4;
+  NOT_IMPLEMENTED = 5;
+  NOT_YET = 6;
+  UNSUPPORTED_HOST = 7;
+  SCOPE_UNKNOWN = 8;
+  SCOPE_CONFLICT = 9;
+  SCOPE_GENERATION = 10;
+  LEAF_BUSY = 11;
+  LEAF_UNKNOWN = 12;
+  TARGET_MISMATCH = 13;
+  OUT_OF_RANGE = 14;
+  LAUNCHER_UNVERIFIED = 15;
+  SPAWN_FAILED = 16;
+  READINESS_FAILED = 17;
+  TIMEOUT = 18;
+  BUSY = 19;
+  NO_RESERVATION = 20;
+  INTERNAL = 21;
+}
+
+// Response is the one response of a connection.
+message Response {
+  bytes request_id = 1;
+  Status status = 2;
+  // reason is one of the closed reasons of the status, at most 64 bytes.
+  string reason = 3;
+  oneof result {
+    Identity identity = 10;
+    ScopeInfo scope = 11;
+    LeafInfo leaf = 12;
+    Started started = 13;
+    WaitResult wait = 14;
+    ScanResult scan = 15;
+    SlotInfo slot = 16;
+  }
+}
+
+// Identity is the answer to IDENTIFY.
+message Identity {
+  uint32 protocol_version = 1;
+  string role = 2;
+  string helper_version = 3;
+  bytes launcher_sha256 = 4;
+  uint32 own_seccomp_filters = 5;
+  bytes config_digest = 6;
+}
+
+// PropertyReadback is one property of the VM scope as read back.
+message PropertyReadback {
+  string name = 1;
+  string value = 2;
+}
+
+// ScopeInfo describes the VM scope.
+message ScopeInfo {
+  bytes boot_id = 1;
+  uint64 cgroup_id = 2;
+  repeated PropertyReadback properties = 3;
+  repeated string dropped = 4;
+}
+
+// LeafInfo describes a leaf.
+message LeafInfo {
+  uint64 cgroup_id = 1;
+  bool populated = 2;
+}
+
+// ReadinessReport is what the launcher reported before the workload ran.
+message ReadinessReport {
+  bytes filter_sha256 = 1;
+  string filter_id = 2;
+  uint32 landlock_abi = 3;
+  bool post_exec_sampled = 4;
+}
+
+// Started is the answer to SPAWN; the pidfd travels as a file descriptor.
+message Started {
+  int32 pid = 1;
+  uint64 start_time = 2;
+  uint32 slot_uid = 3;
+  ReadinessReport readiness = 4;
+}
+
+// WaitResult is the answer to WAIT.
+message WaitResult {
+  bool exited = 1;
+  int32 exit_code = 2;
+  int32 signal = 3;
+}
+
+// ScanEntry is one process the VMM scan found.
+message ScanEntry {
+  int32 pid = 1;
+  uint64 start_time = 2;
+  uint32 uid = 3;
+  string cgroup = 4;
+  string comm = 5;
+}
+
+// ScanResult is the answer to SCAN_VMM.
+message ScanResult {
+  repeated ScanEntry entries = 1;
+  bool overflow = 2;
+  bool unknown = 3;
+}
+
+// SlotInfo is the answer to RESERVE_SLOT.
+message SlotInfo {
+  uint32 slot_uid = 1;
+  bytes reservation_id = 2;
+  int64 expires_unix = 3;
+}

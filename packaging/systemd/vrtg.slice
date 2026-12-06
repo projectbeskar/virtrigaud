@@ -1,0 +1,13 @@
+# Reference slice of the VirtRigaud per-host agent's VM scope and privileged
+# host helpers. Development builds only: no release artefact ships it.
+#
+# The host helpers (vrtg-helper-scope, vrtg-helper-vmm, vrtg-helper-fs) run
+# in this slice, and the VM scope the scope helper keeps lives under it, so
+# that the helpers' cgroup writes are confined to one subtree
+# (/sys/fs/cgroup/vrtg.slice).
+[Unit]
+Description=VirtRigaud VM scope and host helpers (development builds only)
+Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
+Before=slices.target
+
+[Slice]

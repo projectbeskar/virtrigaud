@@ -50,6 +50,12 @@ func TestImportBoundary(t *testing.T) {
 			}
 		}
 	}
+	// The host helper protocol packages are listed too.
+	for _, want := range []string{"internal/agent/hostsup/wire", "internal/agent/hostsup/role", "internal/agent/internal/peercred"} {
+		if !containsSuffix(deps, want) {
+			t.Errorf("%s not in the dependency list", want)
+		}
+	}
 	// The store must actually be under test: its own packages are listed.
 	for _, want := range []string{"internal/agent/journal", "internal/agent/opstore", "internal/agent/executor", "go.etcd.io/bbolt"} {
 		found := false
@@ -60,6 +66,69 @@ func TestImportBoundary(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s not in the dependency list", want)
+		}
+	}
+}
+
+// containsSuffix reports whether a dependency in deps ends with want.
+func containsSuffix(deps []string, want string) bool {
+	for _, d := range deps {
+		if strings.HasSuffix(d, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// goListDeps lists the dependencies of pkg built with tags ("" for none).
+func goListDeps(t *testing.T, tags, pkg string) []string {
+	t.Helper()
+	args := []string{"list", "-deps", "-f", "{{.ImportPath}}"}
+	if tags != "" {
+		args = append(args, "-tags", tags)
+	}
+	out, err := exec.Command("go", append(args, pkg)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list %s: %v\n%s", pkg, err, out)
+	}
+	deps := strings.Fields(string(out))
+	if len(deps) < 5 {
+		t.Fatalf("go list %s returned too few packages: %v", pkg, deps)
+	}
+	return deps
+}
+
+// TestImportBoundaryHelper: the privileged host helper links no network
+// server, TLS, gRPC or Kubernetes code (its only input is a local socket),
+// and a release build of the agent links neither the helper server nor its
+// client nor a D-Bus library.
+func TestImportBoundaryHelper(t *testing.T) {
+	const module = "github.com/projectbeskar/virtrigaud/"
+	forbidden := []string{"google.golang.org/grpc", "net/http", "crypto/tls", "k8s.io/", "sigs.k8s.io/"}
+	for _, pkg := range []string{module + "internal/agent/hostsup/server", module + "cmd/vrtg-helper"} {
+		deps := goListDeps(t, "virtrigaud_dev", pkg)
+		if !containsSuffix(deps, "internal/agent/hostsup/server") {
+			t.Errorf("%s: the helper server is not in its dependency list", pkg)
+		}
+		for _, d := range deps {
+			for _, f := range forbidden {
+				if d == f || strings.HasPrefix(d, f) {
+					t.Errorf("%s links %s", pkg, d)
+				}
+			}
+		}
+	}
+	for _, d := range goListDeps(t, "", module+"cmd/vrtg-agent") {
+		for _, f := range []string{module + "internal/agent/hostsup/server", module + "internal/agent/hostsup/client", "github.com/godbus/dbus"} {
+			if strings.HasPrefix(d, f) {
+				t.Errorf("a release build of the agent links %s", d)
+			}
+		}
+	}
+	// And the helper's release build links no helper code at all.
+	for _, d := range goListDeps(t, "", module+"cmd/vrtg-helper") {
+		if strings.Contains(d, "internal/agent/hostsup") {
+			t.Errorf("a release build of vrtg-helper links %s", d)
 		}
 	}
 }

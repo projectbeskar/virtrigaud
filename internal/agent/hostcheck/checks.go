@@ -435,6 +435,31 @@ func CheckTrustDir(p Probe, dir string) error {
 	return nil
 }
 
+// CheckRootOwnedFile refuses a configuration file that anyone but root could
+// change: path must be a clean absolute path to a regular file, and the file
+// and every directory from the root down to it must be owned by root, grant
+// no write permission to group or others and not be a symbolic link. The
+// host helpers read their configuration only after this check.
+func CheckRootOwnedFile(p Probe, path string) error {
+	const check = "root-owned-file"
+	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
+		return refuse(ReasonTrustConfigInsecure, check, "%q is not a clean absolute file path", path)
+	}
+	var chain []string
+	for d := filepath.Dir(path); ; d = filepath.Dir(d) {
+		chain = append([]string{d}, chain...)
+		if d == "/" {
+			break
+		}
+	}
+	for _, d := range chain {
+		if err := rootOwned(p, check, d, true); err != nil {
+			return err
+		}
+	}
+	return rootOwned(p, check, path, false)
+}
+
 // rootOwned refuses a path that is a symbolic link, is not owned by root, or
 // that group or others may write; wantDir says whether it must be a
 // directory (otherwise a regular file).
