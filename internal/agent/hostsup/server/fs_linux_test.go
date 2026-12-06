@@ -766,6 +766,27 @@ func TestFSKernelLayouts(t *testing.T) {
 	if quotaCmdXSetQLim != 0x580402 {
 		t.Errorf("QCMD(Q_XSETQLIM, PRJQUOTA) = %#x", quotaCmdXSetQLim)
 	}
+	if quotaCmdXGetQuota != 0x580302 {
+		t.Errorf("QCMD(Q_XGETQUOTA, PRJQUOTA) = %#x", quotaCmdXGetQuota)
+	}
+	// The ioctl numbers, computed as the kernel's _IOR/_IOW from type,
+	// number and the size of the structure, so a structure edit cannot
+	// leave them stale.
+	const iocRead, iocWrite = 2, 1
+	ioc := func(dir, typ, nr, size uintptr) uintptr { return dir<<30 | size<<16 | typ<<8 | nr }
+	for name, c := range map[string]struct{ got, want uintptr }{
+		"FS_IOC_GETFSUUID":      {fsIocGetFSUUID, ioc(iocRead, 0x15, 0, unsafe.Sizeof([17]byte{}))},
+		"FS_IOC_FSGETXATTR":     {fsIocFSGetXattr, ioc(iocRead, 'X', 31, unsafe.Sizeof(fsxattr{}))},
+		"FS_IOC_FSSETXATTR":     {fsIocFSSetXattr, ioc(iocWrite, 'X', 32, unsafe.Sizeof(fsxattr{}))},
+		"XFS_IOC_FSGEOMETRY_V1": {xfsIocFSGeometryV1, ioc(iocRead, 'X', 100, xfsGeomSize)},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %#x, want %#x", name, c.got, c.want)
+		}
+	}
+	if xfsGeomSize != 112 || xfsGeomUUIDOffset != 64 {
+		t.Errorf("xfs_fsop_geom_v1: %d bytes, UUID at %d; want 112 and 64", xfsGeomSize, xfsGeomUUIDOffset)
+	}
 	// ext4's fsid: the little-endian halves of the UUID exclusive-ored.
 	var u [16]byte
 	for i := range u {
