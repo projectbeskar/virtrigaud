@@ -294,8 +294,9 @@ func TestServerIdentify(t *testing.T) {
 	}
 }
 
-// TestPeerUID: a peer with another uid is refused before its request is
-// read.
+// TestPeerUID: a peer with another uid is refused; its request is received
+// but never decoded, so even a malformed one is answered PEER_REFUSED, not
+// BAD_REQUEST.
 func TestPeerUID(t *testing.T) {
 	h := start(t, role.VMM, nil)
 	p := agentPeer()
@@ -305,6 +306,26 @@ func TestPeerUID(t *testing.T) {
 	p.UID = 0
 	h.peers.set(p, nil)
 	expect(t, "root", h.call(t, role.VerbIdentify, nil), pb.Status_PEER_REFUSED, role.ReasonUID)
+	// A malformed payload from a wrong uid: the uid check comes first.
+	p.UID = 1000
+	h.peers.set(p, nil)
+	c, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: h.path, Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := wire.Send(c, []byte{wire.ProtocolVersion, 0xff, 0xff, 0xff}, nil); err != nil {
+		t.Fatal(err)
+	}
+	msg, _, err := wire.Recv(c, wire.MaxResponse, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := wire.DecodeResponse(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "malformed payload from a wrong uid", resp, pb.Status_PEER_REFUSED, role.ReasonUID)
 }
 
 // TestPeerUnitProc: a peer in another unit, or below the agent's unit, is
