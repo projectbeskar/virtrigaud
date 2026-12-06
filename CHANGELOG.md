@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-06 15:07] - Host helper hardening after review (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `Makefile`: `build-helper` (bin/vrtg-helper with `CGO_ENABLED=0`, a static binary) and `test-helper-nocgo` (the capability tests as the helper is built); the development test CI job runs both.
+- `internal/agent/internal/guard`: Mutation guards for the non-dumpable self-check, the state-changing rate limits and the overall connection budget.
+
+### Changed
+- `internal/agent/hostsup/server`: Every role makes itself non-dumpable before serving and the self-check reads it back, before and after clearing the effective set, which is now also checked on every thread. Without it, a root helper's `/proc/<pid>/root` would be reachable from another role, and through the scope role, PID 1. A build with cgo refuses to serve (`ClearEffective` returns an error and `vrtg-helper serve` exits 2).
+- `internal/agent/hostsup/role`, `internal/agent/hostsup/server`: Each state-changing verb has its own rate limit (50/s, burst 100); an over-limit request is answered BUSY, changes nothing and is counted. Only state-changing requests that reach their handler are always logged; refusals before it share the audit budget; refusals of the peer before decoding keep a small budget of their own.
+- `internal/agent/hostsup/server`: A connection must send its request within 1 s; the verb's own deadline applies after that (5 s, 35 s for `WAIT`). Transient accept failures back off and retry. Received descriptors on FUSE are closed by a separate closer so a blocked close cannot hold a connection slot. A refused peer's record carries the credentials read before the failure.
+- `internal/agent/internal/peercred`: An `SO_PEERPIDFD` failure other than `ENOPROTOOPT` refuses the peer instead of falling back to a weaker read; both `/proc` reads require `Tgid == pid` and the connection's real uid; the pidfd-path start time is kept only while the pidfd still names the pid; template unit names are refused.
+- `packaging/systemd/vrtg-helper-*.service`, `internal/agent/hostsup/client`, `docs/per-host-agent-development.md`: What the cut-off and the server uid check prove (under socket activation the uid check names systemd), the new limits and deadlines, and the cgo-free build.
+
+### Why
+An independent security review of the host helper skeleton asked for these: a concrete route around the `/run` cut-off through another helper's `/proc` entry, an audit flood still possible through refused state-changing requests, untested code paths, and peer reads that could be downgraded.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only: no release artefact ships the helper; no CRD or public protobuf change.
+
 ## [2026-12-06 14:08] - Privileged host helper skeleton and its protocol (development builds only)
 **Author:** @wrkode (William Rizzo)
 
