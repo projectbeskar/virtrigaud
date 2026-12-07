@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-07 12:00] - Workload launcher core: C launcher, profiles, seccomp encoder and selftest (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `cmd/vrtg-launcher`: `vrtg-launcher`, a static, single-threaded C program (musl, no libseccomp) that checks its argv, credentials and incoming descriptor layout, looks up a compiled profile, validates typed parameters, opens and verifies the workload (directory walk without symlinks, root ownership, mode `0711`, SHA-256), resets signals and starts a session, renumbers descriptors (report pipe to 100, workload to 101, profile descriptors to 3 and up, everything else close-on-exec), applies rlimits, drops groups, gid, bounding and ambient sets, uid and capabilities, sets no-new-privileges, applies Landlock (filesystem rights by ABI, TCP bind/connect on ABI 4+, scoping on ABI 6+), writes a fixed 128-byte ready record, loads the profile's seccomp program, checks the outgoing layout and executes the verified descriptor; any failing step writes an error record and exits 127. `vrtg-launcher-selftest` reports its own credentials, descriptors, signals, session, rlimits, a Landlock-denied open and every golden call. A unit test of the credential and descriptor checks and a test harness.
+- `internal/agent/launcher/profile`: Declarative profiles (pure data) with the merged seccomp policy and its reference meaning; the generator's refusals (a capability, an empty allow-list, a duplicate syscall, `execve`, a denied call). One profile, the development-only `selftest`, plus test-only profiles for the unprivileged test build.
+- `internal/agent/launcher/seccomp`: The cBPF encoder (`golang.org/x/net/bpf` as the assembler): `seccomp_data` at kernel offsets, arch and x32 kill, low-word compares for truncated arguments, `clone` only with `CLONE_THREAD`, `clone3`/`openat2` `ENOSYS`, the denied set and file creation `EPERM`, `write` on the report descriptor, `ENOSYS` default; jump chaining through `BPF_JA`; a validator of the kernel's seccomp opcode subset.
+- `internal/agent/launcher/codegen`, `internal/agent/launcher/golden`: The `go generate` generator of the C profile table (programs as byte arrays with SHA-256 and filter ids), the selftest probe table (with static checks of every syscall number against the C library) and the golden files.
+- `internal/agent/launcher/report`: The report record decoder.
+- `internal/agent/launcher/ktest`: Unprivileged real-kernel tests through the test build of the launcher (descriptor plans for 0 to 3 descriptors, signals and session, Landlock, credentials, every golden call, step 0 refusals, workload verification, exec failure, argv and typed parameters, an argv fuzz target).
+- `hack/launcher-toolchain.sh`: Downloads musl 1.2.6 (SHA-256 pinned, cross-checked against the release signature) and builds it into `bin/`, with static-PIE support in its wrapper.
+- `hack/launcher.sh`, `Makefile`: `launcher-toolchain`, `build-launcher`, `verify-launcher` (static check, no test build or mutation in the shipped launcher, reproducible rebuild), `test-launcher`, `launcher-mutation` (12 mutation builds, each must be killed), `generate-launcher-profiles` (also run by `generate`), `verify-launcher-profiles`.
+- `.github/workflows/ci.yml`: The development-build job builds the toolchain and the launcher, checks it, and runs its tests and mutation builds.
+- `internal/devgate`: A test that no release build path builds or ships the launcher.
+- `docs/per-host-agent-development.md`: The workload launcher.
+
+### Why
+Helpers must start workloads with no capability, no new privileges, Landlock and a seccomp filter, from a process whose every step can be checked; a small single-threaded C launcher with compiled profiles makes that order reviewable and testable without root.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only: no release artefact builds or ships the launcher; no helper verb starts it yet; no CRD or public protobuf change.
+
 ## [2026-12-07 09:30] - Cloud Hypervisor lease gate watch test no longer races (development builds only)
 **Author:** @wrkode (William Rizzo)
 

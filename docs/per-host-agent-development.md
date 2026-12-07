@@ -3002,6 +3002,149 @@ store**: the older agent refuses the store ("needs a newer agent"), and a
 fresh store is used only on a host that runs no VM (see
 [Store size](#store-size) for the procedure).
 
+### The workload launcher (development builds)
+
+`vrtg-launcher` (`cmd/vrtg-launcher`) is the small program a host helper
+will start, as root, in a fresh leaf of the VM scope, to run a workload such
+as an image converter. It is written in C, statically linked against musl,
+single-threaded, and takes no input beyond its argv and the descriptors it
+inherits; everything about a workload is compiled in. The helper side that
+spawns it (reservations, slots, waiting) is a later change: today the
+launcher, its profiles, its selftest program and their tests exist, and no
+helper verb starts it yet.
+
+**Incoming descriptors.** 0 `/dev/null`, 1 stdout, 2 stderr, 3 the report
+pipe (write end), 4 the launcher's own image, then the profile's `n`
+descriptors at 5 to 4+n. Nothing else may be open.
+
+**Arguments.** `--profile=<name> --version=<n> --uid=<n> --gid=<n>` and one
+`--p-<slot>=<value>` per typed parameter of the profile. Every token is
+`--key=value`; an unknown key, a duplicate, a missing key, more than 32
+arguments or an argument of 256 bytes or more is refused. A decimal
+parameter is canonical (digits only, no leading zero, no sign) and within the
+profile's range; an enum parameter matches one of its values exactly. The
+workload's argv is built from the profile's template, never from the input.
+
+**Steps.** In this order; a failing step writes an error record (the step and
+its errno) to the report pipe and exits 127:
+
+| # | Step |
+|---|------|
+| 0 | argv shape; root ids, no securebits, permitted and bounding sets exactly `SETUID`, `SETGID`, `SETPCAP`, no inheritable or ambient capability; the incoming layout above (probed up to the hard `RLIMIT_NOFILE`, at most 1,048,576), each profile descriptor of its declared type and access mode |
+| 1 | the profile, by name and version, from the compiled table |
+| 2 | the typed parameters, the uid and gid (neither 0 nor -1), the workload's argv |
+| 3 | the workload: its compiled path walked one directory at a time without following a symlink, every directory root-owned and not group- or other-writable; the file regular, owned by root, mode exactly `0711`, its SHA-256 in the profile's set |
+| 4 | every signal unblocked and at its default disposition, no parent-death signal, a new session |
+| 5 | descriptors renumbered: the report pipe to 100 and the workload to 101 (both close-on-exec), 3, 4 and the workload's first number closed, the profile descriptors moved down to 3 to 2+n in ascending order, and every descriptor from 3+n up marked close-on-exec |
+| 6 | the profile's rlimits, soft = hard |
+| 7–10 | no supplementary groups, the gid, the bounding set emptied and the ambient set cleared, the uid |
+| 11 | every capability set empty |
+| 12 | no new privileges |
+| 13 | Landlock (below) |
+| 14 | the ready record |
+| 15 | the profile's seccomp program |
+| 16 | the outgoing layout: 0 to 2+n open and inherited, 100 and 101 open and close-on-exec, everything else close-on-exec |
+| 17 | `execveat` of descriptor 101 (the file hashed in step 3); if it fails, an error record for step 17 and exit 127 |
+
+**Report.** Fixed 128-byte little-endian records (`cmd/vrtg-launcher/report.h`,
+decoded by `internal/agent/launcher/report`): magic, format, kind (ready or
+error), step, errno, launcher version, profile id and version, the filter's
+SHA-256, the Landlock ABI enforced (0 for none), the target uid and gid, the
+rlimits applied, the host's last capability number and the number of profile
+descriptors. One ready record and then the pipe's end means the workload is
+running; a ready record followed by an error record for step 17 means the
+exec failed; an error record alone names the failing step.
+
+**Seccomp.** Each profile's allow-list is compiled into a classic BPF program
+(`internal/agent/launcher/seccomp`, with `golang.org/x/net/bpf` as the
+assembler). Every program kills a call from another architecture or with the
+x32 bit set; fails `clone3` and `openat2` with `ENOSYS` (so the C library
+falls back to `clone` and `openat`, whose flags the filter can read); allows
+`clone` only with `CLONE_THREAD`; fails with `EPERM` sockets, tracing and
+cross-process access, `execve`, namespaces and mounts, BPF, keys, io_uring,
+further filters, `personality`, `prctl` other than `PR_SET_NAME`, every call
+that creates, links, renames or removes a file, and `open`/`openat` with
+`O_CREAT` or `O_TMPFILE`; allows `write` on the report descriptor (so a
+failed exec can still be reported) beyond the profile's own descriptors; and
+fails anything unlisted with `ENOSYS`. Arguments the kernel truncates to 32
+bits (ioctl requests, clone and open flags) are compared on their low word
+only; other arguments on both words. A program uses only what the kernel's
+seccomp checker accepts (a validator refuses anything else), and a jump
+longer than 255 instructions is chained through an unconditional jump. The
+filter does not decide what is executed: `execveat` is allowed, and
+Landlock's execute right, granted on the workload file only, is the control.
+
+**Landlock.** When the host has it, the launcher handles every filesystem
+right its Landlock ABI knows, adds TCP bind and connect with no rule on ABI 4
+and later (no network), and abstract Unix socket and signal scoping on ABI 6
+and later. Rules are keyed on the profile's descriptors (for example read on
+a source, read, write and truncate on an output) and on the workload file
+(execute, plus read: the kernel opens an exec target for reading too). A
+profile may require Landlock; without it the launcher then refuses at step
+13. The ABI enforced is in the ready record.
+
+**Profiles.** Profiles are Go values (`internal/agent/launcher/profile`):
+name, version, workload path and digest set, uid source, descriptors with
+their types, access modes and Landlock rights, typed parameters, argv
+template, environment, rlimits, and the allow-list. `make
+generate-launcher-profiles` (also part of `make generate`) compiles them into
+`cmd/vrtg-launcher/profiles_gen.h`, the selftest program's probe table, and
+golden files (`internal/agent/launcher/golden`) holding each program, its
+SHA-256, its filter id (`<profile>/<version>/x86_64/<first 16 hex digits>`)
+and the golden table of calls. The generator refuses a profile that grants a
+capability, has an empty allow-list, lists a syscall twice, allows `execve`
+or lists a denied call, and it refuses a golden call whose expected verdict
+disagrees with the policy. `make verify-launcher-profiles` and a unit test
+fail when a generated file is not current. Today there is one profile, the
+development-only `selftest`; the unprivileged test build adds test-only
+profiles (descriptor plans for 0, 1 and 3 descriptors and a workload whose
+exec fails). Image converter profiles come later.
+
+**Selftest program.** `vrtg-launcher-selftest` (development artefacts only,
+never in a release) reports on stdout its argv, ids, capability sets,
+`NoNewPrivs` and `Seccomp_filters`, its own descriptor table, signal
+dispositions and mask, session, rlimits, a Landlock-denied open, and (in
+mode `all`) the result of every call of the golden table.
+
+**Building.** There is no musl package requirement:
+
+```bash
+make launcher-toolchain   # musl 1.2.6 from musl.libc.org, SHA-256 pinned, built into bin/musl-1.2.6
+make build-launcher       # bin/vrtg-launcher and bin/vrtg-launcher-selftest
+make verify-launcher      # both static, no test build or mutation in the launcher, a second build
+                          # from a copy of the sources elsewhere is byte-identical
+```
+
+Both are static PIEs built with `-fstack-protector-strong -D_FORTIFY_SOURCE=3
+-Wl,-z,relro,-z,now`, no build id, no debug information and source paths
+mapped, so the output depends only on the sources and the toolchain. (musl
+has no fortified headers, so `_FORTIFY_SOURCE` adds nothing there; it is kept
+so a fortifying C library would apply it.) No release workflow, Dockerfile or
+goreleaser configuration builds or ships either program, and a test enforces
+it.
+
+**Testing without root.** `make test-launcher` builds an unprivileged test
+build of the launcher, which skips only what needs root (the root credential
+check, the ownership checks of step 3, steps 7 to 10 apart from the ambient
+clear) and runs workloads from a test directory compiled into it; it refuses
+to run as root, and the shipped build cannot produce it (the source refuses
+the test macro in a shipped build, and `make verify-launcher` checks the
+shipped binary carries no test-build marker). It then runs a C unit test of
+the credential and descriptor checks on fixtures and the Go tests in
+`internal/agent/launcher/ktest` (a development build): descriptor plans for
+0 to 3 descriptors observed by the selftest program, signals and session,
+Landlock, credentials and rlimits, every golden call against the real kernel,
+step 0 refusals (an extra or missing descriptor, a wrong type or access
+mode), workload verification, an exec failure, and the argument grammar,
+with a fuzz target (`FuzzLauncherArgv`) over arbitrary argv. The same golden
+programs also run in `golang.org/x/net/bpf`'s VM in `make test` (wrong
+architecture, the x32 bit, ioctl requests with high-word padding, `clone`
+without `CLONE_THREAD`), and on random calls against the policy's reference
+meaning. `make launcher-mutation` rebuilds the test build once per launcher
+check with that check switched off and expects a test to fail each time; the
+signal, descriptor and Landlock steps and the write-only-on-the-report-pipe
+rule must be caught by the selftest program's own observation.
+
 ## Host key signer
 
 The host private key lives in a separate process, `vrtg-agent signer`, that
