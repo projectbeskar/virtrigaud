@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -52,7 +53,8 @@ func (s *slotHelper) answer(_ role.Role, req *pb.Request, fds []int) (*pb.Respon
 	resp.RequestId = req.GetRequestId()
 	var out []int
 	for range n {
-		fd, _ := unix.Eventfd(0, unix.EFD_CLOEXEC)
+		// A pidfd of this test process stands for the workload's.
+		fd, _ := unix.PidfdOpen(os.Getpid(), 0)
 		out = append(out, fd)
 	}
 	return resp, out
@@ -81,13 +83,15 @@ func TestClientWorkloads(t *testing.T) {
 	rid := bytes.Repeat([]byte{9}, 16)
 	var pidfds atomic.Int32
 	pidfds.Store(1)
+	var answerPID atomic.Int32
+	answerPID.Store(int32(os.Getpid())) // #nosec G115 -- a pid
 	s := &slotHelper{respond: func(req *pb.Request) (*pb.Response, int) {
 		switch {
 		case req.GetReserveSlot() != nil:
 			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Slot{Slot: &pb.SlotInfo{SlotUid: 3000000, ReservationId: rid, ExpiresUnix: 100}}}, 0
 		case req.GetSpawn() != nil:
 			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Started{Started: &pb.Started{
-				Pid: 9, StartTime: 5, SlotUid: 3000000, Readiness: &pb.ReadinessReport{FilterId: "selftest/1", LandlockAbi: 6, PostExecSampled: true},
+				Pid: answerPID.Load(), StartTime: 5, SlotUid: 3000000, Readiness: &pb.ReadinessReport{FilterId: "selftest/1", LandlockAbi: 6, PostExecSampled: true},
 			}}}, int(pidfds.Load())
 		case req.GetWait() != nil:
 			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Wait{Wait: &pb.WaitResult{Exited: true, ExitCode: 2}}}, 0
@@ -114,7 +118,7 @@ func TestClientWorkloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.PID != 9 || st.SlotUID != 3000000 || st.FilterID != "selftest/1" || !st.PostExecSampled || st.PidFD < 0 {
+	if st.PID != answerPID.Load() || st.SlotUID != 3000000 || st.FilterID != "selftest/1" || !st.PostExecSampled || st.PidFD < 0 {
 		t.Errorf("started %+v", st)
 	}
 	_ = unix.Close(st.PidFD)
@@ -131,6 +135,12 @@ func TestClientWorkloads(t *testing.T) {
 	if last, _ := s.seen(); last.GetWait().GetTimeoutMs() != 30000 {
 		t.Errorf("wait timeout %d ms, want capped at 30000", last.GetWait().GetTimeoutMs())
 	}
+	// A pidfd of another process than the answer names.
+	answerPID.Store(1)
+	if _, err := c.Spawn(ctx, req); !errors.Is(err, ErrProtocol) {
+		t.Errorf("pidfd of another pid: %v", err)
+	}
+	answerPID.Store(int32(os.Getpid())) // #nosec G115 -- a pid
 	pidfds.Store(0)
 	if _, err := c.Spawn(ctx, req); !errors.Is(err, ErrProtocol) {
 		t.Errorf("no pidfd: %v", err)

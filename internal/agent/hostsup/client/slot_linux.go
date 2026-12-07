@@ -20,7 +20,11 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
@@ -167,11 +171,38 @@ func (c *Client) Spawn(ctx context.Context, r SpawnRequest) (Started, error) {
 		wire.CloseFDs(got)
 		return Started{}, fmt.Errorf("started answer without its pidfd: %w", ErrProtocol)
 	}
+	// The descriptor must be a pidfd of the process the answer names.
+	if pid, err := pidfdPID(got[0]); err != nil || pid != st.GetPid() {
+		wire.CloseFDs(got)
+		return Started{}, fmt.Errorf("started answer for pid %d with a descriptor of pid %d (%v): %w", st.GetPid(), pid, err, ErrProtocol)
+	}
 	rd := st.GetReadiness()
 	return Started{
 		PID: st.GetPid(), StartTime: st.GetStartTime(), SlotUID: st.GetSlotUid(), FilterSHA256: rd.GetFilterSha256(),
 		FilterID: rd.GetFilterId(), LandlockABI: rd.GetLandlockAbi(), PostExecSampled: rd.GetPostExecSampled(), PidFD: got[0],
 	}, nil
+}
+
+// fdinfoDir lists the open descriptors' details.
+const fdinfoDir = "/proc/self/fdinfo/"
+
+// pidfdPID reads the pid a pidfd refers to (the Pid line of its fdinfo; a
+// descriptor that is not a pidfd has none).
+func pidfdPID(fd int) (int32, error) {
+	b, err := os.ReadFile(fdinfoDir + strconv.Itoa(fd))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "Pid:"); ok {
+			n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32)
+			if err != nil {
+				return 0, fmt.Errorf("fdinfo Pid %q: %w", v, err)
+			}
+			return int32(n), nil
+		}
+	}
+	return 0, errors.New("not a pidfd")
 }
 
 // Wait implements Workloads.
