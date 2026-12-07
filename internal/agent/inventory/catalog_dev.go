@@ -33,10 +33,10 @@ const (
 
 // devCatalog returns the components of a development build: the host
 // helper, the launcher and the static qemu-img. None is required: a host
-// without them omits them from its report (it is not reported MISSING), and
-// qcow2 images are then refused there. A reported component must be on the
-// manager's allow-list, or the host's components are not ready; so a lab
-// whose hosts install them lists them first.
+// without them omits them from its report (it is not reported MISSING). A
+// reported component must be on the manager's allow-list, or the host's
+// components are not ready; so a lab whose hosts install them lists them
+// first.
 func devCatalog() []CatalogEntry {
 	return []CatalogEntry{
 		{
