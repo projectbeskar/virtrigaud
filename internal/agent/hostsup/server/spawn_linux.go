@@ -714,7 +714,7 @@ func fdShape(fd int, kind profile.FDKind, access profile.Access) error {
 
 // POSIX access ACLs (the system.posix_acl_access extended attribute).
 const (
-	aclXattr   = "system.posix_acl_access"
+	aclXattr    = "system.posix_acl_access"
 	aclVersion  = 2
 	aclUserObj  = 0x01
 	aclUser     = 0x02
@@ -723,8 +723,8 @@ const (
 	aclMask     = 0x10
 	aclOther    = 0x20
 	aclEntry    = 8
-	aclHeader  = 4
-	maxACL     = 4096
+	aclHeader   = 4
+	maxACL      = 4096
 )
 
 // getACL reads a descriptor's access ACL.
