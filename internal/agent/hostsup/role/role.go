@@ -273,6 +273,8 @@ func Deadline(v Verb) time.Duration {
 		return MaxKillDeadline + DefaultDeadline
 	case VerbEnsureScope:
 		return EnsureScopeDeadline
+	case VerbSpawn:
+		return SpawnDeadline
 	}
 	return DefaultDeadline
 }
@@ -287,6 +289,19 @@ const (
 	// EnsureScopeDeadline bounds a scope creation or repair, its property
 	// probes included.
 	EnsureScopeDeadline = 60 * time.Second
+	// SpawnDeadline bounds a SPAWN: the launcher's verification, the start
+	// in the leaf, the launcher's report and the readiness sample.
+	SpawnDeadline = 20 * time.Second
+)
+
+// Workload slots.
+const (
+	// ReservationTTL is how long a slot reservation lives without a SPAWN.
+	ReservationTTL = 10 * time.Minute
+	// DrainMax bounds how long a vmm helper whose binary or launcher
+	// changed keeps serving its running workloads before it exits for a
+	// restart.
+	DrainMax = 2 * time.Minute
 )
 
 // Rate is a token bucket: PerSec tokens a second, at most Burst.
@@ -417,29 +432,52 @@ const (
 	ReasonLeafCount = "leaf_count"
 )
 
+// The closed reasons of the slot, spawn and wait verbs.
+const (
+	// ReasonSlotsFull: every workload slot is reserved.
+	ReasonSlotsFull = "slots_full"
+	// ReasonDraining: the helper's binary or launcher changed; it serves
+	// its running workloads and then exits for a restart.
+	ReasonDraining = "draining"
+	// ReasonProfile: the profile is not available in this build.
+	ReasonProfile = "profile"
+	// ReasonFDMap: the passed descriptors do not match the profile's map.
+	ReasonFDMap = "fd_map"
+	// ReasonSlotACL: a pool file does not carry exactly one named-user
+	// access entry, for the reserved slot uid.
+	ReasonSlotACL = "slot_acl"
+	// ReasonHelperChanged: the helper's own binary changed on disk.
+	ReasonHelperChanged = "helper_changed"
+	// ReasonHelperIdentity: the helper could not identify its own binary at
+	// start, so it cannot tell a stale one.
+	ReasonHelperIdentity = "helper_identity"
+	// ReasonNothingSpawned: the operation's reservation started nothing.
+	ReasonNothingSpawned = "nothing_spawned"
+)
+
 // reasons is the closed reason set of every status.
 var reasons = map[pb.Status][]string{
 	pb.Status_STATUS_UNSPECIFIED:  {},
 	pb.Status_OK:                  {ReasonNone},
-	pb.Status_BAD_REQUEST:         {ReasonDecode, ReasonUnexpectedFDs, ReasonInvalid},
+	pb.Status_BAD_REQUEST:         {ReasonDecode, ReasonUnexpectedFDs, ReasonInvalid, ReasonFDMap},
 	pb.Status_VERB_NOT_IN_ROLE:    {ReasonVerbNotInRole},
 	pb.Status_PEER_REFUSED:        {ReasonPeerUnreadable, ReasonUID, ReasonUnit, ReasonLabel},
 	pb.Status_NOT_IMPLEMENTED:     {ReasonNotImplemented},
-	pb.Status_NOT_YET:             {ReasonLeafKindVM},
+	pb.Status_NOT_YET:             {ReasonLeafKindVM, ReasonProfile},
 	pb.Status_UNSUPPORTED_HOST:    {ReasonMount, ReasonUnsupportedProbe, ReasonScopeProperty},
 	pb.Status_SCOPE_UNKNOWN:       {ReasonScopeMissing, ReasonUnreadable},
 	pb.Status_SCOPE_CONFLICT:      {ReasonScopeProperty, ReasonScopeConflict},
 	pb.Status_SCOPE_GENERATION:    {ReasonGeneration},
 	pb.Status_LEAF_BUSY:           {ReasonLeafPopulated},
 	pb.Status_LEAF_UNKNOWN:        {ReasonLeafMissing},
-	pb.Status_TARGET_MISMATCH:     {ReasonTarget},
+	pb.Status_TARGET_MISMATCH:     {ReasonTarget, ReasonSlotACL},
 	pb.Status_OUT_OF_RANGE:        {ReasonRange, ReasonLeafCount},
-	pb.Status_LAUNCHER_UNVERIFIED: {ReasonLauncherDigest},
+	pb.Status_LAUNCHER_UNVERIFIED: {ReasonLauncherDigest, ReasonHelperChanged, ReasonHelperIdentity},
 	pb.Status_SPAWN_FAILED:        {ReasonExec},
 	pb.Status_READINESS_FAILED:    {ReasonReadiness},
 	pb.Status_TIMEOUT:             {ReasonDeadline},
-	pb.Status_BUSY:                {ReasonRateLimited, ReasonLanesFull, ReasonControlReserved},
-	pb.Status_NO_RESERVATION:      {ReasonReservation},
+	pb.Status_BUSY:                {ReasonRateLimited, ReasonLanesFull, ReasonControlReserved, ReasonSlotsFull, ReasonDraining},
+	pb.Status_NO_RESERVATION:      {ReasonReservation, ReasonNothingSpawned},
 	pb.Status_INTERNAL:            {ReasonInternal, ReasonScopeCreateFailed},
 }
 

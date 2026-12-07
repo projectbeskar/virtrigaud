@@ -2397,13 +2397,16 @@ each from its own unit and socket:
 | `vmm` | `vrtg-helper-vmm.{service,socket}` | `IDENTIFY`, `CREATE_LEAF`, `KILL_LEAF`, `KILL_HELPERS`, `REMOVE_LEAF`, `RESERVE_SLOT`, `SPAWN`, `WAIT`, `SCAN_VMM` | `CAP_SETUID CAP_SETGID CAP_SETPCAP` (not effective) | no: `/run` is hidden (`TemporaryFileSystem=/run:ro`) |
 | `fs` | `vrtg-helper-fs.{service,socket}` | `IDENTIFY`, `SET_PROJECT_QUOTA`, `CLEAR_PROJECT_QUOTA`, `RELABEL` | `CAP_SYS_ADMIN CAP_FOWNER CAP_DAC_READ_SEARCH` | no: `/run` is hidden |
 
-**This version serves `IDENTIFY`, the `fs` role's verbs** (see
-[Filesystem role](#filesystem-role)), **the `scope` role's `ENSURE_SCOPE` and
-`SCOPE_STATUS`, and the `vmm` role's `CREATE_LEAF`, `KILL_LEAF`,
-`KILL_HELPERS`, `REMOVE_LEAF` and `SCAN_VMM`** (see
-[The VM scope](#the-vm-scope-development-builds)). Every other verb is in the
-protocol from the start, so that a helper and an agent of different versions
-refuse an unknown verb by its number, and answers `NOT_IMPLEMENTED`. A verb of another
+**This version serves every verb of the table**: `IDENTIFY`, the `fs` role's
+verbs (see [Filesystem role](#filesystem-role)), the `scope` role's
+`ENSURE_SCOPE` and `SCOPE_STATUS`, the `vmm` role's `CREATE_LEAF`,
+`KILL_LEAF`, `KILL_HELPERS`, `REMOVE_LEAF` and `SCAN_VMM` (see
+[The VM scope](#the-vm-scope-development-builds)), and its `RESERVE_SLOT`,
+`SPAWN` and `WAIT` (see
+[Workload slots, SPAWN and WAIT](#workload-slots-spawn-and-wait-development-builds)).
+Every verb is in the protocol from the start, so that a helper and an agent
+of different versions refuse an unknown verb by its number; a verb a helper
+does not serve answers `NOT_IMPLEMENTED`. A verb of another
 role answers `VERB_NOT_IN_ROLE`. A release build of `vrtg-helper` refuses every
 command and exits 1.
 
@@ -2436,7 +2439,8 @@ impersonation.
   entries (256 in a scan result) is refused. A truncated message or control
   area, credentials, or any control message but `SCM_RIGHTS` is refused.
 - File descriptors travel only with `SPAWN` (at most 8, received
-  close-on-exec). Descriptors sent with any other verb are closed and the
+  close-on-exec), and back only with `SPAWN`'s `started` answer (the
+  workload's pidfd). Descriptors sent with any other verb are closed and the
   request is refused `BAD_REQUEST` (`unexpected_fds`); a role without `SPAWN`
   refuses any descriptor.
 - Statuses and reasons are closed sets (`internal/agent/hostsup/role`).
@@ -2450,7 +2454,7 @@ impersonation.
 - A connection must send its request within 1 s; after that the verb's own
   deadline applies: 5 s, or 35 s for `WAIT` (its long-poll is at most
   30 s), 65 s for `KILL_LEAF` and `KILL_HELPERS` (their wait is at most
-  60 s) and 60 s for `ENSURE_SCOPE`.
+  60 s), 60 s for `ENSURE_SCOPE` and 20 s for `SPAWN`.
 - Rate limits per verb, each verb its own bucket: `IDENTIFY`, `SCOPE_STATUS`
   and `SCAN_VMM` 10/s (burst 20), `WAIT` 20/s (burst 40), `ENSURE_SCOPE`
   1/s (burst 5), every other state-changing verb 50/s (burst 100). On top of
@@ -2946,6 +2950,159 @@ leaf is reached from that one descriptor.
   (`overflow` beyond), 2 s (`unknown` beyond, or on any unreadable process),
   and callers within one second share one scan.
 
+### Workload slots, SPAWN and WAIT (development builds)
+
+The `vmm` role starts a workload (today the development-only `selftest`
+profile; image converter profiles come later) through the
+[workload launcher](#the-workload-launcher-development-builds), in its
+operation's helper leaf, under a uid that no other live workload has.
+
+**Slots.** `RESERVE_SLOT` (the operation in the request's `op_id`) reserves a
+slot uid from `slotUIDs` for that operation and answers its uid, a
+reservation id and when it expires. Asking again for the same operation
+returns the same reservation. At most `min(slots, slotUIDs.count)`
+reservations live at once (`BUSY`, `slots_full` beyond); none is configured
+is `OUT_OF_RANGE`. A uid that a process in a helper leaf still runs as (a
+workload left by an earlier helper process) is never handed out; among the
+free uids, the one released longest ago is handed out first. A
+reservation expires after 10 minutes without a `SPAWN`, and is released by
+`KILL_HELPERS` or `REMOVE_LEAF` of its operation (after the kill or removal
+succeeded and the workload was reaped). Before a released uid can be
+reserved again, the unit's private `/tmp` and `/dev/shm` are swept of every
+file it owns (walked from directory descriptors, never following a symbolic
+link or crossing into another file system, bounded in depth and entries,
+without holding up the other slot requests); a uid whose sweep failed stays
+out of use until a later sweep succeeds.
+
+**Releasing a slot does not prove the slot uid's access entries are gone
+from the agent's files.** The helper never writes on the agent's files: the
+agent must strip every slot-uid ACL entry from a file before it publishes
+it or hands it to another workload (the converter runner that does this
+comes with the image converter profiles).
+
+**KILL_HELPERS and REMOVE_LEAF are serialised with SPAWN.** They take the
+helper leaf's lock (`KILL_HELPERS` without an operation id blocks every
+start for its duration): a start in flight finishes first and is then
+killed, and a successful kill or removal marks the operation's reservation
+killed, so no `SPAWN` of it starts a workload afterwards (`NO_RESERVATION`),
+even one that claimed the reservation before the kill (checked again under
+the leaf's lock right before the start, with the request's deadline). An
+operation whose helpers were killed needs a new operation id to spawn again:
+`RESERVE_SLOT` of the same id returns the killed reservation until its
+workload is reaped and the slot released (or, with no workload, until it
+expires), and every `SPAWN` of it is refused.
+
+**SPAWN**, in order:
+
+1. The request: a helper leaf named by the operation id (`VM` kind is
+   `NOT_YET`), a profile compiled into this build (a later one is `NOT_YET`,
+   `profile`), all of its typed parameters (a decimal in its range, an enum
+   value by index), no resource limit of its own (the profile fixes them),
+   leaf limits within the configured maxima, and exactly the profile's
+   descriptors plus standard output and error (`BAD_REQUEST`, `fd_map`).
+2. The helper's own binary is still the file on disk it was started from
+   (below).
+3. The operation's reservation, by id, unused (`NO_RESERVATION`). A SPAWN
+   refused before anything started leaves it usable; once a process ran
+   under the slot it is used.
+4. The descriptors: standard output and error are write-only pipes; each
+   profile descriptor has the type and access mode of the profile's map (for
+   a converter the source read-only and the output read-write); every
+   regular file is on a configured pool's device (`TARGET_MISMATCH`,
+   `target`; a pool counts only while its path is the root of a mount
+   showing its file system's root, the filesystem role's check) and its
+   access ACL holds exactly one named-user entry, for the reserved slot uid,
+   no named-group entry, nothing for the owning group or others, and slot
+   and mask permissions within the descriptor's access mode (read for the
+   source, read and write for the output) (`TARGET_MISMATCH`, `slot_acl`). A
+   file of mode `0644` with a slot entry is refused. The helper reads the
+   ACL from the descriptor and never writes on the agent's descriptors: the
+   agent grants and later removes that entry.
+5. The launcher (`/usr/lib/virtrigaud/vrtg-launcher`): opened without
+   following a symbolic link, regular, owned by root and not group- or
+   other-writable, no set-id bit, every directory above it root's and
+   writable by root only, and its SHA-256 equal to the digest the helper's
+   build pins (`LAUNCHER_UNVERIFIED`, `launcher_digest`). The child executes
+   that same descriptor.
+6. Under the leaf's lock: the leaf is created (or re-limited) and must hold
+   no process (`LEAF_BUSY`); the launcher starts in it
+   (`CLONE_INTO_CGROUP`, no environment, `/` as its directory) with
+   `/dev/null`, the pipes, the report pipe, itself and the profile's
+   descriptors, as `--profile --version --uid --gid --p-<slot>=` (uid and
+   gid the slot's); the leaf must then hold only the new process, or the
+   process and the leaf are killed and the answer is `LEAF_BUSY`.
+7. The launcher's report, until its pipe's end (at most 10 s): exactly one
+   ready record, for this profile, slot and descriptor count, from a
+   shipped (not test) build, naming the profile's compiled filter
+   (`READINESS_FAILED` otherwise; an error record or no record is
+   `SPAWN_FAILED`, `exec`).
+8. The report alone means only that the exec was attempted. The helper has
+   not reaped the child, so its pid is still its own: an exit with status 127
+   (through the pidfd, without reaping) is `SPAWN_FAILED`; a running child is
+   sampled from `/proc`: for every thread its uid and gid (all four), no
+   supplementary group, all five capability sets empty, `NoNewPrivs` 1,
+   `Seccomp` 2 and at least the helper's own filter count plus one; its
+   cgroup the leaf; and `/proc/<pid>/limits` equal to the profile's limits
+   (soft and hard). Any mismatch kills the child and the leaf
+   (`READINESS_FAILED`). A helper workload that already exited with another
+   status is started, marked not sampled.
+9. The answer: pid, start time, slot uid, the reported filter digest and id,
+   the Landlock ABI enforced, whether the running workload was sampled, and
+   the pidfd (`SCM_RIGHTS`), for every profile. The helper reaps the
+   workload (through its pidfd and the runtime's poller, so a running
+   workload holds no helper thread) and keeps its exit status.
+
+**WAIT** (the operation in `op_id`, a timeout of at most 30 s) answers the
+workload's exit status (exit code, or the signal that ended it) as soon as
+it exited, or "running" at its timeout. The status is kept until
+`KILL_HELPERS` or `REMOVE_LEAF` releases the slot: a second `WAIT` answers it
+again, so an answer lost on its way to the agent loses nothing.
+
+**Restart on a change of binary.** Before every `SPAWN` the `vmm` role
+checks that the file its executable path names is still the one it runs,
+and it verifies the launcher against the pinned digest. If either **changed
+since it verified** (a new image or system extension), it refuses that
+`SPAWN` (`LAUNCHER_UNVERIFIED`, `helper_changed` or `launcher_digest`),
+stops handing out slots and starting workloads (`BUSY`, `draining`), keeps
+answering `WAIT` and the kills until no workload runs and every exit status
+was collected (at most 2 minutes), and exits with status 3. The unit
+restarts it on that status (`Restart=always`; only status 2, a
+configuration error, is not restarted) and the listening socket, which
+systemd holds, queues the agent's requests meanwhile.
+
+Only a change restarts the helper. A launcher that does not verify when the
+helper starts (no digest pinned, not installed, another digest) and a
+helper that cannot identify its own executable at start refuse every `SPAWN`
+(`LAUNCHER_UNVERIFIED`, `launcher_digest` or `helper_identity`) and keep
+serving every other verb; a launcher installed later that verifies is used
+from then on. This matters because every restart counts towards the unit's
+start limit (10 starts in 300 s): a helper that restarted on a condition a
+restart cannot fix would hit it, and systemd would then stop starting the
+`vmm` role, taking `KILL_LEAF` and `KILL_HELPERS` (the fence) down with it.
+If the replaced binary still does not match the launcher, the new process
+finds the launcher unverified at its start and stays up, refusing `SPAWN`.
+
+**After the drain's 2 minutes** the helper exits even if a workload still
+runs or its status was not collected: that status is lost (after the
+restart `WAIT` answers `NO_RESERVATION`), the workload's uid stays out of use
+while its process lives in its leaf, and the agent relies on its own copy
+of the pidfd and on `KILL_HELPERS` of the operation.
+
+**The launcher digest.** `make build-helper` (`hack/helper-nocgo.sh build`)
+embeds the SHA-256 of `bin/vrtg-launcher` (or of `VRTG_LAUNCHER`) in the
+helper; build the launcher first (`make build-launcher`). A helper built
+without it answers every `SPAWN` `LAUNCHER_UNVERIFIED`. `IDENTIFY` of the
+`vmm` role reports the pinned digest. The unit's system call filter also
+allows what the launcher needs before it installs its own (`close_range`,
+`execveat`, `seccomp` and the Landlock calls).
+
+The agent's client (`internal/agent/hostsup/client`) offers `ReserveSlot`,
+`Spawn` (the request's descriptors go with it and the answer's pidfd is the
+caller's, after the client checked that it is a pidfd of the process the
+answer names) and `Wait`. No agent code calls them yet: the converter runner that
+grants and removes the slot's ACL entries comes with the image converter
+profiles.
+
 ### The scope watcher and the real fence (development builds)
 
 The agent watches the scope (`internal/agent/hostsup/scopewatch`): every pass
@@ -3008,10 +3165,9 @@ fresh store is used only on a host that runs no VM (see
 will start, as root, in a fresh leaf of the VM scope, to run a workload such
 as an image converter. It is written in C, statically linked against musl,
 single-threaded, and takes no input beyond its argv and the descriptors it
-inherits; everything about a workload is compiled in. The helper side that
-spawns it (reservations, slots, waiting) is a later change: today the
-launcher, its profiles, its selftest program and their tests exist, and no
-helper verb starts it yet.
+inherits; everything about a workload is compiled in. The `vmm` role's
+`SPAWN` starts it (see
+[Workload slots, SPAWN and WAIT](#workload-slots-spawn-and-wait-development-builds)).
 
 **Incoming descriptors.** 0 `/dev/null`, 1 stdout, 2 stderr, 3 the report
 pipe (write end), 4 the launcher's own image, then the profile's `n`
@@ -3060,7 +3216,8 @@ digest in the ready record is the filter the launcher was compiled to load,
 not one read back from the kernel. When the helper starts the launcher, it
 must corroborate the outcome with the process's own state (a pidfd of the
 child it has not reaped, the child's exit status, a sample of its
-credentials and filter count) before it treats the workload as running.
+credentials and filter count) before it treats the workload as running,
+which `SPAWN` does.
 
 **Seccomp.** Each profile's allow-list is compiled into a classic BPF program
 (`internal/agent/launcher/seccomp`, with `golang.org/x/net/bpf` as the
@@ -3069,7 +3226,8 @@ x32 bit set; fails `clone3` and `openat2` with `ENOSYS` (so the C library
 falls back to `clone` and `openat`, whose flags the filter can read); allows
 `clone` only with `CLONE_THREAD`; fails with `EPERM` sockets, tracing and
 cross-process access, `execve`, namespaces and mounts, BPF, keys, io_uring,
-further filters, `personality`, `prctl` other than `PR_SET_NAME`, every call
+further filters, `personality`, `prctl` other than `PR_SET_NAME`, System V
+and POSIX IPC objects (`shmget`, `semget`, `msgget`, `mq_open`), every call
 that creates, links, renames or removes a file, and `open`/`openat` with
 `O_CREAT` or `O_TMPFILE`; allows `write` on the report descriptor (so a
 failed exec can still be reported) beyond the profile's own descriptors; and

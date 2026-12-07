@@ -20,15 +20,19 @@ package server
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/anchor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/cgroupfs"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
@@ -61,9 +65,34 @@ type VMMOptions struct {
 	// ScanEvery is the shortest time between two scans; callers within it
 	// share the last result (default DefaultScanEvery).
 	ScanEvery time.Duration
+	// LauncherPath is the launcher (default LauncherPath).
+	LauncherPath string
+	// LauncherSHA256 is the launcher's pinned digest, embedded by the
+	// helper's build; without it every SPAWN answers LAUNCHER_UNVERIFIED.
+	LauncherSHA256 []byte
+	// SweepDirs are swept of a released slot uid's files (default
+	// DefaultSweepDirs).
+	SweepDirs []string
+	// PoolDevices returns the devices of the configured pools (default: the
+	// configured pool mount points' devices).
+	PoolDevices func() (map[uint64]bool, error)
+	// SelfExe is the link to the helper's own executable (default
+	// /proc/self/exe).
+	SelfExe string
+
+	// start starts a launcher (default processStarter{}.start).
+	start starter
+	// verifyLauncher opens the verified launcher (default: the launcher
+	// check of LauncherPath and LauncherSHA256).
+	verifyLauncher func() (*os.File, error)
+	// getACL reads a descriptor's access ACL (default getACL).
+	getACL func(fd int) ([]byte, error)
+	// seccompFilters is the helper's own seccomp filter count
+	// (Options.SeccompFilters).
+	seccompFilters int
 }
 
-// vmmBackend serves the vmm role's leaf and scan verbs.
+// vmmBackend serves the vmm role's leaf, slot, spawn, wait and scan verbs.
 type vmmBackend struct {
 	o   VMMOptions
 	cfg *config.Config
@@ -72,6 +101,33 @@ type vmmBackend struct {
 	scanMu   sync.Mutex
 	lastScan *pb.ScanResult
 	lastAt   time.Time
+
+	// slots are the workload slots; leafLocks serialise SPAWNs per leaf.
+	slots     *slotTable
+	leafLocks leafLocks
+	// filters and filterIDs are the profiles' compiled filters; filterErr
+	// refuses every SPAWN when they could not be read.
+	filters   map[string][32]byte
+	filterIDs map[string]string
+	filterErr error
+	// self tells whether the helper's own binary changed on disk; selfErr
+	// is why the helper could not identify its binary at start (it then
+	// refuses SPAWN, and never restarts for it).
+	self    interface{ changed() bool }
+	selfErr error
+	// launcherVerified is set once the launcher verified (at start or at a
+	// later SPAWN): only a launcher that verified and then fails counts as
+	// a change that drains the helper for a restart.
+	launcherVerified atomic.Bool
+	// draining is set once the binary or the launcher changed: no new slot
+	// or workload; drain is closed then, once.
+	draining  atomic.Bool
+	drainOnce sync.Once
+	drain     chan struct{}
+	// startGate is held shared by every start into a helper leaf and
+	// exclusively by KILL_HELPERS of every operation, so that no workload
+	// starts while all of them are killed.
+	startGate sync.RWMutex
 }
 
 // newVMMBackend fills in the defaults.
@@ -93,7 +149,70 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 	if o.ScanEvery <= 0 {
 		o.ScanEvery = DefaultScanEvery
 	}
-	return &vmmBackend{o: o, cfg: cfg}
+	if o.LauncherPath == "" {
+		o.LauncherPath = LauncherPath
+	}
+	if o.SweepDirs == nil {
+		o.SweepDirs = DefaultSweepDirs
+	}
+	if o.PoolDevices == nil {
+		mounts := make([]string, 0, len(cfg.Pools))
+		for _, p := range cfg.Pools {
+			mounts = append(mounts, p.Mount)
+		}
+		ops := realFSOps()
+		o.PoolDevices = func() (map[uint64]bool, error) { return poolDevices(mounts, ops) }
+	}
+	if o.SelfExe == "" {
+		o.SelfExe = anchor.SelfExe
+	}
+	if o.start == nil {
+		o.start = processStarter{}.start
+	}
+	if o.verifyLauncher == nil {
+		lc := launcherCheck{path: o.LauncherPath, pin: o.LauncherSHA256}
+		o.verifyLauncher = lc.open
+	}
+	if o.getACL == nil {
+		o.getACL = getACL
+	}
+	v := &vmmBackend{o: o, cfg: cfg, drain: make(chan struct{})}
+	v.filters, v.filterIDs, v.filterErr = profileFilters()
+	if self, err := readSelf(o.SelfExe); err != nil {
+		// Without its own identity the helper cannot tell a stale binary:
+		// it refuses SPAWN, and keeps serving the other verbs (a restart
+		// would not help, and a loop of them would take the kills down
+		// with the unit's start limit).
+		v.self, v.selfErr = unchanged{}, err
+	} else {
+		v.self = self
+	}
+	// The launcher's state at start: a launcher that does not verify now
+	// (none pinned, not installed, another digest) is refused at every
+	// SPAWN without a restart.
+	if f, err := o.verifyLauncher(); err == nil {
+		_ = f.Close()
+		v.launcherVerified.Store(true)
+	}
+	slots := min(int(cfg.Slots), int(cfg.SlotUIDs.Count))
+	v.slots = newSlotTable(cfg.SlotUIDs.Base, cfg.SlotUIDs.Count, slots, o.Now,
+		func(uid uint32) error { return sweepOwned(o.SweepDirs, uid) }, v.slotsInUse)
+	return v
+}
+
+// unchanged is the self check of a helper that could not read its own
+// executable (selfErr refuses its SPAWNs instead).
+type unchanged struct{}
+
+func (unchanged) changed() bool { return false }
+
+// startDrain makes the backend refuse new slots and workloads and signals
+// the server to exit for a restart once the running workloads are done.
+func (v *vmmBackend) startDrain() {
+	v.drainOnce.Do(func() {
+		v.draining.Store(true)
+		close(v.drain)
+	})
 }
 
 // leafOutcome is a leaf verb's answer.
@@ -337,12 +456,27 @@ func (v *vmmBackend) killHelpers(ctx context.Context, gen uint64, req *pb.KillHe
 	if bad != nil {
 		return *bad
 	}
+	serialise := !guard.Off(guard.HelperSpawnLeafAtomic)
 	if op := req.GetOpId(); len(op) != 0 {
 		name, err := layout.HelperLeafName(op)
 		if err != nil {
 			return leafFail(pb.Status_BAD_REQUEST, role.ReasonInvalid, err)
 		}
-		return v.killLeaf(ctx, gen, &pb.KillLeaf{Kind: pb.LeafKind_LEAF_KIND_HELPER, Name: name, DeadlineMs: uint32(wait / time.Millisecond)}) // #nosec G115 -- at most 60000
+		// Under the leaf's lock: a SPAWN in flight finishes its start
+		// first (and is killed here), and one that comes later finds the
+		// reservation killed.
+		if serialise {
+			defer v.leafLocks.lock(name)()
+		}
+		o := v.killLeaf(ctx, gen, &pb.KillLeaf{Kind: pb.LeafKind_LEAF_KIND_HELPER, Name: name, DeadlineMs: uint32(wait / time.Millisecond)}) // #nosec G115 -- at most 60000
+		if o.status == pb.Status_OK {
+			v.slots.markKilled(opKey(op), false)
+		}
+		return o
+	}
+	if serialise {
+		v.startGate.Lock()
+		defer v.startGate.Unlock()
 	}
 	sd, bad := v.openScope(gen)
 	if bad != nil {
@@ -360,6 +494,7 @@ func (v *vmmBackend) killHelpers(ctx context.Context, gen uint64, req *pb.KillHe
 	if err := v.killAndWait(ctx, helpers, wait); err != nil {
 		return killFailure(err, layout.HelpersDir)
 	}
+	v.slots.markKilled(opKey{}, true)
 	info, err := leafInfo(helpers)
 	if err != nil {
 		return leafOutcome{status: pb.Status_INTERNAL, reason: role.ReasonInternal, err: err, target: layout.HelpersDir}
@@ -369,12 +504,24 @@ func (v *vmmBackend) killHelpers(ctx context.Context, gen uint64, req *pb.KillHe
 
 // removeLeaf serves REMOVE_LEAF: an absent leaf is already removed; a
 // populated one is refused.
-func (v *vmmBackend) removeLeaf(gen uint64, req *pb.RemoveLeaf) leafOutcome {
+func (v *vmmBackend) removeLeaf(gen uint64, req *pb.RemoveLeaf) (out leafOutcome) {
 	parentName, name, bad := leafArgs(req.GetKind(), req.GetName())
 	if bad != nil {
 		return *bad
 	}
 	target := parentName + "/" + name
+	if kindOf(req.GetKind()) == layout.KindHelper && !guard.Off(guard.HelperSpawnLeafAtomic) {
+		// Serialised with SPAWN; a removed (or absent) helper leaf kills
+		// its operation's reservation.
+		defer v.leafLocks.lock(name)()
+		defer func() {
+			if out.status == pb.Status_OK {
+				if op, err := hex.DecodeString(name); err == nil && len(op) == len(opKey{}) {
+					v.slots.markKilled(opKey(op), false)
+				}
+			}
+		}()
+	}
 	sd, bad := v.openScope(gen)
 	if bad != nil {
 		return *bad

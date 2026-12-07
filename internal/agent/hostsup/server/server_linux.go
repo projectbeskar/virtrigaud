@@ -46,6 +46,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -140,6 +141,10 @@ type Options struct {
 	fs *fsOps
 	// beforeEncode, in tests, changes a response before it is encoded.
 	beforeEncode func(*pb.Response)
+	// drainMax, in tests, replaces role.DrainMax.
+	drainMax time.Duration
+	// vmmBackend, in tests, replaces the vmm backend built from VMM.
+	vmmBackend *vmmBackend
 }
 
 // Server is a running helper server.
@@ -162,6 +167,9 @@ type Server struct {
 	// scope and vmm serve the VM scope and leaf verbs of their roles.
 	scope *scopeBackend
 	vmm   *vmmBackend
+	// restart is set when the vmm role drained after a change of its
+	// binary or launcher: Serve then returns ErrRestart.
+	restart atomic.Bool
 }
 
 // New checks the options and returns a server.
@@ -242,6 +250,13 @@ func (s *Server) Serve(ctx context.Context) error {
 			s.idleWatch(sumCtx, ln)
 		}()
 	}
+	if s.vmm != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.drainWatch(sumCtx, ln)
+		}()
+	}
 	if s.o.Config.Agent.SELinuxLabel == "" && s.o.SELinuxEnabled() {
 		s.o.Log.Info("SELinux is enabled but the configuration names no agent label: the peer label is not checked", "role", s.o.Role.String())
 	}
@@ -253,6 +268,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	for {
 		c, err := ln.AcceptUnix()
 		if err != nil {
+			if s.restart.Load() {
+				return ErrRestart
+			}
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
@@ -402,6 +420,9 @@ type exchange struct {
 	verb  role.Verb
 	// dispatched: the request reached its verb's handler.
 	dispatched bool
+	// respFDs travel with the answer (SPAWN's pidfd); handle closes them
+	// once it is sent.
+	respFDs []int
 	// accepted is the wall-clock time of the accept.
 	accepted time.Time
 }
@@ -418,8 +439,9 @@ func (s *Server) handle(c *net.UnixConn) {
 	x.accepted = time.Now()
 	_ = c.SetDeadline(x.accepted.Add(s.o.FirstMessageTimeout))
 	status, reason, resp := s.serve(x)
-	// No verb of this version keeps a received descriptor: all are closed
-	// before the answer, so a peer that has the answer knows they are gone.
+	// No verb keeps a received descriptor (SPAWN's child holds its own
+	// copies): all are closed before the answer, so a peer that has the
+	// answer knows the helper holds none of them.
 	s.closeFDs(x.fds)
 	x.fds = nil
 	if status == pb.Status_BUSY && reason == role.ReasonRateLimited {
@@ -434,7 +456,14 @@ func (s *Server) handle(c *net.UnixConn) {
 	x.rec.Verb, x.rec.Status, x.rec.Reason, x.rec.Dispatched = x.verb, status, reason, x.dispatched
 	x.rec.Duration = s.o.Now().Sub(x.start)
 	s.auditor.Record(x.rec)
-	s.send(x, b)
+	// Descriptors leave only with the answer they belong to.
+	fds := x.respFDs
+	if status != pb.Status_OK {
+		fds = nil
+	}
+	s.sendFDs(x, b, fds)
+	wire.CloseFDs(x.respFDs)
+	x.respFDs = nil
 }
 
 // encode encodes the response. A response that cannot be encoded (too
@@ -468,14 +497,17 @@ func (s *Server) encode(x *exchange, status pb.Status, reason string, resp *pb.R
 }
 
 // send writes an encoded response (nothing for nil).
-func (s *Server) send(x *exchange, b []byte) {
+func (s *Server) send(x *exchange, b []byte) { s.sendFDs(x, b, nil) }
+
+// sendFDs writes an encoded response with descriptors.
+func (s *Server) sendFDs(x *exchange, b []byte, fds []int) {
 	if b == nil {
 		return
 	}
 	// The answer gets its own short write deadline: the request's deadline
 	// may be what ended the exchange (a peer that sent nothing in time).
 	_ = x.c.SetWriteDeadline(time.Now().Add(busyWriteTimeout))
-	if err := wire.Send(x.c, b, nil); err != nil {
+	if err := wire.Send(x.c, b, fds); err != nil {
 		s.o.Log.V(1).Info("cannot send a response", "verb", x.verb.String(), "error", err.Error())
 	}
 }
@@ -568,13 +600,18 @@ func (s *Server) dispatch(x *exchange) (pb.Status, string, *pb.Response) {
 	x.dispatched = true
 	switch x.verb {
 	case role.VerbIdentify:
-		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Identity{Identity: &pb.Identity{
+		id := &pb.Identity{
 			ProtocolVersion:   uint32(wire.ProtocolVersion),
 			Role:              s.o.Role.String(),
 			HelperVersion:     s.o.Version,
 			OwnSeccompFilters: s.o.SeccompFilters,
 			ConfigDigest:      s.digest,
-		}}}
+		}
+		// The vmm role names the launcher digest it pins.
+		if s.vmm != nil {
+			id.LauncherSha256 = s.vmm.o.LauncherSHA256
+		}
+		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Identity{Identity: id}}
 	}
 	if isFSVerb(x.verb) {
 		return s.dispatchFS(x)

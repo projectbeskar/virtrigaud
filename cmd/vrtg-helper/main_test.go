@@ -20,6 +20,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,6 +31,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/server"
 )
 
@@ -103,5 +107,39 @@ func TestRuntimeLimit(t *testing.T) {
 	}
 	if anchorMaxProcs != 1 {
 		t.Errorf("anchor GOMAXPROCS %d", anchorMaxProcs)
+	}
+}
+
+// TestServeExit: a vmm role that drained after a change of its binary or
+// launcher exits with status 3 (restarted with the new binary; status 2
+// alone stops restarts), a stop exits 0 and a failure 1.
+func TestServeExit(t *testing.T) {
+	log := newLogger(&bytes.Buffer{})
+	for _, c := range []struct {
+		err  error
+		want int
+	}{
+		{nil, exitOK}, {context.Canceled, exitOK}, {fmt.Errorf("serve: %w", server.ErrRestart), exitRestart},
+		{errors.New("accept: broken"), exitFailure},
+	} {
+		if got := serveExit(c.err, role.VMM, log); got != c.want {
+			t.Errorf("%v: exit %d, want %d", c.err, got, c.want)
+		}
+	}
+	if exitRestart == exitConfig || exitRestart == exitOK {
+		t.Error("the restart status must differ from 0 and from the unit's RestartPreventExitStatus=2")
+	}
+}
+
+// TestLauncherPin: only a 32-byte hex digest pins a launcher.
+func TestLauncherPin(t *testing.T) {
+	good := strings.Repeat("ab", 32)
+	if p := launcherPin(good); len(p) != 32 || p[0] != 0xab {
+		t.Errorf("pin %x", p)
+	}
+	for _, s := range []string{"", "ab", strings.Repeat("ab", 31), strings.Repeat("zz", 32), good + "00"} {
+		if launcherPin(s) != nil {
+			t.Errorf("%q pinned a launcher", s)
+		}
 	}
 }

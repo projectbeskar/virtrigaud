@@ -1334,6 +1334,12 @@ const (
 	VMMScanEscapeUnambiguous Name = "vmm-scan-escape-unambiguous"
 	// MountIdentityPinned: the mount identity is read through the descriptor whose device was checked against the mount table, on a mount of a file system root.
 	MountIdentityPinned Name = "mount-identity-pinned"
+	// HelperSpawnLeafAtomic: a spawn checks its leaf is unpopulated and starts into it under the leaf's lock, then refuses (and kills) unless the leaf holds only the new process.
+	HelperSpawnLeafAtomic Name = "helper-spawn-leaf-atomic"
+	// SlotACLRequired: every pool file a spawn passes carries exactly one named-user access entry, for the reserved slot uid.
+	SlotACLRequired Name = "slot-acl-required"
+	// HelperWaitKeepsStatus: a workload's exit status is kept after a wait returned it, until its slot is released.
+	HelperWaitKeepsStatus Name = "helper-wait-keeps-status"
 )
 
 // All lists every guard, in a fixed order.
@@ -1520,6 +1526,6 @@ func All() []Name {
 		VMMScopeGeneration, VMMLeafKindVM, VMMLeafCountCap, VMMLeafLimits, VMMKillWait, VMMScanMatchRule, ScopeJournalMinReader,
 		WatcherTwoSignalMissing, FenceScopeVerified, FenceAgentReread, RunnerRequiresFence, ScopeMountOrderReported, MountIdentityExt4Only,
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
-		VMMScanEscapeUnambiguous, MountIdentityPinned,
+		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 	}
 }
