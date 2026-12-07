@@ -42,6 +42,15 @@ const (
 	// refuses the store instead of serving its operations without the
 	// fencing rules.
 	SchemaFencing uint32 = 4
+	// SchemaVMScope is the schema that adds the VM scope generation
+	// records of the host helpers (development builds only): the scope's
+	// boot id and cgroup id, so that a scope re-created behind the agent's
+	// back is noticed. Its migration does not raise min_reader_version, so
+	// an agent that never ran with the helpers can still be rolled back;
+	// the transaction that writes the first such record raises it to
+	// SchemaVMScope (Tx.RaiseMinReader). From then on, rolling the agent
+	// back below this schema needs a fresh store.
+	SchemaVMScope uint32 = 5
 )
 
 // SchemaOwner names the feature that introduced one schema number.
@@ -58,6 +67,7 @@ func Schemas() []SchemaOwner {
 		{Version: SchemaRecords, Feature: "record trailers and live-state digest"},
 		{Version: SchemaStorage, Feature: "storage records"},
 		{Version: SchemaFencing, Feature: "host-scoped fencing state"},
+		{Version: SchemaVMScope, Feature: "VM scope generation records"},
 	}
 }
 
@@ -76,6 +86,14 @@ func StorageMigration() Migration {
 // raises it (see SchemaFencing).
 func FencingMigration() Migration {
 	return Migration{ToVersion: SchemaFencing}
+}
+
+// VMScopeMigration is the migration to SchemaVMScope. It writes nothing
+// (the scope records' bucket comes through Options.Buckets) and leaves
+// min_reader_version where it is; the first scope record raises it (see
+// SchemaVMScope).
+func VMScopeMigration() Migration {
+	return Migration{ToVersion: SchemaVMScope}
 }
 
 // minReaderFor returns the min_reader_version a new store written at schema

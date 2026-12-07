@@ -41,6 +41,10 @@ func TestSchemas_StrictlyIncreasingAndGapFree(t *testing.T) {
 	if got := journal.FencingMigration(); got.ToVersion != journal.SchemaFencing || got.MinReader != 0 || got.Apply != nil {
 		t.Fatalf("fencing migration = %+v", got)
 	}
+	// The VM scope schema likewise: its first record raises it.
+	if got := journal.VMScopeMigration(); got.ToVersion != journal.SchemaVMScope || got.MinReader != 0 || got.Apply != nil {
+		t.Fatalf("VM scope migration = %+v", got)
+	}
 }
 
 // A fresh store written at the storage schema records the raised

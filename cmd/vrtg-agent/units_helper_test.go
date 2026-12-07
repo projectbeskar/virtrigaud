@@ -78,7 +78,7 @@ func TestHelperUnitProperties(t *testing.T) {
 	}
 	perRole := map[string]map[string]string{
 		"scope": {"Restart": "always", "CapabilityBoundingSet": "CAP_SETUID CAP_SETGID", "ReadWritePaths": "/sys/fs/cgroup/vrtg.slice",
-			"ProtectProc": "default", "ProcSubset": "pid", "TasksMax": "16", "MemoryMax": "64M"},
+			"ProtectProc": "default", "ProcSubset": "all", "TasksMax": "40", "MemoryMax": "64M"},
 		"vmm": {"Restart": "always", "CapabilityBoundingSet": "CAP_SETUID CAP_SETGID CAP_SETPCAP", "ReadWritePaths": "/sys/fs/cgroup/vrtg.slice",
 			"ProtectProc": "default", "ProcSubset": "all", "TasksMax": "64", "MemoryMax": "128M",
 			"TemporaryFileSystem": "/run:ro", "BindReadOnlyPaths": "/run/systemd/notify"},

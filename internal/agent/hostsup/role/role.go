@@ -263,13 +263,31 @@ const (
 )
 
 // Deadline is how long a connection carrying v may take from its accept:
-// WAIT's long-poll needs more than the other verbs.
+// WAIT's long-poll, the kills' waits and the scope creation need more than
+// the other verbs.
 func Deadline(v Verb) time.Duration {
-	if v == VerbWait {
+	switch v {
+	case VerbWait:
 		return waitDeadline
+	case VerbKillLeaf, VerbKillHelpers:
+		return MaxKillDeadline + DefaultDeadline
+	case VerbEnsureScope:
+		return EnsureScopeDeadline
 	}
 	return DefaultDeadline
 }
+
+// Deadlines of the scope and leaf verbs.
+const (
+	// MaxKillDeadline is the longest wait for a killed leaf to empty that a
+	// request may ask.
+	MaxKillDeadline = 60 * time.Second
+	// DefaultKillDeadline is the wait of a request that asks none.
+	DefaultKillDeadline = 10 * time.Second
+	// EnsureScopeDeadline bounds a scope creation or repair, its property
+	// probes included.
+	EnsureScopeDeadline = 60 * time.Second
+)
 
 // Rate is a token bucket: PerSec tokens a second, at most Burst.
 type Rate struct {
@@ -284,6 +302,12 @@ type Rate struct {
 // that a flood of them cannot rotate the audit out of the journal.
 var StateChangingRate = Rate{PerSec: 50, Burst: 100}
 
+// EnsureScopeRate is ENSURE_SCOPE's rate: a scope creation forks an anchor
+// and asks PID 1 for transient units, so it is kept far below the other
+// state-changing verbs (the scope role also backs off after a failed
+// creation).
+var EnsureScopeRate = Rate{PerSec: 1, Burst: 5}
+
 // RateLimit returns the rate limit of v; ok is false for a verb bounded by
 // the connection budget only. Every verb has one: the cheap reads, WAIT,
 // and each state-changing verb (StateChangingRate). A request over its
@@ -294,6 +318,8 @@ func RateLimit(v Verb) (Rate, bool) {
 		return Rate{PerSec: 10, Burst: 20}, true
 	case VerbWait:
 		return Rate{PerSec: 20, Burst: 40}, true
+	case VerbEnsureScope:
+		return EnsureScopeRate, true
 	}
 	if StateChanging(v) {
 		return StateChangingRate, true
@@ -376,30 +402,45 @@ const (
 	ReasonUnsupportedProbe = "probe"
 )
 
+// The closed reasons of the scope and leaf verbs.
+const (
+	// ReasonInvalid: a field outside its grammar or range.
+	ReasonInvalid = "invalid"
+	// ReasonUnreadable: the scope's state could not be read.
+	ReasonUnreadable = "unreadable"
+	// ReasonScopeConflict: the scope's unit and directory disagree, or a
+	// foreign process sits in the scope.
+	ReasonScopeConflict = "scope_conflict"
+	// ReasonScopeCreateFailed: systemd did not complete the scope.
+	ReasonScopeCreateFailed = "scope_create_failed"
+	// ReasonLeafCount: the leaf count is at its cap.
+	ReasonLeafCount = "leaf_count"
+)
+
 // reasons is the closed reason set of every status.
 var reasons = map[pb.Status][]string{
 	pb.Status_STATUS_UNSPECIFIED:  {},
 	pb.Status_OK:                  {ReasonNone},
-	pb.Status_BAD_REQUEST:         {ReasonDecode, ReasonUnexpectedFDs},
+	pb.Status_BAD_REQUEST:         {ReasonDecode, ReasonUnexpectedFDs, ReasonInvalid},
 	pb.Status_VERB_NOT_IN_ROLE:    {ReasonVerbNotInRole},
 	pb.Status_PEER_REFUSED:        {ReasonPeerUnreadable, ReasonUID, ReasonUnit, ReasonLabel},
 	pb.Status_NOT_IMPLEMENTED:     {ReasonNotImplemented},
 	pb.Status_NOT_YET:             {ReasonLeafKindVM},
-	pb.Status_UNSUPPORTED_HOST:    {ReasonMount, ReasonUnsupportedProbe},
-	pb.Status_SCOPE_UNKNOWN:       {ReasonScopeMissing},
-	pb.Status_SCOPE_CONFLICT:      {ReasonScopeProperty},
+	pb.Status_UNSUPPORTED_HOST:    {ReasonMount, ReasonUnsupportedProbe, ReasonScopeProperty},
+	pb.Status_SCOPE_UNKNOWN:       {ReasonScopeMissing, ReasonUnreadable},
+	pb.Status_SCOPE_CONFLICT:      {ReasonScopeProperty, ReasonScopeConflict},
 	pb.Status_SCOPE_GENERATION:    {ReasonGeneration},
 	pb.Status_LEAF_BUSY:           {ReasonLeafPopulated},
 	pb.Status_LEAF_UNKNOWN:        {ReasonLeafMissing},
 	pb.Status_TARGET_MISMATCH:     {ReasonTarget},
-	pb.Status_OUT_OF_RANGE:        {ReasonRange},
+	pb.Status_OUT_OF_RANGE:        {ReasonRange, ReasonLeafCount},
 	pb.Status_LAUNCHER_UNVERIFIED: {ReasonLauncherDigest},
 	pb.Status_SPAWN_FAILED:        {ReasonExec},
 	pb.Status_READINESS_FAILED:    {ReasonReadiness},
 	pb.Status_TIMEOUT:             {ReasonDeadline},
 	pb.Status_BUSY:                {ReasonRateLimited, ReasonLanesFull, ReasonControlReserved},
 	pb.Status_NO_RESERVATION:      {ReasonReservation},
-	pb.Status_INTERNAL:            {ReasonInternal},
+	pb.Status_INTERNAL:            {ReasonInternal, ReasonScopeCreateFailed},
 }
 
 // Reasons returns the closed reason set of status s.

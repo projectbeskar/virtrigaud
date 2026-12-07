@@ -193,7 +193,9 @@ func (c *Client) call(ctx context.Context, r role.Role, req *pb.Request) (*pb.Re
 	if r == role.Unknown {
 		return nil, errors.New("host helper call: no role")
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.o.Timeout)
+	// A verb that waits on the host (a kill, a scope creation) gets the
+	// helper's own bound for it.
+	ctx, cancel := context.WithTimeout(ctx, max(c.o.Timeout, role.Deadline(role.VerbOf(req))))
 	defer cancel()
 	id := make([]byte, wire.IDLen)
 	if _, err := rand.Read(id); err != nil {

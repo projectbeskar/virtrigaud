@@ -1267,6 +1267,75 @@ const (
 	HelperIdleExitNoConnection Name = "helper-idle-exit-no-connection"
 )
 
+// The guards of the VM scope, its leaves and the real fence (development
+// builds only).
+const (
+	// VMMCgroupFileAllowList: a helper writes only the allow-listed cgroup control files.
+	VMMCgroupFileAllowList Name = "vmm-cgroup-write-allow-list"
+	// ScopeCollectMode: the VM scope is created with CollectMode=inactive-or-failed, so that a failed scope is collected.
+	ScopeCollectMode Name = "scope-collect-mode"
+	// ScopeLayoutRepair: ENSURE_SCOPE verifies and repairs the whole layout of an existing scope before it considers creating one.
+	ScopeLayoutRepair Name = "scope-layout-repair"
+	// AnchorLifeline: a failed scope creation closes the anchor's lifeline, so that the anchor exits and no process is left behind.
+	AnchorLifeline Name = "anchor-lifeline"
+	// ScopeKillOnlyAnchor: the scope root's cgroup.kill is written only when the scope holds exactly the anchor.
+	ScopeKillOnlyAnchor Name = "scope-kill-only-anchor"
+	// ScopeMountPrecondition: the VM scope is created only while the state directory and every pool are mounted with their configured identity.
+	ScopeMountPrecondition Name = "scope-mount-precondition"
+	// ScopeReadback: every mandatory scope property is read back and compared by its own rule.
+	ScopeReadback Name = "scope-readback"
+	// ScopeRootForeignProcess: a process in the scope root that is not the anchor's is a conflict, never moved or adopted.
+	ScopeRootForeignProcess Name = "scope-root-foreign-process"
+	// ScopeMaxDescendants: the scope and its leaf parents carry a cgroup.max.descendants bound.
+	ScopeMaxDescendants Name = "scope-max-descendants"
+	// ScopeDBusMethods: the scope role's D-Bus client sends only the enumerated systemd methods.
+	ScopeDBusMethods Name = "scope-dbus-methods"
+	// ScopeProbeErrorName: an optional scope property is dropped only on a D-Bus error name that says systemd does not know or accept it.
+	ScopeProbeErrorName Name = "scope-probe-error-name"
+	// ScopeUnitExistsReread: a scope creation that loses to another creator re-reads the scope instead of failing or creating again.
+	ScopeUnitExistsReread Name = "scope-unit-exists-reread"
+	// VMMScopeGeneration: every vmm verb that touches the scope refuses when the live scope is not the generation the agent named.
+	VMMScopeGeneration Name = "vmm-scope-generation"
+	// VMMLeafKindVM: a VM leaf cannot be created yet.
+	VMMLeafKindVM Name = "vmm-leaf-kind-vm"
+	// VMMLeafCountCap: the number of helper leaves is capped.
+	VMMLeafCountCap Name = "vmm-leaf-count-cap"
+	// VMMLeafLimits: a leaf's limits are at most the configured maxima.
+	VMMLeafLimits Name = "vmm-leaf-limits"
+	// VMMKillWait: a kill answers only once the leaf is unpopulated.
+	VMMKillWait Name = "vmm-kill-wait"
+	// VMMScanMatchRule: the VMM scan reports a process by uid range, or as root by its command name, never another uid by its command name alone.
+	VMMScanMatchRule Name = "vmm-scan-match-rule"
+	// ScopeJournalMinReader: the first VM scope record raises the store's minimum reader version.
+	ScopeJournalMinReader Name = "scope-journal-min-reader"
+	// WatcherTwoSignalMissing: the agent asks for a new scope only when the scope directory is absent and the scope role reports the unit missing.
+	WatcherTwoSignalMissing Name = "watcher-two-signal-missing"
+	// FenceScopeVerified: the real fence answers only while the scope is verified.
+	FenceScopeVerified Name = "fence-scope-verified"
+	// FenceAgentReread: after a helper kill, the real fence re-reads the leaf itself before it reports success.
+	FenceAgentReread Name = "fence-agent-reread"
+	// RunnerRequiresFence: a helper runner is built only next to the real fence.
+	RunnerRequiresFence Name = "runner-requires-fence"
+	// ScopeMountOrderReported: a configured mount the existing scope is not ordered after is reported, not hidden.
+	ScopeMountOrderReported Name = "scope-mount-order-reported"
+	// MountIdentityExt4Only: the UUID-derived f_fsid proves a mount's identity only on a mount the mount table names ext4; other types sharing its magic are refused.
+	MountIdentityExt4Only Name = "mount-identity-ext4-only"
+	// HelperEncodeFallback: a helper answer that cannot be encoded is replaced by a fixed INTERNAL answer, and audited as such.
+	HelperEncodeFallback Name = "helper-encode-fallback"
+	// VMMScanEncodedSize: the VMM scan's entries are bounded by their encoded size, with the overflow flag set.
+	VMMScanEncodedSize Name = "vmm-scan-encoded-size"
+	// ScopeCreateBackoff: after a failed scope creation the scope role answers the failure again, without a new attempt, for a while.
+	ScopeCreateBackoff Name = "scope-create-backoff"
+	// ScopeMovePinned: a process moved into anchor/ during repair must still be the pinned one after the move.
+	ScopeMovePinned Name = "scope-move-pinned"
+	// ScopeKillNoDescendants: the scope root is killed only when it has no child cgroup.
+	ScopeKillNoDescendants Name = "scope-kill-no-descendants"
+	// VMMScanEscapeUnambiguous: an escaped scan string escapes its backslashes too, so an escape cannot be forged by text.
+	VMMScanEscapeUnambiguous Name = "vmm-scan-escape-unambiguous"
+	// MountIdentityPinned: the mount identity is read through the descriptor whose device was checked against the mount table, on a mount of a file system root.
+	MountIdentityPinned Name = "mount-identity-pinned"
+)
+
 // All lists every guard, in a fixed order.
 func All() []Name {
 	return []Name{
@@ -1446,5 +1515,11 @@ func All() []Name {
 		HelperFSQuotaOverflow, HelperFSQuotaAllLimits, HelperFSLabelTypeKind, HelperFSLabelReadback, HelperFSSELinuxRequired,
 		FSHelperVerifyAfterRelabel, HelperFSQuotaBelowUsage, HelperFSGrowSameProject, HelperFSPoolFilesystemRoot,
 		HelperIdleExitFSOnly, HelperIdleExitNoConnection,
+		VMMCgroupFileAllowList, ScopeCollectMode, ScopeLayoutRepair, AnchorLifeline, ScopeKillOnlyAnchor, ScopeMountPrecondition,
+		ScopeReadback, ScopeRootForeignProcess, ScopeMaxDescendants, ScopeDBusMethods, ScopeProbeErrorName, ScopeUnitExistsReread,
+		VMMScopeGeneration, VMMLeafKindVM, VMMLeafCountCap, VMMLeafLimits, VMMKillWait, VMMScanMatchRule, ScopeJournalMinReader,
+		WatcherTwoSignalMissing, FenceScopeVerified, FenceAgentReread, RunnerRequiresFence, ScopeMountOrderReported, MountIdentityExt4Only,
+		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
+		VMMScanEscapeUnambiguous, MountIdentityPinned,
 	}
 }

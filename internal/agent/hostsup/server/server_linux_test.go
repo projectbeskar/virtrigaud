@@ -643,10 +643,12 @@ func TestServerRateLimit(t *testing.T) {
 		expect(t, "after a second", h.call(t, role.VerbIdentify, nil), pb.Status_OK, "")
 	}
 	expect(t, "over the rate", h.call(t, role.VerbIdentify, nil), pb.Status_BUSY, role.ReasonRateLimited)
-	// A verb without a rate limit is never rate limited.
-	for i := 0; i < 3*rate.Burst; i++ {
+	// Another verb has its own bucket: ENSURE_SCOPE is served up to its
+	// own (low) burst while IDENTIFY's is empty, then refused.
+	for i := 0; i < role.EnsureScopeRate.Burst; i++ {
 		expect(t, "ENSURE_SCOPE", h.call(t, role.VerbEnsureScope, nil), pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented)
 	}
+	expect(t, "ENSURE_SCOPE over its burst", h.call(t, role.VerbEnsureScope, nil), pb.Status_BUSY, role.ReasonRateLimited)
 	h.s.auditor.Summary()
 	sums := h.logs.records(msgSummary)
 	if len(sums) != 1 {

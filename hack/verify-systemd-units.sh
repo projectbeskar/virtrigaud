@@ -200,6 +200,8 @@ for role in scope vmm fs; do
 	case "${role}" in
 	scope)
 		[ -z "${cutoff}" ] || problem "vrtg-helper-scope.service: cut off from /run: the scope role must reach systemd"
+		# The scope role reads the boot id under /proc/sys.
+		[ "$(value "${helper}" ProcSubset)" = "all" ] || problem "vrtg-helper-scope.service: ProcSubset is not all: the boot id under /proc/sys would be hidden"
 		;;
 	*)
 		[ "${cutoff}" = "/run:ro" ] || problem "vrtg-helper-${role}.service: not cut off from PID 1 (TemporaryFileSystem=/run:ro)"

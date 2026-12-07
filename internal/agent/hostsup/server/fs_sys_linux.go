@@ -28,29 +28,19 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/fsident"
 )
 
 // The kernel interfaces of the filesystem role.
 const (
-	// fsIocGetFSUUID is FS_IOC_GETFSUUID, _IOR(0x15, 0, struct fsuuid2):
-	// { __u8 len; __u8 uuid[16]; }.
-	fsIocGetFSUUID = 0x80111500
 	// fsIocFSGetXattr and fsIocFSSetXattr are FS_IOC_FSGETXATTR and
 	// FS_IOC_FSSETXATTR, _IOR/_IOW('X', 31/32, struct fsxattr).
 	fsIocFSGetXattr = 0x801c581f
 	fsIocFSSetXattr = 0x401c5820
-	// xfsIocFSGeometryV1 is XFS_IOC_FSGEOMETRY_V1, _IOR('X', 100, struct
-	// xfs_fsop_geom_v1) (112 bytes, the UUID at offset 64). It needs no
-	// privilege and exists on every XFS kernel.
-	xfsIocFSGeometryV1 = 0x80705864
-	xfsGeomSize        = 112
-	xfsGeomUUIDOffset  = 64
 	// fsXflagProjinherit is FS_XFLAG_PROJINHERIT: new entries of the
 	// directory take its project id.
 	fsXflagProjinherit = 0x00000200
-	// Filesystem magic numbers (statfs f_type).
-	xfsSuperMagic  = 0x58465342
-	ext4SuperMagic = 0xef53
 	// quotaCmdXSetQLim is QCMD(Q_XSETQLIM, PRJQUOTA): Q_XSETQLIM is
 	// XQM_CMD(4) = ('X' << 8) + 4, PRJQUOTA is 2.
 	quotaCmdXSetQLim = (('X'<<8)+4)<<8 | 2
@@ -139,12 +129,9 @@ type fsOps struct {
 	reopen func(fd, flags int) (int, error)
 	// read reads from a descriptor.
 	read func(fd int, p []byte) (int, error)
-	// statfs reads the filesystem of a descriptor.
-	statfs func(fd int, st *unix.Statfs_t) error
-	// fsUUID reads FS_IOC_GETFSUUID; errIoctlUnsupported when absent.
-	fsUUID func(fd int) ([16]byte, error)
-	// xfsUUID reads the UUID from XFS_IOC_FSGEOMETRY_V1.
-	xfsUUID func(fd int) ([16]byte, error)
+	// ident reads the filesystem identity of a descriptor (fsident's
+	// chain).
+	ident fsident.Ops
 	// getProject and setProject read and write FS_IOC_FS{GET,SET}XATTR.
 	getProject func(fd int) (fsxattr, error)
 	setProject func(fd int, a fsxattr) error
@@ -179,9 +166,7 @@ func realFSOps() *fsOps {
 			return unix.Open(procSelfFD+strconv.Itoa(fd), flags, 0)
 		},
 		read:       unix.Read,
-		statfs:     unix.Fstatfs,
-		fsUUID:     getFSUUID,
-		xfsUUID:    getXFSUUID,
+		ident:      fsident.HostOps(),
 		getProject: getProject,
 		setProject: setProject,
 		setQuota: func(poolFD int, q *fsDiskQuota) error {
@@ -280,32 +265,6 @@ func ioctlPtr(fd int, req uintptr, buf unsafe.Pointer) error {
 		return e
 	}
 	return nil
-}
-
-// getFSUUID reads FS_IOC_GETFSUUID; only a 16-byte UUID is accepted.
-func getFSUUID(fd int) ([16]byte, error) {
-	var out [16]byte
-	var buf [17]byte
-	if err := ioctlPtr(fd, fsIocGetFSUUID, unsafe.Pointer(&buf[0])); err != nil { // #nosec G103 -- struct fsuuid2
-		return out, fmt.Errorf("FS_IOC_GETFSUUID: %w", err)
-	}
-	if buf[0] != 16 {
-		return out, fmt.Errorf("FS_IOC_GETFSUUID: a %d byte identifier: %w", buf[0], errIoctlUnsupported)
-	}
-	copy(out[:], buf[1:])
-	return out, nil
-}
-
-// getXFSUUID reads the filesystem UUID of an XFS filesystem from its
-// geometry.
-func getXFSUUID(fd int) ([16]byte, error) {
-	var out [16]byte
-	var buf [xfsGeomSize]byte
-	if err := ioctlPtr(fd, xfsIocFSGeometryV1, unsafe.Pointer(&buf[0])); err != nil { // #nosec G103 -- struct xfs_fsop_geom_v1
-		return out, fmt.Errorf("XFS_IOC_FSGEOMETRY_V1: %w", err)
-	}
-	copy(out[:], buf[xfsGeomUUIDOffset:xfsGeomUUIDOffset+16])
-	return out, nil
 }
 
 // getProject reads struct fsxattr.

@@ -94,9 +94,12 @@ func TestRoleTableComplete(t *testing.T) {
 		t.Errorf("rate-limited = %v", limited)
 	}
 	for _, v := range Verbs() {
-		if r, _ := RateLimit(v); StateChanging(v) && r != StateChangingRate {
+		if r, _ := RateLimit(v); StateChanging(v) && v != VerbEnsureScope && r != StateChangingRate {
 			t.Errorf("%s: state-changing with rate %+v, want %+v", v, r, StateChangingRate)
 		}
+	}
+	if r, _ := RateLimit(VerbEnsureScope); r != EnsureScopeRate || r.PerSec >= StateChangingRate.PerSec {
+		t.Errorf("ENSURE_SCOPE rate %+v", r)
 	}
 	// Every status has a reason set; every reason fits the wire bound.
 	sd := pb.Status(0).Descriptor().Values()
@@ -163,15 +166,21 @@ func TestExpectedUnits(t *testing.T) {
 	}
 }
 
-// TestDeadline: WAIT's connection outlives its longest long-poll; every
-// other verb has the default; the first message is awaited for less.
+// TestDeadline: WAIT's connection outlives its longest long-poll, the
+// kills' outlive their longest wait, the scope creation has its own bound;
+// every other verb has the default; the first message is awaited for less.
 func TestDeadline(t *testing.T) {
 	for _, v := range Verbs() {
 		d := Deadline(v)
+		long := v == VerbWait || v == VerbKillLeaf || v == VerbKillHelpers || v == VerbEnsureScope
 		switch {
 		case v == VerbWait && d <= MaxWaitTimeout:
 			t.Errorf("WAIT deadline %v does not outlive the %v long-poll", d, MaxWaitTimeout)
-		case v != VerbWait && d != DefaultDeadline:
+		case (v == VerbKillLeaf || v == VerbKillHelpers) && d <= MaxKillDeadline:
+			t.Errorf("%s deadline %v does not outlive the %v wait", v, d, MaxKillDeadline)
+		case v == VerbEnsureScope && d != EnsureScopeDeadline:
+			t.Errorf("ENSURE_SCOPE deadline %v", d)
+		case !long && d != DefaultDeadline:
 			t.Errorf("%s deadline %v", v, d)
 		}
 		if FirstMessageTimeout >= d {

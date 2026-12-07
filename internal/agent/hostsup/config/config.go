@@ -101,6 +101,20 @@ type Config struct {
 	Leaves Leaves `json:"leaves"`
 	// Slots is the number of concurrent workload slots.
 	Slots uint32 `json:"slots"`
+	// VMScope configures the VM scope. Optional when the file is read; the
+	// scope role refuses to create a scope while StateMount is unset.
+	VMScope VMScope `json:"vmScope"`
+}
+
+// VMScope configures the VM scope.
+type VMScope struct {
+	// StateMount is the mount point of the file system that holds the
+	// agent's state directory ("/" when it lives on the root file system).
+	// The scope is created only while it is mounted.
+	StateMount string `json:"stateMount"`
+	// StateFSUUID is the filesystem UUID that mount must carry ("" for no
+	// check).
+	StateFSUUID string `json:"stateFSUUID"`
 }
 
 // Agent identifies the agent.
@@ -304,6 +318,26 @@ func (c *Config) Validate() error {
 	}
 	if c.Leaves.MaxHelperLeaves == 0 || c.Leaves.MemoryMaxBytes == 0 || c.Leaves.PidsMax == 0 {
 		return invalid("leaves: maxHelperLeaves, memoryMaxBytes and pidsMax must be positive")
+	}
+	return c.validateVMScope()
+}
+
+// validateVMScope checks the VM scope section.
+func (c *Config) validateVMScope() error {
+	v := c.VMScope
+	switch {
+	case v.StateMount == "" && v.StateFSUUID != "":
+		return invalid("vmScope.stateFSUUID needs vmScope.stateMount")
+	case v.StateMount == "":
+		return nil
+	case !filepath.IsAbs(v.StateMount) || filepath.Clean(v.StateMount) != v.StateMount:
+		return invalid("vmScope.stateMount must be a clean absolute path")
+	case underRun(v.StateMount):
+		return invalid("vmScope.stateMount %s is under /run", v.StateMount)
+	case hiddenFromHelpers(v.StateMount):
+		return invalid("vmScope.stateMount %s is under a directory the helpers' units hide or replace", v.StateMount)
+	case v.StateFSUUID != "" && !uuidRe.MatchString(v.StateFSUUID):
+		return invalid("vmScope.stateFSUUID is not a lower-case UUID")
 	}
 	return nil
 }

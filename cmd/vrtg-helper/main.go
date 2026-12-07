@@ -25,9 +25,10 @@ limitations under the License.
 // SOCK_SEQPACKET socket; the helper authenticates the agent and audits every
 // request.
 //
-// This version answers IDENTIFY in every role and the filesystem verbs
-// (project quotas and labels) in the fs role; every other verb is reserved
-// and answers NOT_IMPLEMENTED.
+// This version answers IDENTIFY in every role, the filesystem verbs
+// (project quotas and labels) in the fs role, the scope role's VM scope
+// verbs and the vmm role's leaf, kill and scan verbs; every other verb is
+// reserved and answers NOT_IMPLEMENTED.
 //
 // Commands:
 //
@@ -35,6 +36,8 @@ limitations under the License.
 //	          serve the role on the socket systemd passes
 //	          (vrtg-helper-<role>.socket); exits 2 on a configuration or
 //	          privilege error, which the unit does not restart
+//	anchor    the VM scope's anchor, started by the scope role only: it
+//	          holds the scope while its lifeline (descriptor 3) says so
 //	version   print the version
 package main
 
@@ -47,11 +50,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"github.com/go-logr/logr"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/anchor"
 	hsconfig "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/server"
@@ -62,6 +67,7 @@ const usage = `usage: vrtg-helper <command> [flags]
 
 commands:
   serve --role=scope|vmm|fs [--config=PATH]   serve a host helper role (systemd socket activation)
+  anchor                                     the VM scope's anchor (started by the scope role only)
   version                                    print the version
 `
 
@@ -88,6 +94,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "serve":
 		return serveCommand(args[1:], stderr, newLogger(stderr))
+	case anchor.Command:
+		return anchorCommand(args[1:], stderr)
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version.String())
 		return exitOK
@@ -102,6 +110,9 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 // serveCommand loads the configuration, checks the helper's privileges for
 // its role, and serves until SIGTERM or SIGINT.
 func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
+	// Before anything else: bound the runtime's threads, whatever the
+	// environment says (see server.MaxProcs).
+	limitRuntime(server.MaxProcs)
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	roleName := fs.String("role", "", "the helper role: scope, vmm or fs")
@@ -151,10 +162,19 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 		log.Error(err, "no listening socket from systemd", "role", r.String())
 		return exitConfig
 	}
-	s, err := server.New(server.Options{
+	o := server.Options{
 		Role: r, Config: cfg, Listener: ln, Log: log, Version: version.String(), IdleExit: role.IdleExit(r),
 		SeccompFilters: uint32(max(st.SeccompFilters, 0)), // #nosec G115 -- a small non-negative count
-	})
+	}
+	// Only the scope role ever talks to systemd; only the vmm role touches
+	// leaves.
+	switch r {
+	case role.Scope:
+		o.Scope = server.DefaultScopeOptions(cfg)
+	case role.VMM:
+		o.VMM = &server.VMMOptions{}
+	}
+	s, err := server.New(o)
 	if err != nil {
 		_ = ln.Close()
 		log.Error(err, "cannot start the helper server", "role", r.String())
@@ -168,6 +188,30 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 	}
 	return exitOK
 }
+
+// anchorCommand runs the VM scope's anchor. It takes no argument and no
+// input but its lifeline; it refuses to run as root.
+func anchorCommand(args []string, stderr io.Writer) int {
+	if len(args) != 0 {
+		_, _ = fmt.Fprintln(stderr, "anchor takes no argument")
+		return anchor.ExitRefused
+	}
+	limitRuntime(anchorMaxProcs)
+	lifeline, err := anchor.Lifeline()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return anchor.ExitRefused
+	}
+	return anchor.Run(lifeline, anchor.RunOptions{})
+}
+
+// anchorMaxProcs is the anchor's GOMAXPROCS: it only reads one byte and
+// sleeps.
+const anchorMaxProcs = 1
+
+// limitRuntime sets GOMAXPROCS to n. An explicit setting also stops the
+// runtime from raising it later from the CPU count or quota.
+func limitRuntime(n int) { runtime.GOMAXPROCS(n) }
 
 // newLogger returns a structured JSON logger on w, for the system journal.
 func newLogger(w io.Writer) logr.Logger {
