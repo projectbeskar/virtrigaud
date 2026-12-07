@@ -298,11 +298,11 @@ static int check_fd_kind(int fd, const struct vrtg_fd *want)
 	long fl = sc2(SYS_fcntl, fd, F_GETFL);
 	if (fl < 0 || sc2(SYS_fstat, fd, &st) < 0)
 		return EBADF;
-	if ((fl & O_ACCMODE) != want->access)
-		return EACCES;
 	if ((want->kind == VRTG_FD_REGULAR && !S_ISREG(st.st_mode)) ||
 	    (want->kind == VRTG_FD_PIPE && !S_ISFIFO(st.st_mode)))
 		return EBADF;
+	if ((fl & O_ACCMODE) != want->access)
+		return EACCES;
 	return 0;
 }
 
@@ -596,6 +596,8 @@ static int landlock(int W, uint32_t *enforced)
 	int rs = (int)sc3(SYS_landlock_create_ruleset, &attr, size, 0);
 	if (rs < 0)
 		return (int)-rs;
+	/* The kernel opens an exec target for reading too, so the workload rule
+	 * grants READ_FILE with EXECUTE (EXECUTE alone fails the exec). */
 	int err = add_rule(rs, W, (VRTG_LL_FS_EXECUTE | VRTG_LL_FS_READ_FILE) & file);
 	for (int k = 0; err == 0 && k < P->nfds; k++)
 		err = add_rule(rs, 3 + k, P->fds[k].landlock & file);

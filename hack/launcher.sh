@@ -202,13 +202,25 @@ cmd_mutation() {
 	local total=0 surviving=() m name macros run defs
 	for m in "${MUTATIONS[@]}"; do
 		IFS='|' read -r name macros run <<<"${m}"
+		if [ "${name}" = "step13-landlock" ] && ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null; then
+			# Without Landlock there is nothing to switch off (the launcher
+			# reports ABI 0); not counted, and said so.
+			echo "launcher-mutation: ${name}: not applicable (this kernel has no Landlock)"
+			continue
+		fi
 		total=$((total + 1))
 		defs=(-DVRTG_MUTATION)
 		for d in ${macros}; do defs+=("-D${d}"); done
 		build_test "${root}/${name}" "${defs[@]}"
-		local args=()
-		[ -n "${run}" ] && args=(-run "${run}")
-		if run_c_and_go_tests "${root}/${name}" "${args[@]}" >"${root}/${name}.log" 2>&1; then
+		local passed=0
+		if [ -n "${run}" ]; then
+			# Only the selftest program's self-observation counts.
+			VRTG_LAUNCHER_TEST_DIR="${root}/${name}" VRTG_LAUNCHER_TEST_REQUIRED=1 \
+				go test -count=1 -tags "${TAG}" -run "${run}" "${TEST_PKG}" >"${root}/${name}.log" 2>&1 && passed=1
+		else
+			run_c_and_go_tests "${root}/${name}" >"${root}/${name}.log" 2>&1 && passed=1
+		fi
+		if [ "${passed}" -eq 1 ]; then
 			echo "launcher-mutation: ${name}: SURVIVED"
 			surviving+=("${name}")
 		else
