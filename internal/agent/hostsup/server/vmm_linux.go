@@ -20,6 +20,7 @@ package server
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -109,13 +110,24 @@ type vmmBackend struct {
 	filters   map[string][32]byte
 	filterIDs map[string]string
 	filterErr error
-	// self tells whether the helper's own binary changed on disk.
-	self interface{ changed() bool }
+	// self tells whether the helper's own binary changed on disk; selfErr
+	// is why the helper could not identify its binary at start (it then
+	// refuses SPAWN, and never restarts for it).
+	self    interface{ changed() bool }
+	selfErr error
+	// launcherVerified is set once the launcher verified (at start or at a
+	// later SPAWN): only a launcher that verified and then fails counts as
+	// a change that drains the helper for a restart.
+	launcherVerified atomic.Bool
 	// draining is set once the binary or the launcher changed: no new slot
 	// or workload; drain is closed then, once.
 	draining  atomic.Bool
 	drainOnce sync.Once
 	drain     chan struct{}
+	// startGate is held shared by every start into a helper leaf and
+	// exclusively by KILL_HELPERS of every operation, so that no workload
+	// starts while all of them are killed.
+	startGate sync.RWMutex
 }
 
 // newVMMBackend fills in the defaults.
@@ -148,7 +160,8 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 		for _, p := range cfg.Pools {
 			mounts = append(mounts, p.Mount)
 		}
-		o.PoolDevices = func() (map[uint64]bool, error) { return poolDevices(mounts) }
+		ops := realFSOps()
+		o.PoolDevices = func() (map[uint64]bool, error) { return poolDevices(mounts, ops) }
 	}
 	if o.SelfExe == "" {
 		o.SelfExe = anchor.SelfExe
@@ -167,10 +180,19 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 	v.filters, v.filterIDs, v.filterErr = profileFilters()
 	if self, err := readSelf(o.SelfExe); err != nil {
 		// Without its own identity the helper cannot tell a stale binary:
-		// it refuses SPAWN and restarts.
-		v.self = alwaysChanged{}
+		// it refuses SPAWN, and keeps serving the other verbs (a restart
+		// would not help, and a loop of them would take the kills down
+		// with the unit's start limit).
+		v.self, v.selfErr = unchanged{}, err
 	} else {
 		v.self = self
+	}
+	// The launcher's state at start: a launcher that does not verify now
+	// (none pinned, not installed, another digest) is refused at every
+	// SPAWN without a restart.
+	if f, err := o.verifyLauncher(); err == nil {
+		_ = f.Close()
+		v.launcherVerified.Store(true)
 	}
 	slots := min(int(cfg.Slots), int(cfg.SlotUIDs.Count))
 	v.slots = newSlotTable(cfg.SlotUIDs.Base, cfg.SlotUIDs.Count, slots, o.Now,
@@ -178,11 +200,11 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 	return v
 }
 
-// alwaysChanged is the self check of a helper that could not read its own
-// executable.
-type alwaysChanged struct{}
+// unchanged is the self check of a helper that could not read its own
+// executable (selfErr refuses its SPAWNs instead).
+type unchanged struct{}
 
-func (alwaysChanged) changed() bool { return true }
+func (unchanged) changed() bool { return false }
 
 // startDrain makes the backend refuse new slots and workloads and signals
 // the server to exit for a restart once the running workloads are done.
@@ -434,12 +456,27 @@ func (v *vmmBackend) killHelpers(ctx context.Context, gen uint64, req *pb.KillHe
 	if bad != nil {
 		return *bad
 	}
+	serialise := !guard.Off(guard.HelperSpawnLeafAtomic)
 	if op := req.GetOpId(); len(op) != 0 {
 		name, err := layout.HelperLeafName(op)
 		if err != nil {
 			return leafFail(pb.Status_BAD_REQUEST, role.ReasonInvalid, err)
 		}
-		return v.killLeaf(ctx, gen, &pb.KillLeaf{Kind: pb.LeafKind_LEAF_KIND_HELPER, Name: name, DeadlineMs: uint32(wait / time.Millisecond)}) // #nosec G115 -- at most 60000
+		// Under the leaf's lock: a SPAWN in flight finishes its start
+		// first (and is killed here), and one that comes later finds the
+		// reservation killed.
+		if serialise {
+			defer v.leafLocks.lock(name)()
+		}
+		o := v.killLeaf(ctx, gen, &pb.KillLeaf{Kind: pb.LeafKind_LEAF_KIND_HELPER, Name: name, DeadlineMs: uint32(wait / time.Millisecond)}) // #nosec G115 -- at most 60000
+		if o.status == pb.Status_OK {
+			v.slots.markKilled(opKey(op), false)
+		}
+		return o
+	}
+	if serialise {
+		v.startGate.Lock()
+		defer v.startGate.Unlock()
 	}
 	sd, bad := v.openScope(gen)
 	if bad != nil {
@@ -457,6 +494,7 @@ func (v *vmmBackend) killHelpers(ctx context.Context, gen uint64, req *pb.KillHe
 	if err := v.killAndWait(ctx, helpers, wait); err != nil {
 		return killFailure(err, layout.HelpersDir)
 	}
+	v.slots.markKilled(opKey{}, true)
 	info, err := leafInfo(helpers)
 	if err != nil {
 		return leafOutcome{status: pb.Status_INTERNAL, reason: role.ReasonInternal, err: err, target: layout.HelpersDir}
@@ -466,12 +504,24 @@ func (v *vmmBackend) killHelpers(ctx context.Context, gen uint64, req *pb.KillHe
 
 // removeLeaf serves REMOVE_LEAF: an absent leaf is already removed; a
 // populated one is refused.
-func (v *vmmBackend) removeLeaf(gen uint64, req *pb.RemoveLeaf) leafOutcome {
+func (v *vmmBackend) removeLeaf(gen uint64, req *pb.RemoveLeaf) (out leafOutcome) {
 	parentName, name, bad := leafArgs(req.GetKind(), req.GetName())
 	if bad != nil {
 		return *bad
 	}
 	target := parentName + "/" + name
+	if kindOf(req.GetKind()) == layout.KindHelper && !guard.Off(guard.HelperSpawnLeafAtomic) {
+		// Serialised with SPAWN; a removed (or absent) helper leaf kills
+		// its operation's reservation.
+		defer v.leafLocks.lock(name)()
+		defer func() {
+			if out.status == pb.Status_OK {
+				if op, err := hex.DecodeString(name); err == nil && len(op) == len(opKey{}) {
+					v.slots.markKilled(opKey(op), false)
+				}
+			}
+		}()
+	}
 	sd, bad := v.openScope(gen)
 	if bad != nil {
 		return *bad

@@ -232,6 +232,11 @@ func (v *vmmBackend) spawn(ctx context.Context, gen uint64, opID []byte, sp *pb.
 		return spawnFail(pb.Status_INTERNAL, role.ReasonInternal, v.filterErr)
 	}
 	target := layout.HelpersDir + "/" + name
+	if v.selfErr != nil {
+		o := spawnFail(pb.Status_LAUNCHER_UNVERIFIED, role.ReasonHelperIdentity, v.selfErr)
+		o.target = target
+		return o
+	}
 	if v.self.changed() {
 		v.startDrain()
 		o := spawnFail(pb.Status_LAUNCHER_UNVERIFIED, role.ReasonHelperChanged, errors.New("the helper's binary changed on disk"))
@@ -304,9 +309,16 @@ func (v *vmmBackend) spawnClaimed(ctx context.Context, gen uint64, name string, 
 	}
 	launcher, err := v.o.verifyLauncher()
 	if err != nil {
-		v.startDrain()
+		// Only a launcher that verified before and fails now changed: the
+		// helper drains for a restart with the binary that pins the new
+		// one. One that never verified (none pinned, not installed) is
+		// refused without a restart, which could not fix it.
+		if v.launcherVerified.Load() {
+			v.startDrain()
+		}
 		return spawnFail(pb.Status_LAUNCHER_UNVERIFIED, role.ReasonLauncherDigest, err)
 	}
+	v.launcherVerified.Store(true)
 	defer func() { _ = launcher.Close() }()
 	files, rd, closeFiles, err := v.childFiles(launcher, fds)
 	if err != nil {
@@ -316,7 +328,20 @@ func (v *vmmBackend) spawnClaimed(ctx context.Context, gen uint64, name string, 
 	argv := append([]string{launcherArgv0, "--profile=" + prof.Name, "--version=" + strconv.Itoa(int(prof.Version)),
 		"--uid=" + strconv.FormatUint(uint64(res.uid), 10), "--gid=" + strconv.FormatUint(uint64(res.uid), 10)}, args...)
 	limits := &pb.LeafLimits{MemoryMax: sp.GetLimits().GetMemoryMax(), PidsMax: sp.GetLimits().GetPidsMax()}
-	c, leaf, lo := v.startInLeaf(ctx, gen, name, limits, func(cgroupFD int) (child, error) {
+	// Right before the start, under the leaf's lock: the operation's
+	// helpers were not killed meanwhile and the request's time is not up.
+	check := func() *leafOutcome {
+		if v.slots.killed(res) {
+			o := leafFail(pb.Status_NO_RESERVATION, role.ReasonReservation, errors.New("the operation's helpers were killed"))
+			return &o
+		}
+		if err := ctx.Err(); err != nil {
+			o := leafFail(pb.Status_TIMEOUT, role.ReasonDeadline, err)
+			return &o
+		}
+		return nil
+	}
+	c, leaf, lo := v.startInLeaf(ctx, gen, name, limits, check, func(cgroupFD int) (child, error) {
 		return v.o.start(&startSpec{path: launcherExecPath, argv: argv, files: files, cgroupFD: cgroupFD})
 	})
 	closeFiles()
@@ -413,10 +438,14 @@ func (v *vmmBackend) childFiles(launcher *os.File, fds []int) (files []*os.File,
 // nothing started) and the open leaf (to kill it later; the caller closes
 // it), with the outcome: OK, or the refusal (a child that started but was
 // refused is returned too, for the caller to kill and reap).
-func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, name string, limits *pb.LeafLimits, start func(cgroupFD int) (child, error)) (child, cgroupfs.Dir, leafOutcome) {
+func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, name string, limits *pb.LeafLimits, check func() *leafOutcome,
+	start func(cgroupFD int) (child, error)) (child, cgroupfs.Dir, leafOutcome) {
 	atomic := !guard.Off(guard.HelperSpawnLeafAtomic)
 	if atomic {
 		defer v.leafLocks.lock(name)()
+		// KILL_HELPERS of every operation holds the gate exclusively.
+		v.startGate.RLock()
+		defer v.startGate.RUnlock()
 	}
 	if o := v.createLeaf(gen, &pb.CreateLeaf{Kind: pb.LeafKind_LEAF_KIND_HELPER, Name: name, Limits: limits}); o.status != pb.Status_OK {
 		return nil, nil, o
@@ -451,6 +480,11 @@ func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, name string, l
 	}
 	if ev.Populated || len(procs) != 0 {
 		return nil, nil, leafFail(pb.Status_LEAF_BUSY, role.ReasonLeafPopulated, errors.New("the leaf holds a process"))
+	}
+	if check != nil && atomic {
+		if o := check(); o != nil {
+			return nil, nil, *o
+		}
 	}
 	c, err := start(leaf.Fd())
 	if err != nil {
@@ -645,7 +679,7 @@ func (v *vmmBackend) checkFDs(fds []int, p *profile.Profile, uid uint32) *spawnO
 		}
 		acl, err := v.o.getACL(fd)
 		if err == nil {
-			err = slotACL(acl, uid)
+			err = slotACL(acl, uid, want.Access)
 		}
 		if err != nil {
 			return fail(pb.Status_TARGET_MISMATCH, role.ReasonSlotACL, fmt.Errorf("profile descriptor %d: %w", profile.FirstProfileFD+i, err))
@@ -681,9 +715,14 @@ func fdShape(fd int, kind profile.FDKind, access profile.Access) error {
 // POSIX access ACLs (the system.posix_acl_access extended attribute).
 const (
 	aclXattr   = "system.posix_acl_access"
-	aclVersion = 2
-	aclUser    = 0x02
-	aclEntry   = 8
+	aclVersion  = 2
+	aclUserObj  = 0x01
+	aclUser     = 0x02
+	aclGroupObj = 0x04
+	aclGroup    = 0x08
+	aclMask     = 0x10
+	aclOther    = 0x20
+	aclEntry    = 8
 	aclHeader  = 4
 	maxACL     = 4096
 )
@@ -701,20 +740,60 @@ func getACL(fd int) ([]byte, error) {
 	return buf[:n], nil
 }
 
-// slotACL checks that an access ACL holds exactly one named-user entry,
-// for uid.
-func slotACL(b []byte, uid uint32) error {
+// The permission bits of an ACL entry.
+const (
+	aclRead  = 4
+	aclWrite = 2
+)
+
+// aclNeeded is the most an ACL may grant the slot for a descriptor's
+// access mode.
+func aclNeeded(a profile.Access) uint16 {
+	switch a {
+	case profile.AccessRead:
+		return aclRead
+	case profile.AccessWrite:
+		return aclWrite
+	}
+	return aclRead | aclWrite
+}
+
+// slotACL checks an access ACL: exactly one named-user entry, for uid, no
+// named-group entry, the owning group and others granted nothing, and the
+// named user and the mask granting at most what the descriptor's access
+// mode needs. So the file is reachable by the slot uid and by its owner,
+// and by nobody else, through the ACL or the group and other bits (with a
+// mask, the mode's group bits are the mask).
+func slotACL(b []byte, uid uint32, access profile.Access) error {
 	if len(b) < aclHeader || (len(b)-aclHeader)%aclEntry != 0 || binary.LittleEndian.Uint32(b) != aclVersion {
 		return errors.New("a malformed access ACL")
 	}
+	need := aclNeeded(access)
 	users := 0
 	for off := aclHeader; off < len(b); off += aclEntry {
-		if binary.LittleEndian.Uint16(b[off:]) != aclUser {
-			continue
-		}
-		users++
-		if id := binary.LittleEndian.Uint32(b[off+4:]); id != uid {
-			return fmt.Errorf("a named-user entry for uid %d, not the slot's %d", id, uid)
+		tag, perm := binary.LittleEndian.Uint16(b[off:]), binary.LittleEndian.Uint16(b[off+2:])
+		switch tag {
+		case aclUser:
+			users++
+			if id := binary.LittleEndian.Uint32(b[off+4:]); id != uid {
+				return fmt.Errorf("a named-user entry for uid %d, not the slot's %d", id, uid)
+			}
+			if perm&^need != 0 {
+				return fmt.Errorf("the slot's entry grants %o, more than %o", perm, need)
+			}
+		case aclGroup:
+			return errors.New("a named-group entry")
+		case aclGroupObj, aclOther:
+			if perm != 0 {
+				return fmt.Errorf("the owning group or others are granted %o", perm)
+			}
+		case aclMask:
+			if perm&^need != 0 {
+				return fmt.Errorf("the mask grants %o, more than %o", perm, need)
+			}
+		case aclUserObj:
+		default:
+			return fmt.Errorf("an unknown ACL entry tag %#x", tag)
 		}
 	}
 	if users != 1 {
@@ -817,15 +896,51 @@ func (v *vmmBackend) slotsInUse() (map[uint32]bool, error) {
 	return out, nil
 }
 
-// poolDevices returns the devices of the configured pools' mount points.
-func poolDevices(mounts []string) (map[uint64]bool, error) {
+// poolDevices returns the devices of the configured pools. Each pool path
+// must be the root of a mount whose root is its file system's root (the
+// filesystem role's check, through the same operations): a pool whose file
+// system is not mounted (an empty directory on the root file system) names
+// no pool device.
+func poolDevices(mounts []string, ops *fsOps) (map[uint64]bool, error) {
 	out := map[uint64]bool{}
+	var info []byte
 	for _, m := range mounts {
-		var st unix.Stat_t
-		if err := unix.Stat(m, &st); err != nil {
+		fd, err := ops.openPool(m)
+		if err != nil {
 			return nil, fmt.Errorf("pool %s: %w", m, err)
 		}
-		out[st.Dev] = true
+		dev, err := mountedDevice(fd, ops, &info)
+		_ = unix.Close(fd)
+		if err != nil {
+			return nil, fmt.Errorf("pool %s: %w", m, err)
+		}
+		out[dev] = true
 	}
 	return out, nil
+}
+
+// mountedDevice checks that fd is the root of a mount showing its file
+// system's root and returns its device.
+func mountedDevice(fd int, ops *fsOps, info *[]byte) (uint64, error) {
+	id, isRoot, err := ops.mountOf(fd)
+	if err != nil {
+		return 0, err
+	}
+	if !isRoot {
+		return 0, errors.New("not the root of a mount")
+	}
+	if *info == nil {
+		if *info, err = ops.mountinfo(); err != nil {
+			return 0, fmt.Errorf("read the mount table: %w", err)
+		}
+	}
+	root, _, ok := mountByID(*info, id)
+	if !ok || root != "/" {
+		return 0, fmt.Errorf("mount %d does not show its file system's root", id)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return 0, err
+	}
+	return st.Dev, nil
 }

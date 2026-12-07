@@ -415,6 +415,43 @@ func TestSampleReadiness(t *testing.T) {
 	}
 }
 
+// TestPoolDevices: a pool names its device only when its path is the root
+// of a mount showing its file system's root; an unmounted pool directory or
+// a bind of a sub-directory names none.
+func TestPoolDevices(t *testing.T) {
+	dir := t.TempDir()
+	var st unix.Stat_t
+	if err := unix.Stat(dir, &st); err != nil {
+		t.Fatal(err)
+	}
+	ops := func(isRoot bool, root string) *fsOps {
+		o := realFSOps()
+		o.openPool = func(string) (int, error) {
+			return unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		}
+		o.mountOf = func(int) (uint64, bool, error) { return 42, isRoot, nil }
+		o.mountinfo = func() ([]byte, error) {
+			return []byte("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n42 1 8:2 " + root + " /srv/pool rw - xfs /dev/sdb rw\n"), nil
+		}
+		return o
+	}
+	devs, err := poolDevices([]string{"/srv/pool"}, ops(true, "/"))
+	if err != nil || !devs[st.Dev] || len(devs) != 1 {
+		t.Fatalf("mounted pool: %v %v", devs, err)
+	}
+	if _, err := poolDevices([]string{"/srv/pool"}, ops(false, "/")); err == nil {
+		t.Error("an unmounted pool directory named a device")
+	}
+	if _, err := poolDevices([]string{"/srv/pool"}, ops(true, "/sub")); err == nil {
+		t.Error("a bind of a sub-directory named a device")
+	}
+	broken := ops(true, "/")
+	broken.openPool = func(string) (int, error) { return -1, errFake }
+	if _, err := poolDevices([]string{"/srv/pool"}, broken); err == nil {
+		t.Error("an unopenable pool named a device")
+	}
+}
+
 // itoa renders a limit.
 func itoa(v uint64) string { return strconv.FormatUint(v, 10) }
 

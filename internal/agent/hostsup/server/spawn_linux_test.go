@@ -20,7 +20,6 @@ package server
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,6 +36,7 @@ import (
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/report"
 )
 
@@ -162,6 +162,7 @@ func TestSpawnRequiresLiveReservation(t *testing.T) {
 		t.Fatalf("%d starts", h.l.starts())
 	}
 	info = h.reserve(op)
+	h.aclFor(info.GetSlotUid())
 	expectSpawn(t, "fresh", h.b.spawn(context.Background(), h.gen, op, spawnReq(op, info.GetReservationId(), len(fds)), fds), pb.Status_OK, "")
 	expectSpawn(t, "used", h.b.spawn(context.Background(), h.gen, op, spawnReq(op, info.GetReservationId(), len(fds)), fds), pb.Status_NO_RESERVATION, role.ReasonReservation)
 	if h.l.starts() != 1 {
@@ -217,6 +218,12 @@ func TestSpawnRefusesPoolFDWithoutSlotACL(t *testing.T) {
 		"two users":     func(int) ([]byte, error) { return aclBytes(uid, uid+1), nil },
 		"no named user": func(int) ([]byte, error) { return aclBytes(), nil },
 		"malformed":     func(int) ([]byte, error) { return []byte{2, 0, 0}, nil },
+		"mode 0644": func(int) ([]byte, error) {
+			return aclWith(aclRead, aclRead, aclRead, aclEnt{aclUser, aclRead, uid}), nil
+		},
+		"named group": func(int) ([]byte, error) {
+			return aclWith(aclRead, 0, 0, aclEnt{aclUser, aclRead, uid}, aclEnt{aclGroup, aclRead, 36}), nil
+		},
 	} {
 		h.setACL(f)
 		op := testOpID(20)
@@ -258,24 +265,42 @@ func TestSpawnRefusesFileOffPool(t *testing.T) {
 
 // TestSlotACL parses access ACLs.
 func TestSlotACL(t *testing.T) {
-	if err := slotACL(aclBytes(7), 7); err != nil {
-		t.Errorf("one entry: %v", err)
-	}
-	for name, b := range map[string][]byte{
-		"empty": nil, "header only wrong version": {1, 0, 0, 0}, "truncated": aclBytes(7)[:10],
-		"none": aclBytes(), "other": aclBytes(8), "two": aclBytes(7, 7),
+	rw := aclRead | aclWrite
+	slotRW := aclEnt{aclUser, uint16(rw), 7}
+	for name, c := range map[string]struct {
+		b      []byte
+		access profile.Access
+	}{
+		"read":            {aclBytes(7), profile.AccessRead},
+		"read on rw":      {aclBytes(7), profile.AccessReadWrite},
+		"rw":              {aclWith(uint16(rw), 0, 0, slotRW), profile.AccessReadWrite},
+		"no mask granted": {aclWith(0, 0, 0, aclEnt{aclUser, 0, 7}), profile.AccessRead},
 	} {
-		if slotACL(b, 7) == nil {
-			t.Errorf("%s: accepted", name)
+		if err := slotACL(c.b, 7, c.access); err != nil {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
-	// A named group entry is not a named user.
-	b := aclBytes(7)
-	b = binary.LittleEndian.AppendUint16(b, 0x08)
-	b = binary.LittleEndian.AppendUint16(b, 4)
-	b = binary.LittleEndian.AppendUint32(b, 9)
-	if err := slotACL(b, 7); err != nil {
-		t.Errorf("with a named group: %v", err)
+	for name, c := range map[string]struct {
+		b      []byte
+		access profile.Access
+	}{
+		"empty": {nil, profile.AccessRead}, "header only wrong version": {[]byte{1, 0, 0, 0}, profile.AccessRead},
+		"truncated": {aclBytes(7)[:10], profile.AccessRead}, "none": {aclBytes(), profile.AccessRead},
+		"other uid": {aclBytes(8), profile.AccessRead}, "two": {aclBytes(7, 7), profile.AccessRead},
+		// Mode 0644 with one named user: the group (through the mask)
+		// and others can read.
+		"mode 0644":            {aclWith(aclRead, aclRead, aclRead, aclEnt{aclUser, aclRead, 7}), profile.AccessRead},
+		"group readable":       {aclWith(aclRead, aclRead, 0, aclEnt{aclUser, aclRead, 7}), profile.AccessRead},
+		"other readable":       {aclWith(aclRead, 0, aclRead, aclEnt{aclUser, aclRead, 7}), profile.AccessRead},
+		"named group":          {aclWith(aclRead, 0, 0, aclEnt{aclUser, aclRead, 7}, aclEnt{aclGroup, aclRead, 9}), profile.AccessRead},
+		"write on a read fd":   {aclWith(uint16(rw), 0, 0, slotRW), profile.AccessRead},
+		"mask wider than need": {aclWith(uint16(rw), 0, 0, aclEnt{aclUser, aclRead, 7}), profile.AccessRead},
+		"execute":              {aclWith(uint16(rw|1), 0, 0, aclEnt{aclUser, uint16(rw | 1), 7}), profile.AccessReadWrite},
+		"unknown tag":          {aclWith(aclRead, 0, 0, aclEnt{aclUser, aclRead, 7}, aclEnt{0x40, 0, 0}), profile.AccessRead},
+	} {
+		if slotACL(c.b, 7, c.access) == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
 
@@ -331,7 +356,7 @@ func TestSpawnLeafAtomic(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c, leaf, o := h.b.startInLeaf(context.Background(), h.gen, name, nil, func(fd int) (child, error) {
+			c, leaf, o := h.b.startInLeaf(context.Background(), h.gen, name, nil, nil, func(fd int) (child, error) {
 				return h.l.start(&startSpec{argv: []string{"--uid=3000000"}, files: make([]*os.File, 4), cgroupFD: fd})
 			})
 			if leaf != nil {
@@ -572,11 +597,12 @@ func TestReserveSlot(t *testing.T) {
 	if _, so := h.b.reserve(nil); so == nil || so.status != pb.Status_BAD_REQUEST {
 		t.Errorf("no op: %+v", so)
 	}
-	// Expiry frees the slots (each one swept first).
+	// Expiry frees the slots (each one swept first); a uid never released
+	// comes before the ones released just now.
 	h.now.add(role.ReservationTTL + time.Second)
 	d := h.reserve(testOpID(4))
-	if d.GetSlotUid() != base {
-		t.Errorf("after expiry %d", d.GetSlotUid())
+	if d.GetSlotUid() != base+3 {
+		t.Errorf("after expiry %d, want %d (never used)", d.GetSlotUid(), base+3)
 	}
 	if len(h.swept) != 3 {
 		t.Errorf("swept %v", h.swept)
@@ -585,6 +611,58 @@ func TestReserveSlot(t *testing.T) {
 	z := newSpawnHarness(t, func(c *config.Config) { c.SlotUIDs = config.Range{} })
 	if _, so := z.b.reserve(testOpID(1)); so == nil || so.status != pb.Status_OUT_OF_RANGE {
 		t.Errorf("no slots: %+v", so)
+	}
+}
+
+// TestSlotReuseLeastRecentlyReleased: among the free slot uids, the one
+// released longest ago is handed out first.
+func TestSlotReuseLeastRecentlyReleased(t *testing.T) {
+	h := newSpawnHarness(t, func(c *config.Config) { c.SlotUIDs.Count = 3; c.Slots = 3 })
+	base := h.cfg.SlotUIDs.Base
+	ctx := context.Background()
+	for i := range 3 {
+		h.reserve(testOpID(i))
+	}
+	for _, i := range []int{2, 0, 1} {
+		if err := h.b.slots.release(ctx, opKey(testOpID(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []uint32{base + 2, base, base + 1} {
+		got := h.reserve(testOpID(10 + int(want-base))).GetSlotUid()
+		if got != want {
+			t.Fatalf("got %d, want %d", got, want)
+		}
+		if err := h.b.slots.release(ctx, opKey(testOpID(10+int(want-base)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestSlotSweepOutsideLock: a sweep runs without the table's lock, and its
+// uid is not handed out meanwhile.
+func TestSlotSweepOutsideLock(t *testing.T) {
+	h := newSpawnHarness(t, func(c *config.Config) { c.SlotUIDs.Count = 1; c.Slots = 1 })
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.b.slots.sweep = func(uint32) error {
+		close(entered)
+		<-release
+		return nil
+	}
+	h.reserve(testOpID(1))
+	done := make(chan error, 1)
+	go func() { done <- h.b.slots.release(context.Background(), opKey(testOpID(1))) }()
+	<-entered
+	// The table answers while the sweep runs; the uid is not free.
+	if _, so := h.b.reserve(testOpID(2)); so == nil || so.status != pb.Status_BUSY {
+		t.Errorf("reserve during the sweep: %+v", so)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := h.reserve(testOpID(2)).GetSlotUid(); got != h.cfg.SlotUIDs.Base {
+		t.Errorf("after the sweep %d", got)
 	}
 }
 
@@ -751,5 +829,167 @@ func TestSpawnArgsRlimits(t *testing.T) {
 	}
 	if strings.Join(args, " ") != fmt.Sprintf("--p-mode=all --p-fsize=%d", testFSize) || len(rl) != 7 || rl[1] != testFSize || rl[9] != 256<<20 {
 		t.Errorf("args %q rlimits %v", args, rl)
+	}
+}
+
+// TestSpawnLauncherNeverVerified: a launcher that did not verify when the
+// helper started (none pinned, not installed) is refused at every SPAWN
+// without a drain: a restart could not fix it, and a loop of restarts would
+// take the kills down with the unit's start limit. The other verbs keep
+// working. A launcher that verifies later is used, and from then on a
+// change of it drains.
+func TestSpawnLauncherNeverVerified(t *testing.T) {
+	t.Run("unpinned", func(t *testing.T) {
+		launcher := filepath.Join(t.TempDir(), "vrtg-launcher")
+		h := newSpawnHarnessOpts(t, nil, func(o *VMMOptions) {
+			o.verifyLauncher, o.LauncherSHA256, o.LauncherPath = nil, nil, launcher
+			lc := launcherCheck{path: launcher}
+			o.verifyLauncher = lc.open
+		})
+		op := testOpID(60)
+		info := h.reserve(op)
+		fds := h.spawnFDs()
+		for range 3 {
+			expectSpawn(t, "unpinned", h.b.spawn(context.Background(), h.gen, op, spawnReq(op, info.GetReservationId(), len(fds)), fds),
+				pb.Status_LAUNCHER_UNVERIFIED, role.ReasonLauncherDigest)
+		}
+		if h.b.draining.Load() {
+			t.Fatal("an unpinned helper drains")
+		}
+		if o := h.b.killHelpers(context.Background(), h.gen, &pb.KillHelpers{OpId: testOpID(60)}); o.status != pb.Status_OK {
+			t.Errorf("kill: %v", o.err)
+		}
+	})
+	t.Run("missing at start, installed later, then changed", func(t *testing.T) {
+		var mu sync.Mutex
+		var lerr error = ErrLauncherUnverified
+		launcher := filepath.Join(t.TempDir(), "vrtg-launcher")
+		if err := os.WriteFile(launcher, []byte("l"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := newSpawnHarnessOpts(t, nil, func(o *VMMOptions) {
+			o.verifyLauncher = func() (*os.File, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if lerr != nil {
+					return nil, lerr
+				}
+				return os.Open(launcher)
+			}
+		})
+		expectSpawn(t, "missing", h.spawn(testOpID(70)), pb.Status_LAUNCHER_UNVERIFIED, role.ReasonLauncherDigest)
+		if h.b.draining.Load() {
+			t.Fatal("a launcher missing at start drains")
+		}
+		mu.Lock()
+		lerr = nil
+		mu.Unlock()
+		h.aclFor(h.cfg.SlotUIDs.Base + 1)
+		o := h.spawn(testOpID(71))
+		expectSpawn(t, "installed", o, pb.Status_OK, "")
+		_ = unix.Close(o.pidfd)
+		mu.Lock()
+		lerr = ErrLauncherUnverified
+		mu.Unlock()
+		h.aclFor(h.cfg.SlotUIDs.Base + 2)
+		expectSpawn(t, "changed", h.spawn(testOpID(72)), pb.Status_LAUNCHER_UNVERIFIED, role.ReasonLauncherDigest)
+		if !h.b.draining.Load() {
+			t.Error("a launcher that verified and then changed does not drain")
+		}
+		h.l.exitChild(40001, &pb.WaitResult{Exited: true})
+	})
+	t.Run("own binary unreadable at start", func(t *testing.T) {
+		h := newSpawnHarnessOpts(t, nil, func(o *VMMOptions) { o.SelfExe = filepath.Join(t.TempDir(), "missing") })
+		expectSpawn(t, "unidentified", h.spawn(testOpID(80)), pb.Status_LAUNCHER_UNVERIFIED, role.ReasonHelperIdentity)
+		if h.b.draining.Load() {
+			t.Error("an unidentified helper drains")
+		}
+	})
+}
+
+// TestKillHelpersSerialisedWithSpawn: a KILL_HELPERS of an operation whose
+// SPAWN is starting waits for the start and then kills it; a SPAWN after a
+// successful kill (of the operation, of every operation, or a removal of
+// its leaf) never starts, even one whose reservation was claimed before
+// the kill.
+func TestKillHelpersSerialisedWithSpawn(t *testing.T) {
+	ctx := context.Background()
+	t.Run("kill during a start", func(t *testing.T) {
+		h := newSpawnHarness(t, nil)
+		op := testOpID(90)
+		info := h.reserve(op)
+		fds := h.spawnFDs()
+		entered, proceed := make(chan struct{}), make(chan struct{})
+		h.l.arrive = func() { close(entered); <-proceed }
+		spawned := make(chan spawnOutcome, 1)
+		go func() { spawned <- h.b.spawn(ctx, h.gen, op, spawnReq(op, info.GetReservationId(), len(fds)), fds) }()
+		<-entered
+		killed := make(chan leafOutcome, 1)
+		go func() { killed <- h.b.killHelpers(ctx, h.gen, &pb.KillHelpers{OpId: op}) }()
+		select {
+		case o := <-killed:
+			close(proceed)
+			<-spawned
+			t.Fatalf("the kill answered %s while a start was in flight", o.status)
+		case <-time.After(150 * time.Millisecond):
+		}
+		close(proceed)
+		if o := <-killed; o.status != pb.Status_OK {
+			t.Fatalf("kill: %s %v", o.status, o.err)
+		}
+		if o := <-spawned; o.pidfd >= 0 {
+			_ = unix.Close(o.pidfd)
+		}
+		c := h.l.child(40001)
+		waitFor(t, "the kill of the started child", func() bool { r, _ := c.Peek(); return r != nil })
+		name, _ := layout.HelperLeafName(op)
+		if p := h.k.readProcs(filepath.Join(h.k.scopePath(), layout.HelpersDir, name)); len(p) != 0 {
+			t.Errorf("the leaf still holds %v", p)
+		}
+	})
+	for name, kill := range map[string]func(h *spawnHarness, op []byte) leafOutcome{
+		"KILL_HELPERS of the operation": func(h *spawnHarness, op []byte) leafOutcome {
+			return h.b.killHelpers(ctx, h.gen, &pb.KillHelpers{OpId: op})
+		},
+		"KILL_HELPERS of every operation": func(h *spawnHarness, _ []byte) leafOutcome {
+			return h.b.killHelpers(ctx, h.gen, &pb.KillHelpers{})
+		},
+		"REMOVE_LEAF": func(h *spawnHarness, op []byte) leafOutcome {
+			leaf, _ := layout.HelperLeafName(op)
+			return h.b.removeLeaf(h.gen, &pb.RemoveLeaf{Kind: pb.LeafKind_LEAF_KIND_HELPER, Name: leaf})
+		},
+	} {
+		t.Run(name+" before the claim", func(t *testing.T) {
+			h := newSpawnHarness(t, nil)
+			op := testOpID(91)
+			info := h.reserve(op)
+			if o := kill(h, op); o.status != pb.Status_OK {
+				t.Fatal(o.err)
+			}
+			fds := h.spawnFDs()
+			expectSpawn(t, "after the kill", h.b.spawn(ctx, h.gen, op, spawnReq(op, info.GetReservationId(), len(fds)), fds), pb.Status_NO_RESERVATION, role.ReasonReservation)
+			if h.l.starts() != 0 {
+				t.Error("a workload started after the kill")
+			}
+		})
+		t.Run(name+" after the claim", func(t *testing.T) {
+			h := newSpawnHarness(t, nil)
+			op := testOpID(92)
+			info := h.reserve(op)
+			// The launcher's verification runs after the claim and before
+			// the start: the kill lands there.
+			verify := h.b.o.verifyLauncher
+			h.b.o.verifyLauncher = func() (*os.File, error) {
+				if o := kill(h, op); o.status != pb.Status_OK {
+					return nil, o.err
+				}
+				return verify()
+			}
+			fds := h.spawnFDs()
+			expectSpawn(t, "killed after the claim", h.b.spawn(ctx, h.gen, op, spawnReq(op, info.GetReservationId(), len(fds)), fds), pb.Status_NO_RESERVATION, role.ReasonReservation)
+			if h.l.starts() != 0 {
+				t.Error("a workload started after the kill")
+			}
+		})
 	}
 }

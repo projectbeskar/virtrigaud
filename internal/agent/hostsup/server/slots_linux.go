@@ -38,13 +38,22 @@ import (
 // other's processes or files as the same uid. A reservation is keyed by
 // its operation id: asking again for the same operation returns the same
 // reservation. It expires after role.ReservationTTL without a SPAWN, and
-// it is released by KILL_HELPERS or REMOVE_LEAF of its operation.
+// it is released by KILL_HELPERS or REMOVE_LEAF of its operation. A kill
+// or removal that succeeded marks the reservation killed first, under the
+// leaf's lock, so that no SPAWN of it can start a workload afterwards.
 //
 // A slot uid becomes free again only after its workload was reaped and the
 // helper's private /tmp and /dev/shm were swept of every file that uid
 // owns; a slot whose sweep failed stays out of use until a later sweep
-// succeeds. A uid that any process in a helper leaf still runs as (a
-// workload left by an earlier helper process) is never handed out.
+// succeeds. Sweeps run outside the table's lock, with the uid marked as
+// being swept (and so not handed out). A uid that any process in a helper
+// leaf still runs as (a workload left by an earlier helper process) is
+// never handed out. Among the free uids the one released longest ago is
+// handed out first, so a uid is reused as late as the range allows.
+//
+// Releasing a slot does not prove that the agent removed the slot uid's
+// access entries from its files: the agent strips them before a file is
+// published or reused.
 //
 // The exit status of a workload is kept with its reservation until the
 // reservation is released: WAIT reads it as often as asked, so an answer
@@ -83,6 +92,9 @@ type reservation struct {
 	expires time.Time
 	// spawning is set while a SPAWN of this reservation runs.
 	spawning bool
+	// killed is set once a KILL_HELPERS or REMOVE_LEAF of the operation
+	// succeeded: no SPAWN of the reservation may start a workload.
+	killed bool
 	// child is the started workload (nil until a SPAWN started one).
 	child *workload
 }
@@ -101,8 +113,13 @@ type slotTable struct {
 	inUse func() (map[uint32]bool, error)
 
 	byOp map[opKey]*reservation
-	// quarantined are released slot uids whose sweep failed.
+	// quarantined are released slot uids whose sweep failed; sweeping are
+	// uids whose sweep runs now.
 	quarantined map[uint32]bool
+	sweeping    map[uint32]bool
+	// released orders the uids by their last release (0: never).
+	released map[uint32]uint64
+	clock    uint64
 	// changed is signalled when a workload exits or a reservation goes.
 	changed chan struct{}
 }
@@ -123,7 +140,8 @@ func slotFail(s pb.Status, reason string, err error) *slotOutcome {
 func newSlotTable(base, n uint32, max int, now func() time.Time, sweep func(uint32) error, inUse func() (map[uint32]bool, error)) *slotTable {
 	return &slotTable{
 		base: base, n: n, max: max, now: now, rand: rand.Reader, sweep: sweep, inUse: inUse,
-		byOp: map[opKey]*reservation{}, quarantined: map[uint32]bool{}, changed: make(chan struct{}, 1),
+		byOp: map[opKey]*reservation{}, quarantined: map[uint32]bool{}, sweeping: map[uint32]bool{},
+		released: map[uint32]uint64{}, changed: make(chan struct{}, 1),
 	}
 }
 
@@ -137,9 +155,20 @@ func (t *slotTable) signal() {
 
 // reserve serves RESERVE_SLOT for op.
 func (t *slotTable) reserve(op opKey) (*pb.SlotInfo, *slotOutcome) {
+	// Expired reservations and quarantined uids are swept first, outside
+	// the lock.
+	t.mu.Lock()
+	pending := t.expireLocked()
+	for uid := range t.quarantined {
+		delete(t.quarantined, uid)
+		t.sweeping[uid] = true
+		pending = append(pending, uid)
+	}
+	t.mu.Unlock()
+	t.sweepAll(pending)
+
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.expireLocked()
 	if r, ok := t.byOp[op]; ok {
 		return slotInfo(r), nil
 	}
@@ -149,7 +178,6 @@ func (t *slotTable) reserve(op opKey) (*pb.SlotInfo, *slotOutcome) {
 	if len(t.byOp) >= t.max {
 		return nil, slotFail(pb.Status_BUSY, role.ReasonSlotsFull, nil)
 	}
-	t.retryQuarantineLocked()
 	used, err := t.inUse()
 	if err != nil {
 		return nil, slotFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, fmt.Errorf("the slot uids in use: %w", err))
@@ -158,19 +186,25 @@ func (t *slotTable) reserve(op opKey) (*pb.SlotInfo, *slotOutcome) {
 	for _, r := range t.byOp {
 		held[r.uid] = true
 	}
+	found, best := false, uint32(0)
 	for i := uint32(0); i < t.n; i++ {
 		uid := t.base + i
-		if held[uid] || t.quarantined[uid] || used[uid] {
+		if held[uid] || t.quarantined[uid] || t.sweeping[uid] || used[uid] {
 			continue
 		}
-		r := &reservation{op: op, uid: uid, expires: t.now().Add(role.ReservationTTL)}
-		if _, err := io.ReadFull(t.rand, r.id[:]); err != nil {
-			return nil, slotFail(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("reservation id: %w", err))
+		if !found || t.released[uid] < t.released[best] {
+			found, best = true, uid
 		}
-		t.byOp[op] = r
-		return slotInfo(r), nil
 	}
-	return nil, slotFail(pb.Status_BUSY, role.ReasonSlotsFull, errors.New("every slot uid is reserved, in use or not yet swept"))
+	if !found {
+		return nil, slotFail(pb.Status_BUSY, role.ReasonSlotsFull, errors.New("every slot uid is reserved, in use or not yet swept"))
+	}
+	r := &reservation{op: op, uid: best, expires: t.now().Add(role.ReservationTTL)}
+	if _, err := io.ReadFull(t.rand, r.id[:]); err != nil {
+		return nil, slotFail(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("reservation id: %w", err))
+	}
+	t.byOp[op] = r
+	return slotInfo(r), nil
 }
 
 // slotInfo describes a reservation.
@@ -178,57 +212,95 @@ func slotInfo(r *reservation) *pb.SlotInfo {
 	return &pb.SlotInfo{SlotUid: r.uid, ReservationId: r.id[:], ExpiresUnix: r.expires.Unix()}
 }
 
-// expireLocked releases the reservations that outlived their time without
-// a SPAWN.
-func (t *slotTable) expireLocked() {
+// expireLocked drops the reservations that outlived their time without a
+// SPAWN and returns their uids, to sweep.
+func (t *slotTable) expireLocked() []uint32 {
+	var out []uint32
 	now := t.now()
 	for op, r := range t.byOp {
 		if r.child == nil && !r.spawning && now.After(r.expires) {
-			t.dropLocked(op, r)
+			out = append(out, t.dropLocked(op, r))
 		}
 	}
+	return out
 }
 
-// retryQuarantineLocked sweeps the quarantined slot uids again.
-func (t *slotTable) retryQuarantineLocked() {
-	for uid := range t.quarantined {
-		if t.sweep(uid) == nil {
-			delete(t.quarantined, uid)
-		}
-	}
-}
-
-// dropLocked removes a reservation whose workload (if any) was reaped: its
-// uid is swept, and quarantined when the sweep fails.
-func (t *slotTable) dropLocked(op opKey, r *reservation) {
+// dropLocked removes a reservation whose workload (if any) was reaped and
+// marks its uid as being swept; the caller sweeps it (sweepAll) once it
+// released the lock.
+func (t *slotTable) dropLocked(op opKey, r *reservation) uint32 {
 	delete(t.byOp, op)
-	if err := t.sweep(r.uid); err != nil {
-		t.quarantined[r.uid] = true
-	}
+	t.sweeping[r.uid] = true
 	t.signal()
+	return r.uid
+}
+
+// sweepAll sweeps uids (outside the lock): each becomes free, released
+// now, or quarantined when its sweep failed.
+func (t *slotTable) sweepAll(uids []uint32) {
+	for _, uid := range uids {
+		err := t.sweep(uid)
+		t.mu.Lock()
+		delete(t.sweeping, uid)
+		if err != nil {
+			t.quarantined[uid] = true
+		} else {
+			t.clock++
+			t.released[uid] = t.clock
+		}
+		t.mu.Unlock()
+	}
 }
 
 // claim marks op's reservation id as spawning, for one SPAWN. A missing,
-// expired, mismatched or already used reservation is refused.
+// expired, mismatched, killed or already used reservation is refused.
 func (t *slotTable) claim(op opKey, id []byte) (*reservation, *slotOutcome) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.expireLocked()
+	pending := t.expireLocked()
 	r, ok := t.byOp[op]
+	var out *slotOutcome
 	switch {
 	case !ok:
-		return nil, slotFail(pb.Status_NO_RESERVATION, role.ReasonReservation, errors.New("the operation holds no reservation"))
+		out = slotFail(pb.Status_NO_RESERVATION, role.ReasonReservation, errors.New("the operation holds no reservation"))
 	case len(id) != len(r.id) || string(id) != string(r.id[:]):
-		return nil, slotFail(pb.Status_NO_RESERVATION, role.ReasonReservation, errors.New("another reservation id"))
+		out = slotFail(pb.Status_NO_RESERVATION, role.ReasonReservation, errors.New("another reservation id"))
 	case r.spawning || r.child != nil:
-		return nil, slotFail(pb.Status_NO_RESERVATION, role.ReasonReservation, errors.New("the reservation was already used"))
+		out = slotFail(pb.Status_NO_RESERVATION, role.ReasonReservation, errors.New("the reservation was already used"))
+	case r.killed && !guard.Off(guard.HelperSpawnLeafAtomic):
+		out = slotFail(pb.Status_NO_RESERVATION, role.ReasonReservation, errors.New("the operation's helpers were killed"))
+	default:
+		r.spawning = true
 	}
-	r.spawning = true
+	t.mu.Unlock()
+	t.sweepAll(pending)
+	if out != nil {
+		return nil, out
+	}
 	return r, nil
 }
 
+// killed reports whether r was killed (checked under the leaf's lock right
+// before a start).
+func (t *slotTable) killed(r *reservation) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return r.killed
+}
+
+// markKilled marks op's reservation killed (all reservations with all).
+// The caller holds op's leaf lock (or the start gate for all).
+func (t *slotTable) markKilled(op opKey, all bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, r := range t.byOp {
+		if all || k == op {
+			r.killed = true
+		}
+	}
+}
+
 // unclaim ends a SPAWN that started nothing: the reservation can be used
-// again.
+// again (unless it was killed meanwhile).
 func (t *slotTable) unclaim(r *reservation) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -327,10 +399,12 @@ func (t *slotTable) releaseOne(ctx context.Context, r *reservation) error {
 		}
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	var pending []uint32
 	if cur, ok := t.byOp[r.op]; ok && cur == r && !r.spawning {
-		t.dropLocked(r.op, r)
+		pending = append(pending, t.dropLocked(r.op, r))
 	}
+	t.mu.Unlock()
+	t.sweepAll(pending)
 	return nil
 }
 

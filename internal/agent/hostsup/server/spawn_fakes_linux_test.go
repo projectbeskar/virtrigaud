@@ -394,6 +394,14 @@ func (f *fakeSelf) set(v bool)    { f.mu.Lock(); f.ch = v; f.mu.Unlock() }
 
 func newSpawnHarness(t *testing.T, mod func(*config.Config)) *spawnHarness {
 	t.Helper()
+	return newSpawnHarnessOpts(t, mod, nil)
+}
+
+// newSpawnHarnessOpts is newSpawnHarness with omod changing the backend's
+// options before the backend is built (and checks its launcher and own
+// binary at start).
+func newSpawnHarnessOpts(t *testing.T, mod func(*config.Config), omod func(*VMMOptions)) *spawnHarness {
+	t.Helper()
 	k := newFakeCgroupTree(t)
 	scope := k.scopePath()
 	for _, d := range []string{scope, filepath.Join(scope, layout.AnchorDir), filepath.Join(scope, layout.HelpersDir), filepath.Join(scope, layout.VMsDir)} {
@@ -441,6 +449,9 @@ func newSpawnHarness(t *testing.T, mod func(*config.Config)) *spawnHarness {
 		},
 		seccompFilters: 1,
 	}
+	if omod != nil {
+		omod(&o)
+	}
 	h.b = newVMMBackend(o, h.cfg)
 	h.b.self = h.self
 	h.b.slots.sweep = func(uid uint32) error {
@@ -463,21 +474,44 @@ func newSpawnHarness(t *testing.T, mod func(*config.Config)) *spawnHarness {
 }
 
 // aclBytes renders an access ACL with a named-user entry per uid.
+// (read-only for the slot: valid for a read-only and a read-write
+// descriptor; the owning group and others get nothing).
 func aclBytes(uids ...uint32) []byte {
+	var es []aclEnt
+	for _, u := range uids {
+		es = append(es, aclEnt{aclUser, aclRead, u})
+	}
+	return aclWith(aclRead, 0, 0, es...)
+}
+
+// aclEnt is one ACL entry.
+type aclEnt struct {
+	tag, perm uint16
+	id        uint32
+}
+
+// aclWith renders an access ACL: the owner rw, the given named entries,
+// the owning group's, the mask's and others' permissions.
+func aclWith(mask, group, other uint16, named ...aclEnt) []byte {
 	b := binary.LittleEndian.AppendUint32(nil, aclVersion)
 	entry := func(tag uint16, perm uint16, id uint32) {
 		b = binary.LittleEndian.AppendUint16(b, tag)
 		b = binary.LittleEndian.AppendUint16(b, perm)
 		b = binary.LittleEndian.AppendUint32(b, id)
 	}
-	entry(0x01, 6, ^uint32(0))
-	for _, u := range uids {
-		entry(aclUser, 4, u)
+	entry(aclUserObj, aclRead|aclWrite, ^uint32(0))
+	for _, e := range named {
+		entry(e.tag, e.perm, e.id)
 	}
-	entry(0x04, 0, ^uint32(0))
-	entry(0x10, 6, ^uint32(0))
-	entry(0x20, 0, ^uint32(0))
+	entry(aclGroupObj, group, ^uint32(0))
+	entry(aclMask, mask, ^uint32(0))
+	entry(aclOther, other, ^uint32(0))
 	return b
+}
+
+// aclFor makes every pool descriptor's ACL one entry for uid.
+func (h *spawnHarness) aclFor(uid uint32) {
+	h.setACL(func(int) ([]byte, error) { return aclBytes(uid), nil })
 }
 
 // setACL sets what every pool descriptor's ACL reads as (nil: exactly one

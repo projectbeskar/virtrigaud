@@ -448,6 +448,9 @@ const (
 	ReasonSlotACL = "slot_acl"
 	// ReasonHelperChanged: the helper's own binary changed on disk.
 	ReasonHelperChanged = "helper_changed"
+	// ReasonHelperIdentity: the helper could not identify its own binary at
+	// start, so it cannot tell a stale one.
+	ReasonHelperIdentity = "helper_identity"
 	// ReasonNothingSpawned: the operation's reservation started nothing.
 	ReasonNothingSpawned = "nothing_spawned"
 )
@@ -469,7 +472,7 @@ var reasons = map[pb.Status][]string{
 	pb.Status_LEAF_UNKNOWN:        {ReasonLeafMissing},
 	pb.Status_TARGET_MISMATCH:     {ReasonTarget, ReasonSlotACL},
 	pb.Status_OUT_OF_RANGE:        {ReasonRange, ReasonLeafCount},
-	pb.Status_LAUNCHER_UNVERIFIED: {ReasonLauncherDigest, ReasonHelperChanged},
+	pb.Status_LAUNCHER_UNVERIFIED: {ReasonLauncherDigest, ReasonHelperChanged, ReasonHelperIdentity},
 	pb.Status_SPAWN_FAILED:        {ReasonExec},
 	pb.Status_READINESS_FAILED:    {ReasonReadiness},
 	pb.Status_TIMEOUT:             {ReasonDeadline},
