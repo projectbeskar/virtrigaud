@@ -2615,10 +2615,15 @@ pool's filesystem UUID (`fsUUID`) and its marker's UUID (`poolUUID`, 32 hex
 digits as in the marker, or dashed); otherwise `UNSUPPORTED_HOST`
 (`unconfigured`). The mount point is opened without following a symbolic
 link anywhere in its path; a missing mount point, or one reached through a
-link, is `UNSUPPORTED_HOST` (`mount`). The filesystem under it must have that UUID:
-read with `FS_IOC_GETFSUUID`; on kernels without it, from the XFS geometry
-(XFS), or as the `statfs` fsid that ext4 derives from the UUID (ext4); any
-other filesystem without the ioctl is refused `UNSUPPORTED_HOST` (`probe`).
+link, is `UNSUPPORTED_HOST` (`mount`). The filesystem under it must have that UUID,
+proved by the same chain the `scope` role uses for its mounts
+(`internal/agent/hostsup/fsident`): read with `FS_IOC_GETFSUUID`; on kernels
+without it, from the XFS geometry (XFS), or as the `statfs` fsid that ext4
+derives from the UUID (ext4). The fallbacks need both the `statfs` magic and
+the pool mount's type in the mount table to agree, so on a kernel without
+the ioctl an ext2 or ext3 filesystem (mounted by the ext4 driver) is
+refused, as is any other filesystem: `UNSUPPORTED_HOST` (`probe`). An
+all-zero UUID identifies nothing and is never accepted.
 The pool marker `.vrtg-pool` must be a regular file owned by the agent with
 one link, at most 4096 bytes, of format version 1 with that `pool_uuid`.
 The pool must also be the root of its filesystem: the mount it is reached

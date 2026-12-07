@@ -112,11 +112,17 @@ type Ops struct {
 // Verify proves that the file system of the open directory fd, mounted with
 // the mount table type fsType, carries the UUID want. It returns the route
 // that proved it, ErrMismatch when a route read another identity, or
-// ErrUnsupported when no route could decide.
+// ErrUnsupported when no route could decide; a malformed or all-zero want is
+// an error of neither kind.
 func Verify(fd int, fsType, want string, ops Ops) (Method, error) {
 	w, err := ParseUUID(want)
 	if err != nil {
 		return MethodNone, err
+	}
+	// A cleared UUID (tune2fs -U clear) reads as all zeros on every route:
+	// it identifies nothing.
+	if w == ([16]byte{}) {
+		return MethodNone, fmt.Errorf("an all-zero UUID %q identifies no file system", want)
 	}
 	if ops.GetFSUUID != nil {
 		if got, err := ops.GetFSUUID(fd); err == nil {

@@ -102,3 +102,14 @@ func TestParseUUID(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// TestVerifyRefusesZeroUUID: an all-zero UUID is refused before any read,
+// even where a route would read zeros.
+func TestVerifyRefusesZeroUUID(t *testing.T) {
+	zero := func(int) ([16]byte, error) { return [16]byte{}, nil }
+	ops := Ops{GetFSUUID: zero, XFSGeometryUUID: zero, Statfs: func(int) (int64, [2]int32, error) { return MagicExt4, [2]int32{}, nil }}
+	m, err := Verify(3, FSTypeExt4, "00000000-0000-0000-0000-000000000000", ops)
+	if err == nil || m != MethodNone || errors.Is(err, ErrMismatch) || errors.Is(err, ErrUnsupported) {
+		t.Errorf("Verify(zero) = %v, %v", m, err)
+	}
+}

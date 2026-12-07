@@ -22,7 +22,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -38,6 +37,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/fsident"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/fsverb"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
@@ -75,6 +75,9 @@ type fsFake struct {
 	statxHook func(st *unix.Statx_t)
 	notRoot   bool
 	mtab      string
+	// mountType is the pool mount's type in the default mount table
+	// ("xfs" when empty).
+	mountType string
 }
 
 func inodeOf(fd int) uint64 {
@@ -99,27 +102,28 @@ func (f *fsFake) ops() *fsOps {
 		if f.mtab != "" {
 			return []byte(f.mtab), nil
 		}
-		return []byte("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n42 1 8:2 / /srv/pool rw - xfs /dev/sdb rw\n"), nil
-	}
-	o.fsUUID = func(int) ([16]byte, error) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.uuid, f.uuidErr
-	}
-	o.xfsUUID = func(int) ([16]byte, error) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.xfsUUID, nil
-	}
-	real := o.statfs
-	o.statfs = func(fd int, st *unix.Statfs_t) error {
-		if err := real(fd, st); err != nil {
-			return err
+		mt := f.mountType
+		if mt == "" {
+			mt = fsident.FSTypeXFS
 		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		st.Type, st.Fsid.Val = f.fsType, f.fsid
-		return nil
+		return []byte("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n42 1 8:2 / /srv/pool rw shared:7 - " + mt + " /dev/sdb rw\n"), nil
+	}
+	o.ident = fsident.Ops{
+		GetFSUUID: func(int) ([16]byte, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.uuid, f.uuidErr
+		},
+		XFSGeometryUUID: func(int) ([16]byte, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.xfsUUID, nil
+		},
+		Statfs: func(int) (int64, [2]int32, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.fsType, f.fsid, nil
+		},
 	}
 	realStatx := o.statx
 	o.statx = func(fd int, st *unix.Statx_t) error {
@@ -426,37 +430,42 @@ func TestFSClearQuota(t *testing.T) {
 }
 
 // TestFSPoolIdentity: the filesystem under the mount point must be the
-// configured one: by FS_IOC_GETFSUUID, else the XFS geometry's UUID, else
-// for ext4 the statfs fsid derived from the UUID; any other filesystem
-// without the ioctl, a pool without a configured identity and an unknown
-// pool are refused.
+// configured one, by the shared fsident chain: FS_IOC_GETFSUUID, else the
+// XFS geometry's UUID, else for ext4 (by magic and mount table type) the
+// statfs fsid derived from the UUID; any other filesystem without the
+// ioctl, a pool without a configured identity and an unknown pool are
+// refused.
 func TestFSPoolIdentity(t *testing.T) {
 	want := fsUUIDBytes(t, fsTestFS)
 	other := fsUUIDBytes(t, "99999999-2222-3333-4444-555555555555")
-	lo, hi := ext4FSID(want)
+	ext4 := fsident.Ext4Fsid(want)
+	noIoctl := unix.ENOTTY
 	for _, c := range []struct {
 		name           string
 		uuid           [16]byte
 		uuidErr        error
 		fsType         int64
+		mountType      string
 		fsid           [2]int32
 		xfs            [16]byte
 		status         pb.Status
 		reason         string
 		wantQuotaCalls int
 	}{
-		{"ioctl match", want, nil, 0, [2]int32{}, other, pb.Status_OK, "", 1},
-		{"ioctl mismatch", other, nil, 0, [2]int32{}, want, pb.Status_TARGET_MISMATCH, role.ReasonPoolIdentity, 0},
-		{"xfs match", other, errIoctlUnsupported, xfsSuperMagic, [2]int32{}, want, pb.Status_OK, "", 1},
-		{"xfs mismatch", want, errIoctlUnsupported, xfsSuperMagic, [2]int32{}, other, pb.Status_TARGET_MISMATCH, role.ReasonPoolIdentity, 0},
-		{"ext4 match", other, errIoctlUnsupported, ext4SuperMagic, [2]int32{int32(lo), int32(hi)}, other, pb.Status_OK, "", 1},
-		{"ext4 mismatch", want, errIoctlUnsupported, ext4SuperMagic, [2]int32{int32(lo), int32(hi) ^ 1}, want, pb.Status_TARGET_MISMATCH, role.ReasonPoolIdentity, 0},
-		{"tmpfs", want, errIoctlUnsupported, 0x01021994, [2]int32{}, want, pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe, 0},
+		{"ioctl match", want, nil, 0, "", [2]int32{}, other, pb.Status_OK, "", 1},
+		{"ioctl mismatch", other, nil, 0, "", [2]int32{}, want, pb.Status_TARGET_MISMATCH, role.ReasonPoolIdentity, 0},
+		{"xfs match", other, noIoctl, fsident.MagicXFS, "", [2]int32{}, want, pb.Status_OK, "", 1},
+		{"xfs mismatch", want, noIoctl, fsident.MagicXFS, "", [2]int32{}, other, pb.Status_TARGET_MISMATCH, role.ReasonPoolIdentity, 0},
+		{"xfs magic, other mount type", want, noIoctl, fsident.MagicXFS, "tmpfs", [2]int32{}, want, pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe, 0},
+		{"ext4 match", other, noIoctl, fsident.MagicExt4, fsident.FSTypeExt4, ext4, other, pb.Status_OK, "", 1},
+		{"ext4 mismatch", want, noIoctl, fsident.MagicExt4, fsident.FSTypeExt4, [2]int32{ext4[0], ext4[1] ^ 1}, want, pb.Status_TARGET_MISMATCH, role.ReasonPoolIdentity, 0},
+		{"ext4 magic, other mount type", other, noIoctl, fsident.MagicExt4, "ext3", ext4, other, pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe, 0},
+		{"tmpfs", want, noIoctl, 0x01021994, "tmpfs", [2]int32{}, want, pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := startFS(t, nil)
 			h.fake.mu.Lock()
-			h.fake.uuid, h.fake.uuidErr, h.fake.fsType, h.fake.fsid, h.fake.xfsUUID = c.uuid, c.uuidErr, c.fsType, c.fsid, c.xfs
+			h.fake.uuid, h.fake.uuidErr, h.fake.fsType, h.fake.mountType, h.fake.fsid, h.fake.xfsUUID = c.uuid, c.uuidErr, c.fsType, c.mountType, c.fsid, c.xfs
 			h.fake.mu.Unlock()
 			tg := h.mkdir(t, fsTestStaging)
 			expect(t, c.name, h.send(t, setQuotaReq(tg, 1005, 1<<20), nil), c.status, c.reason)
@@ -775,27 +784,12 @@ func TestFSKernelLayouts(t *testing.T) {
 	const iocRead, iocWrite = 2, 1
 	ioc := func(dir, typ, nr, size uintptr) uintptr { return dir<<30 | size<<16 | typ<<8 | nr }
 	for name, c := range map[string]struct{ got, want uintptr }{
-		"FS_IOC_GETFSUUID":      {fsIocGetFSUUID, ioc(iocRead, 0x15, 0, unsafe.Sizeof([17]byte{}))},
-		"FS_IOC_FSGETXATTR":     {fsIocFSGetXattr, ioc(iocRead, 'X', 31, unsafe.Sizeof(fsxattr{}))},
-		"FS_IOC_FSSETXATTR":     {fsIocFSSetXattr, ioc(iocWrite, 'X', 32, unsafe.Sizeof(fsxattr{}))},
-		"XFS_IOC_FSGEOMETRY_V1": {xfsIocFSGeometryV1, ioc(iocRead, 'X', 100, xfsGeomSize)},
+		"FS_IOC_FSGETXATTR": {fsIocFSGetXattr, ioc(iocRead, 'X', 31, unsafe.Sizeof(fsxattr{}))},
+		"FS_IOC_FSSETXATTR": {fsIocFSSetXattr, ioc(iocWrite, 'X', 32, unsafe.Sizeof(fsxattr{}))},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %#x, want %#x", name, c.got, c.want)
 		}
-	}
-	if xfsGeomSize != 112 || xfsGeomUUIDOffset != 64 {
-		t.Errorf("xfs_fsop_geom_v1: %d bytes, UUID at %d; want 112 and 64", xfsGeomSize, xfsGeomUUIDOffset)
-	}
-	// ext4's fsid: the little-endian halves of the UUID exclusive-ored.
-	var u [16]byte
-	for i := range u {
-		u[i] = byte(i + 1)
-	}
-	lo, hi := ext4FSID(u)
-	v := binary.LittleEndian.Uint64(u[:8]) ^ binary.LittleEndian.Uint64(u[8:])
-	if lo != uint32(v) || hi != uint32(v>>32) || lo != 0x08080808 || hi != 0x18080808 {
-		t.Errorf("ext4FSID = %#x %#x", lo, hi)
 	}
 }
 
@@ -903,8 +897,11 @@ func TestFSPoolFilesystemRoot(t *testing.T) {
 			}
 		})
 	}
-	if root, ok := mountRoot([]byte("7 1 0:5 / /x rw - tmpfs t rw\n70 7 0:6 /a\\040b /y rw - xfs d rw\n"), 70); !ok || root != "/a\\040b" {
-		t.Errorf("mountRoot = %q, %v", root, ok)
+	if root, typ, ok := mountByID([]byte("7 1 0:5 / /x rw - tmpfs t rw\n70 7 0:6 /a\\040b /y rw master:3 - xfs d rw\n"), 70); !ok || root != "/a\\040b" || typ != "xfs" {
+		t.Errorf("mountByID = %q, %q, %v", root, typ, ok)
+	}
+	if _, _, ok := mountByID([]byte("70 7 0:6 / /y rw\n"), 70); ok {
+		t.Error("a line without the separator was accepted")
 	}
 	// The real calls: / is a mount root on any host, and its mount is in
 	// the table.
@@ -924,7 +921,7 @@ func TestFSPoolFilesystemRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := mountRoot(info, id); !ok {
+	if _, _, ok := mountByID(info, id); !ok {
 		t.Errorf("mount %d of / is not in the mount table", id)
 	}
 }

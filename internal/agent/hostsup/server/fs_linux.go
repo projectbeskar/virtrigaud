@@ -32,12 +32,13 @@ package server
 //     kind and label type fit, the project id and limit are in range.
 //  2. The pool's mount point is opened (no symbolic link in it), and the
 //     filesystem under it is checked to be the configured one by its UUID
-//     (FS_IOC_GETFSUUID; on older kernels the XFS geometry, or for ext4 the
-//     statfs fsid, which ext4 derives from the UUID), and the pool root
-//     must be a mount root whose mount table entry shows the filesystem's
-//     root, so an unmounted mount point (which the unit's ReadWritePaths=
-//     still binds into a mount root) or a bind of a sub-directory is
-//     refused.
+//     (the shared fsident chain: FS_IOC_GETFSUUID; on older kernels the XFS
+//     geometry, or for ext4 the statfs fsid, which ext4 derives from the
+//     UUID, each only when the statfs magic and the mount table's type
+//     agree), and the pool root must be a mount root whose mount table
+//     entry shows the filesystem's root, so an unmounted mount point (which
+//     the unit's ReadWritePaths= still binds into a mount root) or a bind of
+//     a sub-directory is refused.
 //  3. The pool's marker is checked: an agent-owned regular file with one
 //     link whose pool_uuid is the configured one.
 //  4. The target is resolved with openat2 under the pool descriptor
@@ -53,7 +54,6 @@ package server
 // lock of its own.
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +63,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/fsident"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/fsverb"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
@@ -361,7 +362,7 @@ func (f *fsRole) open(t *pb.Target) (*opened, error) {
 	}
 	// Every verb checked the path against its grammar before opening.
 	f.target = pool.Name + ":" + t.GetRel()
-	fsID, markerID, err := fsverb.PoolIdentity(pool)
+	_, markerID, err := fsverb.PoolIdentity(pool)
 	if err != nil {
 		return nil, err
 	}
@@ -377,10 +378,11 @@ func (f *fsRole) open(t *pb.Target) (*opened, error) {
 			o.close()
 		}
 	}()
-	if err := f.checkFilesystemRoot(o.pool); err != nil {
+	fsType, err := f.checkFilesystemRoot(o.pool)
+	if err != nil {
 		return nil, err
 	}
-	if err := f.checkFSUUID(o.pool, fsID); err != nil {
+	if err := f.checkFSUUID(o.pool, fsType, pool.FSUUID); err != nil {
 		return nil, err
 	}
 	if err := f.checkMarker(o.pool, markerID); err != nil {
@@ -400,93 +402,71 @@ func poolMismatch(format string, args ...any) error {
 
 // checkFilesystemRoot checks that the pool root is the root of a mount
 // whose root is the root of its filesystem (the mountinfo root field is
-// "/"). The unit's ReadWritePaths= binds the pool path onto itself, which
-// makes it a mount root in any case; the bind of a mounted pool still has
-// the filesystem root as its root, while the bind of an unmounted mount
-// point or of a sub-directory of some filesystem does not.
-func (f *fsRole) checkFilesystemRoot(poolFD int) error {
+// "/"), and returns that mount's filesystem type from the mount table. The
+// unit's ReadWritePaths= binds the pool path onto itself, which makes it a
+// mount root in any case; the bind of a mounted pool still has the
+// filesystem root as its root, while the bind of an unmounted mount point
+// or of a sub-directory of some filesystem does not.
+func (f *fsRole) checkFilesystemRoot(poolFD int) (string, error) {
 	id, isRoot, err := f.ops.mountOf(poolFD)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if guard.Off(guard.HelperFSPoolFilesystemRoot) {
-		return nil
-	}
-	if !isRoot {
-		return poolMismatch("the pool is not the root of a mount")
+	off := guard.Off(guard.HelperFSPoolFilesystemRoot)
+	if !isRoot && !off {
+		return "", poolMismatch("the pool is not the root of a mount")
 	}
 	info, err := f.ops.mountinfo()
 	if err != nil {
-		return fmt.Errorf("read the mount table: %w", err)
+		return "", fmt.Errorf("read the mount table: %w", err)
 	}
-	root, ok := mountRoot(info, id)
+	root, fsType, ok := mountByID(info, id)
 	if !ok {
-		return poolMismatch("the pool's mount %d is not in the mount table", id)
+		return "", poolMismatch("the pool's mount %d is not in the mount table", id)
 	}
-	if root != "/" {
-		return poolMismatch("the pool's mount shows %q of its filesystem, not its root", root)
+	if root != "/" && !off {
+		return "", poolMismatch("the pool's mount shows %q of its filesystem, not its root", root)
 	}
-	return nil
+	return fsType, nil
 }
 
-// mountRoot returns the root field of mount id in a mountinfo table.
-func mountRoot(info []byte, id uint64) (string, bool) {
+// mountByID returns the root field and the filesystem type of mount id in
+// a mountinfo table.
+func mountByID(info []byte, id uint64) (root, fsType string, ok bool) {
 	want := strconv.FormatUint(id, 10)
 	for _, line := range strings.Split(string(info), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) >= 5 && fields[0] == want {
-			return fields[3], true
+		if len(fields) < 5 || fields[0] != want {
+			continue
 		}
+		e, err := parseMountLine(line)
+		if err != nil {
+			return "", "", false
+		}
+		return fields[3], e.fsType, true
 	}
-	return "", false
+	return "", "", false
 }
 
-// checkFSUUID checks that the filesystem of the pool root is the one with
-// UUID want: FS_IOC_GETFSUUID where the kernel has it; otherwise, by
-// filesystem type, the XFS geometry's UUID or the ext4 statfs fsid (the
-// two halves of the UUID exclusive-ored). Any other filesystem without the
-// ioctl cannot be identified and is refused.
-func (f *fsRole) checkFSUUID(poolFD int, want [16]byte) error {
-	got, err := f.ops.fsUUID(poolFD)
+// checkFSUUID checks that the filesystem of the pool root, of mount table
+// type fsType, carries the UUID want, by the identity chain every helper
+// role shares (fsident): FS_IOC_GETFSUUID; otherwise the XFS geometry's
+// UUID on XFS, or the statfs fsid ext4 derives from its UUID on ext4. Any
+// other filesystem without the ioctl cannot be identified and is refused.
+func (f *fsRole) checkFSUUID(poolFD int, fsType, want string) error {
+	_, err := fsident.Verify(poolFD, fsType, want, f.ops.ident)
 	switch {
 	case err == nil:
-		if got != want && !guard.Off(guard.HelperFSPoolFSUUID) {
-			return poolMismatch("the filesystem UUID is %x, want %x", got, want)
-		}
 		return nil
-	case !errors.Is(err, errIoctlUnsupported):
-		return err
-	}
-	var st unix.Statfs_t
-	if err := f.ops.statfs(poolFD, &st); err != nil {
-		return fmt.Errorf("statfs the pool: %w", err)
-	}
-	switch st.Type {
-	case xfsSuperMagic:
-		got, err := f.ops.xfsUUID(poolFD)
-		if err != nil {
-			return err
+	case errors.Is(err, fsident.ErrMismatch):
+		if guard.Off(guard.HelperFSPoolFSUUID) {
+			return nil
 		}
-		if got != want && !guard.Off(guard.HelperFSPoolFSUUID) {
-			return poolMismatch("the XFS UUID is %x, want %x", got, want)
-		}
-		return nil
-	case ext4SuperMagic:
-		lo, hi := ext4FSID(want)
-		if (uint32(st.Fsid.Val[0]) != lo || uint32(st.Fsid.Val[1]) != hi) && !guard.Off(guard.HelperFSPoolFSUUID) { // #nosec G115 -- the fsid words are bit patterns
-			return poolMismatch("the ext4 fsid does not derive from the configured UUID")
-		}
-		return nil
+		return poolMismatch("%v", err)
+	case errors.Is(err, fsident.ErrUnsupported):
+		return refuse(pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe, err)
 	}
-	return refuse(pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe,
-		fmt.Errorf("filesystem type %#x without FS_IOC_GETFSUUID", st.Type))
-}
-
-// ext4FSID is the statfs fsid ext4 reports for UUID u: the two
-// little-endian 64-bit halves of u exclusive-ored, split in 32-bit words.
-func ext4FSID(u [16]byte) (lo, hi uint32) {
-	v := binary.LittleEndian.Uint64(u[:8]) ^ binary.LittleEndian.Uint64(u[8:])
-	return uint32(v), uint32(v >> 32) // #nosec G115 -- the low and high words
+	return err
 }
 
 // checkMarker checks the pool marker: an agent-owned regular file with one

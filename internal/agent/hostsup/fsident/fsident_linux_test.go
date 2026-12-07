@@ -21,6 +21,7 @@ package fsident
 import (
 	"errors"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -39,5 +40,26 @@ func TestHostOps(t *testing.T) {
 	}
 	if !errors.Is(err, ErrMismatch) && !errors.Is(err, ErrUnsupported) {
 		t.Errorf("unexpected error %v", err)
+	}
+}
+
+// TestKernelLayouts: the ioctl numbers, computed as the kernel's _IOR from
+// type, number and structure size, so a structure edit cannot leave them
+// stale; the UUID offset in every XFS geometry version.
+func TestKernelLayouts(t *testing.T) {
+	const iocRead = 2
+	ior := func(typ, nr, size uintptr) uintptr { return iocRead<<30 | size<<16 | typ<<8 | nr }
+	for name, c := range map[string]struct{ got, want uintptr }{
+		"FS_IOC_GETFSUUID":      {fsIocGetFSUUID, ior(0x15, 0, unsafe.Sizeof([17]byte{}))},
+		"XFS_IOC_FSGEOMETRY":    {xfsIocFSGeometry, ior('X', 126, 256)},
+		"XFS_IOC_FSGEOMETRY_V4": {xfsIocFSGeometryV4, ior('X', 124, 112)},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %#x, want %#x", name, c.got, c.want)
+		}
+	}
+	// Eight 32-bit and four 64-bit fields precede the UUID.
+	if xfsGeomUUIDOffset != 8*4+4*8 {
+		t.Errorf("xfs geometry UUID offset %d, want 64", xfsGeomUUIDOffset)
 	}
 }

@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-06 22:00] - Host helper filesystem role uses the shared mount identity chain (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `internal/agent/hostsup/server`: The filesystem role proves a pool's filesystem UUID with `internal/agent/hostsup/fsident`, the chain the scope role uses: `FS_IOC_GETFSUUID`, else the XFS geometry on XFS, else the ext4 fsid on ext4, where the fallbacks now also need the pool mount's type in the mount table to agree with the `statfs` magic. The role's own copy of the chain is removed.
+- `internal/agent/hostsup/fsident`: `Verify` refuses an all-zero UUID (a cleared filesystem UUID reads as zeros on every route); the ioctl numbers are checked against the kernel's `_IOR` layout in its own tests.
+- `internal/agent/hostsup/config`: The scope state mount and the pools share one list of directories the helper units hide or replace (`/home`, `/root`, `/tmp`, `/var/tmp`, `/proc`, `/sys`, `/dev`).
+- `packaging/helper/helper.json`: The sample pool's `fsUUID` is empty (an all-zero pool UUID is refused when the configuration loads); `vmScope.stateFSUUID` keeps its placeholder.
+- `docs/per-host-agent-development.md`: The filesystem role and the VM scope sections together; the pool identity chain.
+
+### Why
+The filesystem role and the VM scope landed separately with two copies of the mount identity chain; one copy, reviewed once, is easier to keep right.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only: no release artefact ships the helpers; no CRD or public protobuf change.
+
 ## [2026-12-06 20:30] - VM scope helpers: fixes after security review (development builds only)
 **Author:** @wrkode (William Rizzo)
 
