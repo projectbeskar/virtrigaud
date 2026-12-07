@@ -1,0 +1,290 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package profile
+
+// QemuImgVersion is the version of the static qemu-img the profiles run
+// (hack/qemu-img-static.sh builds it).
+const QemuImgVersion = "10.1.0"
+
+// QemuImgPath is where a host installs that qemu-img (mode 0711).
+const QemuImgPath = "/usr/lib/virtrigaud/runtimes/qemu-img/" + QemuImgVersion + "/qemu-img"
+
+// QemuImgBuildDigest names the static qemu-img as a build-supplied digest:
+// the launcher build takes it from the artefact's manifest. A launcher built
+// without the artefact compiles the qemu-img profiles with no digest at all,
+// so its workload verification refuses every file.
+const QemuImgBuildDigest = "qemu-img"
+
+// Profile ids on the helper protocol of the qemu-img profiles.
+const (
+	// IDQemuImgInfo is the qemu-img-info profile.
+	IDQemuImgInfo uint16 = 2
+	// IDQemuImgConvert is the qemu-img-convert profile.
+	IDQemuImgConvert uint16 = 3
+)
+
+// QemuImgSourceFormats are the source formats the profiles accept: the
+// format is named by the image options (driver=), never probed.
+var QemuImgSourceFormats = []string{"qcow2"}
+
+// MaxQemuImgOutputBytes bounds the convert profile's output size slot,
+// which is also its RLIMIT_FSIZE.
+const MaxQemuImgOutputBytes uint64 = 1 << 44
+
+// The image option strings. The source and target are the passed
+// descriptors, reopened by qemu-img through /proc/self/fd/N (the reopen the
+// slot uid's ACL entry and the Landlock rules keyed on the descriptors
+// allow); locking is off because the agent owns the files' exclusivity, and
+// the source driver comes last so that the typed format slot completes it.
+const (
+	qemuImgSourceOpts = "file.driver=file,file.filename=/proc/self/fd/3,file.locking=off,driver="
+	qemuImgTargetOpts = "driver=raw,file.driver=file,file.filename=/proc/self/fd/4,file.locking=off"
+)
+
+// ioctl requests and other argument values the qemu-img allow-list names.
+const (
+	// FSIOCFSGetXattr is FS_IOC_FSGETXATTR (qemu's file driver reads a
+	// file's extent size hint).
+	FSIOCFSGetXattr uint64 = 0x801c581f
+	// FSetFD is F_SETFD.
+	FSetFD uint64 = 2
+	// FSetFL is F_SETFL.
+	FSetFL uint64 = 4
+	// ProtExec is PROT_EXEC.
+	ProtExec uint64 = 4
+	// SigUSR2 is SIGUSR2 (the coroutine switch of a musl build).
+	SigUSR2 uint64 = 12
+	// qemuImgFDMask covers every descriptor below the profile's
+	// RLIMIT_NOFILE (32).
+	qemuImgFDMask = ^uint64(31)
+)
+
+// qemuImgNOFILE is the profiles' RLIMIT_NOFILE; qemuImgFDMask depends on it.
+const qemuImgNOFILE = 32
+
+// qemuImgAllow is the qemu-img allow-list, from a syscall trace of the
+// static build running info and convert on passed descriptors (strace -f,
+// as a normal user), with these choices:
+//   - write on any descriptor below RLIMIT_NOFILE: qemu signals its event
+//     notifiers by writing an eventfd whose number is not fixed; writev
+//     (the C library's stdio) only on stdout and stderr;
+//   - mmap and mprotect never with PROT_EXEC: the program is static, so the
+//     kernel maps all its code at exec and nothing needs executable memory;
+//   - tkill only with SIGUSR2, the coroutine switch of a musl build (which
+//     has no makecontext);
+//   - ioctl only TIOCGWINSZ (stdio) and FS_IOC_FSGETXATTR (the file
+//     driver's alignment probe), both reads;
+//   - fcntl only F_GETFD, F_SETFD, F_GETFL and F_SETFL;
+//   - open and openat without O_CREAT and O_TMPFILE (the policy's own rule)
+//     for the /proc/self/fd/N reopen; Landlock grants only the passed files;
+//   - prctl is not listed: qemu's PR_SET_TIMERSLACK fails with EPERM, which
+//     it ignores; readlink of /proc/self/exe and epoll_create1 are not
+//     listed either: qemu falls back when they fail (ENOSYS);
+//   - the reads and writes of the vectored and positional families, the
+//     flushes and fallocate (qemu punches holes for zero runs) are allowed
+//     on any descriptor: Landlock, the descriptors' access modes and the
+//     slot uid bound what they reach.
+func qemuImgAllow() []Rule {
+	low32 := func(arg uint8, v uint64) Match { return Match{{Arg: arg, Value: v, Mask: 0xffffffff, Low32: true}} }
+	noExec := func(arg uint8) []Match { return []Match{{{Arg: arg, Mask: ProtExec, Value: 0, Low32: true}}} }
+	return []Rule{
+		{Syscall: "read"},
+		{Syscall: "readv"},
+		{Syscall: "pread64"},
+		{Syscall: "preadv"},
+		{Syscall: "preadv2"},
+		{Syscall: "write", AnyOf: []Match{{{Arg: 0, Mask: qemuImgFDMask, Value: 0}}}},
+		{Syscall: "writev", AnyOf: []Match{eqArg(0, 1), eqArg(0, 2)}},
+		{Syscall: "pwrite64"},
+		{Syscall: "pwritev"},
+		{Syscall: "pwritev2"},
+		{Syscall: "lseek"},
+		{Syscall: "fstat"},
+		{Syscall: "open"},
+		{Syscall: "openat"},
+		{Syscall: "close"},
+		{Syscall: "fcntl", AnyOf: []Match{eqArg(1, FGetFD), eqArg(1, FSetFD), eqArg(1, FGetFL), eqArg(1, FSetFL)}},
+		{Syscall: "ioctl", AnyOf: []Match{low32(1, TIOCGWINSZ), low32(1, FSIOCFSGetXattr)}},
+		{Syscall: "fallocate"},
+		{Syscall: "fsync"},
+		{Syscall: "fdatasync"},
+		{Syscall: "mmap", AnyOf: noExec(2)},
+		{Syscall: "mprotect", AnyOf: noExec(2)},
+		{Syscall: "munmap"},
+		{Syscall: "mremap"},
+		{Syscall: "madvise"},
+		{Syscall: "brk"},
+		{Syscall: "futex"},
+		{Syscall: "clone"},
+		{Syscall: "set_tid_address"},
+		{Syscall: "arch_prctl", AnyOf: []Match{eqArg(0, ArchSetFS)}},
+		{Syscall: "rt_sigaction"},
+		{Syscall: "rt_sigprocmask"},
+		{Syscall: "rt_sigreturn"},
+		{Syscall: "rt_sigsuspend"},
+		{Syscall: "sigaltstack"},
+		{Syscall: "tkill", AnyOf: []Match{eqArg(1, SigUSR2)}},
+		{Syscall: "signalfd4"},
+		{Syscall: "eventfd2"},
+		{Syscall: "ppoll"},
+		{Syscall: "nanosleep"},
+		{Syscall: "getrandom"},
+		{Syscall: "exit"},
+		{Syscall: "exit_group"},
+	}
+}
+
+// qemuImgProbes is the golden table of the qemu-img allow-list: verdicts
+// only (the selftest program does not run these profiles' calls).
+func qemuImgProbes() []Probe {
+	v := func(name, sys string, want Verdict, args ...uint64) Probe {
+		p := Probe{Name: name, Syscall: sys, Want: want}
+		if want.Kind == ActErrno {
+			p.Run = ErrnoName(want.Errno)
+		}
+		copy(p.Args[:], args)
+		return p
+	}
+	deny := func(name, sys string, args ...uint64) Probe { return v(name, sys, Errno(EPERM), args...) }
+	ps := []Probe{
+		v("pread64", "pread64", Allow, 3, 0, 512, 0),
+		v("pwrite64", "pwrite64", Allow, 4, 0, 512, 0),
+		v("preadv", "preadv", Allow, 3, 0, 1, 0),
+		v("pwritev2", "pwritev2", Allow, 4, 0, 1, 0, 0, 0),
+		v("write-eventfd", "write", Allow, 9, 0, 8),
+		v("write-report-fd", "write", Allow, ReportFD, 0, 0),
+		deny("write-beyond-nofile", "write", qemuImgNOFILE, 0, 0),
+		deny("write-high-word", "write", 1<<32|9, 0, 0),
+		v("writev-stdout", "writev", Allow, 1, 0, 1),
+		v("writev-stderr", "writev", Allow, 2, 0, 1),
+		deny("writev-output", "writev", 4, 0, 1),
+		v("open-reopen-read", "open", Allow, 0, 0),
+		v("open-reopen-rdwr", "open", Allow, 0, 2),
+		deny("open-creat", "open", 0, OCreat|2),
+		deny("open-tmpfile", "open", 0, OTmpfileBit|0x10000|2),
+		v("openat-reopen", "openat", Allow, atFDCWD, 0, 2),
+		deny("openat-creat", "openat", atFDCWD, 0, OCreat),
+		v("openat2", "openat2", Errno(ENOSYS), atFDCWD, 0, 0, 0),
+		deny("creat", "creat", 0, 0o600),
+		deny("unlink", "unlink", 0),
+		deny("rename", "rename", 0, 0),
+		deny("mkdirat", "mkdirat", atFDCWD, 0, 0o700),
+		deny("linkat", "linkat", atFDCWD, 0, atFDCWD, 0, 0),
+		v("fcntl-getfl", "fcntl", Allow, 4, FGetFL),
+		v("fcntl-setfl", "fcntl", Allow, 4, FSetFL, 0x800),
+		v("fcntl-setfd", "fcntl", Allow, 4, FSetFD, 1),
+		deny("fcntl-dupfd", "fcntl", 4, 0, 10),
+		deny("fcntl-setlk", "fcntl", 4, 6, 0),
+		v("ioctl-tiocgwinsz", "ioctl", Allow, 1, TIOCGWINSZ),
+		v("ioctl-fsgetxattr", "ioctl", Allow, 3, FSIOCFSGetXattr),
+		v("ioctl-fsgetxattr-high-padding", "ioctl", Allow, 3, 0xffffffff00000000|FSIOCFSGetXattr),
+		deny("ioctl-fssetxattr", "ioctl", 3, 0x401c5820),
+		deny("ioctl-ficlone", "ioctl", 4, 0x40049409),
+		v("fallocate-punch-hole", "fallocate", Allow, 4, 3, 0, 4096),
+		v("mmap-rw", "mmap", Allow, 0, 4096, 3, 0x22, minus1, 0),
+		deny("mmap-exec", "mmap", 0, 4096, 5, 0x22, minus1, 0),
+		v("mprotect-none", "mprotect", Allow, 0, 4096, 0),
+		deny("mprotect-exec", "mprotect", 0, 4096, 4),
+		v("clone-thread", "clone", Allow, CloneThread|0x3d0f00),
+		deny("clone-process", "clone", 0x11),
+		v("clone3", "clone3", Errno(ENOSYS), 0, 0),
+		v("tkill-sigusr2", "tkill", Allow, 1, SigUSR2),
+		deny("tkill-sigkill", "tkill", 1, 9),
+		v("signalfd4", "signalfd4", Allow, minus1, 0, 8, 0),
+		v("eventfd2", "eventfd2", Allow, 0, 0x80800),
+		v("ppoll", "ppoll", Allow, 0, 0, 0, 0, 8),
+		deny("prctl-timerslack", "prctl", 29, 1),
+		deny("prctl-set-name-unlisted", "prctl", PRSetName, 0),
+		deny("execve", "execve", 0, 0, 0),
+		v("execveat-workload-fd", "execveat", Allow, WorkloadFD, 0, 0, 0, ATEmptyPath),
+		deny("execveat-other-fd", "execveat", 3, 0, 0, 0, ATEmptyPath),
+		v("readlink-unlisted", "readlink", Errno(ENOSYS), 0, 0, 0),
+		v("epoll-create1-unlisted", "epoll_create1", Errno(ENOSYS), 0x80000),
+		v("ftruncate-unlisted", "ftruncate", Errno(ENOSYS), 4, 0),
+		v("memfd-create-unlisted", "memfd_create", Errno(ENOSYS), 0, 0),
+		v("getrandom", "getrandom", Allow, 0, 0, 0),
+		{Name: "wrong-arch-i386", Syscall: "read", Arch: 0x40000003, Want: Kill},
+		{Name: "x32-bit", Syscall: "read", NRBits: X32Bit, Want: Kill},
+	}
+	for _, name := range Denied {
+		if name == "prctl" || name == "execve" {
+			continue
+		}
+		ps = append(ps, deny("denied-"+name, name, minus1, 0, 0, 0, 0, 0))
+	}
+	return ps
+}
+
+// qemuImgRlimits are the qemu-img limits: fsize is the output's size cap for
+// convert, and zero for info, which writes no file.
+func qemuImgRlimits(fsize Rlimit) []Rlimit {
+	return []Rlimit{
+		{Resource: RlimitCPU, Value: 3600},
+		fsize,
+		{Resource: RlimitCORE, Value: 0},
+		{Resource: RlimitNPROC, Value: 64},
+		{Resource: RlimitNOFILE, Value: qemuImgNOFILE},
+		{Resource: RlimitMEMLOCK, Value: 0},
+		{Resource: RlimitAS, Value: 2 << 30},
+	}
+}
+
+// qemuImgFormatSlot is the source format, completing the source image
+// options.
+func qemuImgFormatSlot() Slot {
+	return Slot{Name: "format", Type: SlotEnum, Values: append([]string(nil), QemuImgSourceFormats...)}
+}
+
+// qemuImg builds one qemu-img profile.
+func qemuImg(name string, id uint16, fds []FD, slots []Slot, argv []Arg, fsize Rlimit) Profile {
+	return Profile{
+		Name: name, Version: 1, ID: id, Dev: true,
+		Workload:  Workload{Path: QemuImgPath, BuildDigest: QemuImgBuildDigest},
+		UIDSource: UIDHelperSlot,
+		FDs:       fds,
+		Slots:     slots,
+		Argv:      argv,
+		Rlimits:   qemuImgRlimits(fsize),
+		Landlock:  Landlock{Required: true},
+		Allow:     qemuImgAllow(),
+		Probes:    qemuImgProbes(),
+	}
+}
+
+// qemuImgProfiles are the qemu-img profiles:
+//
+//	qemu-img-info: info --output=json --image-opts <source opts>,driver=<format>
+//	qemu-img-convert: convert -S 4k -n --image-opts <source opts>,driver=<format>
+//	                  --target-image-opts driver=raw,...,file.filename=/proc/self/fd/4,...
+//
+// fd 3 is the source, read-only (Landlock READ_FILE); fd 4, convert only, is
+// the output, read-write (READ_FILE, WRITE_FILE, TRUNCATE): qemu's raw
+// driver reopens a writable image O_RDWR. The output is pre-sized by the
+// agent (-n: qemu creates nothing), so the output size slot is only the
+// RLIMIT_FSIZE that keeps a malicious image from growing it.
+func qemuImgProfiles() []Profile {
+	src := Arg{Literal: qemuImgSourceOpts, Slot: "format"}
+	info := qemuImg("qemu-img-info", IDQemuImgInfo, []FD{readFD}, []Slot{qemuImgFormatSlot()},
+		[]Arg{{Literal: "qemu-img"}, {Literal: "info"}, {Literal: "--output=json"}, {Literal: "--image-opts"}, src},
+		Rlimit{Resource: RlimitFSIZE, Value: 0})
+	convert := qemuImg("qemu-img-convert", IDQemuImgConvert, []FD{readFD, rwFD},
+		[]Slot{qemuImgFormatSlot(), {Name: "size", Type: SlotDecimal, Min: 1, Max: MaxQemuImgOutputBytes}},
+		[]Arg{{Literal: "qemu-img"}, {Literal: "convert"}, {Literal: "-S"}, {Literal: "4k"}, {Literal: "-n"},
+			{Literal: "--image-opts"}, src, {Literal: "--target-image-opts"}, {Literal: qemuImgTargetOpts}},
+		Rlimit{Resource: RlimitFSIZE, Slot: "size"})
+	return []Profile{info, convert}
+}
