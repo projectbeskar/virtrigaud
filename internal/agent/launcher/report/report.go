@@ -20,8 +20,17 @@ limitations under the License.
 // The launcher writes fixed 128-byte little-endian records to its report
 // pipe: a ready record once every step up to the seccomp load succeeded,
 // and an error record {step, errno} for a failing step, after which it
-// exits 127. Outcome interprets the stream a helper read until the pipe's
-// end.
+// exits 127. ExecAttempted interprets the stream a helper read until the
+// pipe's end.
+//
+// A ready record followed by the pipe's end means only that the launcher
+// attempted the exec and reported no error: the report pipe is
+// close-on-exec, so a successful exec closes it, but so would the
+// launcher's death after the ready record. The record's filter digest is
+// the filter the launcher was compiled to load, not one read back from the
+// kernel. A helper must corroborate the outcome with the process's own
+// state (a pidfd of the unreaped child, its exit status, a readiness sample
+// of its credentials) before treating the workload as running.
 package report
 
 import (
@@ -44,7 +53,8 @@ type Kind uint16
 
 // The record kinds.
 const (
-	// KindReady: every step up to the seccomp load succeeded.
+	// KindReady: every step up to the seccomp load succeeded (the
+	// filter named is the one the launcher was compiled to load).
 	KindReady Kind = 1
 	// KindError: a step failed.
 	KindError Kind = 2
@@ -115,11 +125,15 @@ func Decode(b []byte) ([]Record, error) {
 	return out, nil
 }
 
-// Outcome interprets a complete report stream (read until the pipe's end):
-// the ready record when the exec succeeded, or the failing step's error.
-// Exactly one ready record and nothing else means success; anything else
-// (an error record, a missing ready record, extra records) is a failure.
-func Outcome(recs []Record) (*Record, error) {
+// ExecAttempted interprets a complete report stream (read until the pipe's
+// end). Exactly one ready record and nothing else means the exec was
+// attempted and no error was reported: it returns that record, whose
+// FilterSHA256 is the intended filter. That is not proof the workload runs
+// (see the package comment): the caller corroborates it with the process's
+// state. Anything else (an error record, a missing ready record, extra
+// records) is a failure, with the failing step's error when one was
+// reported.
+func ExecAttempted(recs []Record) (*Record, error) {
 	if len(recs) == 1 && recs[0].Kind == KindReady && recs[0].Step == StepReport {
 		return &recs[0], nil
 	}

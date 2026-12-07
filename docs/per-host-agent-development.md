@@ -3051,9 +3051,16 @@ decoded by `internal/agent/launcher/report`): magic, format, kind (ready or
 error), step, errno, launcher version, profile id and version, the filter's
 SHA-256, the Landlock ABI enforced (0 for none), the target uid and gid, the
 rlimits applied, the host's last capability number and the number of profile
-descriptors. One ready record and then the pipe's end means the workload is
-running; a ready record followed by an error record for step 17 means the
-exec failed; an error record alone names the failing step.
+descriptors. One ready record and then the pipe's end means only that the
+exec was attempted and no error was reported: the pipe is close-on-exec, so
+a successful exec closes it, but a launcher that died after the ready record
+looks the same. A ready record followed by an error record for step 17 means
+the exec failed; an error record alone names the failing step. The filter
+digest in the ready record is the filter the launcher was compiled to load,
+not one read back from the kernel. When the helper starts the launcher, it
+must corroborate the outcome with the process's own state (a pidfd of the
+child it has not reaped, the child's exit status, a sample of its
+credentials and filter count) before it treats the workload as running.
 
 **Seccomp.** Each profile's allow-list is compiled into a classic BPF program
 (`internal/agent/launcher/seccomp`, with `golang.org/x/net/bpf` as the
@@ -3070,30 +3077,42 @@ fails anything unlisted with `ENOSYS`. Arguments the kernel truncates to 32
 bits (ioctl requests, clone and open flags) are compared on their low word
 only; other arguments on both words. A program uses only what the kernel's
 seccomp checker accepts (a validator refuses anything else), and a jump
-longer than 255 instructions is chained through an unconditional jump. The
-filter does not decide what is executed: `execveat` is allowed, and
-Landlock's execute right, granted on the workload file only, is the control.
+longer than 255 instructions is chained through an unconditional jump.
+`execveat` is allowed only on descriptor 101 with `AT_EMPTY_PATH` (the
+launcher's own exec); `execve` fails. The filter cannot read a path, and the
+kernel ignores the descriptor when the path is absolute, so this rule
+narrows exec but does not control it on its own: what the workload can
+execute is bounded by Landlock's execute right (granted on the workload file
+only) together with this rule and no-new-privileges.
 
 **Landlock.** When the host has it, the launcher handles every filesystem
 right its Landlock ABI knows, adds TCP bind and connect with no rule on ABI 4
 and later (no network), and abstract Unix socket and signal scoping on ABI 6
 and later. Rules are keyed on the profile's descriptors (for example read on
 a source, read, write and truncate on an output) and on the workload file
-(execute, plus read: the kernel opens an exec target for reading too). A
-profile may require Landlock; without it the launcher then refuses at step
-13. The ABI enforced is in the ready record.
+(execute, plus read: the kernel opens an exec target for reading too).
+Every profile requires Landlock, so the launcher refuses at step 13 on a host
+without it; only a development or test-only profile may opt out, and it
+must say why (the `selftest` profile does, so that it can report the ABI it
+got on such a host). The ABI enforced is in the ready record. Landlock does
+not mediate executing an anonymous memory file (`memfd_create` and then an
+exec of its descriptor), so no profile may allow `memfd_create`: the
+generator refuses it without an explicit justification, which needs review.
 
 **Profiles.** Profiles are Go values (`internal/agent/launcher/profile`):
 name, version, workload path and digest set, uid source, descriptors with
 their types, access modes and Landlock rights, typed parameters, argv
 template, environment, rlimits, and the allow-list. `make
-generate-launcher-profiles` (also part of `make generate`) compiles them into
+generate-launcher-profiles` (not part of `make generate`) compiles them into
 `cmd/vrtg-launcher/profiles_gen.h`, the selftest program's probe table, and
 golden files (`internal/agent/launcher/golden`) holding each program, its
 SHA-256, its filter id (`<profile>/<version>/x86_64/<first 16 hex digits>`)
 and the golden table of calls. The generator refuses a profile that grants a
-capability, has an empty allow-list, lists a syscall twice, allows `execve`
-or lists a denied call, and it refuses a golden call whose expected verdict
+capability, has an empty allow-list, lists a syscall twice, allows `execve`,
+lists `execveat` or a denied call, allows `memfd_create` without a
+justification, does not require Landlock (outside the development opt-out),
+or has more argv elements (32), typed parameters (16) or table entries than
+the launcher holds, and it refuses a golden call whose expected verdict
 disagrees with the policy. `make verify-launcher-profiles` and a unit test
 fail when a generated file is not current. Today there is one profile, the
 development-only `selftest`; the unprivileged test build adds test-only
@@ -3128,8 +3147,10 @@ build of the launcher, which skips only what needs root (the root credential
 check, the ownership checks of step 3, steps 7 to 10 apart from the ambient
 clear) and runs workloads from a test directory compiled into it; it refuses
 to run as root, and the shipped build cannot produce it (the source refuses
-the test macro in a shipped build, and `make verify-launcher` checks the
-shipped binary carries no test-build marker). It then runs a C unit test of
+the test macro and every mutation macro in a shipped build, a unit test
+fails when a mutation macro has no such refusal, and `make verify-launcher`
+compiles the shipped build once with each of them, expecting each compile to
+fail, and checks the shipped binary carries no test-build marker). It then runs a C unit test of
 the credential and descriptor checks on fixtures and the Go tests in
 `internal/agent/launcher/ktest` (a development build): descriptor plans for
 0 to 3 descriptors observed by the selftest program, signals and session,

@@ -196,13 +196,13 @@ func selftest(name string, id uint16, testOnly bool, path string, fds []FD) Prof
 			{Literal: "--fsize=", Slot: "fsize"},
 			{Slot: "mode"},
 		},
-		Rlimits:  selftestRlimits(),
+		Rlimits: selftestRlimits(),
 		Landlock: Landlock{
 			OptOut: "the development probe also runs on hosts without Landlock, and reports the ABI it got",
 			Paths:  []PathRule{{Path: "/proc/self", Rights: RightReadFile | RightReadDir}},
 		},
-		Allow:    selftestAllow(),
-		Probes:   selftestProbes(),
+		Allow:  selftestAllow(),
+		Probes: selftestProbes(),
 	}
 	return p
 }

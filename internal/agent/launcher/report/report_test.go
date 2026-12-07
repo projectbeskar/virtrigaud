@@ -33,29 +33,29 @@ func record(kind Kind, step uint32, errno int32) []byte {
 	return b
 }
 
-func TestOutcome(t *testing.T) {
+func TestExecAttempted(t *testing.T) {
 	ready := record(KindReady, StepReport, 0)
 	recs, err := Decode(ready)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := Outcome(recs); err != nil || r.LandlockABI != 4 {
+	if r, err := ExecAttempted(recs); err != nil || r.LandlockABI != 4 {
 		t.Fatalf("ready alone: %v %+v", err, r)
 	}
 	recs, _ = Decode(append(append([]byte{}, ready...), record(KindError, StepExec, 8)...))
 	var se *StepError
-	if _, err := Outcome(recs); !errors.As(err, &se) || se.Step != StepExec || se.Errno != 8 {
+	if _, err := ExecAttempted(recs); !errors.As(err, &se) || se.Step != StepExec || se.Errno != 8 {
 		t.Fatalf("ready then exec error: %v", err)
 	}
 	recs, _ = Decode(record(KindError, 3, 74))
-	if _, err := Outcome(recs); !errors.As(err, &se) || se.Step != 3 {
+	if _, err := ExecAttempted(recs); !errors.As(err, &se) || se.Step != 3 {
 		t.Fatalf("step 3 error: %v", err)
 	}
-	if _, err := Outcome(nil); err == nil {
+	if _, err := ExecAttempted(nil); err == nil {
 		t.Fatal("no record is a success")
 	}
 	recs, _ = Decode(append(append([]byte{}, ready...), ready...))
-	if _, err := Outcome(recs); err == nil {
+	if _, err := ExecAttempted(recs); err == nil {
 		t.Fatal("two ready records are a success")
 	}
 }

@@ -19,9 +19,13 @@
  * pipe. A ready record (kind 1) is written once every step up to the
  * seccomp load has succeeded; an error record (kind 2) names the failing
  * step and its errno, and the launcher then exits 127. A ready record
- * followed by the pipe's end means the exec succeeded; a ready record
- * followed by an error record for step 17 means it failed. Little-endian;
- * decoded by internal/agent/launcher/report.
+ * followed by the pipe's end means only that the exec was attempted and no
+ * error was reported (the pipe is close-on-exec; a launcher that died after
+ * the ready record looks the same), so the helper corroborates it with the
+ * process's state; a ready record followed by an error record for step 17
+ * means the exec failed. filter_sha256 names the filter the launcher was
+ * compiled to load. Little-endian; decoded by
+ * internal/agent/launcher/report.
  */
 #ifndef VRTG_REPORT_H
 #define VRTG_REPORT_H

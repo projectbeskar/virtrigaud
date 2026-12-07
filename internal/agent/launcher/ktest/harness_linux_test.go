@@ -221,7 +221,7 @@ func succeed(t testing.TB, r result) *report.Record {
 	if r.signaled || r.exit != 0 {
 		t.Fatalf("launch: exit %d signaled %v, records %+v\nstdout:\n%s\nstderr:\n%s", r.exit, r.signaled, r.records, r.stdout, r.stderr)
 	}
-	rec, err := report.Outcome(r.records)
+	rec, err := report.ExecAttempted(r.records)
 	if err != nil {
 		t.Fatalf("launch: %v (records %+v)", err, r.records)
 	}
@@ -235,7 +235,7 @@ func refused(t testing.TB, r result, step uint32, errno syscall.Errno) {
 	if r.signaled || r.exit != 127 {
 		t.Fatalf("launch: exit %d signaled %v, want 127; records %+v\nstdout:\n%s", r.exit, r.signaled, r.records, r.stdout)
 	}
-	_, err := report.Outcome(r.records)
+	_, err := report.ExecAttempted(r.records)
 	var se *report.StepError
 	if !errors.As(err, &se) || se.Step != step || se.Errno != int32(errno) {
 		t.Fatalf("launch: outcome %v, want step %d errno %d (%v); records %+v", err, step, errno, errno, r.records)

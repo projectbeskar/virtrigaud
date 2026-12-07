@@ -4,12 +4,13 @@
 # compiled with.
 #
 # The source tarball is downloaded from musl.libc.org and checked against the
-# SHA-256 pinned below before anything is unpacked. The pin was taken from
-# the release tarball and cross-checked against the release's detached GPG
-# signature (musl signing key, fingerprint
-# 8364 8929 0BB6 B70F 99FF  DA05 56BC DB59 3020 450F). The build uses the
-# host gcc and installs into bin/musl-<version>/ (bin/ is gitignored); no
-# package is installed and nothing outside the repository is written.
+# SHA-256 pinned below before anything is unpacked; the script verifies the
+# pinned SHA-256 only, not a signature. The pin was cross-checked against the
+# release's detached GPG signature (musl signing key, fingerprint
+# 8364 8929 0BB6 B70F 99FF  DA05 56BC DB59 3020 450F) when it was set; a
+# change of version must repeat that check. The build uses the host gcc and
+# installs into bin/musl-<version>/ (bin/ is gitignored); no package is
+# installed and nothing outside the repository is written.
 #
 #   hack/launcher-toolchain.sh          build the toolchain if it is missing
 #   hack/launcher-toolchain.sh --path   print the musl-gcc path

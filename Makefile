@@ -129,7 +129,6 @@ dev-watch: ## Watch for file changes and auto-reload (requires fswatch or inotif
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./api/..."
-	go generate ./internal/agent/launcher/codegen/
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
@@ -311,7 +310,7 @@ test-helper-nocgo: ## Test the host helper's capability code without cgo, as the
 # tests (this file must not). No release build calls these targets.
 
 .PHONY: generate-launcher-profiles
-generate-launcher-profiles: ## Regenerate the launcher's profile header, probe table and golden files
+generate-launcher-profiles: ## Regenerate the launcher's profile header, probe table and golden files (not part of make generate)
 	go generate ./internal/agent/launcher/codegen/
 
 .PHONY: verify-launcher-profiles

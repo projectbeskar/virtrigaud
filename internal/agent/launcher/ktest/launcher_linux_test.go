@@ -269,7 +269,7 @@ func TestExecFailure(t *testing.T) {
 		r.records[1].Step != report.StepExec || r.records[1].Errno != int32(syscall.ENOEXEC) {
 		t.Fatalf("records %+v, want ready then {17, ENOEXEC}", r.records)
 	}
-	if _, err := report.Outcome(r.records); err == nil {
+	if _, err := report.ExecAttempted(r.records); err == nil {
 		t.Fatal("an exec failure reads as success")
 	}
 }

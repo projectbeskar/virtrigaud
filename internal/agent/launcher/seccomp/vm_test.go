@@ -119,6 +119,10 @@ func TestGoldenCoversTheRequiredCases(t *testing.T) {
 		"openat-creat":                  "errno(1)",
 		"openat2":                       "errno(38)",
 		"execve":                        "errno(1)",
+		"execveat-workload-fd":          "allow",
+		"execveat-other-fd":             "errno(1)",
+		"execveat-no-empty-path":        "errno(1)",
+		"memfd-create-unlisted":         "errno(38)",
 		"uname-unlisted":                "errno(38)",
 	}
 	for _, p := range g.Probes {

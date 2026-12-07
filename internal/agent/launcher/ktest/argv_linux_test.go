@@ -125,11 +125,11 @@ func FuzzLauncherArgv(f *testing.F) {
 		}
 		switch r.exit {
 		case 0:
-			if _, err := report.Outcome(r.records); err != nil {
+			if _, err := report.ExecAttempted(r.records); err != nil {
 				t.Fatalf("exit 0 without a clean ready record on %q: %v", args, err)
 			}
 		case 127:
-			_, err := report.Outcome(r.records)
+			_, err := report.ExecAttempted(r.records)
 			var se *report.StepError
 			if !errors.As(err, &se) || se.Step > 2 || r.stdout != "" {
 				t.Fatalf("exit 127 on %q: outcome %v, stdout %q", args, err, r.stdout)
