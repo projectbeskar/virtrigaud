@@ -167,12 +167,13 @@ func TestExpectedUnits(t *testing.T) {
 }
 
 // TestDeadline: WAIT's connection outlives its longest long-poll, the
-// kills' outlive their longest wait, the scope creation has its own bound;
+// kills' outlive their longest wait, the scope creation and SPAWN have their
+// own bounds;
 // every other verb has the default; the first message is awaited for less.
 func TestDeadline(t *testing.T) {
 	for _, v := range Verbs() {
 		d := Deadline(v)
-		long := v == VerbWait || v == VerbKillLeaf || v == VerbKillHelpers || v == VerbEnsureScope
+		long := v == VerbWait || v == VerbKillLeaf || v == VerbKillHelpers || v == VerbEnsureScope || v == VerbSpawn
 		switch {
 		case v == VerbWait && d <= MaxWaitTimeout:
 			t.Errorf("WAIT deadline %v does not outlive the %v long-poll", d, MaxWaitTimeout)
@@ -180,6 +181,8 @@ func TestDeadline(t *testing.T) {
 			t.Errorf("%s deadline %v does not outlive the %v wait", v, d, MaxKillDeadline)
 		case v == VerbEnsureScope && d != EnsureScopeDeadline:
 			t.Errorf("ENSURE_SCOPE deadline %v", d)
+		case v == VerbSpawn && d != SpawnDeadline:
+			t.Errorf("SPAWN deadline %v", d)
 		case !long && d != DefaultDeadline:
 			t.Errorf("%s deadline %v", v, d)
 		}

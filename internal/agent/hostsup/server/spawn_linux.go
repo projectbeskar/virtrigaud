@@ -1,0 +1,822 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package server
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/cgroupfs"
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/golden"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/report"
+)
+
+// SPAWN starts one workload through the launcher, in its operation's
+// helper leaf, as its reservation's slot uid. In order:
+//
+//  1. The request: a helper leaf named by the request's operation id, a
+//     profile compiled into this build, its typed parameters, leaf limits
+//     within the configured maxima, and as many descriptors as the
+//     profile's map plus standard output and error.
+//  2. The helper's own binary has not changed on disk.
+//  3. The operation's reservation (its id must match; it is used once).
+//  4. The descriptors: standard output and error write-only pipes; each
+//     profile descriptor of its type and access mode; every regular file on
+//     a configured pool's device and carrying exactly one named-user access
+//     entry, for the slot uid (read from the descriptor; the helper never
+//     writes on the agent's descriptors).
+//  5. The launcher, verified against the pinned digest.
+//  6. Under the leaf's lock: the leaf exists (created now if not) and is
+//     unpopulated; the launcher is started into it (CLONE_INTO_CGROUP);
+//     the leaf then holds the new process and nothing else, or the process
+//     and the leaf are killed and the answer is LEAF_BUSY.
+//  7. The launcher's report until its pipe's end: one ready record for this
+//     profile, slot and descriptor count, from a shipped (not test) build,
+//     naming the profile's compiled filter.
+//  8. The child's state, through its pidfd and without reaping it: an exit
+//     with status 127 (the launcher's failure) is SPAWN_FAILED; a running
+//     child is sampled (readiness_linux.go) and any mismatch kills it.
+//  9. The answer carries the pid, start time, slot uid, the readiness
+//     report and a duplicate of the pidfd; the helper reaps the workload
+//     and keeps its exit status for WAIT.
+
+// Spawn bounds.
+const (
+	// reportTimeout bounds the wait for the launcher's report.
+	reportTimeout = 10 * time.Second
+	// maxReportRecords bounds the report stream read.
+	maxReportRecords = 4
+	// devNull is the workload's standard input.
+	devNull = "/dev/null"
+	// launcherFD is the launcher's descriptor in the child; its path there
+	// is what the child executes.
+	launcherFD = 4
+	// launcherExecPath executes the verified launcher descriptor.
+	launcherExecPath = "/proc/self/fd/4"
+	// launcherArgv0 is the launcher's argv[0].
+	launcherArgv0 = "vrtg-launcher"
+	// stdioFDs are the standard output and error descriptors a SPAWN passes
+	// before the profile's.
+	stdioFDs = 2
+)
+
+// spawnOutcome is SPAWN's answer.
+type spawnOutcome struct {
+	status  pb.Status
+	reason  string
+	err     error
+	started *pb.Started
+	// pidfd is the descriptor sent with the answer (-1: none).
+	pidfd  int
+	target string
+}
+
+func spawnFail(s pb.Status, reason string, err error) spawnOutcome {
+	return spawnOutcome{status: s, reason: reason, err: err, pidfd: -1}
+}
+
+// spawnProfile returns the profile a request names: compiled into this
+// build and not test-only. A profile of a later version of the helper is
+// NOT_YET; anything else is refused.
+func spawnProfile(p pb.Profile, version uint32) (*profile.Profile, *spawnOutcome) {
+	for _, prof := range profile.All() {
+		if prof.TestOnly || uint32(prof.ID) != uint32(p) {
+			continue
+		}
+		if uint32(prof.Version) != version {
+			o := spawnFail(pb.Status_BAD_REQUEST, role.ReasonInvalid, fmt.Errorf("profile %s is version %d, not %d", prof.Name, prof.Version, version))
+			return nil, &o
+		}
+		return &prof, nil
+	}
+	if p != pb.Profile_PROFILE_UNSPECIFIED {
+		o := spawnFail(pb.Status_NOT_YET, role.ReasonProfile, fmt.Errorf("profile %s is not in this build", p))
+		return nil, &o
+	}
+	o := spawnFail(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("no profile"))
+	return nil, &o
+}
+
+// spawnArgs checks the typed parameters against the profile: every slot
+// exactly once, a decimal within its range, an enum value by index. It
+// returns the launcher's parameter arguments and the profile's rlimits
+// with slot values resolved.
+func spawnArgs(p *profile.Profile, params []*pb.SpawnParam) ([]string, map[profile.Resource]uint64, error) {
+	if len(params) != len(p.Slots) {
+		return nil, nil, fmt.Errorf("%d parameters for %d slots", len(params), len(p.Slots))
+	}
+	vals := make([]string, len(p.Slots))
+	nums := make([]uint64, len(p.Slots))
+	seen := make([]bool, len(p.Slots))
+	for _, sp := range params {
+		i := int(sp.GetSlot())
+		if i >= len(p.Slots) || seen[i] {
+			return nil, nil, fmt.Errorf("parameter slot %d unknown or repeated", sp.GetSlot())
+		}
+		seen[i] = true
+		s := p.Slots[i]
+		switch v := sp.GetValue().(type) {
+		case *pb.SpawnParam_Number:
+			if s.Type != profile.SlotDecimal || v.Number < s.Min || v.Number > s.Max {
+				return nil, nil, fmt.Errorf("parameter %s: %d is not a decimal in its range", s.Name, v.Number)
+			}
+			vals[i], nums[i] = strconv.FormatUint(v.Number, 10), v.Number
+		case *pb.SpawnParam_EnumValue:
+			if s.Type != profile.SlotEnum || int(v.EnumValue) >= len(s.Values) {
+				return nil, nil, fmt.Errorf("parameter %s: enum value %d", s.Name, v.EnumValue)
+			}
+			vals[i] = s.Values[v.EnumValue]
+		default:
+			return nil, nil, fmt.Errorf("parameter %s has no value", s.Name)
+		}
+	}
+	args := make([]string, 0, len(p.Slots))
+	for i, s := range p.Slots {
+		args = append(args, "--p-"+s.Name+"="+vals[i])
+	}
+	rl := map[profile.Resource]uint64{}
+	for _, r := range p.Rlimits {
+		v := r.Value
+		if r.Slot != "" {
+			i := slices.IndexFunc(p.Slots, func(s profile.Slot) bool { return s.Name == r.Slot })
+			if i < 0 {
+				return nil, nil, fmt.Errorf("rlimit slot %s unknown", r.Slot)
+			}
+			v = nums[i]
+		}
+		rl[r.Resource] = v
+	}
+	return args, rl, nil
+}
+
+// leafLocks are the per-leaf locks of SPAWN, freed when unused.
+type leafLocks struct {
+	mu sync.Mutex
+	m  map[string]*leafLock
+}
+
+type leafLock struct {
+	sync.Mutex
+	refs int
+}
+
+// lock takes name's lock and returns its release.
+func (l *leafLocks) lock(name string) func() {
+	l.mu.Lock()
+	if l.m == nil {
+		l.m = map[string]*leafLock{}
+	}
+	k, ok := l.m[name]
+	if !ok {
+		k = &leafLock{}
+		l.m[name] = k
+	}
+	k.refs++
+	l.mu.Unlock()
+	k.Lock()
+	return func() {
+		k.Unlock()
+		l.mu.Lock()
+		k.refs--
+		if k.refs == 0 {
+			delete(l.m, name)
+		}
+		l.mu.Unlock()
+	}
+}
+
+// spawn serves SPAWN. fds are the request's descriptors (the caller closes
+// them after the answer).
+func (v *vmmBackend) spawn(ctx context.Context, gen uint64, opID []byte, sp *pb.Spawn, fds []int) spawnOutcome {
+	if v.draining.Load() {
+		return spawnFail(pb.Status_BUSY, role.ReasonDraining, nil)
+	}
+	name, prof, args, rl, bad := v.checkSpawn(opID, sp, len(fds))
+	if bad != nil {
+		return *bad
+	}
+	if v.filterErr != nil {
+		return spawnFail(pb.Status_INTERNAL, role.ReasonInternal, v.filterErr)
+	}
+	target := layout.HelpersDir + "/" + name
+	if v.self.changed() {
+		v.startDrain()
+		o := spawnFail(pb.Status_LAUNCHER_UNVERIFIED, role.ReasonHelperChanged, errors.New("the helper's binary changed on disk"))
+		o.target = target
+		return o
+	}
+	var op opKey
+	copy(op[:], opID)
+	res, so := v.slots.claim(op, sp.GetReservationId())
+	if so != nil {
+		return spawnOutcome{status: so.status, reason: so.reason, err: so.err, pidfd: -1, target: target}
+	}
+	out := v.spawnClaimed(ctx, gen, name, prof, args, rl, sp, fds, res)
+	out.target = target
+	return out
+}
+
+// checkSpawn checks a SPAWN request (step 1).
+func (v *vmmBackend) checkSpawn(opID []byte, sp *pb.Spawn, nfds int) (string, *profile.Profile, []string, map[profile.Resource]uint64, *spawnOutcome) {
+	fail := func(s pb.Status, reason string, err error) (string, *profile.Profile, []string, map[profile.Resource]uint64, *spawnOutcome) {
+		o := spawnFail(s, reason, err)
+		return "", nil, nil, nil, &o
+	}
+	switch kindOf(sp.GetKind()) {
+	case layout.KindVM:
+		return fail(pb.Status_NOT_YET, role.ReasonLeafKindVM, nil)
+	case layout.KindHelper:
+	default:
+		return fail(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("no leaf kind"))
+	}
+	name, err := layout.HelperLeafName(opID)
+	if err != nil {
+		return fail(pb.Status_BAD_REQUEST, role.ReasonInvalid, err)
+	}
+	if sp.GetLeaf() != name || sp.GetVmUid() != 0 {
+		return fail(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("a helper workload runs in its operation's leaf, with no VM uid"))
+	}
+	prof, bad := spawnProfile(sp.GetProfile(), sp.GetProfileVersion())
+	if bad != nil {
+		return "", nil, nil, nil, bad
+	}
+	args, rl, err := spawnArgs(prof, sp.GetParams())
+	if err != nil {
+		return fail(pb.Status_BAD_REQUEST, role.ReasonInvalid, err)
+	}
+	l := sp.GetLimits()
+	if l.GetRlimitAs() != 0 || l.GetRlimitCpuS() != 0 || l.GetRlimitFsize() != 0 {
+		return fail(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("the profile fixes the resource limits"))
+	}
+	if _, _, bad := v.limits(&pb.LeafLimits{MemoryMax: l.GetMemoryMax(), PidsMax: l.GetPidsMax()}); bad != nil {
+		return fail(bad.status, bad.reason, bad.err)
+	}
+	if int(sp.GetFdCount()) != nfds || nfds != stdioFDs+len(prof.FDs) {
+		return fail(pb.Status_BAD_REQUEST, role.ReasonFDMap, fmt.Errorf("%d descriptors (fd_count %d) for a map of %d", nfds, sp.GetFdCount(), stdioFDs+len(prof.FDs)))
+	}
+	return name, prof, args, rl, nil
+}
+
+// spawnClaimed runs a SPAWN that holds its reservation (steps 4 to 9).
+func (v *vmmBackend) spawnClaimed(ctx context.Context, gen uint64, name string, prof *profile.Profile, args []string,
+	rl map[profile.Resource]uint64, sp *pb.Spawn, fds []int, res *reservation) spawnOutcome {
+	started := false
+	defer func() {
+		if !started {
+			v.slots.unclaim(res)
+		}
+	}()
+	if bad := v.checkFDs(fds, prof, res.uid); bad != nil {
+		return *bad
+	}
+	launcher, err := v.o.verifyLauncher()
+	if err != nil {
+		v.startDrain()
+		return spawnFail(pb.Status_LAUNCHER_UNVERIFIED, role.ReasonLauncherDigest, err)
+	}
+	defer func() { _ = launcher.Close() }()
+	files, rd, closeFiles, err := v.childFiles(launcher, fds)
+	if err != nil {
+		return spawnFail(pb.Status_INTERNAL, role.ReasonInternal, err)
+	}
+	defer func() { _ = rd.Close() }()
+	argv := append([]string{launcherArgv0, "--profile=" + prof.Name, "--version=" + strconv.Itoa(int(prof.Version)),
+		"--uid=" + strconv.FormatUint(uint64(res.uid), 10), "--gid=" + strconv.FormatUint(uint64(res.uid), 10)}, args...)
+	limits := &pb.LeafLimits{MemoryMax: sp.GetLimits().GetMemoryMax(), PidsMax: sp.GetLimits().GetPidsMax()}
+	c, leaf, lo := v.startInLeaf(ctx, gen, name, limits, func(cgroupFD int) (child, error) {
+		return v.o.start(&startSpec{path: launcherExecPath, argv: argv, files: files, cgroupFD: cgroupFD})
+	})
+	closeFiles()
+	if c == nil {
+		return spawnOutcome{status: lo.status, reason: lo.reason, err: lo.err, pidfd: -1}
+	}
+	defer func() { _ = leaf.Close() }()
+	// A process ran under the slot: from here the reservation is used, and
+	// the workload is reaped whatever the answer.
+	started = true
+	w := &workload{pid: c.PID(), done: make(chan struct{})}
+	v.slots.started(res, w)
+	if lo.status != pb.Status_OK {
+		v.killChild(ctx, c, leaf)
+		v.reap(c, w)
+		return spawnOutcome{status: lo.status, reason: lo.reason, err: lo.err, pidfd: -1}
+	}
+	out := v.awaitReady(ctx, c, leaf, name, prof, rl, res.uid, rd)
+	if out.status != pb.Status_OK {
+		v.killChild(ctx, c, leaf)
+		v.reap(c, w)
+		return out
+	}
+	pidfd, err := c.DupPidFD()
+	if err != nil {
+		v.killChild(ctx, c, leaf)
+		v.reap(c, w)
+		return spawnFail(pb.Status_INTERNAL, role.ReasonInternal, err)
+	}
+	v.reap(c, w)
+	out.pidfd = pidfd
+	return out
+}
+
+// childFiles builds the child's descriptors: /dev/null, standard output and
+// error, the report pipe's write end, the launcher, the profile's
+// descriptors. They are duplicates of the request's (the caller keeps and
+// closes those); close closes every one after the start. rd is the report
+// pipe's read end.
+func (v *vmmBackend) childFiles(launcher *os.File, fds []int) (files []*os.File, rd *os.File, closeFiles func(), err error) {
+	var owned []*os.File
+	closeFiles = func() {
+		for _, f := range owned {
+			_ = f.Close()
+		}
+		owned = nil
+	}
+	null, err := os.Open(devNull)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("open %s: %w", devNull, err)
+	}
+	owned = append(owned, null)
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		closeFiles()
+		return nil, nil, nil, fmt.Errorf("report pipe: %w", err)
+	}
+	owned = append(owned, wr)
+	dup := func(fd int) (*os.File, error) {
+		d, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0) // #nosec G115 -- a descriptor number
+		if err != nil {
+			return nil, err
+		}
+		f := os.NewFile(uintptr(d), "spawn")
+		owned = append(owned, f)
+		return f, nil
+	}
+	files = []*os.File{null}
+	for _, fd := range fds[:stdioFDs] {
+		f, err := dup(fd)
+		if err != nil {
+			_ = rd.Close()
+			closeFiles()
+			return nil, nil, nil, fmt.Errorf("duplicate a descriptor: %w", err)
+		}
+		files = append(files, f)
+	}
+	files = append(files, wr, launcher)
+	for _, fd := range fds[stdioFDs:] {
+		f, err := dup(fd)
+		if err != nil {
+			_ = rd.Close()
+			closeFiles()
+			return nil, nil, nil, fmt.Errorf("duplicate a descriptor: %w", err)
+		}
+		files = append(files, f)
+	}
+	return files, rd, closeFiles, nil
+}
+
+// startInLeaf starts a child in name's helper leaf under the leaf's lock:
+// the leaf is created (or re-limited) and must be unpopulated; after the
+// start it must hold only the new process. It returns the child (nil when
+// nothing started) and the open leaf (to kill it later; the caller closes
+// it), with the outcome: OK, or the refusal (a child that started but was
+// refused is returned too, for the caller to kill and reap).
+func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, name string, limits *pb.LeafLimits, start func(cgroupFD int) (child, error)) (child, cgroupfs.Dir, leafOutcome) {
+	atomic := !guard.Off(guard.HelperSpawnLeafAtomic)
+	if atomic {
+		defer v.leafLocks.lock(name)()
+	}
+	if o := v.createLeaf(gen, &pb.CreateLeaf{Kind: pb.LeafKind_LEAF_KIND_HELPER, Name: name, Limits: limits}); o.status != pb.Status_OK {
+		return nil, nil, o
+	}
+	sd, bad := v.openScope(gen)
+	if bad != nil {
+		return nil, nil, *bad
+	}
+	defer func() { _ = sd.Close() }()
+	parent, err := sd.Open(layout.HelpersDir)
+	if err != nil {
+		return nil, nil, leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+	}
+	defer func() { _ = parent.Close() }()
+	leaf, err := parent.Open(name)
+	if err != nil {
+		return nil, nil, leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = leaf.Close()
+		}
+	}()
+	ev, err := cgroupfs.ReadEvents(leaf)
+	if err != nil {
+		return nil, nil, leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+	}
+	procs, err := cgroupfs.ReadProcs(leaf)
+	if err != nil {
+		return nil, nil, leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+	}
+	if ev.Populated || len(procs) != 0 {
+		return nil, nil, leafFail(pb.Status_LEAF_BUSY, role.ReasonLeafPopulated, errors.New("the leaf holds a process"))
+	}
+	c, err := start(leaf.Fd())
+	if err != nil {
+		return nil, nil, leafFail(pb.Status_SPAWN_FAILED, role.ReasonExec, err)
+	}
+	keep = true
+	if !atomic {
+		return c, leaf, leafOutcome{status: pb.Status_OK}
+	}
+	procs, err = cgroupfs.ReadProcs(leaf)
+	if err != nil {
+		return c, leaf, leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+	}
+	if len(procs) != 1 || procs[0] != c.PID() {
+		return c, leaf, leafFail(pb.Status_LEAF_BUSY, role.ReasonLeafPopulated, fmt.Errorf("the leaf holds %v, not only the new process %d", procs, c.PID()))
+	}
+	return c, leaf, leafOutcome{status: pb.Status_OK}
+}
+
+// killChild kills a refused child and its leaf.
+func (v *vmmBackend) killChild(ctx context.Context, c child, leaf cgroupfs.Dir) {
+	_ = c.Kill()
+	if leaf != nil {
+		_ = v.killAndWait(ctx, leaf, role.DefaultKillDeadline)
+	}
+}
+
+// reap reaps c in the background and records its exit in w. The goroutine
+// ends when the child exits: every refused child was killed, and every
+// running workload lives in a leaf the agent kills at its deadline.
+func (v *vmmBackend) reap(c child, w *workload) {
+	go func() {
+		res, err := c.Reap()
+		c.Release()
+		if err != nil || res == nil {
+			// Not expected for a child of this process; the exit is
+			// recorded as unknown (no status, no signal) rather than lost.
+			res = &pb.WaitResult{Exited: true, ExitCode: -1}
+		}
+		v.slots.reaped(w, res)
+	}()
+}
+
+// awaitReady reads the launcher's report and corroborates it with the
+// child's state (steps 7 and 8).
+func (v *vmmBackend) awaitReady(ctx context.Context, c child, leaf cgroupfs.Dir, name string, prof *profile.Profile,
+	rl map[profile.Resource]uint64, uid uint32, rd *os.File) spawnOutcome {
+	dl := time.Now().Add(reportTimeout) // I/O deadlines run on the wall clock
+	if d, ok := ctx.Deadline(); ok && d.Before(dl) {
+		dl = d
+	}
+	_ = rd.SetReadDeadline(dl)
+	b, err := io.ReadAll(io.LimitReader(rd, maxReportRecords*report.Size+1))
+	if err != nil {
+		return spawnFail(pb.Status_SPAWN_FAILED, role.ReasonExec, fmt.Errorf("launcher report: %w", err))
+	}
+	recs, err := report.Decode(b)
+	if err != nil {
+		return spawnFail(pb.Status_SPAWN_FAILED, role.ReasonExec, err)
+	}
+	rec, err := report.ExecAttempted(recs)
+	if err != nil {
+		return spawnFail(pb.Status_SPAWN_FAILED, role.ReasonExec, err)
+	}
+	if err := v.checkRecord(rec, prof, uid); err != nil {
+		return spawnFail(pb.Status_READINESS_FAILED, role.ReasonReadiness, err)
+	}
+	// The report alone means only that the exec was attempted: corroborate
+	// with the child, which is not reaped, so its pid is still its own.
+	e := readinessExpect{
+		pid: c.PID(), uid: uid, gid: uid, minFilters: v.o.seccompFilters + 1,
+		cgroup: layout.ScopeCgroupPath + "/" + layout.HelpersDir + "/" + name, rlimits: rl,
+	}
+	sample, serr := sampleReadiness(v.o.Proc, e)
+	st, perr := c.Peek()
+	switch {
+	case perr != nil:
+		return spawnFail(pb.Status_INTERNAL, role.ReasonInternal, perr)
+	case st != nil && st.GetExitCode() == launcherFailExit && st.GetSignal() == 0:
+		return spawnFail(pb.Status_SPAWN_FAILED, role.ReasonExec, errors.New("the launcher exited with status 127"))
+	case serr != nil && !errors.Is(serr, errNotSampled):
+		return spawnFail(pb.Status_READINESS_FAILED, role.ReasonReadiness, serr)
+	case serr != nil && readinessRequired(prof):
+		return spawnFail(pb.Status_READINESS_FAILED, role.ReasonReadiness, serr)
+	}
+	sampled := serr == nil && st == nil
+	return spawnOutcome{status: pb.Status_OK, reason: role.ReasonNone, pidfd: -1, started: &pb.Started{
+		Pid: int32(c.PID()), StartTime: sample.startTime, SlotUid: uid, // #nosec G115 -- a pid fits in int32
+		Readiness: &pb.ReadinessReport{
+			FilterSha256: rec.FilterSHA256[:], FilterId: v.filterIDs[prof.Key()],
+			LandlockAbi: rec.LandlockABI, PostExecSampled: sampled,
+		},
+	}}
+}
+
+// launcherFailExit is the launcher's exit status when a step fails.
+const launcherFailExit = 127
+
+// readinessRequired reports whether a profile's workload must be sampled
+// running: short-lived helper workloads (a converter that may finish before
+// the sample) proceed on the report when they already exited.
+func readinessRequired(p *profile.Profile) bool { return p.UIDSource != profile.UIDHelperSlot }
+
+// checkRecord checks the ready record against the request: this profile,
+// the slot's ids, the descriptor count, a shipped build, the profile's
+// compiled filter.
+func (v *vmmBackend) checkRecord(r *report.Record, p *profile.Profile, uid uint32) error {
+	want, ok := v.filters[p.Key()]
+	switch {
+	case r.ProfileID != p.ID || r.ProfileVersion != p.Version:
+		return fmt.Errorf("%w: the report names profile %d/%d", errReadiness, r.ProfileID, r.ProfileVersion)
+	case r.UID != uid || r.GID != uid || r.NGroups != 0:
+		return fmt.Errorf("%w: the report names uid %d gid %d and %d groups", errReadiness, r.UID, r.GID, r.NGroups)
+	case int(r.NFDs) != len(p.FDs):
+		return fmt.Errorf("%w: the report names %d descriptors", errReadiness, r.NFDs)
+	case r.Flags&report.FlagTestBuild != 0:
+		return fmt.Errorf("%w: the launcher is a test build", errReadiness)
+	case !ok || r.FilterSHA256 != want:
+		return fmt.Errorf("%w: the report names another filter", errReadiness)
+	}
+	return nil
+}
+
+// profileFilters returns the compiled filter digest and id of every
+// profile the helper may spawn, from the launcher's golden files.
+func profileFilters() (map[string][32]byte, map[string]string, error) {
+	sums, ids := map[string][32]byte{}, map[string]string{}
+	for _, p := range profile.All() {
+		if p.TestOnly {
+			continue
+		}
+		f, err := golden.Load(strings.TrimSuffix(golden.FileName(p.Name, p.Version), ".json"))
+		if err != nil {
+			return nil, nil, err
+		}
+		b, err := hex.DecodeString(f.SHA256)
+		if err != nil || len(b) != 32 {
+			return nil, nil, fmt.Errorf("golden %s: a malformed filter digest", p.Key())
+		}
+		var s [32]byte
+		copy(s[:], b)
+		sums[p.Key()], ids[p.Key()] = s, f.FilterID
+	}
+	return sums, ids, nil
+}
+
+// checkFDs checks the request's descriptors against the profile's map
+// (step 4).
+func (v *vmmBackend) checkFDs(fds []int, p *profile.Profile, uid uint32) *spawnOutcome {
+	fail := func(s pb.Status, reason string, err error) *spawnOutcome {
+		o := spawnFail(s, reason, err)
+		return &o
+	}
+	for i, fd := range fds[:stdioFDs] {
+		if err := fdShape(fd, profile.FDPipe, profile.AccessWrite); err != nil {
+			return fail(pb.Status_BAD_REQUEST, role.ReasonFDMap, fmt.Errorf("standard stream %d: %w", i+1, err))
+		}
+	}
+	var devs map[uint64]bool
+	for i, want := range p.FDs {
+		fd := fds[stdioFDs+i]
+		if err := fdShape(fd, want.Kind, want.Access); err != nil {
+			return fail(pb.Status_BAD_REQUEST, role.ReasonFDMap, fmt.Errorf("profile descriptor %d: %w", profile.FirstProfileFD+i, err))
+		}
+		if want.Kind != profile.FDRegular {
+			continue
+		}
+		if devs == nil {
+			var err error
+			if devs, err = v.o.PoolDevices(); err != nil {
+				return fail(pb.Status_INTERNAL, role.ReasonInternal, err)
+			}
+		}
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return fail(pb.Status_BAD_REQUEST, role.ReasonFDMap, err)
+		}
+		if !devs[st.Dev] {
+			return fail(pb.Status_TARGET_MISMATCH, role.ReasonTarget, fmt.Errorf("profile descriptor %d is not on a configured pool", profile.FirstProfileFD+i))
+		}
+		if guard.Off(guard.SlotACLRequired) {
+			continue
+		}
+		acl, err := v.o.getACL(fd)
+		if err == nil {
+			err = slotACL(acl, uid)
+		}
+		if err != nil {
+			return fail(pb.Status_TARGET_MISMATCH, role.ReasonSlotACL, fmt.Errorf("profile descriptor %d: %w", profile.FirstProfileFD+i, err))
+		}
+	}
+	return nil
+}
+
+// fdShape checks a descriptor's type and access mode (an O_PATH descriptor
+// is none).
+func fdShape(fd int, kind profile.FDKind, access profile.Access) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0) // #nosec G115 -- a descriptor number
+	if err != nil {
+		return err
+	}
+	switch {
+	case kind == profile.FDRegular && st.Mode&unix.S_IFMT != unix.S_IFREG:
+		return errors.New("not a regular file")
+	case kind == profile.FDPipe && st.Mode&unix.S_IFMT != unix.S_IFIFO:
+		return errors.New("not a pipe")
+	case fl&unix.O_PATH != 0:
+		return errors.New("an O_PATH descriptor")
+	case fl&unix.O_ACCMODE != int(access):
+		return fmt.Errorf("access mode %d, want %d", fl&unix.O_ACCMODE, access)
+	}
+	return nil
+}
+
+// POSIX access ACLs (the system.posix_acl_access extended attribute).
+const (
+	aclXattr   = "system.posix_acl_access"
+	aclVersion = 2
+	aclUser    = 0x02
+	aclEntry   = 8
+	aclHeader  = 4
+	maxACL     = 4096
+)
+
+// getACL reads a descriptor's access ACL.
+func getACL(fd int) ([]byte, error) {
+	buf := make([]byte, maxACL)
+	n, err := unix.Fgetxattr(fd, aclXattr, buf)
+	if errors.Is(err, unix.ENODATA) {
+		return nil, errors.New("no access ACL")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the access ACL: %w", err)
+	}
+	return buf[:n], nil
+}
+
+// slotACL checks that an access ACL holds exactly one named-user entry,
+// for uid.
+func slotACL(b []byte, uid uint32) error {
+	if len(b) < aclHeader || (len(b)-aclHeader)%aclEntry != 0 || binary.LittleEndian.Uint32(b) != aclVersion {
+		return errors.New("a malformed access ACL")
+	}
+	users := 0
+	for off := aclHeader; off < len(b); off += aclEntry {
+		if binary.LittleEndian.Uint16(b[off:]) != aclUser {
+			continue
+		}
+		users++
+		if id := binary.LittleEndian.Uint32(b[off+4:]); id != uid {
+			return fmt.Errorf("a named-user entry for uid %d, not the slot's %d", id, uid)
+		}
+	}
+	if users != 1 {
+		return fmt.Errorf("%d named-user entries, want exactly one for the slot uid %d", users, uid)
+	}
+	return nil
+}
+
+// wait serves WAIT: the operation's exit status, kept until the slot is
+// released, or "running" once timeout passes.
+func (v *vmmBackend) wait(ctx context.Context, opID []byte, req *pb.Wait) (*pb.WaitResult, *slotOutcome) {
+	if len(opID) != len(opKey{}) {
+		return nil, slotFail(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("WAIT needs an operation id"))
+	}
+	d := time.Duration(req.GetTimeoutMs()) * time.Millisecond
+	if d > role.MaxWaitTimeout {
+		return nil, slotFail(pb.Status_OUT_OF_RANGE, role.ReasonRange, fmt.Errorf("a %v wait", d))
+	}
+	var op opKey
+	copy(op[:], opID)
+	w, so := v.slots.workloadOf(op)
+	if so != nil {
+		return nil, so
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-w.done:
+		return v.slots.collect(op, w), nil
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return &pb.WaitResult{}, nil
+}
+
+// reserve serves RESERVE_SLOT.
+func (v *vmmBackend) reserve(opID []byte) (*pb.SlotInfo, *slotOutcome) {
+	if v.draining.Load() {
+		return nil, slotFail(pb.Status_BUSY, role.ReasonDraining, nil)
+	}
+	if len(opID) != len(opKey{}) {
+		return nil, slotFail(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("RESERVE_SLOT needs an operation id"))
+	}
+	var op opKey
+	copy(op[:], opID)
+	return v.slots.reserve(op)
+}
+
+// slotsInUse lists the uids of the processes in the helper leaves (a
+// workload an earlier helper process started): those slot uids are never
+// handed out. An absent scope holds none.
+func (v *vmmBackend) slotsInUse() (map[uint32]bool, error) {
+	out := map[uint32]bool{}
+	sd, err := v.o.OpenScope()
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sd.Close() }()
+	helpers, err := sd.Open(layout.HelpersDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = helpers.Close() }()
+	kids, err := helpers.Children()
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range kids {
+		leaf, err := helpers.Open(k)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		pids, err := cgroupfs.ReadProcs(leaf)
+		_ = leaf.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, pid := range pids {
+			p, err := readProc(v.o.Proc, pid)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range p.uids {
+				out[id] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+// poolDevices returns the devices of the configured pools' mount points.
+func poolDevices(mounts []string) (map[uint64]bool, error) {
+	out := map[uint64]bool{}
+	for _, m := range mounts {
+		var st unix.Stat_t
+		if err := unix.Stat(m, &st); err != nil {
+			return nil, fmt.Errorf("pool %s: %w", m, err)
+		}
+		out[st.Dev] = true
+	}
+	return out, nil
+}

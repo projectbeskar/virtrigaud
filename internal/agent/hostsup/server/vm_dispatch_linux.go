@@ -20,6 +20,9 @@ package server
 
 import (
 	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"time"
 
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
@@ -41,7 +44,9 @@ func (s *Server) initVM() {
 		s.scope = newScopeBackend(*s.o.Scope, s.o.Config, s.o.Log)
 	}
 	if s.o.Role == role.VMM && s.o.VMM != nil {
-		s.vmm = newVMMBackend(*s.o.VMM, s.o.Config)
+		o := *s.o.VMM
+		o.seccompFilters = int(s.o.SeccompFilters)
+		s.vmm = newVMMBackend(o, s.o.Config)
 	}
 }
 
@@ -75,6 +80,12 @@ func (s *Server) dispatchVM(x *exchange) (status pb.Status, reason string, resp 
 			return 0, "", nil, false
 		}
 		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Scan{Scan: s.vmm.scan()}}, true
+	case role.VerbReserveSlot, role.VerbWait, role.VerbSpawn:
+		if s.vmm == nil {
+			return 0, "", nil, false
+		}
+		status, reason, resp = s.dispatchSlot(ctx, x)
+		return status, reason, resp, true
 	case role.VerbCreateLeaf:
 		if s.vmm != nil {
 			o := s.vmm.createLeaf(gen, req.GetCreateLeaf())
@@ -89,11 +100,19 @@ func (s *Server) dispatchVM(x *exchange) (status pb.Status, reason string, resp 
 		if s.vmm != nil {
 			o := s.vmm.killHelpers(ctx, gen, req.GetKillHelpers())
 			lo = &o
+			if o.status == pb.Status_OK {
+				s.releaseSlots(ctx, x, req.GetKillHelpers().GetOpId(), true)
+			}
 		}
 	case role.VerbRemoveLeaf:
 		if s.vmm != nil {
 			o := s.vmm.removeLeaf(gen, req.GetRemoveLeaf())
 			lo = &o
+			if rl := req.GetRemoveLeaf(); o.status == pb.Status_OK && rl.GetKind() == pb.LeafKind_LEAF_KIND_HELPER {
+				if op, err := hex.DecodeString(rl.GetName()); err == nil {
+					s.releaseSlots(ctx, x, op, false)
+				}
+			}
 		}
 	}
 	if lo == nil {
@@ -105,6 +124,58 @@ func (s *Server) dispatchVM(x *exchange) (status pb.Status, reason string, resp 
 		return lo.status, lo.reason, nil, true
 	}
 	return lo.status, lo.reason, &pb.Response{Result: &pb.Response_Leaf{Leaf: lo.leaf}}, true
+}
+
+// dispatchSlot answers RESERVE_SLOT, SPAWN and WAIT.
+func (s *Server) dispatchSlot(ctx context.Context, x *exchange) (pb.Status, string, *pb.Response) {
+	req := x.req
+	switch x.verb {
+	case role.VerbReserveSlot:
+		info, so := s.vmm.reserve(req.GetOpId())
+		if so != nil {
+			s.logRefusal(x, so.status, so.err)
+			return so.status, so.reason, nil
+		}
+		x.rec.Target = fmt.Sprintf("slot %d", info.GetSlotUid())
+		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Slot{Slot: info}}
+	case role.VerbWait:
+		res, so := s.vmm.wait(ctx, req.GetOpId(), req.GetWait())
+		if so != nil {
+			s.logRefusal(x, so.status, so.err)
+			return so.status, so.reason, nil
+		}
+		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Wait{Wait: res}}
+	}
+	out := s.vmm.spawn(ctx, req.GetScopeGeneration(), req.GetOpId(), req.GetSpawn(), x.fds)
+	x.rec.Target = out.target
+	if out.status != pb.Status_OK {
+		if out.err == nil {
+			out.err = errors.New(out.reason)
+		}
+		s.logRefusal(x, out.status, out.err)
+		return out.status, out.reason, nil
+	}
+	x.respFDs = []int{out.pidfd}
+	return out.status, out.reason, &pb.Response{Result: &pb.Response_Started{Started: out.started}}
+}
+
+// releaseSlots releases the slot of op (all slots when op is empty and all
+// is set) after its leaf was killed or removed; a slot that cannot be
+// released yet (its workload not reaped, its sweep failed) is logged and
+// released by a later request.
+func (s *Server) releaseSlots(ctx context.Context, x *exchange, op []byte, all bool) {
+	var err error
+	switch {
+	case len(op) == len(opKey{}):
+		var k opKey
+		copy(k[:], op)
+		err = s.vmm.slots.release(ctx, k)
+	case len(op) == 0 && all:
+		err = s.vmm.slots.releaseAll(ctx)
+	}
+	if err != nil {
+		s.o.Log.Info("workload slot not released yet", "role", s.o.Role.String(), "verb", x.verb.String(), "cause", err.Error())
+	}
 }
 
 // logRefusal logs the cause of a refused scope or leaf verb (the answer

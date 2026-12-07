@@ -33,6 +33,7 @@ import (
 type sandbox struct {
 	procSubset, protectProc string
 	protectCgroups          bool
+	privateTmp              bool
 	readWrite               []string
 	tmpfs                   []string
 	bound                   []string
@@ -57,6 +58,7 @@ func sandboxOf(u unit) sandbox {
 	}
 	return sandbox{
 		procSubset: first("ProcSubset"), protectProc: first("ProtectProc"), protectCgroups: first("ProtectControlGroups") == "yes",
+		privateTmp: first("PrivateTmp") == "yes",
 		readWrite: words("ReadWritePaths"), tmpfs: words("TemporaryFileSystem"), bound: append(words("BindReadOnlyPaths"), words("BindPaths")...),
 	}
 }
@@ -94,7 +96,11 @@ func sandboxProblems(paths []server.HostPath, sb sandbox) []string {
 		if anyUnder(p, sb.tmpfs) && !anyUnder(p, sb.bound) {
 			out = append(out, fmt.Sprintf("%s: hidden by TemporaryFileSystem=", p))
 		}
-		if hp.Write && !anyUnder(p, sb.readWrite) {
+		// ProtectSystem=strict leaves the API file systems under /dev
+		// writable, and PrivateTmp= gives the unit its own writable /tmp
+		// and /var/tmp.
+		writable := anyUnder(p, sb.readWrite) || under(p, "/dev") || (sb.privateTmp && anyUnder(p, []string{"/tmp", "/var/tmp"}))
+		if hp.Write && !writable {
 			why := "ProtectSystem=strict"
 			if sb.protectCgroups && under(p, "/sys/fs/cgroup") {
 				why = "ProtectControlGroups=yes"
@@ -129,17 +135,19 @@ func TestSandboxProblems(t *testing.T) {
 		{Path: "/run/systemd/private", Connect: true},
 		{Path: "/sys/fs/cgroup/vrtg.slice", Write: true},
 		{Path: "/proc/self/mountinfo"},
+		{Path: "/tmp", Write: true},
 	}
-	ok := sandbox{procSubset: "all", protectProc: "default", protectCgroups: true, readWrite: []string{"/sys/fs/cgroup/vrtg.slice"}}
+	ok := sandbox{procSubset: "all", protectProc: "default", protectCgroups: true, readWrite: []string{"/sys/fs/cgroup/vrtg.slice"}, privateTmp: true}
 	if p := sandboxProblems(paths, ok); len(p) != 0 {
 		t.Errorf("a fitting sandbox: %v", p)
 	}
 	for name, sb := range map[string]sandbox{
-		"ProcSubset=pid":        {procSubset: "pid", protectProc: "default", protectCgroups: true, readWrite: ok.readWrite},
-		"ProtectProc":           {procSubset: "all", protectProc: "invisible", protectCgroups: true, readWrite: ok.readWrite},
-		"read-only cgroups":     {procSubset: "all", protectProc: "default", protectCgroups: true},
-		"/run hidden":           {procSubset: "all", protectProc: "default", protectCgroups: true, readWrite: ok.readWrite, tmpfs: []string{"/run"}},
-		"/run hidden but bound": {procSubset: "all", protectProc: "default", protectCgroups: true, readWrite: ok.readWrite, tmpfs: []string{"/run"}, bound: []string{"/run/systemd/notify"}},
+		"ProcSubset=pid":        {procSubset: "pid", protectProc: "default", protectCgroups: true, readWrite: ok.readWrite, privateTmp: true},
+		"ProtectProc":           {procSubset: "all", protectProc: "invisible", protectCgroups: true, readWrite: ok.readWrite, privateTmp: true},
+		"read-only cgroups":     {procSubset: "all", protectProc: "default", protectCgroups: true, privateTmp: true},
+		"/run hidden":           {procSubset: "all", protectProc: "default", protectCgroups: true, readWrite: ok.readWrite, tmpfs: []string{"/run"}, privateTmp: true},
+		"/run hidden but bound": {procSubset: "all", protectProc: "default", protectCgroups: true, readWrite: ok.readWrite, tmpfs: []string{"/run"}, bound: []string{"/run/systemd/notify"}, privateTmp: true},
+		"/tmp shared":           {procSubset: "all", protectProc: "default", protectCgroups: true, readWrite: ok.readWrite},
 	} {
 		if p := sandboxProblems(paths, sb); len(p) != 1 {
 			t.Errorf("%s: %d problems %v, want 1", name, len(p), p)

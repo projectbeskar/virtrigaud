@@ -90,6 +90,19 @@ func RoleHostPaths(r role.Role) []HostPath {
 			HostPath{Path: "/proc/self/fd"},
 			// The VMM scan lists every process.
 			HostPath{Path: defaultProc, OtherProcesses: true, List: true},
+			// SPAWN: the launcher, the workload's standard input, the
+			// readiness sample of every thread, the cgroup and the
+			// limits, and the helper's own executable (a change on disk
+			// makes it restart).
+			HostPath{Path: LauncherPath},
+			HostPath{Path: devNull},
+			HostPath{Path: procPID + "/task", OtherProcesses: true},
+			HostPath{Path: procPID + "/limits", OtherProcesses: true},
+			HostPath{Path: anchor.SelfExe},
+			// A released slot is swept from the unit's private /tmp and
+			// /dev/shm.
+			HostPath{Path: sweepTmp, Write: true},
+			HostPath{Path: sweepShm, Write: true},
 		)
 	}
 	return common

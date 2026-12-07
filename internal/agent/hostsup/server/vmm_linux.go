@@ -23,12 +23,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/anchor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/cgroupfs"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
@@ -61,9 +64,34 @@ type VMMOptions struct {
 	// ScanEvery is the shortest time between two scans; callers within it
 	// share the last result (default DefaultScanEvery).
 	ScanEvery time.Duration
+	// LauncherPath is the launcher (default LauncherPath).
+	LauncherPath string
+	// LauncherSHA256 is the launcher's pinned digest, embedded by the
+	// helper's build; without it every SPAWN answers LAUNCHER_UNVERIFIED.
+	LauncherSHA256 []byte
+	// SweepDirs are swept of a released slot uid's files (default
+	// DefaultSweepDirs).
+	SweepDirs []string
+	// PoolDevices returns the devices of the configured pools (default: the
+	// configured pool mount points' devices).
+	PoolDevices func() (map[uint64]bool, error)
+	// SelfExe is the link to the helper's own executable (default
+	// /proc/self/exe).
+	SelfExe string
+
+	// start starts a launcher (default processStarter{}.start).
+	start starter
+	// verifyLauncher opens the verified launcher (default: the launcher
+	// check of LauncherPath and LauncherSHA256).
+	verifyLauncher func() (*os.File, error)
+	// getACL reads a descriptor's access ACL (default getACL).
+	getACL func(fd int) ([]byte, error)
+	// seccompFilters is the helper's own seccomp filter count
+	// (Options.SeccompFilters).
+	seccompFilters int
 }
 
-// vmmBackend serves the vmm role's leaf and scan verbs.
+// vmmBackend serves the vmm role's leaf, slot, spawn, wait and scan verbs.
 type vmmBackend struct {
 	o   VMMOptions
 	cfg *config.Config
@@ -72,6 +100,22 @@ type vmmBackend struct {
 	scanMu   sync.Mutex
 	lastScan *pb.ScanResult
 	lastAt   time.Time
+
+	// slots are the workload slots; leafLocks serialise SPAWNs per leaf.
+	slots     *slotTable
+	leafLocks leafLocks
+	// filters and filterIDs are the profiles' compiled filters; filterErr
+	// refuses every SPAWN when they could not be read.
+	filters   map[string][32]byte
+	filterIDs map[string]string
+	filterErr error
+	// self tells whether the helper's own binary changed on disk.
+	self interface{ changed() bool }
+	// draining is set once the binary or the launcher changed: no new slot
+	// or workload; drain is closed then, once.
+	draining  atomic.Bool
+	drainOnce sync.Once
+	drain     chan struct{}
 }
 
 // newVMMBackend fills in the defaults.
@@ -93,7 +137,60 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 	if o.ScanEvery <= 0 {
 		o.ScanEvery = DefaultScanEvery
 	}
-	return &vmmBackend{o: o, cfg: cfg}
+	if o.LauncherPath == "" {
+		o.LauncherPath = LauncherPath
+	}
+	if o.SweepDirs == nil {
+		o.SweepDirs = DefaultSweepDirs
+	}
+	if o.PoolDevices == nil {
+		mounts := make([]string, 0, len(cfg.Pools))
+		for _, p := range cfg.Pools {
+			mounts = append(mounts, p.Mount)
+		}
+		o.PoolDevices = func() (map[uint64]bool, error) { return poolDevices(mounts) }
+	}
+	if o.SelfExe == "" {
+		o.SelfExe = anchor.SelfExe
+	}
+	if o.start == nil {
+		o.start = processStarter{}.start
+	}
+	if o.verifyLauncher == nil {
+		lc := launcherCheck{path: o.LauncherPath, pin: o.LauncherSHA256}
+		o.verifyLauncher = lc.open
+	}
+	if o.getACL == nil {
+		o.getACL = getACL
+	}
+	v := &vmmBackend{o: o, cfg: cfg, drain: make(chan struct{})}
+	v.filters, v.filterIDs, v.filterErr = profileFilters()
+	if self, err := readSelf(o.SelfExe); err != nil {
+		// Without its own identity the helper cannot tell a stale binary:
+		// it refuses SPAWN and restarts.
+		v.self = alwaysChanged{}
+	} else {
+		v.self = self
+	}
+	slots := min(int(cfg.Slots), int(cfg.SlotUIDs.Count))
+	v.slots = newSlotTable(cfg.SlotUIDs.Base, cfg.SlotUIDs.Count, slots, o.Now,
+		func(uid uint32) error { return sweepOwned(o.SweepDirs, uid) }, v.slotsInUse)
+	return v
+}
+
+// alwaysChanged is the self check of a helper that could not read its own
+// executable.
+type alwaysChanged struct{}
+
+func (alwaysChanged) changed() bool { return true }
+
+// startDrain makes the backend refuse new slots and workloads and signals
+// the server to exit for a restart once the running workloads are done.
+func (v *vmmBackend) startDrain() {
+	v.drainOnce.Do(func() {
+		v.draining.Store(true)
+		close(v.drain)
+	})
 }
 
 // leafOutcome is a leaf verb's answer.
