@@ -474,9 +474,18 @@ func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, name string, l
 func (v *vmmBackend) killChild(ctx context.Context, c child, leaf cgroupfs.Dir) {
 	_ = c.Kill()
 	if leaf != nil {
-		_ = v.killAndWait(ctx, leaf, role.DefaultKillDeadline)
+		// The request's deadline may be what refused the child: the kill
+		// gets its own bound.
+		kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killMargin)
+		defer cancel()
+		_ = v.killAndWait(kctx, leaf, killMargin)
 	}
 }
+
+// killMargin bounds the wait for a refused child's leaf to empty: the
+// child was killed through its pidfd first, so the leaf empties at once
+// unless the child had already started others.
+const killMargin = 2 * time.Second
 
 // reap reaps c in the background and records its exit in w. The goroutine
 // ends when the child exits: every refused child was killed, and every
