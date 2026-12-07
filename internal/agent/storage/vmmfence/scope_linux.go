@@ -89,6 +89,19 @@ func NewScope(o ScopeOptions) (*Scope, error) {
 // Valid reports whether s was built by NewScope.
 func (s *Scope) Valid() bool { return s != nil && s.built }
 
+// Generation returns the verified scope's generation, which the vmm
+// helper's leaf and spawn verbs take; an unverified scope is unknown.
+func (s *Scope) Generation() (uint64, error) {
+	if !s.Valid() {
+		return 0, unknown("the fence was not built by NewScope")
+	}
+	gen, ok := s.o.Source.VerifiedScope()
+	if !ok {
+		return 0, unknown("the VM scope is not verified")
+	}
+	return gen, nil
+}
+
 var _ Fence = (*Scope)(nil)
 
 // unknown wraps ErrUnknown.

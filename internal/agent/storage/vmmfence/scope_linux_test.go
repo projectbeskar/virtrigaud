@@ -255,3 +255,20 @@ func TestZeroScopeUnknown(t *testing.T) {
 		t.Error("a zero Scope is valid")
 	}
 }
+
+// TestScopeGeneration: the generation is the watcher's while the scope is
+// verified; unverified, or a Scope not built by NewScope, is unknown.
+func TestScopeGeneration(t *testing.T) {
+	h := newFence(t)
+	if gen, err := h.f.Generation(); err != nil || gen != h.src.gen {
+		t.Fatalf("verified: %d, %v", gen, err)
+	}
+	h.src.ok = false
+	if _, err := h.f.Generation(); !errors.Is(err, ErrUnknown) {
+		t.Errorf("unverified: %v", err)
+	}
+	var z Scope
+	if _, err := z.Generation(); !errors.Is(err, ErrUnknown) {
+		t.Errorf("zero Scope: %v", err)
+	}
+}

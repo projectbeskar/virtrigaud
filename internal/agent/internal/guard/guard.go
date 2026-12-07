@@ -1340,6 +1340,8 @@ const (
 	SlotACLRequired Name = "slot-acl-required"
 	// HelperWaitKeepsStatus: a workload's exit status is kept after a wait returned it, until its slot is released.
 	HelperWaitKeepsStatus Name = "helper-wait-keeps-status"
+	// RunnerACLRemovedBeforePublish: before a helper runner returns a workload's files, it removes their access ACL, resets the mode to 0600 and verifies both, so nothing is hashed or published while the slot uid can reach it.
+	RunnerACLRemovedBeforePublish Name = "runner-acl-removed-before-publish"
 )
 
 // All lists every guard, in a fixed order.
@@ -1527,5 +1529,6 @@ func All() []Name {
 		WatcherTwoSignalMissing, FenceScopeVerified, FenceAgentReread, RunnerRequiresFence, ScopeMountOrderReported, MountIdentityExt4Only,
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
+		RunnerACLRemovedBeforePublish,
 	}
 }
