@@ -1,0 +1,2150 @@
+{
+ "profile": "selftest",
+ "version": 1,
+ "id": 1,
+ "filter_id": "selftest/1/x86_64/ae5550d5f2e4f045",
+ "sha256": "ae5550d5f2e4f0453730a009c08b6a18e37015f92902c459852c9fbe49b525ed",
+ "program": [
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 4
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 112,
+   "k": 3221225534
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 0
+  },
+  {
+   "code": 69,
+   "jt": 110,
+   "jf": 0,
+   "k": 1073741824
+  },
+  {
+   "code": 21,
+   "jt": 108,
+   "jf": 0,
+   "k": 0
+  },
+  {
+   "code": 21,
+   "jt": 61,
+   "jf": 0,
+   "k": 1
+  },
+  {
+   "code": 21,
+   "jt": 106,
+   "jf": 0,
+   "k": 3
+  },
+  {
+   "code": 21,
+   "jt": 105,
+   "jf": 0,
+   "k": 13
+  },
+  {
+   "code": 21,
+   "jt": 104,
+   "jf": 0,
+   "k": 14
+  },
+  {
+   "code": 21,
+   "jt": 67,
+   "jf": 0,
+   "k": 16
+  },
+  {
+   "code": 21,
+   "jt": 102,
+   "jf": 0,
+   "k": 39
+  },
+  {
+   "code": 21,
+   "jt": 103,
+   "jf": 0,
+   "k": 41
+  },
+  {
+   "code": 21,
+   "jt": 102,
+   "jf": 0,
+   "k": 42
+  },
+  {
+   "code": 21,
+   "jt": 101,
+   "jf": 0,
+   "k": 49
+  },
+  {
+   "code": 21,
+   "jt": 100,
+   "jf": 0,
+   "k": 53
+  },
+  {
+   "code": 21,
+   "jt": 64,
+   "jf": 0,
+   "k": 56
+  },
+  {
+   "code": 21,
+   "jt": 98,
+   "jf": 0,
+   "k": 59
+  },
+  {
+   "code": 21,
+   "jt": 95,
+   "jf": 0,
+   "k": 60
+  },
+  {
+   "code": 21,
+   "jt": 65,
+   "jf": 0,
+   "k": 72
+  },
+  {
+   "code": 21,
+   "jt": 95,
+   "jf": 0,
+   "k": 82
+  },
+  {
+   "code": 21,
+   "jt": 94,
+   "jf": 0,
+   "k": 83
+  },
+  {
+   "code": 21,
+   "jt": 93,
+   "jf": 0,
+   "k": 85
+  },
+  {
+   "code": 21,
+   "jt": 92,
+   "jf": 0,
+   "k": 86
+  },
+  {
+   "code": 21,
+   "jt": 91,
+   "jf": 0,
+   "k": 87
+  },
+  {
+   "code": 21,
+   "jt": 90,
+   "jf": 0,
+   "k": 88
+  },
+  {
+   "code": 21,
+   "jt": 89,
+   "jf": 0,
+   "k": 101
+  },
+  {
+   "code": 21,
+   "jt": 86,
+   "jf": 0,
+   "k": 102
+  },
+  {
+   "code": 21,
+   "jt": 85,
+   "jf": 0,
+   "k": 115
+  },
+  {
+   "code": 21,
+   "jt": 84,
+   "jf": 0,
+   "k": 118
+  },
+  {
+   "code": 21,
+   "jt": 83,
+   "jf": 0,
+   "k": 120
+  },
+  {
+   "code": 21,
+   "jt": 82,
+   "jf": 0,
+   "k": 124
+  },
+  {
+   "code": 21,
+   "jt": 81,
+   "jf": 0,
+   "k": 125
+  },
+  {
+   "code": 21,
+   "jt": 82,
+   "jf": 0,
+   "k": 133
+  },
+  {
+   "code": 21,
+   "jt": 81,
+   "jf": 0,
+   "k": 135
+  },
+  {
+   "code": 21,
+   "jt": 80,
+   "jf": 0,
+   "k": 155
+  },
+  {
+   "code": 21,
+   "jt": 63,
+   "jf": 0,
+   "k": 157
+  },
+  {
+   "code": 21,
+   "jt": 67,
+   "jf": 0,
+   "k": 158
+  },
+  {
+   "code": 21,
+   "jt": 77,
+   "jf": 0,
+   "k": 165
+  },
+  {
+   "code": 21,
+   "jt": 74,
+   "jf": 0,
+   "k": 218
+  },
+  {
+   "code": 21,
+   "jt": 73,
+   "jf": 0,
+   "k": 231
+  },
+  {
+   "code": 21,
+   "jt": 74,
+   "jf": 0,
+   "k": 248
+  },
+  {
+   "code": 21,
+   "jt": 73,
+   "jf": 0,
+   "k": 250
+  },
+  {
+   "code": 21,
+   "jt": 66,
+   "jf": 0,
+   "k": 257
+  },
+  {
+   "code": 21,
+   "jt": 71,
+   "jf": 0,
+   "k": 258
+  },
+  {
+   "code": 21,
+   "jt": 70,
+   "jf": 0,
+   "k": 259
+  },
+  {
+   "code": 21,
+   "jt": 69,
+   "jf": 0,
+   "k": 263
+  },
+  {
+   "code": 21,
+   "jt": 68,
+   "jf": 0,
+   "k": 264
+  },
+  {
+   "code": 21,
+   "jt": 67,
+   "jf": 0,
+   "k": 265
+  },
+  {
+   "code": 21,
+   "jt": 66,
+   "jf": 0,
+   "k": 266
+  },
+  {
+   "code": 21,
+   "jt": 65,
+   "jf": 0,
+   "k": 272
+  },
+  {
+   "code": 21,
+   "jt": 64,
+   "jf": 0,
+   "k": 298
+  },
+  {
+   "code": 21,
+   "jt": 61,
+   "jf": 0,
+   "k": 302
+  },
+  {
+   "code": 21,
+   "jt": 62,
+   "jf": 0,
+   "k": 308
+  },
+  {
+   "code": 21,
+   "jt": 61,
+   "jf": 0,
+   "k": 310
+  },
+  {
+   "code": 21,
+   "jt": 60,
+   "jf": 0,
+   "k": 311
+  },
+  {
+   "code": 21,
+   "jt": 59,
+   "jf": 0,
+   "k": 312
+  },
+  {
+   "code": 21,
+   "jt": 58,
+   "jf": 0,
+   "k": 316
+  },
+  {
+   "code": 21,
+   "jt": 57,
+   "jf": 0,
+   "k": 317
+  },
+  {
+   "code": 21,
+   "jt": 56,
+   "jf": 0,
+   "k": 321
+  },
+  {
+   "code": 21,
+   "jt": 53,
+   "jf": 0,
+   "k": 322
+  },
+  {
+   "code": 21,
+   "jt": 54,
+   "jf": 0,
+   "k": 323
+  },
+  {
+   "code": 21,
+   "jt": 53,
+   "jf": 0,
+   "k": 425
+  },
+  {
+   "code": 21,
+   "jt": 52,
+   "jf": 0,
+   "k": 434
+  },
+  {
+   "code": 21,
+   "jt": 52,
+   "jf": 0,
+   "k": 435
+  },
+  {
+   "code": 21,
+   "jt": 51,
+   "jf": 0,
+   "k": 437
+  },
+  {
+   "code": 21,
+   "jt": 49,
+   "jf": 0,
+   "k": 438
+  },
+  {
+   "code": 6,
+   "jt": 0,
+   "jf": 0,
+   "k": 327718
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 20
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 3,
+   "k": 0
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 16
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 1,
+   "k": 1
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 41
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 20
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 41,
+   "k": 0
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 16
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 39,
+   "k": 100
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 36
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 24
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 36,
+   "k": 21523
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 33
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 16
+  },
+  {
+   "code": 84,
+   "jt": 0,
+   "jf": 0,
+   "k": 65536
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 32,
+   "k": 65536
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 29
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 28
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 3,
+   "k": 0
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 24
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 1,
+   "k": 1
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 24
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 28
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 3,
+   "k": 0
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 24
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 1,
+   "k": 3
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 19
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 28
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 19,
+   "k": 0
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 24
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 17,
+   "k": 1
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 14
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 20
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 14,
+   "k": 0
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 16
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 12,
+   "k": 15
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 9
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 20
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 9,
+   "k": 0
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 16
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 7,
+   "k": 4098
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 4
+  },
+  {
+   "code": 32,
+   "jt": 0,
+   "jf": 0,
+   "k": 32
+  },
+  {
+   "code": 84,
+   "jt": 0,
+   "jf": 0,
+   "k": 4194368
+  },
+  {
+   "code": 21,
+   "jt": 0,
+   "jf": 3,
+   "k": 0
+  },
+  {
+   "code": 5,
+   "jt": 0,
+   "jf": 0,
+   "k": 0
+  },
+  {
+   "code": 6,
+   "jt": 0,
+   "jf": 0,
+   "k": 2147418112
+  },
+  {
+   "code": 6,
+   "jt": 0,
+   "jf": 0,
+   "k": 2147483648
+  },
+  {
+   "code": 6,
+   "jt": 0,
+   "jf": 0,
+   "k": 327681
+  },
+  {
+   "code": 6,
+   "jt": 0,
+   "jf": 0,
+   "k": 327718
+  }
+ ],
+ "probes": [
+  {
+   "name": "read-badfd",
+   "syscall": "read",
+   "nr": 0,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EBADF"
+  },
+  {
+   "name": "write-stdout",
+   "syscall": "write",
+   "nr": 1,
+   "arch": 3221225534,
+   "args": [
+    "0x1",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "ok"
+  },
+  {
+   "name": "write-report-fd",
+   "syscall": "write",
+   "nr": 1,
+   "arch": 3221225534,
+   "args": [
+    "0x64",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EBADF"
+  },
+  {
+   "name": "write-stderr",
+   "syscall": "write",
+   "nr": 1,
+   "arch": 3221225534,
+   "args": [
+    "0x2",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "write-profile-fd",
+   "syscall": "write",
+   "nr": 1,
+   "arch": 3221225534,
+   "args": [
+    "0x3",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "write-report-fd-high-word",
+   "syscall": "write",
+   "nr": 1,
+   "arch": 3221225534,
+   "args": [
+    "0x100000064",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "openat-read",
+   "syscall": "openat",
+   "nr": 257,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffff9c",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EFAULT"
+  },
+  {
+   "name": "openat-creat",
+   "syscall": "openat",
+   "nr": 257,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffff9c",
+    "0x0",
+    "0x40",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "openat-tmpfile",
+   "syscall": "openat",
+   "nr": 257,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffff9c",
+    "0x0",
+    "0x410000",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "openat-flags-high-word",
+   "syscall": "openat",
+   "nr": 257,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffff9c",
+    "0x0",
+    "0x100000000",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EFAULT"
+  },
+  {
+   "name": "openat2",
+   "syscall": "openat2",
+   "nr": 437,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffff9c",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(38)",
+   "want_ret": 327718,
+   "run": "ENOSYS"
+  },
+  {
+   "name": "open-unlisted",
+   "syscall": "open",
+   "nr": 2,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x40",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(38)",
+   "want_ret": 327718,
+   "run": "ENOSYS"
+  },
+  {
+   "name": "close-badfd",
+   "syscall": "close",
+   "nr": 3,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EBADF"
+  },
+  {
+   "name": "fcntl-getfd",
+   "syscall": "fcntl",
+   "nr": 72,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x1",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EBADF"
+  },
+  {
+   "name": "fcntl-getfl",
+   "syscall": "fcntl",
+   "nr": 72,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x3",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EBADF"
+  },
+  {
+   "name": "fcntl-dupfd",
+   "syscall": "fcntl",
+   "nr": 72,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "fcntl-setfd",
+   "syscall": "fcntl",
+   "nr": 72,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x2",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "ioctl-tiocgwinsz",
+   "syscall": "ioctl",
+   "nr": 16,
+   "arch": 3221225534,
+   "args": [
+    "0x1",
+    "0x5413",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "ENOTTY"
+  },
+  {
+   "name": "ioctl-tiocgwinsz-high-padding",
+   "syscall": "ioctl",
+   "nr": 16,
+   "arch": 3221225534,
+   "args": [
+    "0x1",
+    "0xffffffff00005413",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "ENOTTY"
+  },
+  {
+   "name": "ioctl-fionread",
+   "syscall": "ioctl",
+   "nr": 16,
+   "arch": 3221225534,
+   "args": [
+    "0x1",
+    "0x541b",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "ioctl-fionread-padding-of-allowed-low",
+   "syscall": "ioctl",
+   "nr": 16,
+   "arch": 3221225534,
+   "args": [
+    "0x1",
+    "0x54130000541b",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-no-thread",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x800",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread-in-high-word",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x1000000000800",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x10800",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EINVAL"
+  },
+  {
+   "name": "clone3",
+   "syscall": "clone3",
+   "nr": 435,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(38)",
+   "want_ret": 327718,
+   "run": "ENOSYS"
+  },
+  {
+   "name": "execve",
+   "syscall": "execve",
+   "nr": 59,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "execveat",
+   "syscall": "execveat",
+   "nr": 322,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EFAULT"
+  },
+  {
+   "name": "prctl-set-name",
+   "syscall": "prctl",
+   "nr": 157,
+   "arch": 3221225534,
+   "args": [
+    "0xf",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EFAULT"
+  },
+  {
+   "name": "prctl-get-dumpable",
+   "syscall": "prctl",
+   "nr": 157,
+   "arch": 3221225534,
+   "args": [
+    "0x3",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "arch-prctl-set-fs",
+   "syscall": "arch_prctl",
+   "nr": 158,
+   "arch": 3221225534,
+   "args": [
+    "0x1002",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112
+  },
+  {
+   "name": "arch-prctl-get-fs",
+   "syscall": "arch_prctl",
+   "nr": 158,
+   "arch": 3221225534,
+   "args": [
+    "0x1003",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "getuid",
+   "syscall": "getuid",
+   "nr": 102,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "ok"
+  },
+  {
+   "name": "getpid",
+   "syscall": "getpid",
+   "nr": 39,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "ok"
+  },
+  {
+   "name": "getsid",
+   "syscall": "getsid",
+   "nr": 124,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "ok"
+  },
+  {
+   "name": "getgroups",
+   "syscall": "getgroups",
+   "nr": 115,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "ok"
+  },
+  {
+   "name": "getresuid",
+   "syscall": "getresuid",
+   "nr": 118,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EFAULT"
+  },
+  {
+   "name": "capget",
+   "syscall": "capget",
+   "nr": 125,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EFAULT"
+  },
+  {
+   "name": "prlimit64-bad-resource",
+   "syscall": "prlimit64",
+   "nr": 302,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0xffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "EINVAL"
+  },
+  {
+   "name": "rt-sigprocmask-query",
+   "syscall": "rt_sigprocmask",
+   "nr": 14,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x8",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112,
+   "run": "ok"
+  },
+  {
+   "name": "set-tid-address",
+   "syscall": "set_tid_address",
+   "nr": 218,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112
+  },
+  {
+   "name": "exit",
+   "syscall": "exit",
+   "nr": 60,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112
+  },
+  {
+   "name": "exit-group",
+   "syscall": "exit_group",
+   "nr": 231,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "allow",
+   "want_ret": 2147418112
+  },
+  {
+   "name": "uname-unlisted",
+   "syscall": "uname",
+   "nr": 63,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(38)",
+   "want_ret": 327718,
+   "run": "ENOSYS"
+  },
+  {
+   "name": "getcwd-unlisted",
+   "syscall": "getcwd",
+   "nr": 79,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(38)",
+   "want_ret": 327718,
+   "run": "ENOSYS"
+  },
+  {
+   "name": "getrandom-unlisted",
+   "syscall": "getrandom",
+   "nr": 318,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(38)",
+   "want_ret": 327718,
+   "run": "ENOSYS"
+  },
+  {
+   "name": "wrong-arch-i386",
+   "syscall": "getuid",
+   "nr": 102,
+   "arch": 1073741827,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "kill",
+   "want_ret": 2147483648
+  },
+  {
+   "name": "wrong-arch-aarch64",
+   "syscall": "getuid",
+   "nr": 102,
+   "arch": 3221225655,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "kill",
+   "want_ret": 2147483648
+  },
+  {
+   "name": "x32-bit",
+   "syscall": "getuid",
+   "nr": 1073741926,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "kill",
+   "want_ret": 2147483648
+  },
+  {
+   "name": "x32-bit-denied-call",
+   "syscall": "socket",
+   "nr": 1073741865,
+   "arch": 3221225534,
+   "args": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "kill",
+   "want_ret": 2147483648
+  },
+  {
+   "name": "denied-socket",
+   "syscall": "socket",
+   "nr": 41,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-socketpair",
+   "syscall": "socketpair",
+   "nr": 53,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-connect",
+   "syscall": "connect",
+   "nr": 42,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-bind",
+   "syscall": "bind",
+   "nr": 49,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-ptrace",
+   "syscall": "ptrace",
+   "nr": 101,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-process_vm_readv",
+   "syscall": "process_vm_readv",
+   "nr": 310,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-process_vm_writev",
+   "syscall": "process_vm_writev",
+   "nr": 311,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-pidfd_getfd",
+   "syscall": "pidfd_getfd",
+   "nr": 438,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-pidfd_open",
+   "syscall": "pidfd_open",
+   "nr": 434,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-kcmp",
+   "syscall": "kcmp",
+   "nr": 312,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-unshare",
+   "syscall": "unshare",
+   "nr": 272,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-setns",
+   "syscall": "setns",
+   "nr": 308,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-mount",
+   "syscall": "mount",
+   "nr": 165,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-pivot_root",
+   "syscall": "pivot_root",
+   "nr": 155,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-bpf",
+   "syscall": "bpf",
+   "nr": 321,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-perf_event_open",
+   "syscall": "perf_event_open",
+   "nr": 298,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-userfaultfd",
+   "syscall": "userfaultfd",
+   "nr": 323,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-keyctl",
+   "syscall": "keyctl",
+   "nr": 250,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-add_key",
+   "syscall": "add_key",
+   "nr": 248,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-io_uring_setup",
+   "syscall": "io_uring_setup",
+   "nr": 425,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-seccomp",
+   "syscall": "seccomp",
+   "nr": 317,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-personality",
+   "syscall": "personality",
+   "nr": 135,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-creat",
+   "syscall": "creat",
+   "nr": 85,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-mknod",
+   "syscall": "mknod",
+   "nr": 133,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-mknodat",
+   "syscall": "mknodat",
+   "nr": 259,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-mkdir",
+   "syscall": "mkdir",
+   "nr": 83,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-mkdirat",
+   "syscall": "mkdirat",
+   "nr": 258,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-link",
+   "syscall": "link",
+   "nr": 86,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-linkat",
+   "syscall": "linkat",
+   "nr": 265,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-symlink",
+   "syscall": "symlink",
+   "nr": 88,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-symlinkat",
+   "syscall": "symlinkat",
+   "nr": 266,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-rename",
+   "syscall": "rename",
+   "nr": 82,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-renameat",
+   "syscall": "renameat",
+   "nr": 264,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-renameat2",
+   "syscall": "renameat2",
+   "nr": 316,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-unlink",
+   "syscall": "unlink",
+   "nr": 87,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-unlinkat",
+   "syscall": "unlinkat",
+   "nr": 263,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  }
+ ]
+}
