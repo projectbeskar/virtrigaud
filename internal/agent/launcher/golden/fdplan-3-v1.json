@@ -3,8 +3,8 @@
  "version": 1,
  "id": 61443,
  "test_only": true,
- "filter_id": "fdplan-3/1/x86_64/3964427b9712507a",
- "sha256": "3964427b9712507a27351fd2924d272dccac794505acc949874739df20df60a0",
+ "filter_id": "fdplan-3/1/x86_64/bcbf832d5bfc49ed",
+ "sha256": "bcbf832d5bfc49ed25cca2f782f422c2f18c04b9914b6a6dc91f483f8f223f82",
  "program": [
   {
    "code": 32,
@@ -15,7 +15,7 @@
   {
    "code": 21,
    "jt": 0,
-   "jf": 117,
+   "jf": 121,
    "k": 3221225534
   },
   {
@@ -26,225 +26,249 @@
   },
   {
    "code": 69,
-   "jt": 115,
+   "jt": 119,
    "jf": 0,
    "k": 1073741824
   },
   {
    "code": 21,
-   "jt": 113,
+   "jt": 117,
    "jf": 0,
    "k": 0
   },
   {
    "code": 21,
-   "jt": 61,
+   "jt": 65,
    "jf": 0,
    "k": 1
   },
   {
    "code": 21,
-   "jt": 111,
+   "jt": 115,
    "jf": 0,
    "k": 3
   },
   {
    "code": 21,
-   "jt": 110,
+   "jt": 114,
    "jf": 0,
    "k": 13
   },
   {
    "code": 21,
-   "jt": 109,
+   "jt": 113,
    "jf": 0,
    "k": 14
   },
   {
    "code": 21,
-   "jt": 67,
+   "jt": 71,
    "jf": 0,
    "k": 16
   },
   {
    "code": 21,
-   "jt": 107,
+   "jt": 113,
+   "jf": 0,
+   "k": 29
+  },
+  {
+   "code": 21,
+   "jt": 110,
    "jf": 0,
    "k": 39
   },
   {
    "code": 21,
-   "jt": 108,
+   "jt": 111,
    "jf": 0,
    "k": 41
   },
   {
    "code": 21,
-   "jt": 107,
+   "jt": 110,
    "jf": 0,
    "k": 42
   },
   {
    "code": 21,
-   "jt": 106,
+   "jt": 109,
    "jf": 0,
    "k": 49
   },
   {
    "code": 21,
-   "jt": 105,
+   "jt": 108,
    "jf": 0,
    "k": 53
   },
   {
    "code": 21,
-   "jt": 64,
+   "jt": 67,
    "jf": 0,
    "k": 56
   },
   {
    "code": 21,
-   "jt": 103,
+   "jt": 106,
    "jf": 0,
    "k": 59
   },
   {
    "code": 21,
-   "jt": 100,
+   "jt": 103,
    "jf": 0,
    "k": 60
   },
   {
    "code": 21,
-   "jt": 65,
+   "jt": 104,
+   "jf": 0,
+   "k": 64
+  },
+  {
+   "code": 21,
+   "jt": 103,
+   "jf": 0,
+   "k": 68
+  },
+  {
+   "code": 21,
+   "jt": 66,
    "jf": 0,
    "k": 72
   },
   {
    "code": 21,
-   "jt": 100,
+   "jt": 101,
    "jf": 0,
    "k": 82
   },
   {
    "code": 21,
-   "jt": 99,
+   "jt": 100,
    "jf": 0,
    "k": 83
   },
   {
    "code": 21,
-   "jt": 98,
+   "jt": 99,
    "jf": 0,
    "k": 85
   },
   {
    "code": 21,
-   "jt": 97,
+   "jt": 98,
    "jf": 0,
    "k": 86
   },
   {
    "code": 21,
-   "jt": 96,
+   "jt": 97,
    "jf": 0,
    "k": 87
   },
   {
    "code": 21,
-   "jt": 95,
+   "jt": 96,
    "jf": 0,
    "k": 88
   },
   {
    "code": 21,
-   "jt": 94,
+   "jt": 95,
    "jf": 0,
    "k": 101
   },
   {
    "code": 21,
-   "jt": 91,
+   "jt": 92,
    "jf": 0,
    "k": 102
   },
   {
    "code": 21,
-   "jt": 90,
+   "jt": 91,
    "jf": 0,
    "k": 115
   },
   {
    "code": 21,
-   "jt": 89,
+   "jt": 90,
    "jf": 0,
    "k": 118
   },
   {
    "code": 21,
-   "jt": 88,
+   "jt": 89,
    "jf": 0,
    "k": 120
   },
   {
    "code": 21,
-   "jt": 87,
+   "jt": 88,
    "jf": 0,
    "k": 124
   },
   {
    "code": 21,
-   "jt": 86,
+   "jt": 87,
    "jf": 0,
    "k": 125
   },
   {
    "code": 21,
-   "jt": 87,
+   "jt": 88,
    "jf": 0,
    "k": 133
   },
   {
    "code": 21,
-   "jt": 86,
+   "jt": 87,
    "jf": 0,
    "k": 135
   },
   {
    "code": 21,
-   "jt": 85,
+   "jt": 86,
    "jf": 0,
    "k": 155
   },
   {
    "code": 21,
-   "jt": 63,
+   "jt": 64,
    "jf": 0,
    "k": 157
   },
   {
    "code": 21,
-   "jt": 67,
+   "jt": 68,
    "jf": 0,
    "k": 158
   },
   {
    "code": 21,
-   "jt": 82,
+   "jt": 83,
    "jf": 0,
    "k": 165
   },
   {
    "code": 21,
-   "jt": 79,
+   "jt": 80,
    "jf": 0,
    "k": 218
   },
   {
    "code": 21,
-   "jt": 78,
+   "jt": 79,
    "jf": 0,
    "k": 231
+  },
+  {
+   "code": 21,
+   "jt": 80,
+   "jf": 0,
+   "k": 240
   },
   {
    "code": 21,
@@ -1994,6 +2018,74 @@
    "name": "denied-personality",
    "syscall": "personality",
    "nr": 135,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-shmget",
+   "syscall": "shmget",
+   "nr": 29,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-semget",
+   "syscall": "semget",
+   "nr": 64,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-msgget",
+   "syscall": "msgget",
+   "nr": 68,
+   "arch": 3221225534,
+   "args": [
+    "0xffffffffffffffff",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "denied-mq_open",
+   "syscall": "mq_open",
+   "nr": 240,
    "arch": 3221225534,
    "args": [
     "0xffffffffffffffff",

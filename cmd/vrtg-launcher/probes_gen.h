@@ -78,6 +78,10 @@ static const struct vrtg_probe vrtg_probes[] = {
 	{"denied-io_uring_setup", 425, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"denied-seccomp", 317, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"denied-personality", 135, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
+	{"denied-shmget", 29, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
+	{"denied-semget", 64, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
+	{"denied-msgget", 68, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
+	{"denied-mq_open", 240, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"denied-creat", 85, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"denied-mknod", 133, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"denied-mknodat", 259, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
@@ -146,6 +150,8 @@ _Static_assert(SYS_mknodat == 259, "x86_64 number of mknodat");
 _Static_assert(SYS_mmap == 9, "x86_64 number of mmap");
 _Static_assert(SYS_mount == 165, "x86_64 number of mount");
 _Static_assert(SYS_mprotect == 10, "x86_64 number of mprotect");
+_Static_assert(SYS_mq_open == 240, "x86_64 number of mq_open");
+_Static_assert(SYS_msgget == 68, "x86_64 number of msgget");
 _Static_assert(SYS_munmap == 11, "x86_64 number of munmap");
 _Static_assert(SYS_open == 2, "x86_64 number of open");
 _Static_assert(SYS_openat == 257, "x86_64 number of openat");
@@ -172,9 +178,11 @@ _Static_assert(SYS_rt_sigaction == 13, "x86_64 number of rt_sigaction");
 _Static_assert(SYS_rt_sigprocmask == 14, "x86_64 number of rt_sigprocmask");
 _Static_assert(SYS_rt_sigreturn == 15, "x86_64 number of rt_sigreturn");
 _Static_assert(SYS_seccomp == 317, "x86_64 number of seccomp");
+_Static_assert(SYS_semget == 64, "x86_64 number of semget");
 _Static_assert(SYS_set_robust_list == 273, "x86_64 number of set_robust_list");
 _Static_assert(SYS_set_tid_address == 218, "x86_64 number of set_tid_address");
 _Static_assert(SYS_setns == 308, "x86_64 number of setns");
+_Static_assert(SYS_shmget == 29, "x86_64 number of shmget");
 _Static_assert(SYS_sigaltstack == 131, "x86_64 number of sigaltstack");
 _Static_assert(SYS_socket == 41, "x86_64 number of socket");
 _Static_assert(SYS_socketpair == 53, "x86_64 number of socketpair");

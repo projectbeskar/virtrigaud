@@ -24,14 +24,15 @@ import (
 // Denied are the calls every filter fails with EPERM unless a profile is
 // allowed to list them (only prctl, and then only PR_SET_NAME): sockets,
 // tracing and cross-process access, exec by path, namespaces and mounts,
-// BPF, keys, io_uring, further filters, personality, and every call that
+// BPF, keys, io_uring, further filters, personality, System V and POSIX
+// IPC objects (shared memory, semaphores, message queues), and every call that
 // creates, links, renames or removes a file.
 var Denied = []string{
 	"socket", "socketpair", "connect", "bind", "ptrace", "process_vm_readv",
 	"process_vm_writev", "pidfd_getfd", "pidfd_open", "kcmp", "execve",
 	"unshare", "setns", "mount", "pivot_root", "bpf", "perf_event_open",
 	"userfaultfd", "keyctl", "add_key", "io_uring_setup", "seccomp", "prctl",
-	"personality",
+	"personality", "shmget", "semget", "msgget", "mq_open",
 	"creat", "mknod", "mknodat", "mkdir", "mkdirat", "link", "linkat",
 	"symlink", "symlinkat", "rename", "renameat", "renameat2", "unlink",
 	"unlinkat",
