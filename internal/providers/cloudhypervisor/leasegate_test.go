@@ -33,7 +33,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	obsmetrics "github.com/projectbeskar/virtrigaud/internal/obs/metrics"
@@ -104,6 +106,21 @@ func TestLeaseGate_ArmsAndFilters(t *testing.T) {
 // committed on the Lease.
 func TestLeaseGate_FollowsByWatch(t *testing.T) {
 	cs := k8sfake.NewClientset(leaseWith("p-uid", "3"))
+	// The fake's watch ignores the resourceVersion the gate watches from,
+	// so an update made before the watch is registered would be lost (a
+	// real API server replays it). Register the tracker's watch here and
+	// signal only once it is in place.
+	watching := make(chan struct{}, 1)
+	cs.PrependWatchReactor("leases", func(a clienttesting.Action) (bool, watch.Interface, error) {
+		w, err := cs.Tracker().Watch(a.GetResource(), a.GetNamespace())
+		if err == nil {
+			select {
+			case watching <- struct{}{}:
+			default:
+			}
+		}
+		return true, w, err
+	})
 	g, err := NewLeaseGate(LeaseGateConfig{Leases: cs.CoordinationV1().Leases("mgr"), Name: fencing.LeaderElectionID, ProviderUID: "p-uid"})
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -111,6 +128,11 @@ func TestLeaseGate_FollowsByWatch(t *testing.T) {
 	go func() { g.Run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
 	require.Eventually(t, func() bool { e, _, ok := g.Armed(); return ok && e == 3 }, 5*time.Second, 10*time.Millisecond)
+	select {
+	case <-watching:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gate never started watching the Lease")
+	}
 	_, err = cs.CoordinationV1().Leases("mgr").Update(context.Background(), leaseWith("p-uid", "5"), metav1.UpdateOptions{})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { e, _, ok := g.Armed(); return ok && e == 5 }, 5*time.Second, 10*time.Millisecond)

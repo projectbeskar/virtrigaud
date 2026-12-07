@@ -5,6 +5,22 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-07 09:30] - Cloud Hypervisor lease gate watch test no longer races (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/providers/cloudhypervisor/leasegate_test.go`: `TestLeaseGate_FollowsByWatch` waits until the gate's watch is registered before it updates the Lease. The fake clientset ignores the resourceVersion the gate watches from, so an update made before the watch existed was lost and the test failed intermittently in CI.
+
+### Why
+The test failed on unrelated pull requests; the gate itself is correct (a real API server replays events after the watched resourceVersion).
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Test only; no product change.
+
 ## [2026-12-06 22:00] - Host helper filesystem role uses the shared mount identity chain (development builds only)
 **Author:** @wrkode (William Rizzo)
 
