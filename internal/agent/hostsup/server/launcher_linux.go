@@ -55,6 +55,16 @@ const launcherMaxBytes = 16 << 20
 // installed as it must be.
 var ErrLauncherUnverified = errors.New("the launcher is not verified")
 
+// VerifyLauncher verifies the launcher at path against pin, as every SPAWN
+// does (the helper also checks it once at start, to log the outcome).
+func VerifyLauncher(path string, pin []byte) error {
+	f, err := launcherCheck{path: path, pin: pin}.open()
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 // launcherCheck verifies the launcher.
 type launcherCheck struct {
 	// path is the launcher's absolute path.

@@ -90,8 +90,9 @@ func TestHelperUnitProperties(t *testing.T) {
 	}
 	allow := map[string][]string{
 		"scope": {"@system-service"},
-		"vmm":   {"@system-service", "clone3 setgroups setresuid setresgid capset prctl"},
-		"fs":    {"@system-service", "quotactl quotactl_fd"},
+		"vmm": {"@system-service", "clone3 setgroups setresuid setresgid capset prctl close_range execveat seccomp " +
+			"landlock_create_ruleset landlock_add_rule landlock_restrict_self"},
+		"fs": {"@system-service", "quotactl quotactl_fd"},
 	}
 	for _, r := range helperRoles {
 		name := "vrtg-helper-" + r + ".service"
@@ -182,6 +183,29 @@ func TestHelperSocketProperties(t *testing.T) {
 		if got := u.one(t, "Install", "WantedBy"); got != "sockets.target" {
 			t.Errorf("%s: WantedBy = %q", name, got)
 		}
+	}
+}
+
+// TestVMMHelperRestartsAfterBinaryChange: the vmm helper exits with status
+// 3 once its binary or launcher changed on disk; its unit restarts it on
+// that status (only 2, a configuration error, is not restarted, and 3 is
+// not taken for success), and its socket stays with systemd (Accept=no,
+// one service for every connection), so the agent's requests queue on the
+// listening socket until the new binary serves them.
+func TestVMMHelperRestartsAfterBinaryChange(t *testing.T) {
+	svc := parseUnit(t, "vrtg-helper-vmm.service")
+	if got := svc.one(t, "Service", "Restart"); got != "always" {
+		t.Errorf("Restart = %q", got)
+	}
+	for _, key := range []string{"RestartPreventExitStatus", "SuccessExitStatus"} {
+		for _, v := range svc["Service"][key] {
+			if slices.Contains(strings.Fields(v), "3") {
+				t.Errorf("%s = %q holds 3: the restart status would not restart", key, v)
+			}
+		}
+	}
+	if got := parseUnit(t, "vrtg-helper-vmm.socket").one(t, "Socket", "Accept"); got != "no" {
+		t.Errorf("Accept = %q", got)
 	}
 }
 

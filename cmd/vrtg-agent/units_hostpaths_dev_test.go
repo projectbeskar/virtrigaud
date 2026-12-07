@@ -59,7 +59,7 @@ func sandboxOf(u unit) sandbox {
 	return sandbox{
 		procSubset: first("ProcSubset"), protectProc: first("ProtectProc"), protectCgroups: first("ProtectControlGroups") == "yes",
 		privateTmp: first("PrivateTmp") == "yes",
-		readWrite: words("ReadWritePaths"), tmpfs: words("TemporaryFileSystem"), bound: append(words("BindReadOnlyPaths"), words("BindPaths")...),
+		readWrite:  words("ReadWritePaths"), tmpfs: words("TemporaryFileSystem"), bound: append(words("BindReadOnlyPaths"), words("BindPaths")...),
 	}
 }
 

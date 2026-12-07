@@ -4,7 +4,11 @@
 # cannot clear the helper's effective capability set on every thread, and
 # vrtg-helper refuses to serve.
 #
-#   hack/helper-nocgo.sh build   bin/vrtg-helper, a static binary
+#   hack/helper-nocgo.sh build   bin/vrtg-helper, a static binary, with the
+#                                SHA-256 of the launcher (VRTG_LAUNCHER,
+#                                default bin/vrtg-launcher) embedded when it
+#                                exists; without it the vmm role refuses
+#                                every SPAWN (make build-launcher first)
 #   hack/helper-nocgo.sh test    the helper's capability tests without cgo,
 #                                including the real all-threads capset
 #                                (run as a non-root user)
@@ -21,7 +25,15 @@ export CGO_ENABLED=0
 
 case "${1:-}" in
 build)
-	go build -tags "${TAG}" -ldflags "${LDFLAGS:-}" -o bin/vrtg-helper ./cmd/vrtg-helper
+	LAUNCHER="${VRTG_LAUNCHER:-bin/vrtg-launcher}"
+	PIN=""
+	if [ -f "${LAUNCHER}" ]; then
+		PIN="$(sha256sum "${LAUNCHER}" | cut -d' ' -f1)"
+		echo "helper: pinning the launcher ${LAUNCHER} (sha256 ${PIN})"
+	else
+		echo "helper: ${LAUNCHER} is missing; the vmm role will refuse every SPAWN (run make build-launcher first)" >&2
+	fi
+	go build -tags "${TAG}" -ldflags "${LDFLAGS:-} -X main.launcherSHA256=${PIN}" -o bin/vrtg-helper ./cmd/vrtg-helper
 	;;
 test)
 	go test -count=1 -tags "${TAG}" ./internal/agent/hostsup/server/ ./cmd/vrtg-helper/

@@ -27,8 +27,14 @@ limitations under the License.
 //
 // This version answers IDENTIFY in every role, the filesystem verbs
 // (project quotas and labels) in the fs role, the scope role's VM scope
-// verbs and the vmm role's leaf, kill and scan verbs; every other verb is
-// reserved and answers NOT_IMPLEMENTED.
+// verbs and the vmm role's leaf, kill, scan, slot, spawn and wait verbs.
+//
+// The vmm role starts workloads only through the launcher whose SHA-256
+// the build embeds (-ldflags "-X main.launcherSHA256=<hex>", set by
+// hack/helper-nocgo.sh from bin/vrtg-launcher); a build without it answers
+// every SPAWN LAUNCHER_UNVERIFIED. When its own binary or the launcher
+// changes on disk, the vmm role drains and exits with status 3, and
+// systemd starts the new binary.
 //
 // Commands:
 //
@@ -43,6 +49,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -79,7 +87,24 @@ const (
 	// exitConfig: a configuration or privilege error; the unit does not
 	// restart it (RestartPreventExitStatus=2).
 	exitConfig = 2
+	// exitRestart: the vmm role's binary or launcher changed on disk; the
+	// unit restarts it (Restart=always) with the new binary.
+	exitRestart = 3
 )
+
+// launcherSHA256 is the launcher's SHA-256 in hex, set at build time
+// (-ldflags -X); empty in a build without the launcher.
+var launcherSHA256 string
+
+// launcherPin decodes the embedded launcher digest (nil when absent or
+// malformed: the vmm role then verifies no launcher).
+func launcherPin(s string) []byte {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != sha256.Size {
+		return nil
+	}
+	return b
+}
 
 func main() {
 	os.Exit(realMain(os.Args[1:], os.Stdout, os.Stderr))
@@ -172,7 +197,11 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 	case role.Scope:
 		o.Scope = server.DefaultScopeOptions(cfg)
 	case role.VMM:
-		o.VMM = &server.VMMOptions{}
+		pin := launcherPin(launcherSHA256)
+		o.VMM = &server.VMMOptions{LauncherSHA256: pin}
+		if err := server.VerifyLauncher(server.LauncherPath, pin); err != nil {
+			log.Info("the launcher does not verify; every SPAWN is refused until it does", "role", r.String(), "cause", err.Error())
+		}
 	}
 	s, err := server.New(o)
 	if err != nil {
@@ -182,11 +211,20 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	if err := s.Serve(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		log.Error(err, "the helper server failed", "role", r.String())
-		return exitFailure
+	return serveExit(s.Serve(ctx), r, log)
+}
+
+// serveExit maps Serve's result to the exit status.
+func serveExit(err error, r role.Role, log logr.Logger) int {
+	switch {
+	case err == nil || errors.Is(err, context.Canceled):
+		return exitOK
+	case errors.Is(err, server.ErrRestart):
+		log.Info("exiting for a restart with the new binary", "role", r.String())
+		return exitRestart
 	}
-	return exitOK
+	log.Error(err, "the helper server failed", "role", r.String())
+	return exitFailure
 }
 
 // anchorCommand runs the VM scope's anchor. It takes no argument and no

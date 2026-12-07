@@ -12,7 +12,10 @@
 # SELinux the cut-off is defence in depth only, since this root process may
 # still reach such a process's /run through /proc.
 #
-# This version answers IDENTIFY only; the other verbs are reserved.
+# It starts workloads only through the launcher whose digest its build
+# pins. When its own binary or the launcher changes on disk it drains its
+# running workloads and exits with status 3; Restart=always starts the new
+# binary (status 2 alone is not restarted).
 [Unit]
 Description=VirtRigaud host helper (vmm) (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
@@ -75,8 +78,11 @@ MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-# The launcher and the workload profiles add their calls in a later version.
-SystemCallFilter=clone3 setgroups setresuid setresgid capset prctl
+# The launcher runs under this filter too, until its own: it starts in a
+# leaf (clone3), drops its groups, ids and capabilities, closes descriptor
+# ranges, and installs Landlock and its seccomp filter before it executes
+# the verified workload.
+SystemCallFilter=clone3 setgroups setresuid setresgid capset prctl close_range execveat seccomp landlock_create_ruleset landlock_add_rule landlock_restrict_self
 # Calls that the role's capabilities would make dangerous are denied by
 # name, whatever the system call groups above contain on this systemd
 # version: open_by_handle_at with CAP_DAC_READ_SEARCH opens any inode of a
