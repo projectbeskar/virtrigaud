@@ -304,6 +304,39 @@ build-helper: ## Build the development-only host helper (bin/vrtg-helper) with C
 test-helper-nocgo: ## Test the host helper's capability code without cgo, as the helper is built (needs a non-root user)
 	./hack/helper-nocgo.sh test
 
+# The per-host agent's launcher (development builds only): a small static C
+# program built with a pinned musl toolchain (hack/launcher-toolchain.sh,
+# installed under bin/). hack/launcher.sh names the build tag for its Go
+# tests (this file must not). No release build calls these targets.
+
+.PHONY: generate-launcher-profiles
+generate-launcher-profiles: ## Regenerate the launcher's profile header, probe table and golden files (not part of make generate)
+	go generate ./internal/agent/launcher/codegen/
+
+.PHONY: verify-launcher-profiles
+verify-launcher-profiles: ## Fail when the launcher's generated files are not current
+	go run ./internal/agent/launcher/codegen/launchergen -root . -check
+
+.PHONY: launcher-toolchain
+launcher-toolchain: ## Download (SHA-256 pinned) and build the musl toolchain the launcher is built with, into bin/
+	./hack/launcher-toolchain.sh
+
+.PHONY: build-launcher
+build-launcher: launcher-toolchain ## Build the development-only launcher and selftest program (bin/vrtg-launcher, bin/vrtg-launcher-selftest)
+	./hack/launcher.sh build
+
+.PHONY: verify-launcher
+verify-launcher: launcher-toolchain verify-launcher-profiles ## Build the launcher twice and compare (reproducible), refuse a dynamic ELF or a shipped test build
+	./hack/launcher.sh check
+
+.PHONY: test-launcher
+test-launcher: launcher-toolchain ## Test the launcher: C unit test and unprivileged real-kernel tests (NNP, seccomp, Landlock; no root)
+	./hack/launcher.sh test
+
+.PHONY: launcher-mutation
+launcher-mutation: launcher-toolchain ## Mutation builds of the launcher: every check switched off must make a test fail
+	./hack/launcher.sh mutation
+
 .PHONY: build-provider-libvirt
 build-provider-libvirt: proto ## Build libvirt provider binary
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/provider-libvirt ./cmd/provider-libvirt

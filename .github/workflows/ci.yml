@@ -83,6 +83,8 @@ jobs:
     name: Test (development build)
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -108,6 +110,23 @@ jobs:
       # race-detector run above needs cgo, where the helper refuses to serve.
       - name: Build and test the host helper without cgo
         run: make build-helper test-helper-nocgo
+
+      # The launcher is a small static C program built with a pinned musl
+      # toolchain (downloaded from musl.libc.org and checked against a
+      # pinned SHA-256, built into bin/). Its tests run unprivileged: the
+      # test build sets no-new-privileges, applies Landlock and loads the
+      # generated seccomp program as a normal user.
+      - name: Build the launcher toolchain
+        run: make launcher-toolchain
+
+      - name: Build and check the launcher (generated files current, static, reproducible, no test build or mutation shipped)
+        run: make verify-launcher
+
+      - name: Test the launcher (C unit test and real-kernel tests)
+        run: make test-launcher
+
+      - name: Launcher mutation builds
+        run: make launcher-mutation
 
   # ADR-0008 Tier 2: exercise go-libvirt against a REAL libvirtd via the built-in
   # test:///default driver (no KVM, no qemu, no privilege). This is what proves
