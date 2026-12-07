@@ -40,7 +40,7 @@ var Syscalls = map[string]uint32{
 	"perf_event_open": 298, "prlimit64": 302, "setns": 308,
 	"process_vm_readv": 310, "process_vm_writev": 311, "kcmp": 312,
 	"renameat2": 316, "seccomp": 317, "getrandom": 318, "bpf": 321,
-	"execveat": 322, "userfaultfd": 323, "statx": 332, "rseq": 334,
+	"execveat": 322, "memfd_create": 319, "userfaultfd": 323, "statx": 332, "rseq": 334,
 	"io_uring_setup": 425, "pidfd_open": 434, "clone3": 435, "openat2": 437,
 	"pidfd_getfd": 438,
 }
@@ -87,6 +87,8 @@ const (
 	FGetFD uint64 = 1
 	// FGetFL is F_GETFL.
 	FGetFL uint64 = 3
+	// ATEmptyPath is AT_EMPTY_PATH.
+	ATEmptyPath uint64 = 0x1000
 	// TIOCGWINSZ is the TIOCGWINSZ ioctl request.
 	TIOCGWINSZ uint64 = 0x5413
 )

@@ -52,6 +52,21 @@ const FirstProfileFD = 3
 // MaxProfileFDs bounds the number of profile file descriptors.
 const MaxProfileFDs = 8
 
+// Limits of the launcher's compiled tables (cmd/vrtg-launcher): the argv
+// template and slot counts match its MAX_ARGS and MAX_SLOTS, the argv
+// buffer its ARGV_BUF, and every other count must fit the table's uint8_t
+// fields.
+const (
+	// MaxArgv is the longest argv template.
+	MaxArgv = 32
+	// MaxSlots is the most typed parameters.
+	MaxSlots = 16
+	// MaxArgvBytes is the size of the launcher's argv buffer.
+	MaxArgvBytes = 4096
+	// MaxTableCount is the largest count of a uint8_t table field.
+	MaxTableCount = 255
+)
+
 // FDKind is the type a profile file descriptor must have.
 type FDKind uint8
 
@@ -120,7 +135,12 @@ type PathRule struct {
 // rule granting execute (and the read the kernel's exec open needs).
 type Landlock struct {
 	// Required refuses to run when the host has no Landlock (ABI 0).
+	// Every profile requires it except a development or test-only profile
+	// that opts out with a reason.
 	Required bool
+	// OptOut is the reason a development or test-only profile runs without
+	// Landlock on a host that has none.
+	OptOut string
 	// Paths are fixed-path rules.
 	Paths []PathRule
 }
@@ -236,6 +256,10 @@ type Rule struct {
 	Syscall string
 	// AnyOf are the alternatives.
 	AnyOf []Match
+	// Justification is required for a call the generator refuses
+	// otherwise (memfd_create: an anonymous memory file can be executed
+	// without any path Landlock mediates).
+	Justification string
 }
 
 // Profile is one compiled workload profile.

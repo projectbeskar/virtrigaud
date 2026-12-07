@@ -33,6 +33,11 @@ var (
 	ErrEmptyAllowList = errors.New("empty seccomp allow-list")
 	// ErrDuplicateSyscall: a syscall is listed twice.
 	ErrDuplicateSyscall = errors.New("syscall listed twice")
+	// ErrLandlockRequired: a profile does not require Landlock without
+	// being a development or test-only profile that opts out with a reason.
+	ErrLandlockRequired = errors.New("a profile must require Landlock (only development and test-only profiles may opt out, with a reason)")
+	// ErrMemfdCreate: memfd_create is allowed without a justification.
+	ErrMemfdCreate = errors.New("memfd_create may not be allowed without a justification")
 	// ErrExecveAllowed: execve is allowed (exec goes through execveat of
 	// the verified fd only).
 	ErrExecveAllowed = errors.New("execve may not be allowed")
@@ -59,6 +64,12 @@ func validate(p *Profile) error {
 	}
 	if len(p.Allow) == 0 {
 		return ErrEmptyAllowList
+	}
+	if !p.Landlock.Required && (p.Landlock.OptOut == "" || !p.Dev && !p.TestOnly) {
+		return ErrLandlockRequired
+	}
+	if err := validateCounts(p); err != nil {
+		return err
 	}
 	if err := validateAllow(p.Allow); err != nil {
 		return err
@@ -141,6 +152,12 @@ func validateAllow(rules []Rule) error {
 		if r.Syscall == "execve" {
 			return ErrExecveAllowed
 		}
+		if r.Syscall == "execveat" {
+			return errors.New("execveat may not be listed: the policy allows only the launcher's own exec")
+		}
+		if r.Syscall == "memfd_create" && r.Justification == "" {
+			return ErrMemfdCreate
+		}
 		for _, name := range FixedENOSYS {
 			if r.Syscall == name {
 				return fmt.Errorf("%s always fails with ENOSYS and may not be listed", name)
@@ -179,6 +196,44 @@ func validateAllow(rules []Rule) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// validateCounts refuses a profile whose tables would not fit the
+// launcher's: more argv elements or slots than it holds, a count that
+// would truncate in a uint8_t field, or an argv that could overflow its
+// argv buffer.
+func validateCounts(p *Profile) error {
+	if len(p.Argv) > MaxArgv {
+		return fmt.Errorf("argv template of %d elements (at most %d)", len(p.Argv), MaxArgv)
+	}
+	if len(p.Slots) > MaxSlots {
+		return fmt.Errorf("%d slots (at most %d)", len(p.Slots), MaxSlots)
+	}
+	for what, n := range map[string]int{"env entries": len(p.Env) + 1, "digests": len(p.Workload.Digests),
+		"rlimits": len(p.Rlimits), "Landlock path rules": len(p.Landlock.Paths)} {
+		if n > MaxTableCount {
+			return fmt.Errorf("%d %s (at most %d)", n, what, MaxTableCount)
+		}
+	}
+	maxValue := map[string]int{}
+	for _, s := range p.Slots {
+		n := 20 // the longest uint64 decimal
+		if s.Type == SlotEnum {
+			n = 0
+			for _, v := range s.Values {
+				n = max(n, len(v))
+			}
+		}
+		maxValue[s.Name] = n
+	}
+	total := 0
+	for _, a := range p.Argv {
+		total += len(a.Literal) + maxValue[a.Slot] + 1
+	}
+	if total > MaxArgvBytes {
+		return fmt.Errorf("the workload argv can reach %d bytes (at most %d)", total, MaxArgvBytes)
 	}
 	return nil
 }

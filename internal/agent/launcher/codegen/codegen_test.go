@@ -20,11 +20,66 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 )
+
+// TestEveryMutationMacroIsRefused: every VRTG_MUT_ macro used in the
+// launcher's sources (the generated header included) is refused outside a
+// mutation build by mutations.h, which the launcher includes, and has a
+// round in hack/launcher.sh's mutation list.
+func TestEveryMutationMacroIsRefused(t *testing.T) {
+	src := filepath.Join(repoRoot, "cmd", "vrtg-launcher")
+	var files []string
+	for _, pat := range []string{"*.c", "*.h", filepath.Join("test", "*.c")} {
+		m, err := filepath.Glob(filepath.Join(src, pat))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, m...)
+	}
+	used := map[string]bool{}
+	re := regexp.MustCompile(`VRTG_MUT_[A-Z0-9_]+`)
+	for _, f := range files {
+		b, err := os.ReadFile(f) // #nosec G304 -- a launcher source file
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range re.FindAllString(string(b), -1) {
+			used[m] = true
+		}
+	}
+	if len(used) < 10 {
+		t.Fatalf("only %d mutation macros found", len(used))
+	}
+	guard, err := os.ReadFile(filepath.Join(src, "mutations.h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher, err := os.ReadFile(filepath.Join(src, "launcher.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(launcher), `#include "mutations.h"`) {
+		t.Fatal("launcher.c does not include mutations.h")
+	}
+	script, err := os.ReadFile(filepath.Join(repoRoot, "hack", "launcher.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range used {
+		refusal := "#if defined(" + m + ") && !defined(VRTG_MUTATION)\n#error"
+		if !strings.Contains(string(guard), refusal) {
+			t.Errorf("%s has no refusal in mutations.h", m)
+		}
+		if !regexp.MustCompile(`\|[^|"]*\b` + m + `\b[^|"]*\|`).Match(script) {
+			t.Errorf("%s has no round in hack/launcher.sh", m)
+		}
+	}
+}
 
 const repoRoot = "../../../.."
 

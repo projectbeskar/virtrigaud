@@ -41,8 +41,10 @@
  * The unprivileged test build (VRTG_LAUNCHER_TEST_BUILD) skips only what
  * needs root (the root credential check, ownership checks, steps 7 to 10
  * except the ambient clear) and runs workloads from a compiled test
- * directory; the shipped build refuses that macro and every mutation macro.
+ * directory. The shipped build refuses that macro, and every VRTG_MUT_*
+ * macro is refused outside a mutation build (mutations.h).
  */
+#include "mutations.h" /* first: refuses every mutation macro outside a mutation build */
 #include "sys.h"
 #include "report.h"
 #include "sha256.h"
@@ -56,9 +58,6 @@
 #define FD_SCAN_CAP (1 << 20)
 #define INCOMING_FIXED 5 /* 0, 1, 2, report, image */
 
-#if defined(VRTG_LAUNCHER_SHIPPED) && (defined(VRTG_LAUNCHER_TEST_BUILD) || defined(VRTG_MUTATION))
-#error "the shipped launcher build never carries the test build or a mutation"
-#endif
 #if defined(VRTG_LAUNCHER_TEST_BUILD)
 #ifndef VRTG_TEST_WORKLOAD_DIR
 #error "the test build needs VRTG_TEST_WORKLOAD_DIR"

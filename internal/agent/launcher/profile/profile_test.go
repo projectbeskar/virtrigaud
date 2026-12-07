@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -74,6 +75,35 @@ func TestGeneratorRefusals(t *testing.T) {
 		{"argv slot unknown", func(p *Profile) { p.Argv = append(p.Argv, Arg{Slot: "nope"}) }, nil, "unknown slot"},
 		{"rlimit from an enum", func(p *Profile) { p.Rlimits = []Rlimit{{Resource: RlimitAS, Slot: "mode"}} }, nil, "decimal slot"},
 		{"reserved slot name", func(p *Profile) { p.Slots = append(p.Slots, Slot{Name: "profile", Type: SlotDecimal}) }, nil, "slot name"},
+		{"execveat listed", func(p *Profile) { p.Allow = append(p.Allow, Rule{Syscall: "execveat"}) }, nil, "execveat may not"},
+		{"memfd_create without a justification", func(p *Profile) { p.Allow = append(p.Allow, Rule{Syscall: "memfd_create"}) }, ErrMemfdCreate, ""},
+		{"no Landlock in a release profile", func(p *Profile) {
+			p.Dev, p.TestOnly = false, false
+			p.Workload = Workload{Path: "/usr/bin/x", Digests: []string{strings.Repeat("00", 32)}}
+		}, ErrLandlockRequired, ""},
+		{"no Landlock without a reason", func(p *Profile) { p.Landlock.OptOut = "" }, ErrLandlockRequired, ""},
+		{"argv longer than the launcher holds", func(p *Profile) {
+			for len(p.Argv) <= MaxArgv {
+				p.Argv = append(p.Argv, Arg{Literal: "x"})
+			}
+		}, nil, "argv template"},
+		{"more slots than the launcher holds", func(p *Profile) {
+			for i := len(p.Slots); i <= MaxSlots; i++ {
+				p.Slots = append(p.Slots, Slot{Name: fmt.Sprintf("s%d", i), Type: SlotDecimal, Max: 1})
+			}
+		}, nil, "slots"},
+		{"argv overflowing the buffer", func(p *Profile) { p.Argv = append(p.Argv, Arg{Literal: strings.Repeat("a", MaxArgvBytes)}) }, nil, "bytes"},
+		{"env truncating its count", func(p *Profile) {
+			for len(p.Env) < MaxTableCount {
+				p.Env = append(p.Env, "A=1")
+			}
+		}, nil, "env entries"},
+		{"digests truncating their count", func(p *Profile) {
+			p.Workload = Workload{Path: "/usr/bin/x"}
+			for len(p.Workload.Digests) <= MaxTableCount {
+				p.Workload.Digests = append(p.Workload.Digests, strings.Repeat("00", 32))
+			}
+		}, nil, "digests"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,8 +172,15 @@ func TestPolicyInvariants(t *testing.T) {
 		if ev("clone3") != Errno(ENOSYS) || ev("openat2") != Errno(ENOSYS) {
 			t.Errorf("%s: clone3/openat2", p.Key())
 		}
-		if ev("execveat", WorkloadFD) != Allow || ev("write", ReportFD) != Allow || ev("fcntl", 0, FGetFD) != Allow {
+		if ev("execveat", WorkloadFD, 0, 0, 0, ATEmptyPath) != Allow || ev("write", ReportFD) != Allow || ev("fcntl", 0, FGetFD) != Allow {
 			t.Errorf("%s: launcher calls not allowed", p.Key())
+		}
+		if ev("execveat", 3, 0, 0, 0, ATEmptyPath) != Errno(EPERM) || ev("execveat", WorkloadFD) != Errno(EPERM) ||
+			ev("execveat", minus1, 0, 0, 0, 0) != Errno(EPERM) {
+			t.Errorf("%s: execveat other than the launcher's own exec", p.Key())
+		}
+		if ev("memfd_create") != Errno(ENOSYS) {
+			t.Errorf("%s: memfd_create", p.Key())
 		}
 		if ev("prctl", 3) != Errno(EPERM) {
 			t.Errorf("%s: prctl other than PR_SET_NAME", p.Key())

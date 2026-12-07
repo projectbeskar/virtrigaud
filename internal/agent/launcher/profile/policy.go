@@ -70,9 +70,16 @@ func noCreate(arg uint8) Match {
 //   - prctl, when listed, is allowed only as PR_SET_NAME;
 //   - open and openat refuse O_CREAT and O_TMPFILE with EPERM;
 //   - write is allowed on the report fd beyond the profile's own fds;
-//   - fcntl(F_GETFD), execveat and exit_group are always allowed (the
-//     launcher's last checks, its exec, and its exit after a failed exec;
-//     Landlock's execute right, not the filter, controls what is executed).
+//   - fcntl(F_GETFD) and exit_group are always allowed (the launcher's
+//     last checks and its exit after a failed exec);
+//   - execveat is allowed only on the workload fd with AT_EMPTY_PATH, the
+//     launcher's own exec. The filter cannot read the path argument, and
+//     the kernel ignores the fd when the path is absolute, so this narrows
+//     the call but is not on its own an exec control: what can be executed
+//     is bounded by Landlock's execute right (granted on the workload file
+//     only) together with this rule, no-new-privileges and the denied
+//     execve. memfd_create may not be listed without a justification: an
+//     anonymous memory file is not a path Landlock mediates.
 //
 // Entries are sorted by syscall number. Policy fails on a profile Validate
 // refuses.
@@ -123,10 +130,12 @@ func Policy(p *Profile) ([]Entry, error) {
 	if _, ok := byName["fcntl"]; !ok {
 		add(Entry{Syscall: "fcntl", AnyOf: []Match{{{Arg: 1, Value: FGetFD}}}, Else: Errno(EPERM)})
 	}
-	for _, name := range []string{"execveat", "exit_group"} {
-		if _, ok := byName[name]; !ok {
-			add(Entry{Syscall: name, Verdict: Allow})
-		}
+	add(Entry{Syscall: "execveat", AnyOf: []Match{{
+		{Arg: 0, Value: WorkloadFD, Mask: 0xffffffff, Low32: true},
+		{Arg: 4, Value: ATEmptyPath, Mask: 0xffffffff, Low32: true},
+	}}, Else: Errno(EPERM)})
+	if _, ok := byName["exit_group"]; !ok {
+		add(Entry{Syscall: "exit_group", Verdict: Allow})
 	}
 	out := make([]Entry, 0, len(byName))
 	for _, e := range byName {

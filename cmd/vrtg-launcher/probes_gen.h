@@ -37,7 +37,11 @@ static const struct vrtg_probe vrtg_probes[] = {
 	{"clone-thread", 56, {0x10800UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"clone3", 435, {0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"execve", 59, {0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
-	{"execveat", 322, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
+	{"execveat-workload-fd", 322, {0x65UL, 0x0UL, 0x0UL, 0x0UL, 0x1000UL, 0x0UL}},
+	{"execveat-workload-fd-high-words", 322, {0x100000065UL, 0x0UL, 0x0UL, 0x0UL, 0x100001000UL, 0x0UL}},
+	{"execveat-other-fd", 322, {0xffffffffffffffffUL, 0x0UL, 0x0UL, 0x0UL, 0x1000UL, 0x0UL}},
+	{"execveat-no-empty-path", 322, {0x65UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
+	{"memfd-create-unlisted", 319, {0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"prctl-set-name", 157, {0xfUL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"prctl-get-dumpable", 157, {0x3UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
 	{"arch-prctl-get-fs", 158, {0x1003UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL, 0x0UL}},
@@ -134,6 +138,7 @@ _Static_assert(SYS_link == 86, "x86_64 number of link");
 _Static_assert(SYS_linkat == 265, "x86_64 number of linkat");
 _Static_assert(SYS_lseek == 8, "x86_64 number of lseek");
 _Static_assert(SYS_madvise == 28, "x86_64 number of madvise");
+_Static_assert(SYS_memfd_create == 319, "x86_64 number of memfd_create");
 _Static_assert(SYS_mkdir == 83, "x86_64 number of mkdir");
 _Static_assert(SYS_mkdirat == 258, "x86_64 number of mkdirat");
 _Static_assert(SYS_mknod == 133, "x86_64 number of mknod");

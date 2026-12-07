@@ -128,6 +128,31 @@ cmd_check() {
 		echo "launcher: the test-build marker is not visible in a test build; the shipped check proves nothing" >&2
 		exit 1
 	fi
+	# The shipped build refuses every mutation macro, one at a time, and
+	# the test-build macro.
+	local macro macros
+	macros="$(grep -ohE 'VRTG_MUT_[A-Z0-9_]+' "${SRC}"/*.c "${SRC}"/*.h "${SRC}"/test/*.c | sort -u)"
+	if [ -z "${macros}" ]; then
+		echo "launcher: no mutation macro found" >&2
+		exit 1
+	fi
+	# Control: the same compile with no such macro succeeds, so a refusal
+	# below is the macro's.
+	if ! compile "${REPO_ROOT}/${SRC}" "${work}/control" launcher.c sha256.c -- \
+		-DVRTG_LAUNCHER_SHIPPED "-DVRTG_TEST_WORKLOAD_DIR=\"/x\"" \
+		"-DVRTG_SELFTEST_SHA256=$(hex_c bin/vrtg-launcher-selftest)"; then
+		echo "launcher: the control compile of the shipped build fails" >&2
+		exit 1
+	fi
+	for macro in ${macros} VRTG_LAUNCHER_TEST_BUILD VRTG_MUTATION; do
+		if compile "${REPO_ROOT}/${SRC}" "${work}/refused" launcher.c sha256.c -- \
+			-DVRTG_LAUNCHER_SHIPPED "-D${macro}" "-DVRTG_TEST_WORKLOAD_DIR=\"/x\"" \
+			"-DVRTG_SELFTEST_SHA256=$(hex_c bin/vrtg-launcher-selftest)" 2>/dev/null; then
+			echo "launcher: a shipped build compiles with ${macro}" >&2
+			exit 1
+		fi
+	done
+	echo "launcher: the shipped build refuses $(echo "${macros}" | wc -w) mutation macros and the test build"
 	# A dynamic ELF must fail the static check.
 	gcc -O2 -o "${work}/dynamic" -x c - <<<'int main(void){return 0;}'
 	if is_static "${work}/dynamic" 2>/dev/null; then
