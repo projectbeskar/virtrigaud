@@ -94,7 +94,8 @@ func launcherSpawn(t *testing.T, dir string) func(r client.SpawnRequest) (chan i
 		cmd := exec.Command(bin) // #nosec G204 -- the test build
 		cmd.Args = append([]string{"vrtg-launcher"}, args...)
 		cmd.Env = []string{}
-		cmd.Stdout, cmd.Stderr = dup(r.Stdout), dup(r.Stderr)
+		childOut, childErr := dup(r.Stdout), dup(r.Stderr)
+		cmd.Stdout, cmd.Stderr = childOut, childErr
 		cmd.ExtraFiles = []*os.File{rw, img}
 		for _, fd := range r.Files {
 			cmd.ExtraFiles = append(cmd.ExtraFiles, dup(fd))
@@ -104,7 +105,7 @@ func launcherSpawn(t *testing.T, dir string) func(r client.SpawnRequest) (chan i
 		// ones above are placed by the exec itself).
 		closeOnExecAbove2(t)
 		err = cmd.Start()
-		for _, f := range append(cmd.ExtraFiles, cmd.Stdout.(*os.File), cmd.Stderr.(*os.File)) {
+		for _, f := range append(cmd.ExtraFiles, childOut, childErr) {
 			_ = f.Close()
 		}
 		if err != nil {

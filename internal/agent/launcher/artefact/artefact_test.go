@@ -84,7 +84,7 @@ func synthELF(typ elf.Type, machine elf.Machine, segs ...seg) []byte {
 var (
 	staticExec = synthELF(elf.ET_EXEC, elf.EM_X86_64, seg{typ: elf.PT_LOAD})
 	staticPIE  = synthELF(elf.ET_DYN, elf.EM_X86_64, seg{typ: elf.PT_LOAD},
-		seg{typ: elf.PT_DYNAMIC, dyn: [][2]uint64{{uint64(elf.DT_HASH), 0x200}, {uint64(elf.DT_RELA), 0x300}, {0, 0}}})
+		seg{typ: elf.PT_DYNAMIC, dyn: [][2]uint64{{uint64(elf.DT_HASH), 0x200}, {uint64(elf.DT_STRTAB), 0x300}, {0, 0}}})
 	withInterp = synthELF(elf.ET_DYN, elf.EM_X86_64, seg{typ: elf.PT_INTERP}, seg{typ: elf.PT_LOAD})
 	withNeeded = synthELF(elf.ET_DYN, elf.EM_X86_64, seg{typ: elf.PT_LOAD},
 		seg{typ: elf.PT_DYNAMIC, dyn: [][2]uint64{{uint64(elf.DT_HASH), 0x200}, {uint64(elf.DT_NEEDED), 1}, {0, 0}}})
