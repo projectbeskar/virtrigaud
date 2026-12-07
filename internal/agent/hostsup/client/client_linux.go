@@ -190,8 +190,16 @@ func (c *Client) Identify(ctx context.Context, r role.Role) (*Identity, error) {
 // call sends one request to role r on a new connection and returns an OK
 // response; any other status is a *StatusError.
 func (c *Client) call(ctx context.Context, r role.Role, req *pb.Request) (*pb.Response, error) {
+	resp, _, err := c.callFDs(ctx, r, req, nil, 0)
+	return resp, err
+}
+
+// callFDs is call with descriptors: fds travel with the request, and an OK
+// response may carry up to maxFDs descriptors, which the caller owns. A
+// refusal that carries any is a protocol error (they are closed).
+func (c *Client) callFDs(ctx context.Context, r role.Role, req *pb.Request, fds []int, maxFDs int) (*pb.Response, []int, error) {
 	if r == role.Unknown {
-		return nil, errors.New("host helper call: no role")
+		return nil, nil, errors.New("host helper call: no role")
 	}
 	// A verb that waits on the host (a kill, a scope creation) gets the
 	// helper's own bound for it.
@@ -199,23 +207,23 @@ func (c *Client) call(ctx context.Context, r role.Role, req *pb.Request) (*pb.Re
 	defer cancel()
 	id := make([]byte, wire.IDLen)
 	if _, err := rand.Read(id); err != nil {
-		return nil, fmt.Errorf("host helper call: request id: %w", err)
+		return nil, nil, fmt.Errorf("host helper call: request id: %w", err)
 	}
 	req.RequestId = id
 	b, err := wire.EncodeRequest(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	path := filepath.Join(c.o.Dir, r.String()+socketSuffix)
 	var d net.Dialer
 	nc, err := d.DialContext(ctx, network, path)
 	if err != nil {
-		return nil, fmt.Errorf("host helper %s: %w", r, err)
+		return nil, nil, fmt.Errorf("host helper %s: %w", r, err)
 	}
 	conn, ok := nc.(*net.UnixConn)
 	if !ok {
 		_ = nc.Close()
-		return nil, fmt.Errorf("host helper %s: not a UNIX connection", r)
+		return nil, nil, fmt.Errorf("host helper %s: not a UNIX connection", r)
 	}
 	defer func() { _ = conn.Close() }()
 	if dl, ok := ctx.Deadline(); ok {
@@ -223,29 +231,36 @@ func (c *Client) call(ctx context.Context, r role.Role, req *pb.Request) (*pb.Re
 	}
 	// The server end is authenticated before anything is sent.
 	if err := c.authenticate(conn, r); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if err := wire.Send(conn, b, nil); err != nil {
-		return nil, fmt.Errorf("host helper %s: %w", r, err)
+	if err := wire.Send(conn, b, fds); err != nil {
+		return nil, nil, fmt.Errorf("host helper %s: %w", r, err)
 	}
-	msg, _, err := wire.Recv(conn, wire.MaxResponse, 0)
+	msg, got, err := wire.Recv(conn, wire.MaxResponse, maxFDs)
 	if err != nil {
-		return nil, fmt.Errorf("host helper %s: %w", r, err)
+		return nil, nil, fmt.Errorf("host helper %s: %w", r, err)
+	}
+	fail := func(err error) (*pb.Response, []int, error) {
+		wire.CloseFDs(got)
+		return nil, nil, err
 	}
 	resp, err := wire.DecodeResponse(msg)
 	if err != nil {
-		return nil, fmt.Errorf("host helper %s: %w: %v", r, ErrProtocol, err)
+		return fail(fmt.Errorf("host helper %s: %w: %v", r, ErrProtocol, err))
 	}
 	if !bytes.Equal(resp.GetRequestId(), id) {
-		return nil, fmt.Errorf("host helper %s: response to another request: %w", r, ErrProtocol)
+		return fail(fmt.Errorf("host helper %s: response to another request: %w", r, ErrProtocol))
 	}
 	if !role.ValidReason(resp.GetStatus(), resp.GetReason()) {
-		return nil, fmt.Errorf("host helper %s: reason %q outside the closed set of %s: %w", r, resp.GetReason(), resp.GetStatus(), ErrProtocol)
+		return fail(fmt.Errorf("host helper %s: reason %q outside the closed set of %s: %w", r, resp.GetReason(), resp.GetStatus(), ErrProtocol))
 	}
 	if resp.GetStatus() != pb.Status_OK {
-		return nil, &StatusError{Status: resp.GetStatus(), Reason: resp.GetReason()}
+		if len(got) > 0 {
+			return fail(fmt.Errorf("host helper %s: a refusal with descriptors: %w", r, ErrProtocol))
+		}
+		return nil, nil, &StatusError{Status: resp.GetStatus(), Reason: resp.GetReason()}
 	}
-	return resp, nil
+	return resp, got, nil
 }
 
 // authenticate checks that the server end is root and, when a label is

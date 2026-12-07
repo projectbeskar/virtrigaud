@@ -46,6 +46,16 @@ type fakeHelper struct {
 
 func startFake(t *testing.T, answer func(r role.Role, req *pb.Request) *pb.Response) *fakeHelper {
 	t.Helper()
+	return startFakeFDs(t, func(r role.Role, req *pb.Request, fds []int) (*pb.Response, []int) {
+		wire.CloseFDs(fds)
+		return answer(r, req), nil
+	})
+}
+
+// startFakeFDs is startFake with descriptors: answer gets the request's and
+// returns those to send with the answer (closed after sending).
+func startFakeFDs(t *testing.T, answer func(r role.Role, req *pb.Request, fds []int) (*pb.Response, []int)) *fakeHelper {
+	t.Helper()
 	f := &fakeHelper{dir: t.TempDir()}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -64,13 +74,17 @@ func startFake(t *testing.T, answer func(r role.Role, req *pb.Request) *pb.Respo
 				if err != nil {
 					return
 				}
-				msg, _, err := wire.Recv(c, wire.MaxRequest, 0)
+				msg, fds, err := wire.Recv(c, wire.MaxRequest, role.MaxSpawnFDs)
 				if err == nil {
 					f.reads.Add(1)
 					if req, err := wire.DecodeRequest(msg); err == nil {
-						if b, err := wire.EncodeResponse(answer(r, req)); err == nil {
-							_ = wire.Send(c, b, nil)
+						resp, out := answer(r, req, fds)
+						if b, err := wire.EncodeResponse(resp); err == nil {
+							_ = wire.Send(c, b, out)
 						}
+						wire.CloseFDs(out)
+					} else {
+						wire.CloseFDs(fds)
 					}
 				}
 				_ = c.Close()
