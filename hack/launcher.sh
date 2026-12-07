@@ -16,6 +16,12 @@
 #                                check switched off; every one must make a test
 #                                fail ("N guards, 0 surviving")
 #
+# When the static qemu-img is built (hack/qemu-img-static.sh build) and passes
+# its artefact check, both builds compile its SHA-256 into the qemu-img
+# profiles and the test build installs it next to the selftest program, so the
+# real-kernel tests also run qemu-img under its profiles; otherwise the
+# qemu-img profiles carry no digest and refuse every file.
+#
 # The toolchain comes from hack/launcher-toolchain.sh. Release builds never
 # build or ship the launcher: no release workflow or goreleaser config calls
 # this script, and this script, not the Makefile, names the development build
@@ -29,6 +35,10 @@ TAG=virtrigaud_dev
 SRC="cmd/vrtg-launcher"
 CC="$("${REPO_ROOT}/hack/launcher-toolchain.sh" --path)"
 TEST_PKG="./internal/agent/launcher/ktest/"
+QEMU_IMG="$("${REPO_ROOT}/hack/qemu-img-static.sh" path)"
+QEMU_IMG_MANIFEST="$("${REPO_ROOT}/hack/qemu-img-static.sh" manifest)"
+QEMU_IMG_DEFS=()
+QEMU_IMG_CHECKED=0
 
 # The shipped flags. Nothing comes from the environment, so the shipped
 # build cannot be turned into the test build or a mutation build; the source
@@ -51,6 +61,21 @@ hex_c() {
 	sha256sum "$1" | cut -d' ' -f1 | sed -E 's/(..)/0x\1,/g; s/,$//'
 }
 
+# qemu_img_defs sets QEMU_IMG_DEFS to the -D flag of the static qemu-img's
+# digest when the artefact is built and passes its check (static ELF, mode
+# 0711, the manifest's digest); an artefact that fails the check fails the
+# build. Without the artefact QEMU_IMG_DEFS stays empty.
+qemu_img_defs() {
+	[ "${QEMU_IMG_CHECKED}" -eq 1 ] && return
+	QEMU_IMG_CHECKED=1
+	if [ ! -e "${QEMU_IMG}" ]; then
+		echo "launcher: no static qemu-img (${QEMU_IMG}); the qemu-img profiles refuse every file" >&2
+		return
+	fi
+	go run ./internal/agent/launcher/artefact/artefactcheck -file "${QEMU_IMG}" -manifest "${QEMU_IMG_MANIFEST}"
+	QEMU_IMG_DEFS=("-DVRTG_QEMU_IMG_SHA256=$(hex_c "${QEMU_IMG}")")
+}
+
 # compile <srcdir> <out> <sources...> [-- extra flags]
 compile() {
 	local src="$1" out="$2"
@@ -70,9 +95,10 @@ compile() {
 build_shipped() {
 	local src="$1" out="$2"
 	mkdir -p "${out}"
+	qemu_img_defs
 	compile "${src}" "${out}/vrtg-launcher-selftest" selftest.c
 	compile "${src}" "${out}/vrtg-launcher" launcher.c sha256.c -- \
-		-DVRTG_LAUNCHER_SHIPPED "-DVRTG_SELFTEST_SHA256=$(hex_c "${out}/vrtg-launcher-selftest")"
+		-DVRTG_LAUNCHER_SHIPPED "-DVRTG_SELFTEST_SHA256=$(hex_c "${out}/vrtg-launcher-selftest")" "${QEMU_IMG_DEFS[@]}"
 }
 
 # build_test <outdir> [extra -D flags]: the unprivileged test build (and its
@@ -83,8 +109,12 @@ build_test() {
 	mkdir -p "${out}/w"
 	compile "${SRC}" "${out}/vrtg-launcher-selftest" selftest.c
 	install -m 0711 "${out}/vrtg-launcher-selftest" "${out}/w/vrtg-launcher-selftest"
+	qemu_img_defs
+	if [ "${#QEMU_IMG_DEFS[@]}" -gt 0 ]; then
+		install -m 0711 "${QEMU_IMG}" "${out}/w/qemu-img"
+	fi
 	local defs=(-DVRTG_LAUNCHER_TEST_BUILD "-DVRTG_TEST_WORKLOAD_DIR=\"${out}/w\""
-		"-DVRTG_SELFTEST_SHA256=$(hex_c "${out}/vrtg-launcher-selftest")" "$@")
+		"-DVRTG_SELFTEST_SHA256=$(hex_c "${out}/vrtg-launcher-selftest")" "${QEMU_IMG_DEFS[@]}" "$@")
 	compile "${SRC}" "${out}/vrtg-launcher" launcher.c sha256.c -- "${defs[@]}"
 	compile "${SRC}" "${out}/unittest" test/unittest.c sha256.c -- "${defs[@]}"
 	compile "${SRC}" "${out}/harness" test/harness.c

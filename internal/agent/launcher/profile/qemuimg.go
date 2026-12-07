@@ -288,3 +288,35 @@ func qemuImgProfiles() []Profile {
 		Rlimit{Resource: RlimitFSIZE, Slot: "size"})
 	return []Profile{info, convert}
 }
+
+// QemuImgTestSuffix ends the names of the test-only copies of the qemu-img
+// profiles.
+const QemuImgTestSuffix = "-t"
+
+// qemuImgTestNPROCSlot is the test copies' decimal slot that sets their
+// RLIMIT_NPROC.
+const qemuImgTestNPROCSlot = "nproc"
+
+// qemuImgTestProfiles are test-only copies of the qemu-img profiles for the
+// unprivileged real-kernel tests, which run the workload as the developer's
+// own uid: RLIMIT_NPROC counts every process of a uid, so the profiles' 64
+// (sized for a slot uid that runs nothing else) would fail qemu's thread
+// creation there, and an unprivileged launch cannot raise the limit past the
+// uid's hard limit either. The copies take RLIMIT_NPROC as a slot the test
+// sets to its own hard limit. Everything else, the filter included, is the
+// profile's own; the tests check that the filter is the same program.
+func qemuImgTestProfiles() []Profile {
+	out := qemuImgProfiles()
+	for i := range out {
+		out[i].Name += QemuImgTestSuffix
+		out[i].ID = idTestBase + 5 + uint16(i) // #nosec G115 -- two profiles
+		out[i].TestOnly = true
+		out[i].Slots = append(out[i].Slots, Slot{Name: qemuImgTestNPROCSlot, Type: SlotDecimal, Min: 1, Max: 1 << 32})
+		for j := range out[i].Rlimits {
+			if out[i].Rlimits[j].Resource == RlimitNPROC {
+				out[i].Rlimits[j] = Rlimit{Resource: RlimitNPROC, Slot: qemuImgTestNPROCSlot}
+			}
+		}
+	}
+	return out
+}

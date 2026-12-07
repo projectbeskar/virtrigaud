@@ -26,10 +26,11 @@ import (
 )
 
 // launcherNames are the names that mark a build of the per-host agent's
-// launcher (development builds only): its programs, its scripts and its
-// make targets.
+// launcher or of the static qemu-img its profiles run (development builds
+// only): their programs, scripts and make targets.
 var launcherNames = []string{"vrtg-launcher", "hack/launcher", "launcher-toolchain", "build-launcher",
-	"verify-launcher", "test-launcher", "launcher-mutation", "generate-launcher-profiles", "launcher/codegen"}
+	"verify-launcher", "test-launcher", "launcher-mutation", "generate-launcher-profiles", "launcher/codegen",
+	"qemu-img-static", "build-qemu-img", "verify-qemu-img", "launcher/artefact", "bin/qemu-img"}
 
 // devTestJob is the one CI job allowed to build and test the launcher; it
 // ships nothing.
@@ -218,7 +219,7 @@ func TestNoReleaseBuildShipsTheLauncher(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := parseMakefile(string(makefile))
-	for _, r := range []string{"build", "build-installer", "docker-build", "build-launcher", "test-launcher"} {
+	for _, r := range []string{"build", "build-installer", "docker-build", "build-launcher", "test-launcher", "build-qemu-img", "verify-qemu-img"} {
 		if rules[r] == nil {
 			t.Fatalf("Makefile target %s not parsed", r)
 		}
@@ -246,11 +247,13 @@ func TestLauncherReleaseChecksCatchRegressions(t *testing.T) {
 		t.Fatal("a top-level key after the development job is cut out with it")
 	}
 	for name, mk := range map[string]string{
-		"direct":    "build: gen fmt build-launcher ## x\n\tgo build\n",
-		"chain":     "build: a\na: b\nb: launcher-toolchain\n",
-		"recursive": "build: a\na:\n\t$(MAKE) test-launcher\n",
-		"script":    "build: a\na:\n\t./hack/launcher.sh build\n",
-		"union":     "build: a\nbuild: verify-launcher\na:\n",
+		"direct":          "build: gen fmt build-launcher ## x\n\tgo build\n",
+		"chain":           "build: a\na: b\nb: launcher-toolchain\n",
+		"recursive":       "build: a\na:\n\t$(MAKE) test-launcher\n",
+		"script":          "build: a\na:\n\t./hack/launcher.sh build\n",
+		"union":           "build: a\nbuild: verify-launcher\na:\n",
+		"qemu-img":        "build: a\na: build-qemu-img\n",
+		"qemu-img script": "build: a\na:\n\t./hack/qemu-img-static.sh build\n",
 	} {
 		if hits := releaseClosureHits(mk, []string{"build"}); len(hits) == 0 {
 			t.Errorf("%s: a release target reaching the launcher is not seen", name)
