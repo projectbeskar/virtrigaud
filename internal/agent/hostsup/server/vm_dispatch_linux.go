@@ -48,6 +48,9 @@ func (s *Server) initVM() {
 		o.seccompFilters = int(s.o.SeccompFilters)
 		s.vmm = newVMMBackend(o, s.o.Config)
 	}
+	if s.o.Role == role.VMM && s.o.vmmBackend != nil {
+		s.vmm = s.o.vmmBackend
+	}
 }
 
 // dispatchVM answers the scope and vmm verbs; handled is false for any

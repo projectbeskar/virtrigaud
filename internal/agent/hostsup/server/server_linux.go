@@ -143,6 +143,8 @@ type Options struct {
 	beforeEncode func(*pb.Response)
 	// drainMax, in tests, replaces role.DrainMax.
 	drainMax time.Duration
+	// vmmBackend, in tests, replaces the vmm backend built from VMM.
+	vmmBackend *vmmBackend
 }
 
 // Server is a running helper server.
