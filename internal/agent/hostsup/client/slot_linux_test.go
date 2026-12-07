@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,6 +41,23 @@ type slotHelper struct {
 	last    *pb.Request
 	gotFDs  int
 	respond func(req *pb.Request) (*pb.Response, int)
+	// reaped makes the answer's pidfd one of a child already reaped.
+	reaped atomic.Bool
+}
+
+// reapedPidfd returns a pidfd of a child process that has exited and been
+// reaped.
+func reapedPidfd() int {
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		return -1
+	}
+	fd, err := unix.PidfdOpen(cmd.Process.Pid, 0)
+	_ = cmd.Wait()
+	if err != nil {
+		return -1
+	}
+	return fd
 }
 
 func (s *slotHelper) answer(_ role.Role, req *pb.Request, fds []int) (*pb.Response, []int) {
@@ -53,6 +71,10 @@ func (s *slotHelper) answer(_ role.Role, req *pb.Request, fds []int) (*pb.Respon
 	resp.RequestId = req.GetRequestId()
 	var out []int
 	for range n {
+		if s.reaped.Load() {
+			out = append(out, reapedPidfd())
+			continue
+		}
 		// A pidfd of this test process stands for the workload's.
 		fd, _ := unix.PidfdOpen(os.Getpid(), 0)
 		out = append(out, fd)
@@ -141,6 +163,16 @@ func TestClientWorkloads(t *testing.T) {
 		t.Errorf("pidfd of another pid: %v", err)
 	}
 	answerPID.Store(int32(os.Getpid())) // #nosec G115 -- a pid
+	// A workload that exited and was reaped before the client read its pidfd
+	// (the kernel then reports Pid -1) is still a successful start.
+	s.reaped.Store(true)
+	st, err = c.Spawn(ctx, req)
+	if err != nil || st.PidFD < 0 {
+		t.Errorf("reaped workload's pidfd: %+v %v", st, err)
+	} else {
+		_ = unix.Close(st.PidFD)
+	}
+	s.reaped.Store(false)
 	pidfds.Store(0)
 	if _, err := c.Spawn(ctx, req); !errors.Is(err, ErrProtocol) {
 		t.Errorf("no pidfd: %v", err)

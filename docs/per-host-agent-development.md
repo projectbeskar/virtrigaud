@@ -2986,7 +2986,11 @@ start for its duration): a start in flight finishes first and is then
 killed, and a successful kill or removal marks the operation's reservation
 killed, so no `SPAWN` of it starts a workload afterwards (`NO_RESERVATION`),
 even one that claimed the reservation before the kill (checked again under
-the leaf's lock right before the start, with the request's deadline).
+the leaf's lock right before the start, with the request's deadline). An
+operation whose helpers were killed needs a new operation id to spawn again:
+`RESERVE_SLOT` of the same id returns the killed reservation until its
+workload is reaped and the slot released (or, with no workload, until it
+expires), and every `SPAWN` of it is refused.
 
 **SPAWN**, in order:
 

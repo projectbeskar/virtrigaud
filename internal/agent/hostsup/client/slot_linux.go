@@ -172,7 +172,7 @@ func (c *Client) Spawn(ctx context.Context, r SpawnRequest) (Started, error) {
 		return Started{}, fmt.Errorf("started answer without its pidfd: %w", ErrProtocol)
 	}
 	// The descriptor must be a pidfd of the process the answer names.
-	if pid, err := pidfdPID(got[0]); err != nil || pid != st.GetPid() {
+	if pid, err := pidfdPID(got[0]); err != nil || (pid != st.GetPid() && pid != pidReaped) {
 		wire.CloseFDs(got)
 		return Started{}, fmt.Errorf("started answer for pid %d with a descriptor of pid %d (%v): %w", st.GetPid(), pid, err, ErrProtocol)
 	}
@@ -185,6 +185,12 @@ func (c *Client) Spawn(ctx context.Context, r SpawnRequest) (Started, error) {
 
 // fdinfoDir lists the open descriptors' details.
 const fdinfoDir = "/proc/self/fdinfo/"
+
+// pidReaped is the Pid the kernel reports for a pidfd whose process has
+// already been reaped: the helper reaps a workload that exits quickly, possibly
+// before the client reads the descriptor, so a reaped pidfd is still a pidfd of
+// the answer's process.
+const pidReaped = -1
 
 // pidfdPID reads the pid a pidfd refers to (the Pid line of its fdinfo; a
 // descriptor that is not a pidfd has none).
