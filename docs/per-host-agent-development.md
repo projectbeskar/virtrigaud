@@ -2963,14 +2963,30 @@ reservation id and when it expires. Asking again for the same operation
 returns the same reservation. At most `min(slots, slotUIDs.count)`
 reservations live at once (`BUSY`, `slots_full` beyond); none is configured
 is `OUT_OF_RANGE`. A uid that a process in a helper leaf still runs as (a
-workload left by an earlier helper process) is never handed out. A
+workload left by an earlier helper process) is never handed out; among the
+free uids, the one released longest ago is handed out first. A
 reservation expires after 10 minutes without a `SPAWN`, and is released by
 `KILL_HELPERS` or `REMOVE_LEAF` of its operation (after the kill or removal
 succeeded and the workload was reaped). Before a released uid can be
 reserved again, the unit's private `/tmp` and `/dev/shm` are swept of every
 file it owns (walked from directory descriptors, never following a symbolic
-link or crossing into another file system, bounded in depth and entries); a
-uid whose sweep failed stays out of use until a later sweep succeeds.
+link or crossing into another file system, bounded in depth and entries,
+without holding up the other slot requests); a uid whose sweep failed stays
+out of use until a later sweep succeeds.
+
+**Releasing a slot does not prove the slot uid's access entries are gone
+from the agent's files.** The helper never writes on the agent's files: the
+agent must strip every slot-uid ACL entry from a file before it publishes
+it or hands it to another workload (the converter runner that does this
+comes with the image converter profiles).
+
+**KILL_HELPERS and REMOVE_LEAF are serialised with SPAWN.** They take the
+helper leaf's lock (`KILL_HELPERS` without an operation id blocks every
+start for its duration): a start in flight finishes first and is then
+killed, and a successful kill or removal marks the operation's reservation
+killed, so no `SPAWN` of it starts a workload afterwards (`NO_RESERVATION`),
+even one that claimed the reservation before the kill (checked again under
+the leaf's lock right before the start, with the request's deadline).
 
 **SPAWN**, in order:
 
@@ -2989,8 +3005,13 @@ uid whose sweep failed stays out of use until a later sweep succeeds.
    profile descriptor has the type and access mode of the profile's map (for
    a converter the source read-only and the output read-write); every
    regular file is on a configured pool's device (`TARGET_MISMATCH`,
-   `target`) and its access ACL holds exactly one named-user entry, for the
-   reserved slot uid (`TARGET_MISMATCH`, `slot_acl`). The helper reads the
+   `target`; a pool counts only while its path is the root of a mount
+   showing its file system's root, the filesystem role's check) and its
+   access ACL holds exactly one named-user entry, for the reserved slot uid,
+   no named-group entry, nothing for the owning group or others, and slot
+   and mask permissions within the descriptor's access mode (read for the
+   source, read and write for the output) (`TARGET_MISMATCH`, `slot_acl`). A
+   file of mode `0644` with a slot entry is refused. The helper reads the
    ACL from the descriptor and never writes on the agent's descriptors: the
    agent grants and later removes that entry.
 5. The launcher (`/usr/lib/virtrigaud/vrtg-launcher`): opened without
@@ -3035,14 +3056,33 @@ again, so an answer lost on its way to the agent loses nothing.
 
 **Restart on a change of binary.** Before every `SPAWN` the `vmm` role
 checks that the file its executable path names is still the one it runs,
-and it verifies the launcher against the pinned digest. If either changed (a
-new image or system extension), it refuses that `SPAWN` (`LAUNCHER_UNVERIFIED`,
-`helper_changed` or `launcher_digest`), stops handing out slots and starting
-workloads (`BUSY`, `draining`), keeps answering `WAIT` and the kills until no
-workload runs and every exit status was collected (at most 2 minutes), and
-exits with status 3. The unit restarts it on that status (`Restart=always`;
-only status 2, a configuration error, is not restarted) and the listening
-socket, which systemd holds, queues the agent's requests meanwhile.
+and it verifies the launcher against the pinned digest. If either **changed
+since it verified** (a new image or system extension), it refuses that
+`SPAWN` (`LAUNCHER_UNVERIFIED`, `helper_changed` or `launcher_digest`),
+stops handing out slots and starting workloads (`BUSY`, `draining`), keeps
+answering `WAIT` and the kills until no workload runs and every exit status
+was collected (at most 2 minutes), and exits with status 3. The unit
+restarts it on that status (`Restart=always`; only status 2, a
+configuration error, is not restarted) and the listening socket, which
+systemd holds, queues the agent's requests meanwhile.
+
+Only a change restarts the helper. A launcher that does not verify when the
+helper starts (no digest pinned, not installed, another digest) and a
+helper that cannot identify its own executable at start refuse every `SPAWN`
+(`LAUNCHER_UNVERIFIED`, `launcher_digest` or `helper_identity`) and keep
+serving every other verb; a launcher installed later that verifies is used
+from then on. This matters because every restart counts towards the unit's
+start limit (10 starts in 300 s): a helper that restarted on a condition a
+restart cannot fix would hit it, and systemd would then stop starting the
+`vmm` role, taking `KILL_LEAF` and `KILL_HELPERS` (the fence) down with it.
+If the replaced binary still does not match the launcher, the new process
+finds the launcher unverified at its start and stays up, refusing `SPAWN`.
+
+**After the drain's 2 minutes** the helper exits even if a workload still
+runs or its status was not collected: that status is lost (after the
+restart `WAIT` answers `NO_RESERVATION`), the workload's uid stays out of use
+while its process lives in its leaf, and the agent relies on its own copy
+of the pidfd and on `KILL_HELPERS` of the operation.
 
 **The launcher digest.** `make build-helper` (`hack/helper-nocgo.sh build`)
 embeds the SHA-256 of `bin/vrtg-launcher` (or of `VRTG_LAUNCHER`) in the
@@ -3054,7 +3094,8 @@ allows what the launcher needs before it installs its own (`close_range`,
 
 The agent's client (`internal/agent/hostsup/client`) offers `ReserveSlot`,
 `Spawn` (the request's descriptors go with it and the answer's pidfd is the
-caller's) and `Wait`. No agent code calls them yet: the converter runner that
+caller's, after the client checked that it is a pidfd of the process the
+answer names) and `Wait`. No agent code calls them yet: the converter runner that
 grants and removes the slot's ACL entries comes with the image converter
 profiles.
 
@@ -3181,7 +3222,8 @@ x32 bit set; fails `clone3` and `openat2` with `ENOSYS` (so the C library
 falls back to `clone` and `openat`, whose flags the filter can read); allows
 `clone` only with `CLONE_THREAD`; fails with `EPERM` sockets, tracing and
 cross-process access, `execve`, namespaces and mounts, BPF, keys, io_uring,
-further filters, `personality`, `prctl` other than `PR_SET_NAME`, every call
+further filters, `personality`, `prctl` other than `PR_SET_NAME`, System V
+and POSIX IPC objects (`shmget`, `semget`, `msgget`, `mq_open`), every call
 that creates, links, renames or removes a file, and `open`/`openat` with
 `O_CREAT` or `O_TMPFILE`; allows `write` on the report descriptor (so a
 failed exec can still be reported) beyond the profile's own descriptors; and

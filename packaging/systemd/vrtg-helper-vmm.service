@@ -13,9 +13,13 @@
 # still reach such a process's /run through /proc.
 #
 # It starts workloads only through the launcher whose digest its build
-# pins. When its own binary or the launcher changes on disk it drains its
-# running workloads and exits with status 3; Restart=always starts the new
-# binary (status 2 alone is not restarted).
+# pins. When its own binary or the launcher changes on disk after it
+# verified them, it drains its running workloads and exits with status 3;
+# Restart=always starts the new binary (status 2 alone is not restarted).
+# A launcher that does not verify at start (none pinned, not installed) is
+# refused at every SPAWN without a restart: restarts count towards the
+# start limit below, and a unit past it would no longer serve KILL_LEAF and
+# KILL_HELPERS.
 [Unit]
 Description=VirtRigaud host helper (vmm) (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
