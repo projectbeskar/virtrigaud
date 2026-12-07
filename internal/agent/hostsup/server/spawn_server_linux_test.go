@@ -179,8 +179,12 @@ func runVMMServer(t *testing.T, shared *net.UnixListener, sh *spawnHarness, drai
 	if err != nil {
 		t.Fatal(err)
 	}
+	ul, ok := l.(*net.UnixListener)
+	if !ok {
+		t.Fatal("not a UNIX listener")
+	}
 	s, err := New(Options{
-		Role: role.VMM, Config: sh.cfg, Listener: l.(*net.UnixListener), Peers: &fakePeers{peer: agentPeer()}, CgroupRoot: "/nonexistent",
+		Role: role.VMM, Config: sh.cfg, Listener: ul, Peers: &fakePeers{peer: agentPeer()}, CgroupRoot: "/nonexistent",
 		Inode:          func(string) (uint64, bool, error) { return 0, false, nil },
 		SELinuxEnabled: func() bool { return false },
 		Log:            funcr.New(func(string, string) {}, funcr.Options{}),

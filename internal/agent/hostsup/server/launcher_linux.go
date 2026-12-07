@@ -51,7 +51,7 @@ const LauncherPath = "/usr/lib/virtrigaud/vrtg-launcher"
 // launcherMaxBytes bounds the launcher file hashed.
 const launcherMaxBytes = 16 << 20
 
-// ErrLauncherUnverified: the launcher is not the pinned one, or not
+// ErrLauncherUnverified is returned when the launcher is not the pinned one, or not
 // installed as it must be.
 var ErrLauncherUnverified = errors.New("the launcher is not verified")
 
