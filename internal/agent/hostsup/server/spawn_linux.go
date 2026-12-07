@@ -334,7 +334,7 @@ func (v *vmmBackend) spawnClaimed(ctx context.Context, gen uint64, name string, 
 		v.reap(c, w)
 		return spawnOutcome{status: lo.status, reason: lo.reason, err: lo.err, pidfd: -1}
 	}
-	out := v.awaitReady(ctx, c, leaf, name, prof, rl, res.uid, rd)
+	out := v.awaitReady(ctx, c, name, prof, rl, res.uid, rd)
 	if out.status != pb.Status_OK {
 		v.killChild(ctx, c, leaf)
 		v.reap(c, w)
@@ -505,7 +505,7 @@ func (v *vmmBackend) reap(c child, w *workload) {
 
 // awaitReady reads the launcher's report and corroborates it with the
 // child's state (steps 7 and 8).
-func (v *vmmBackend) awaitReady(ctx context.Context, c child, leaf cgroupfs.Dir, name string, prof *profile.Profile,
+func (v *vmmBackend) awaitReady(ctx context.Context, c child, name string, prof *profile.Profile,
 	rl map[profile.Resource]uint64, uid uint32, rd *os.File) spawnOutcome {
 	dl := time.Now().Add(reportTimeout) // I/O deadlines run on the wall clock
 	if d, ok := ctx.Deadline(); ok && d.Before(dl) {
