@@ -117,8 +117,8 @@ func TestSpawnRequestRefusals(t *testing.T) {
 		"rlimit asked": {mod: func(s *pb.Spawn) { s.Limits = &pb.SpawnLimits{RlimitAs: 1} }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
 		"memory above": {mod: func(s *pb.Spawn) { s.Limits = &pb.SpawnLimits{MemoryMax: h.cfg.Leaves.MemoryMaxBytes + 1} },
 			status: pb.Status_OUT_OF_RANGE, reason: role.ReasonRange},
-		"fd count":     {mod: func(s *pb.Spawn) { s.FdCount = 3 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
-		"too few fds":  {nfds: 3, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
+		"fd count":    {mod: func(s *pb.Spawn) { s.FdCount = 3 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
+		"too few fds": {nfds: 3, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
 		"bad reservation": {mod: func(s *pb.Spawn) { s.ReservationId = make([]byte, 16) },
 			status: pb.Status_NO_RESERVATION, reason: role.ReasonReservation},
 	} {

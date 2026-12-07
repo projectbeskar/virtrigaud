@@ -528,7 +528,10 @@ func (h *spawnHarness) spawnFDs(modes ...int) []int {
 	}
 	for i, m := range modes {
 		name := filepath.Join(h.pool, fmt.Sprintf("f%d-%d", len(fds), i))
-		fd, err := unix.Open(name, m|unix.O_CREAT|unix.O_CLOEXEC, 0o600)
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			h.t.Fatal(err)
+		}
+		fd, err := unix.Open(name, m|unix.O_CLOEXEC, 0)
 		if err != nil {
 			h.t.Fatal(err)
 		}
