@@ -110,7 +110,7 @@ func Decode(b []byte) ([]Record, error) {
 			return nil, errors.New("report record with a bad magic or format")
 		}
 		rec := Record{
-			Kind: Kind(le.Uint16(r[6:])), Step: le.Uint32(r[8:]), Errno: int32(le.Uint32(r[12:])),
+			Kind: Kind(le.Uint16(r[6:])), Step: le.Uint32(r[8:]), Errno: int32(le.Uint32(r[12:])), // #nosec G115 -- errno is a signed 32-bit field on the wire
 			LauncherVersion: le.Uint32(r[16:]), ProfileID: le.Uint16(r[20:]), ProfileVersion: le.Uint16(r[22:]),
 			LandlockABI: le.Uint32(r[56:]), UID: le.Uint32(r[60:]), GID: le.Uint32(r[64:]),
 			NGroups: le.Uint32(r[68:]), RlimitsApplied: le.Uint32(r[72:]), CapLastCap: le.Uint32(r[76:]),

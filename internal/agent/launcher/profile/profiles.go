@@ -125,8 +125,10 @@ func selftestProbes() []Probe {
 		pr("clone-thread", "clone", Allow, "EINVAL", CloneThread|0x800),
 		denied("clone3", "clone3", ENOSYS, 0, 0),
 		denied("execve", "execve", EPERM, 0, 0, 0),
-		pr("execveat-workload-fd", "execveat", Allow, "EFAULT", WorkloadFD, 0, 0, 0, ATEmptyPath),
-		pr("execveat-workload-fd-high-words", "execveat", Allow, "EFAULT", 1<<32|WorkloadFD, 0, 0, 0, 1<<32|ATEmptyPath),
+		// The path argument is the unmapped address 1, so the call faults copying
+		// the path (EFAULT) before any kernel looks at the descriptor.
+		pr("execveat-workload-fd", "execveat", Allow, "EFAULT", WorkloadFD, 1, 0, 0, ATEmptyPath),
+		pr("execveat-workload-fd-high-words", "execveat", Allow, "EFAULT", 1<<32|WorkloadFD, 1, 0, 0, 1<<32|ATEmptyPath),
 		denied("execveat-other-fd", "execveat", EPERM, minus1, 0, 0, 0, ATEmptyPath),
 		denied("execveat-no-empty-path", "execveat", EPERM, WorkloadFD, 0, 0, 0, 0),
 		denied("memfd-create-unlisted", "memfd_create", ENOSYS, 0, 0),

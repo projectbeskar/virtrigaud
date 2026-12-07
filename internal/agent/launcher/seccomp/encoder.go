@@ -215,7 +215,7 @@ func (a *asm) cmp(c profile.Cmp, fail label) {
 	words := []struct {
 		off        uint32
 		mask, want uint32
-	}{{ArgLow(c.Arg), uint32(mask), uint32(c.Value)}}
+	}{{ArgLow(c.Arg), uint32(mask), uint32(c.Value)}} // #nosec G115 -- low-word compare: truncation is the intent
 	if !c.Low32 {
 		words = append([]struct {
 			off        uint32
@@ -324,13 +324,13 @@ func (a *asm) assemble() (*Program, error) {
 				cond = bpf.JumpBitsSet
 			}
 			insns = append(insns, bpf.JumpIf{Cond: cond, Val: n.k,
-				SkipTrue: uint8(lpos[n.t] - pc - 1), SkipFalse: uint8(lpos[n.f] - pc - 1)})
+				SkipTrue: uint8(lpos[n.t] - pc - 1), SkipFalse: uint8(lpos[n.f] - pc - 1)}) // #nosec G115 -- distances checked to be at most 255 above
 		case nJa:
 			d := lpos[n.t] - pc - 1
 			if d < 0 {
 				return nil, fmt.Errorf("backward jump at instruction %d", pc)
 			}
-			insns = append(insns, bpf.Jump{Skip: uint32(d)})
+			insns = append(insns, bpf.Jump{Skip: uint32(d)}) // #nosec G115 -- program length is capped far below 4 GiB
 		case nRet:
 			insns = append(insns, bpf.RetConstant{Val: n.k})
 		}
@@ -383,10 +383,10 @@ func Data(nr, arch uint32, ip uint64, args [6]uint64) []byte {
 	put := func(off uint32, v uint32) { binary.BigEndian.PutUint32(b[off:], v) }
 	put(OffNR, nr)
 	put(OffArch, arch)
-	put(OffIP, uint32(ip))
+	put(OffIP, uint32(ip)) // #nosec G115 -- seccomp_data.instruction_pointer halves
 	put(OffIP+4, uint32(ip>>32))
 	for i := uint8(0); i < 6; i++ {
-		put(ArgLow(i), uint32(args[i]))
+		put(ArgLow(i), uint32(args[i])) // #nosec G115 -- seccomp_data argument low word
 		put(ArgHigh(i), uint32(args[i]>>32))
 	}
 	return b

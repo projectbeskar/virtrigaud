@@ -35,7 +35,7 @@ TEST_PKG="./internal/agent/launcher/ktest/"
 # also refuses VRTG_LAUNCHER_TEST_BUILD and VRTG_MUTATION together with
 # VRTG_LAUNCHER_SHIPPED.
 CFLAGS=(-std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function
-	-fstack-protector-strong -D_FORTIFY_SOURCE=3 -fPIE -static-pie
+	-fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -static-pie
 	-Wl,-z,relro,-z,now -Wl,--build-id=none -Wl,-s
 	-fno-ident -g0 -fno-asynchronous-unwind-tables)
 

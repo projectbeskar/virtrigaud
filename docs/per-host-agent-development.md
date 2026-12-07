@@ -3096,8 +3096,8 @@ without it; only a development or test-only profile may opt out, and it
 must say why (the `selftest` profile does, so that it can report the ABI it
 got on such a host). The ABI enforced is in the ready record. Landlock does
 not mediate executing an anonymous memory file (`memfd_create` and then an
-exec of its descriptor), so no profile may allow `memfd_create`: the
-generator refuses it without an explicit justification, which needs review.
+exec of its descriptor), so no profile may allow `memfd_create` without an explicit, reviewed
+justification; the generator refuses it without one.
 
 **Profiles.** Profiles are Go values (`internal/agent/launcher/profile`):
 name, version, workload path and digest set, uid source, descriptors with

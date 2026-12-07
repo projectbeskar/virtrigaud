@@ -153,7 +153,7 @@ func (c Cmp) Matches(args [6]uint64) bool {
 	}
 	a := args[c.Arg]
 	if c.Low32 {
-		return uint32(a)&uint32(mask) == uint32(c.Value)
+		return uint32(a)&uint32(mask) == uint32(c.Value) // #nosec G115 -- seccomp compares the low 32 bits by design
 	}
 	return a&mask == c.Value
 }
