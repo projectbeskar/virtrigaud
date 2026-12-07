@@ -221,7 +221,7 @@ func (d *fdDir) Read(file string) ([]byte, error) {
 }
 
 func (d *fdDir) Write(file, data string) error {
-	if (!layout.Writable(file) || !d.writable(file)) && !guard.Off(guard.VMMCgroupWriteAllowList) {
+	if (!layout.Writable(file) || !d.writable(file)) && !guard.Off(guard.VMMCgroupFileAllowList) {
 		return fmt.Errorf("%w: write %s", ErrNotAllowed, file)
 	}
 	if err := component(file); err != nil {

@@ -1270,8 +1270,8 @@ const (
 // The guards of the VM scope, its leaves and the real fence (development
 // builds only).
 const (
-	// VMMCgroupWriteAllowList: a helper writes only the allow-listed cgroup control files.
-	VMMCgroupWriteAllowList Name = "vmm-cgroup-write-allow-list"
+	// VMMCgroupFileAllowList: a helper writes only the allow-listed cgroup control files.
+	VMMCgroupFileAllowList Name = "vmm-cgroup-write-allow-list"
 	// ScopeCollectMode: the VM scope is created with CollectMode=inactive-or-failed, so that a failed scope is collected.
 	ScopeCollectMode Name = "scope-collect-mode"
 	// ScopeLayoutRepair: ENSURE_SCOPE verifies and repairs the whole layout of an existing scope before it considers creating one.
@@ -1515,7 +1515,7 @@ func All() []Name {
 		HelperFSQuotaOverflow, HelperFSQuotaAllLimits, HelperFSLabelTypeKind, HelperFSLabelReadback, HelperFSSELinuxRequired,
 		FSHelperVerifyAfterRelabel, HelperFSQuotaBelowUsage, HelperFSGrowSameProject, HelperFSPoolFilesystemRoot,
 		HelperIdleExitFSOnly, HelperIdleExitNoConnection,
-		VMMCgroupWriteAllowList, ScopeCollectMode, ScopeLayoutRepair, AnchorLifeline, ScopeKillOnlyAnchor, ScopeMountPrecondition,
+		VMMCgroupFileAllowList, ScopeCollectMode, ScopeLayoutRepair, AnchorLifeline, ScopeKillOnlyAnchor, ScopeMountPrecondition,
 		ScopeReadback, ScopeRootForeignProcess, ScopeMaxDescendants, ScopeDBusMethods, ScopeProbeErrorName, ScopeUnitExistsReread,
 		VMMScopeGeneration, VMMLeafKindVM, VMMLeafCountCap, VMMLeafLimits, VMMKillWait, VMMScanMatchRule, ScopeJournalMinReader,
 		WatcherTwoSignalMissing, FenceScopeVerified, FenceAgentReread, RunnerRequiresFence, ScopeMountOrderReported, MountIdentityExt4Only,
