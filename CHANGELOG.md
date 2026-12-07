@@ -5,6 +5,35 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-07 17:30] - Host helper workload slots, SPAWN through the verified launcher, WAIT and restart on a binary change (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostsup/server/slots_linux.go`, `internal/agent/hostsup/server/sweep_linux.go`: `RESERVE_SLOT`: one slot uid per operation from `slotUIDs` (same operation, same reservation), at most `min(slots, slotUIDs.count)` live, never a uid a process in a helper leaf still runs as, expiring after 10 minutes without a `SPAWN`, released by `KILL_HELPERS` or `REMOVE_LEAF` of the operation once its workload was reaped and the unit's private `/tmp` and `/dev/shm` were swept of the uid's files (descriptor-relative walk, no symbolic link followed, bounded; a uid whose sweep failed stays out of use).
+- `internal/agent/hostsup/server/spawn_linux.go`, `launcher_linux.go`, `proc_linux.go`, `readiness_linux.go`: `SPAWN`: the request checked against the compiled profile (typed parameters, leaf limits, descriptor count); a live, unused reservation; standard output and error write-only pipes and every profile descriptor of its type and access mode (the output read-write), every regular file on a configured pool with exactly one named-user ACL entry, for the slot uid; the launcher verified against the digest the helper's build pins (no symbolic link, root-owned chain, not group- or other-writable, no set-id bit, SHA-256) and executed through that descriptor; under a per-leaf lock the leaf empty, the start into it (`CLONE_INTO_CGROUP`, no environment) and the leaf then holding only the new process, else the child and leaf are killed (`LEAF_BUSY`); the launcher's report checked against the profile, slot, descriptor count, shipped build and compiled filter; the unreaped child's exit status read through its pidfd (status 127 is `SPAWN_FAILED`) and a running child sampled on every thread (ids, groups, five capability sets, no-new-privileges, seccomp mode and filter count, cgroup, `/proc/<pid>/limits`), any mismatch killing it; the answer carries the pidfd for every profile. The workload is reaped through its pidfd and the runtime's poller.
+- `internal/agent/hostsup/server/spawn_linux.go`: `WAIT`: the exit status (code or signal) as soon as the workload exits, or "running" at the timeout (at most 30 s); the status is kept until the slot is released, so a second `WAIT` answers it again.
+- `internal/agent/hostsup/server/drain_linux.go`, `cmd/vrtg-helper`: When the helper's own binary or the launcher changes on disk, the `vmm` role refuses that `SPAWN`, stops handing out slots and starting workloads (`BUSY`, `draining`), serves its running workloads until they exited and their statuses were collected (at most 2 minutes), and exits with status 3; the unit restarts it and the socket queues requests meanwhile. `IDENTIFY` of the `vmm` role reports the pinned launcher digest.
+- `internal/agent/hostsup/client/slot_linux.go`: `ReserveSlot`, `Spawn` (descriptors sent with the request, the answer's pidfd returned to the caller; a refusal carrying descriptors is a protocol error) and `Wait`.
+- `internal/agent/internal/guard`: Guards `helper-spawn-leaf-atomic`, `slot-acl-required` and `helper-wait-keeps-status`, each killed by a test.
+- Tests: SPAWN, slots and WAIT against fake cgroups, `/proc` and launcher; the leaf race; real-kernel unprivileged tests of the launcher verification, the own-binary check, the slot sweep, a real child's pidfd wait and kill, and the readiness sample; the socket-activation restart over a shared listening socket.
+
+### Changed
+- `hack/helper-nocgo.sh`: `build` embeds the SHA-256 of `bin/vrtg-launcher` (or `VRTG_LAUNCHER`) in the helper; without it every `SPAWN` answers `LAUNCHER_UNVERIFIED`.
+- `packaging/systemd/vrtg-helper-vmm.service`: The system call filter also allows what the launcher needs before its own filter (`close_range`, `execveat`, `seccomp`, the Landlock calls); the header describes the restart on status 3.
+- `internal/agent/hostsup/role`: `SPAWN` deadline 20 s; reservation lifetime and drain bound; closed reasons `slots_full`, `draining`, `profile`, `fd_map`, `slot_acl`, `helper_changed`, `nothing_spawned`.
+- `internal/agent/hostsup/server/hostpaths_linux.go`, `cmd/vrtg-agent/units_hostpaths_dev_test.go`: The `vmm` role's new host paths, checked against its unit (the private `/tmp` and `/dev` are writable under `ProtectSystem=strict`).
+- `docs/per-host-agent-development.md`: Workload slots, SPAWN and WAIT; the restart on a binary change; the launcher section points to SPAWN.
+
+### Why
+The converter and, later, the VMM run only through the launcher; the helper must hand each workload a uid of its own, start it atomically in an empty leaf, confirm from outside what the launcher reported, keep its exit status safe from a lost answer, and never keep running a binary or launcher that was replaced.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only: no agent code calls the new verbs yet (the converter runner and image converter profiles come later); no CRD or public protobuf change; the internal helper protocol is unchanged (the verbs and fields were reserved).
+
 ## [2026-12-07 12:00] - Workload launcher core: C launcher, profiles, seccomp encoder and selftest (development builds only)
 **Author:** @wrkode (William Rizzo)
 
