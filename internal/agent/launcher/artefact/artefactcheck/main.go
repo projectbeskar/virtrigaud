@@ -17,9 +17,10 @@ limitations under the License.
 // Command artefactcheck is the build check of the static qemu-img artefact
 // (development builds only; hack/qemu-img-static.sh runs it):
 //
-//	artefactcheck -file F -manifest M
-//	    refuse F unless it is a static ELF, mode 0711, with the SHA-256
-//	    the manifest M declares
+//	artefactcheck -file F -manifest M [-print-digest]
+//	    refuse F unless it is a static PIE, mode 0711, with the SHA-256
+//	    the manifest M declares; with -print-digest, print that (checked)
+//	    digest in hex, so a build pins exactly what was checked
 //	artefactcheck -file F -write-manifest M -version V [-no-static-check]
 //	    write the host-components manifest of F; the static check runs
 //	    first unless -no-static-check (the check's own negative control)
@@ -55,6 +56,7 @@ func run(args []string) error {
 	write := fs.String("write-manifest", "", "write the artefact's manifest here")
 	version := fs.String("version", profile.QemuImgVersion, "the artefact's version (with -write-manifest)")
 	noStatic := fs.Bool("no-static-check", false, "skip the static check when writing (negative controls only)")
+	printDigest := fs.Bool("print-digest", false, "print the checked digest in hex (with -manifest)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -75,14 +77,24 @@ func run(args []string) error {
 		if m.Component != component {
 			return fmt.Errorf("the manifest names component %q, not %q", m.Component, component)
 		}
-		return artefact.Check(*file, m, fileName)
+		if err := artefact.Check(*file, m, fileName); err != nil {
+			return err
+		}
+		if *printDigest {
+			sum, err := m.FileDigest(fileName)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%x\n", sum)
+		}
+		return nil
 	}
 	if !*noStatic {
 		f, err := os.Open(*file) // #nosec G304 -- the artefact the build names
 		if err != nil {
 			return err
 		}
-		err = artefact.CheckStaticELF(f)
+		err = artefact.CheckStaticPIE(f)
 		_ = f.Close()
 		if err != nil {
 			return err

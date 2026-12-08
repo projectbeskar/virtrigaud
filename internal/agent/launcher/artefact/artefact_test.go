@@ -161,9 +161,24 @@ func writeArtefact(t *testing.T, b []byte, mode os.FileMode) string {
 	return p
 }
 
-// TestCheck: the artefact check passes a static ELF at mode 0711 with the
-// manifest's digest, and refuses a dynamic ELF, another mode, another digest,
-// a manifest whose file digest is not the artefact's, and a symlink.
+// TestCheckStaticPIE: a static PIE passes; a static executable that is not
+// position-independent and a dynamic ELF are refused.
+func TestCheckStaticPIE(t *testing.T) {
+	if err := CheckStaticPIE(bytes.NewReader(staticPIE)); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckStaticPIE(bytes.NewReader(staticExec)); !errors.Is(err, ErrNotPIE) {
+		t.Errorf("static ET_EXEC: %v", err)
+	}
+	if err := CheckStaticPIE(bytes.NewReader(withInterp)); !errors.Is(err, ErrDynamic) {
+		t.Errorf("dynamic: %v", err)
+	}
+}
+
+// TestCheck: the artefact check passes a static PIE at mode 0711 with the
+// manifest's digest, and refuses a dynamic ELF, a static ELF that is not a
+// PIE, another mode, another digest, a manifest whose file digest is not the
+// artefact's, and a symlink.
 func TestCheck(t *testing.T) {
 	good := writeArtefact(t, staticPIE, WorkloadMode)
 	m := NewManifest("qemu-img", profile.QemuImgVersion, "qemu-img-x", "qemu-img", sha256.Sum256(staticPIE))
@@ -179,6 +194,10 @@ func TestCheck(t *testing.T) {
 		if err := Check(p, m, "qemu-img"); !errors.Is(err, ErrMode) {
 			t.Errorf("mode %v: %v", mode, err)
 		}
+	}
+	exec := writeArtefact(t, staticExec, WorkloadMode)
+	if err := Check(exec, NewManifest("qemu-img", "1", "x", "qemu-img", sha256.Sum256(staticExec)), "qemu-img"); !errors.Is(err, ErrNotPIE) {
+		t.Errorf("static ET_EXEC: %v", err)
 	}
 	if err := Check(good, NewManifest("qemu-img", "1", "x", "qemu-img", sha256.Sum256(staticExec)), "qemu-img"); !errors.Is(err, ErrDigest) {
 		t.Errorf("digest: %v", err)
@@ -245,7 +264,9 @@ func TestBuildScriptVersion(t *testing.T) {
 	if !strings.Contains(string(b), `install -m 0711 "${WORK}/out/qemu-img" "${ARTEFACT}"`) {
 		t.Fatal("the build script does not install the artefact mode 0711")
 	}
-	if !strings.Contains(string(b), "--static") {
-		t.Fatal("the build script does not build qemu-img static")
+	for _, want := range []string{"--static", "--enable-pie"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("the build script does not configure qemu with %s", want)
+		}
 	}
 }

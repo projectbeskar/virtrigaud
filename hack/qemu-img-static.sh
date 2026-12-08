@@ -8,13 +8,14 @@
 #                                     unpacked), build the build tools (ninja,
 #                                     meson) with the host compilers, then zlib,
 #                                     PCRE2, libffi, GLib and qemu-img with the
-#                                     pinned musl toolchain, fully static;
-#                                     install bin/qemu-img/<version>/qemu-img
+#                                     pinned musl toolchain, fully static (a
+#                                     static PIE); install
+#                                     bin/qemu-img/<version>/qemu-img
 #                                     mode 0711 with its host-components
 #                                     manifest
 #   hack/qemu-img-static.sh check     build, then run the artefact check: the
-#                                     binary is a static ELF (no interpreter,
-#                                     no NEEDED entry), mode 0711, and its
+#                                     binary is a static PIE (ET_DYN, no
+#                                     interpreter, no NEEDED entry), mode 0711, and its
 #                                     SHA-256 is the manifest's; the check must
 #                                     also refuse a dynamic ELF, so a broken
 #                                     check cannot pass
@@ -29,6 +30,16 @@
 # written: the tools, the libraries and the artefact live under bin/
 # (gitignored). QEMU_IMG_DL, when set, names a directory of already
 # downloaded tarballs; each is checked against the same pins.
+#
+# Reproducibility and caching (a local concern; CI builds from scratch):
+# each stage is skipped when its stamp is current. A stamp is the digest of
+# the pins, the toolchain path, the stage's own code and the previous
+# stage's stamp; it does not re-hash the stage's outputs, so a hand-edited
+# file under bin/qemu-img-build survives until a stamp changes (remove that
+# directory to rebuild from scratch). The source tarballs are pinned; the
+# host tools are not: g++ and python3 build ninja and meson and run the
+# builds, and the host's ar, make, pkg-config, flex and bison take part, so
+# two hosts with different tool versions can produce different binaries.
 #
 # Release builds never build or ship this artefact: no release workflow,
 # Dockerfile or goreleaser config calls this script, and
@@ -132,7 +143,18 @@ stage() {
 	log "building ${name}"
 	mkdir -p "${WORK}/log" "${WORK}/stamp"
 	rm -f "${WORK}/stamp/${name}"
-	if ! "${fn}" >"${WORK}/log/${name}.log" 2>&1; then
+	# The stage runs in a subshell outside any condition, so errexit holds
+	# inside it: a failing command fails the stage (in an "if" it would be
+	# ignored and the stage would carry on).
+	local rc=0
+	set +e
+	(
+		set -e
+		"${fn}"
+	) >"${WORK}/log/${name}.log" 2>&1
+	rc=$?
+	set -e
+	if [ "${rc}" -ne 0 ]; then
 		tail -40 "${WORK}/log/${name}.log" >&2
 		die "${name} failed (log: ${WORK}/log/${name}.log)"
 	fi
@@ -146,7 +168,9 @@ HDRS="${WORK}/headers"
 # The flags every static library and the program are built with. The source
 # prefix maps keep build paths out of the binary.
 musl_cflags() {
-	echo "-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -fno-ident -g0 -ffile-prefix-map=${WORK}=/build -isystem ${HDRS}/include -I${PREFIX}/include"
+	# musl has no fortified headers, so no _FORTIFY_SOURCE: it would add
+	# nothing.
+	echo "-O2 -fstack-protector-strong -fno-ident -g0 -ffile-prefix-map=${WORK}=/build -isystem ${HDRS}/include -I${PREFIX}/include"
 }
 
 build_ninja() {
@@ -250,7 +274,8 @@ build_qemu() {
 	(cd "${src}/build" && ../configure --prefix=/usr --static --cc="${CC_MUSL}" --cxx=false --host-cc=gcc \
 		--python=python3 --disable-download --without-default-features --disable-system --disable-user \
 		--enable-tools --disable-docs --disable-guest-agent --disable-plugins --disable-werror \
-		--disable-debug-info --extra-cflags="$(musl_cflags)" --extra-ldflags="-static -L${PREFIX}/lib -Wl,--build-id=none -Wl,-s")
+		--enable-pie --disable-debug-info --extra-cflags="$(musl_cflags)" \
+		--extra-ldflags="-static-pie -L${PREFIX}/lib -Wl,--build-id=none -Wl,-s")
 	ninja -C "${src}/build" qemu-img
 	mkdir -p "${WORK}/out"
 	cp "${src}/build/qemu-img" "${WORK}/out/qemu-img"
@@ -298,6 +323,15 @@ cmd_check() {
 		die "the artefact check accepts a dynamic ELF"
 	fi
 	log "the artefact check refuses a dynamic ELF"
+	# And a static ELF that is not a PIE.
+	"${CC_MUSL}" -O2 -static -no-pie -o "${tmp}/nopie" -x c - <<<'int main(void){return 0;}'
+	chmod 0711 "${tmp}/nopie"
+	go run -tags "${DEV_TAG}" ./internal/agent/launcher/artefact/artefactcheck -file "${tmp}/nopie" \
+		-write-manifest "${tmp}/nopie.json" -version "${QEMU_VERSION}" -no-static-check
+	if artefact_check "${tmp}/nopie" "${tmp}/nopie.json" 2>/dev/null; then
+		die "the artefact check accepts a static ELF that is not a PIE"
+	fi
+	log "the artefact check refuses a static ELF that is not a PIE"
 	# A real run on a scratch image, as this user: create, convert, compare.
 	"${ARTEFACT}" create -q -f qcow2 "${tmp}/a.qcow2" 4M
 	"${ARTEFACT}" convert -O raw "${tmp}/a.qcow2" "${tmp}/a.raw"

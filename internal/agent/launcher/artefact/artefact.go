@@ -24,7 +24,9 @@ limitations under the License.
 // interpreter open libraries by path, none of them under the pin. Check
 // therefore refuses an ELF with an interpreter (PT_INTERP) or any NEEDED
 // entry in its dynamic segment; a static PIE (a dynamic segment for its
-// self-relocation, nothing needed) passes. It also requires mode 0711, the
+// self-relocation, nothing needed) passes. Check further requires a static
+// PIE (ET_DYN), which is how the artefact is built, so that its code loads
+// at a random address. It also requires mode 0711, the
 // mode the launcher's workload verification requires: no group or other
 // write, and not readable by the slot uid, which makes the kernel mark the
 // workload non-dumpable at exec.
@@ -70,6 +72,8 @@ var (
 	ErrNotELF = errors.New("not a 64-bit x86-64 ELF executable")
 	// ErrDynamic: the ELF names an interpreter or needs a shared library.
 	ErrDynamic = errors.New("a dynamically linked ELF (interpreter or NEEDED entry)")
+	// ErrNotPIE: a static ELF that is not position-independent (ET_EXEC).
+	ErrNotPIE = errors.New("a static ELF that is not a static PIE")
 	// ErrMode: the file's mode is not WorkloadMode.
 	ErrMode = errors.New("the workload artefact's mode is not 0711")
 	// ErrDigest: the file's SHA-256 is not the manifest's.
@@ -233,8 +237,25 @@ func Hash(path string) ([sha256.Size]byte, os.FileMode, error) {
 	return sum, st.Mode(), nil
 }
 
+// CheckStaticPIE refuses anything but a static PIE: CheckStaticELF, and
+// type ET_DYN.
+func CheckStaticPIE(r io.ReaderAt) error {
+	if err := CheckStaticELF(r); err != nil {
+		return err
+	}
+	f, err := elf.NewFile(r)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotELF, err)
+	}
+	defer func() { _ = f.Close() }()
+	if f.Type != elf.ET_DYN {
+		return fmt.Errorf("%w: type %v", ErrNotPIE, f.Type)
+	}
+	return nil
+}
+
 // Check is the artefact check of one file against its manifest: a static
-// ELF, mode 0711, and the SHA-256 the manifest declares for fileName.
+// PIE, mode 0711, and the SHA-256 the manifest declares for fileName.
 func Check(path string, m Manifest, fileName string) error {
 	want, err := m.FileDigest(fileName)
 	if err != nil {
@@ -245,7 +266,7 @@ func Check(path string, m Manifest, fileName string) error {
 		return fmt.Errorf("open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
-	if err := CheckStaticELF(f); err != nil {
+	if err := CheckStaticPIE(f); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	sum, mode, err := Hash(path)
