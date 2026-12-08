@@ -66,12 +66,22 @@ func TestQemuImgProfilesShape(t *testing.T) {
 			t.Errorf("%s: format slot %+v", p.Key(), p.Slots[0])
 		}
 	}
+	for _, a := range conv.Argv {
+		if a.Slot == "format" && !strings.Contains(a.Literal, ",backing=,") {
+			t.Errorf("convert source options %q do not disable the backing chain", a.Literal)
+		}
+	}
+	for _, a := range info.Argv {
+		if strings.Contains(a.Literal, "backing") {
+			t.Errorf("info source options %q name the backing chain (info refuses the option)", a.Literal)
+		}
+	}
 	if uint16(len(info.FDs)) != 1 || len(conv.FDs) != 2 {
 		t.Fatalf("fd counts %d, %d", len(info.FDs), len(conv.FDs))
 	}
 	if got := conv.FDs[1]; got.Kind != FDRegular || got.Access != AccessReadWrite ||
-		got.Landlock != RightReadFile|RightWriteFile|RightTruncate {
-		t.Errorf("convert fd 4 %+v, want regular, O_RDWR, READ_FILE|WRITE_FILE|TRUNCATE", got)
+		got.Landlock != RightReadFile|RightWriteFile {
+		t.Errorf("convert fd 4 %+v, want regular, O_RDWR, READ_FILE|WRITE_FILE (no TRUNCATE)", got)
 	}
 	rl := func(p Profile, r Resource) Rlimit {
 		for _, x := range p.Rlimits {
@@ -133,6 +143,11 @@ func TestQemuImgFilterDeniesFileCreation(t *testing.T) {
 			{"linkat", nil}, {"symlink", nil}, {"symlinkat", nil}, {"rename", nil}, {"renameat", nil},
 			{"renameat2", nil}, {"unlink", nil}, {"unlinkat", nil},
 			{"mmap", []uint64{0, 4096, 7}}, {"mprotect", []uint64{0, 4096, 5}},
+			{"open", []uint64{0, OTrunc | 2}}, {"openat", []uint64{atFDCWD, 0, OTrunc | 2}},
+			{"open", []uint64{0, OPath}}, {"openat", []uint64{atFDCWD, 0, OPath}},
+			{"fallocate", []uint64{4, 0, 0, 4096}}, {"fallocate", []uint64{4, 0x01, 1 << 40, 4096}},
+			{"fallocate", []uint64{4, 0x08, 0, 4096}}, {"fallocate", []uint64{4, 0x10, 0, 4096}},
+			{"fallocate", []uint64{4, 0x20, 0, 4096}}, {"fallocate", []uint64{4, 0x02, 0, 4096}},
 			{"socket", nil}, {"ptrace", nil}, {"process_vm_writev", nil}, {"pidfd_getfd", nil}, {"kcmp", nil},
 		} {
 			if v := ev(c.sys, c.args...); v != Errno(EPERM) {
@@ -144,6 +159,9 @@ func TestQemuImgFilterDeniesFileCreation(t *testing.T) {
 		}
 		if v := ev("open", 0, 2); v != Allow {
 			t.Errorf("%s: the /proc/self/fd reopen O_RDWR is %v", name, v)
+		}
+		if v := ev("fallocate", 4, FallocPunchHoleKeepSize, 0, 4096); v != Allow {
+			t.Errorf("%s: the hole punch is %v", name, v)
 		}
 	}
 }

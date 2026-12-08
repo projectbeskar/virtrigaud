@@ -80,6 +80,10 @@ const (
 	OCreat uint64 = 0x40
 	// OTmpfileBit is __O_TMPFILE (O_TMPFILE without O_DIRECTORY).
 	OTmpfileBit uint64 = 0x400000
+	// OTrunc is O_TRUNC.
+	OTrunc uint64 = 0x200
+	// OPath is O_PATH.
+	OPath uint64 = 0x200000
 	// PRSetName is PR_SET_NAME.
 	PRSetName uint64 = 15
 	// ArchSetFS is ARCH_SET_FS.

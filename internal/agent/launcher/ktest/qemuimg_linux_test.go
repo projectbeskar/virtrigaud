@@ -93,6 +93,20 @@ func qemuImgArgs(t *testing.T, name string, extra ...string) []string {
 // rlimitNPROC is RLIMIT_NPROC.
 const rlimitNPROC = 6
 
+// requireLandlock skips a test that needs Landlock on a host without it, or
+// fails it when the qemu-img tests are required (a CI host without Landlock
+// must not pass them by skipping).
+func requireLandlock(t *testing.T) {
+	t.Helper()
+	if landlockABI() != 0 {
+		return
+	}
+	if os.Getenv(envQemuImgRequired) != "" {
+		t.Fatalf("%s is set but this host has no Landlock: the qemu-img profiles cannot run", envQemuImgRequired)
+	}
+	t.Skip("the qemu-img profiles require Landlock")
+}
+
 // TestQemuImgConvert: the launcher runs the static qemu-img under the
 // qemu-img-convert profile's filter, Landlock rules and limits; qemu-img
 // reopens the passed source and output through /proc/self/fd/3 and
@@ -119,6 +133,7 @@ func TestQemuImgConvert(t *testing.T) {
 	r := launch(t, spec{args: qemuImgArgs(t, "qemu-img-convert", "--p-size="+strconv.Itoa(qemuImgImageBytes)), fds: []*os.File{in, out}})
 	if landlockABI() == 0 {
 		refused(t, r, 13, syscall.EOPNOTSUPP)
+		requireLandlock(t)
 		return
 	}
 	rec := succeed(t, r)
@@ -144,9 +159,7 @@ func TestQemuImgConvert(t *testing.T) {
 // conversion fails.
 func TestQemuImgConvertSizeLimit(t *testing.T) {
 	q := qemuImg(t)
-	if landlockABI() == 0 {
-		t.Skip("the qemu-img profiles require Landlock")
-	}
+	requireLandlock(t)
 	_, src := qcow2Source(t, q)
 	in, err := os.Open(src) // #nosec G304 -- a test file
 	if err != nil {
@@ -184,9 +197,7 @@ func sameFilter(t *testing.T, got [32]byte, name string) {
 // source as JSON on stdout.
 func TestQemuImgInfo(t *testing.T) {
 	q := qemuImg(t)
-	if landlockABI() == 0 {
-		t.Skip("the qemu-img profiles require Landlock")
-	}
+	requireLandlock(t)
 	_, src := qcow2Source(t, q)
 	in, err := os.Open(src) // #nosec G304 -- a test file
 	if err != nil {
@@ -207,39 +218,79 @@ func TestQemuImgInfo(t *testing.T) {
 	}
 }
 
+// qemuImgOutput returns a pre-sized raw output, opened read-write.
+func qemuImgOutput(t *testing.T) *os.File {
+	t.Helper()
+	out := tempFile(t, os.O_RDWR)
+	if err := out.Truncate(qemuImgImageBytes); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// qemuImgDirect runs the test build's qemu-img on its own (outside any
+// profile).
+func qemuImgDirect(t *testing.T, q string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command(q, args...).CombinedOutput(); err != nil { // #nosec G204 -- the test build's qemu-img
+		t.Fatalf("qemu-img %v: %v\n%s", args, err, out)
+	}
+}
+
 // TestQemuImgLandlockConfinesOpens: Landlock grants the reopen of the passed
-// descriptors and nothing else. A qcow2 source naming a backing file by path
-// converts when qemu-img runs on its own, and fails under the profile, whose
-// rules do not cover the backing file: qemu-img cannot open a file the agent
-// did not pass.
+// descriptors and nothing else. A qcow2 source whose data lives in an
+// external data file named by path converts when qemu-img runs on its own,
+// and fails under the profile with EACCES, because no rule covers that file:
+// qemu-img cannot open a file the agent did not pass. (The runner also
+// refuses such a source before anything runs.)
 func TestQemuImgLandlockConfinesOpens(t *testing.T) {
 	q := qemuImg(t)
-	if landlockABI() == 0 {
-		t.Skip("the qemu-img profiles require Landlock")
+	requireLandlock(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "external.qcow2")
+	qemuImgDirect(t, q, "create", "-q", "-f", "qcow2", "-o", "data_file="+filepath.Join(dir, "data.raw"), src, strconv.Itoa(qemuImgImageBytes))
+	qemuImgDirect(t, q, "convert", "-q", "-O", "raw", src, filepath.Join(dir, "direct.raw"))
+	in, err := os.Open(src) // #nosec G304 -- a test file
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer in.Close()
+	r := launch(t, spec{args: qemuImgArgs(t, "qemu-img-convert", "--p-size="+strconv.Itoa(qemuImgImageBytes)),
+		fds: []*os.File{in, qemuImgOutput(t)}})
+	if !r.signaled && r.exit == 0 {
+		t.Fatalf("qemu-img opened the external data file under the profile\nstderr:\n%s", r.stderr)
+	}
+	if !strings.Contains(r.stderr, "Permission denied") {
+		t.Fatalf("the data file open failed, but not with EACCES: exit %d\nstderr:\n%s", r.exit, r.stderr)
+	}
+}
+
+// TestQemuImgConvertIgnoresBacking: the convert profile's source options
+// disable the backing chain, so an overlay converts on its own clusters
+// only: its backing file (random data, readable as this user) is neither
+// opened nor read, and the unallocated clusters convert as zeros.
+func TestQemuImgConvertIgnoresBacking(t *testing.T) {
+	q := qemuImg(t)
+	requireLandlock(t)
 	raw, _ := qcow2Source(t, q)
 	overlay := filepath.Join(t.TempDir(), "overlay.qcow2")
-	if out, err := exec.Command(q, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", raw, overlay).CombinedOutput(); err != nil { // #nosec G204 -- the test build's qemu-img
-		t.Fatalf("create the overlay: %v\n%s", err, out)
-	}
-	direct := filepath.Join(t.TempDir(), "direct.raw")
-	if out, err := exec.Command(q, "convert", "-q", "-O", "raw", overlay, direct).CombinedOutput(); err != nil { // #nosec G204 -- the test build's qemu-img
-		t.Fatalf("the overlay does not convert outside the profile: %v\n%s", err, out)
-	}
+	qemuImgDirect(t, q, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", raw, overlay)
 	in, err := os.Open(overlay) // #nosec G304 -- a test file
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer in.Close()
-	out := tempFile(t, os.O_RDWR)
-	if err := out.Truncate(qemuImgImageBytes); err != nil {
+	out := qemuImgOutput(t)
+	r := launch(t, spec{args: qemuImgArgs(t, "qemu-img-convert", "--p-size="+strconv.Itoa(qemuImgImageBytes)), fds: []*os.File{in, out}})
+	succeed(t, r)
+	if strings.Contains(r.stderr, "Permission denied") {
+		t.Fatalf("qemu-img tried to open the backing file:\n%s", r.stderr)
+	}
+	got, err := os.ReadFile(out.Name())
+	if err != nil {
 		t.Fatal(err)
 	}
-	r := launch(t, spec{args: qemuImgArgs(t, "qemu-img-convert", "--p-size="+strconv.Itoa(qemuImgImageBytes)), fds: []*os.File{in, out}})
-	if !r.signaled && r.exit == 0 {
-		t.Fatalf("qemu-img opened the backing file under the profile\nstderr:\n%s", r.stderr)
-	}
-	if !strings.Contains(r.stderr, "Permission denied") {
-		t.Fatalf("the backing file open failed, but not with EACCES: exit %d\nstderr:\n%s", r.exit, r.stderr)
+	if !bytes.Equal(got, make([]byte, qemuImgImageBytes)) {
+		t.Fatal("the output holds data from the backing file")
 	}
 }

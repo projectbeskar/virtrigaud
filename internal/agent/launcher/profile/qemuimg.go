@@ -50,9 +50,16 @@ const MaxQemuImgOutputBytes uint64 = 1 << 44
 // slot uid's ACL entry and the Landlock rules keyed on the descriptors
 // allow); locking is off because the agent owns the files' exclusivity, and
 // the source driver comes last so that the typed format slot completes it.
+// The convert source also disables the backing chain ("backing=", an empty
+// reference: qemu 10.1 accepts it with a deprecation warning, and a qemu that
+// no longer does refuses the option, so it fails closed); info opens no
+// backing file and refuses that option. An external data file cannot be
+// disabled by an option (qemu refuses the option on an image without one), so
+// the runner refuses such a source from its header before anything runs.
 const (
-	qemuImgSourceOpts = "file.driver=file,file.filename=/proc/self/fd/3,file.locking=off,driver="
-	qemuImgTargetOpts = "driver=raw,file.driver=file,file.filename=/proc/self/fd/4,file.locking=off"
+	qemuImgSourceOpts        = "file.driver=file,file.filename=/proc/self/fd/3,file.locking=off,driver="
+	qemuImgConvertSourceOpts = "file.driver=file,file.filename=/proc/self/fd/3,file.locking=off,backing=,driver="
+	qemuImgTargetOpts        = "driver=raw,file.driver=file,file.filename=/proc/self/fd/4,file.locking=off"
 )
 
 // ioctl requests and other argument values the qemu-img allow-list names.
@@ -68,10 +75,20 @@ const (
 	ProtExec uint64 = 4
 	// SigUSR2 is SIGUSR2 (the coroutine switch of a musl build).
 	SigUSR2 uint64 = 12
+	// FallocPunchHoleKeepSize is FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,
+	// the only fallocate mode allowed: it frees blocks inside the file and
+	// never allocates or changes the size (FALLOC_FL_KEEP_SIZE alone would
+	// allocate past the end of the file, beyond RLIMIT_FSIZE).
+	FallocPunchHoleKeepSize uint64 = 0x03
 	// qemuImgFDMask covers every descriptor below the profile's
 	// RLIMIT_NOFILE (32).
 	qemuImgFDMask = ^uint64(31)
 )
+
+// qemuImgOutputFD is the convert output's shape: a regular file opened
+// O_RDWR, Landlock read and write but not TRUNCATE (qemu never truncates the
+// pre-sized output).
+var qemuImgOutputFD = FD{Kind: FDRegular, Access: AccessReadWrite, Landlock: RightReadFile | RightWriteFile}
 
 // qemuImgNOFILE is the profiles' RLIMIT_NOFILE; qemuImgFDMask depends on it.
 const qemuImgNOFILE = 32
@@ -89,15 +106,18 @@ const qemuImgNOFILE = 32
 //   - ioctl only TIOCGWINSZ (stdio) and FS_IOC_FSGETXATTR (the file
 //     driver's alignment probe), both reads;
 //   - fcntl only F_GETFD, F_SETFD, F_GETFL and F_SETFL;
-//   - open and openat without O_CREAT and O_TMPFILE (the policy's own rule)
-//     for the /proc/self/fd/N reopen; Landlock grants only the passed files;
+//   - open and openat without O_CREAT, O_TMPFILE, O_TRUNC and O_PATH (the
+//     policy's own rule) for the /proc/self/fd/N reopen; Landlock grants
+//     only the passed files, and the output's rule has no TRUNCATE right;
 //   - prctl is not listed: qemu's PR_SET_TIMERSLACK fails with EPERM, which
 //     it ignores; readlink of /proc/self/exe and epoll_create1 are not
 //     listed either: qemu falls back when they fail (ENOSYS);
-//   - the reads and writes of the vectored and positional families, the
-//     flushes and fallocate (qemu punches holes for zero runs) are allowed
-//     on any descriptor: Landlock, the descriptors' access modes and the
-//     slot uid bound what they reach.
+//   - fallocate only with FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE (qemu
+//     punches holes for zero runs): no mode that allocates or changes the
+//     file's size, which could fill the store past RLIMIT_FSIZE;
+//   - the reads and writes of the vectored and positional families and the
+//     flushes are allowed on any descriptor: Landlock, the descriptors'
+//     access modes and the slot uid bound what they reach.
 func qemuImgAllow() []Rule {
 	low32 := func(arg uint8, v uint64) Match { return Match{{Arg: arg, Value: v, Mask: 0xffffffff, Low32: true}} }
 	noExec := func(arg uint8) []Match { return []Match{{{Arg: arg, Mask: ProtExec, Value: 0, Low32: true}}} }
@@ -119,7 +139,7 @@ func qemuImgAllow() []Rule {
 		{Syscall: "close"},
 		{Syscall: "fcntl", AnyOf: []Match{eqArg(1, FGetFD), eqArg(1, FSetFD), eqArg(1, FGetFL), eqArg(1, FSetFL)}},
 		{Syscall: "ioctl", AnyOf: []Match{low32(1, TIOCGWINSZ), low32(1, FSIOCFSGetXattr)}},
-		{Syscall: "fallocate"},
+		{Syscall: "fallocate", AnyOf: []Match{low32(1, FallocPunchHoleKeepSize)}},
 		{Syscall: "fsync"},
 		{Syscall: "fdatasync"},
 		{Syscall: "mmap", AnyOf: noExec(2)},
@@ -176,6 +196,10 @@ func qemuImgProbes() []Probe {
 		v("open-reopen-rdwr", "open", Allow, 0, 2),
 		deny("open-creat", "open", 0, OCreat|2),
 		deny("open-tmpfile", "open", 0, OTmpfileBit|0x10000|2),
+		deny("open-trunc", "open", 0, OTrunc|2),
+		deny("open-path", "open", 0, OPath),
+		deny("openat-trunc", "openat", atFDCWD, 0, OTrunc|2),
+		deny("openat-path", "openat", atFDCWD, 0, OPath|0x10000),
 		v("openat-reopen", "openat", Allow, atFDCWD, 0, 2),
 		deny("openat-creat", "openat", atFDCWD, 0, OCreat),
 		v("openat2", "openat2", Errno(ENOSYS), atFDCWD, 0, 0, 0),
@@ -194,7 +218,16 @@ func qemuImgProbes() []Probe {
 		v("ioctl-fsgetxattr-high-padding", "ioctl", Allow, 3, 0xffffffff00000000|FSIOCFSGetXattr),
 		deny("ioctl-fssetxattr", "ioctl", 3, 0x401c5820),
 		deny("ioctl-ficlone", "ioctl", 4, 0x40049409),
-		v("fallocate-punch-hole", "fallocate", Allow, 4, 3, 0, 4096),
+		v("fallocate-punch-hole", "fallocate", Allow, 4, FallocPunchHoleKeepSize, 0, 4096),
+		v("fallocate-punch-hole-high-padding", "fallocate", Allow, 4, 0xffffffff00000000|FallocPunchHoleKeepSize, 0, 4096),
+		deny("fallocate-allocate", "fallocate", 4, 0, 0, 4096),
+		deny("fallocate-keep-size", "fallocate", 4, 0x01, 1<<40, 4096),
+		deny("fallocate-zero-range", "fallocate", 4, 0x10, 0, 4096),
+		deny("fallocate-zero-range-keep-size", "fallocate", 4, 0x11, 0, 4096),
+		deny("fallocate-collapse-range", "fallocate", 4, 0x08, 0, 4096),
+		deny("fallocate-insert-range", "fallocate", 4, 0x20, 0, 4096),
+		deny("fallocate-unshare-range", "fallocate", 4, 0x41, 0, 4096),
+		deny("fallocate-punch-hole-without-keep-size", "fallocate", 4, 0x02, 0, 4096),
 		v("mmap-rw", "mmap", Allow, 0, 4096, 3, 0x22, minus1, 0),
 		deny("mmap-exec", "mmap", 0, 4096, 5, 0x22, minus1, 0),
 		v("mprotect-none", "mprotect", Allow, 0, 4096, 0),
@@ -272,19 +305,21 @@ func qemuImg(name string, id uint16, fds []FD, slots []Slot, argv []Arg, fsize R
 //	                  --target-image-opts driver=raw,...,file.filename=/proc/self/fd/4,...
 //
 // fd 3 is the source, read-only (Landlock READ_FILE); fd 4, convert only, is
-// the output, read-write (READ_FILE, WRITE_FILE, TRUNCATE): qemu's raw
+// the output, read-write (READ_FILE and WRITE_FILE, no TRUNCATE): qemu's raw
 // driver reopens a writable image O_RDWR. The output is pre-sized by the
-// agent (-n: qemu creates nothing), so the output size slot is only the
-// RLIMIT_FSIZE that keeps a malicious image from growing it.
+// agent (-n: qemu creates nothing and truncates nothing), so the output size
+// slot is only the RLIMIT_FSIZE that keeps a malicious image from growing
+// it; the runner also checks the output's size is unchanged afterwards.
 func qemuImgProfiles() []Profile {
 	src := Arg{Literal: qemuImgSourceOpts, Slot: "format"}
+	convSrc := Arg{Literal: qemuImgConvertSourceOpts, Slot: "format"}
 	info := qemuImg("qemu-img-info", IDQemuImgInfo, []FD{readFD}, []Slot{qemuImgFormatSlot()},
 		[]Arg{{Literal: "qemu-img"}, {Literal: "info"}, {Literal: "--output=json"}, {Literal: "--image-opts"}, src},
 		Rlimit{Resource: RlimitFSIZE, Value: 0})
-	convert := qemuImg("qemu-img-convert", IDQemuImgConvert, []FD{readFD, rwFD},
+	convert := qemuImg("qemu-img-convert", IDQemuImgConvert, []FD{readFD, qemuImgOutputFD},
 		[]Slot{qemuImgFormatSlot(), {Name: "size", Type: SlotDecimal, Min: 1, Max: MaxQemuImgOutputBytes}},
 		[]Arg{{Literal: "qemu-img"}, {Literal: "convert"}, {Literal: "-S"}, {Literal: "4k"}, {Literal: "-n"},
-			{Literal: "--image-opts"}, src, {Literal: "--target-image-opts"}, {Literal: qemuImgTargetOpts}},
+			{Literal: "--image-opts"}, convSrc, {Literal: "--target-image-opts"}, {Literal: qemuImgTargetOpts}},
 		Rlimit{Resource: RlimitFSIZE, Slot: "size"})
 	return []Profile{info, convert}
 }
