@@ -212,12 +212,18 @@ func (m Manifest) FileDigest(fileName string) ([sha256.Size]byte, error) {
 // Hash opens path without following a final symlink, requires a regular
 // file and returns its SHA-256 and the open file's mode.
 func Hash(path string) ([sha256.Size]byte, os.FileMode, error) {
-	var sum [sha256.Size]byte
 	f, err := openNoFollow(path)
 	if err != nil {
-		return sum, 0, fmt.Errorf("open %s: %w", path, err)
+		return [sha256.Size]byte{}, 0, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
+	return hashFile(f, path)
+}
+
+// hashFile requires f to be a regular file and returns the SHA-256 of its
+// contents read from offset 0, and its mode.
+func hashFile(f *os.File, path string) ([sha256.Size]byte, os.FileMode, error) {
+	var sum [sha256.Size]byte
 	st, err := f.Stat()
 	if err != nil {
 		return sum, 0, fmt.Errorf("stat %s: %w", path, err)
@@ -226,7 +232,7 @@ func Hash(path string) ([sha256.Size]byte, os.FileMode, error) {
 		return sum, 0, fmt.Errorf("%s is not a regular file", path)
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, maxArtefactBytes+1))
+	n, err := io.Copy(h, io.LimitReader(io.NewSectionReader(f, 0, maxArtefactBytes+1), maxArtefactBytes+1))
 	if err != nil {
 		return sum, 0, fmt.Errorf("hash %s: %w", path, err)
 	}
@@ -269,7 +275,9 @@ func Check(path string, m Manifest, fileName string) error {
 	if err := CheckStaticPIE(f); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	sum, mode, err := Hash(path)
+	// The digest is of the same open file the ELF check read, so a swap of
+	// the path between the two cannot pin an unchecked file.
+	sum, mode, err := hashFile(f, path)
 	if err != nil {
 		return err
 	}
