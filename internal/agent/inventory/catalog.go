@@ -118,8 +118,15 @@ type CatalogEntry struct {
 }
 
 // DefaultCatalog returns the built-in catalog: the hypervisor with its
-// control tool, its firmware, the guest kernel and the agent itself.
+// control tool, its firmware, the guest kernel and the agent itself, and in
+// development builds the host helper, the launcher and the static qemu-img
+// (devCatalog).
 func DefaultCatalog() []CatalogEntry {
+	return append(baseCatalog(), devCatalog()...)
+}
+
+// baseCatalog is the catalog of every build.
+func baseCatalog() []CatalogEntry {
 	return []CatalogEntry{
 		{
 			Name: "cloud-hypervisor", Required: true, Range: ">=1.0.0", Package: "cloud-hypervisor", ELFNoteFile: "cloud-hypervisor",

@@ -2260,6 +2260,10 @@ until the catalog learns its path.
 | `hypervisor-firmware` | no | `hypervisor-fw` | the same sources |
 | `virtrigaud-agent` | yes | `vrtg-agent` (the running image, read through `/proc/self/exe`) | the agent's own build |
 
+A development build adds `virtrigaud-helper`, `virtrigaud-launcher` and
+`qemu-img`, none required (see
+[the static qemu-img](#the-static-qemu-img-and-its-profiles-development-builds)).
+
 Each reported component has one state, the first that applies:
 `MANIFEST_INVALID`, `MISSING` (declared but not installed, or required and
 neither declared nor present: `not_installed`, `not_declared`),
@@ -2952,8 +2956,8 @@ leaf is reached from that one descriptor.
 
 ### Workload slots, SPAWN and WAIT (development builds)
 
-The `vmm` role starts a workload (today the development-only `selftest`
-profile; image converter profiles come later) through the
+The `vmm` role starts a workload (the development-only `selftest` profile
+and the `qemu-img-info` and `qemu-img-convert` profiles) through the
 [workload launcher](#the-workload-launcher-development-builds), in its
 operation's helper leaf, under a uid that no other live workload has.
 
@@ -2977,8 +2981,9 @@ out of use until a later sweep succeeds.
 **Releasing a slot does not prove the slot uid's access entries are gone
 from the agent's files.** The helper never writes on the agent's files: the
 agent must strip every slot-uid ACL entry from a file before it publishes
-it or hands it to another workload (the converter runner that does this
-comes with the image converter profiles).
+it or hands it to another workload; the
+[helper workload runner](#the-helper-workload-runner-development-builds)
+does.
 
 **KILL_HELPERS and REMOVE_LEAF are serialised with SPAWN.** They take the
 helper leaf's lock (`KILL_HELPERS` without an operation id blocks every
@@ -3099,9 +3104,9 @@ allows what the launcher needs before it installs its own (`close_range`,
 The agent's client (`internal/agent/hostsup/client`) offers `ReserveSlot`,
 `Spawn` (the request's descriptors go with it and the answer's pidfd is the
 caller's, after the client checked that it is a pidfd of the process the
-answer names) and `Wait`. No agent code calls them yet: the converter runner that
-grants and removes the slot's ACL entries comes with the image converter
-profiles.
+answer names) and `Wait`. The
+[helper workload runner](#the-helper-workload-runner-development-builds)
+calls them; the agent daemon does not run the runner yet.
 
 ### The scope watcher and the real fence (development builds)
 
@@ -3125,8 +3130,9 @@ leaf again itself; the scope is quiet (for pool adoption) only while both
 runner (`internal/agent/storage/helper`) can be built only next to the real
 fence (`helper.New` takes `*vmmfence.Scope`): the default fence's helper kill
 succeeds without doing anything, which is true only while no runner exists.
-The agent daemon does not run the watcher or the real fence yet; it keeps
-the development fence.
+The fence also gives the runner the verified scope generation its spawn and
+leaf verbs take. The agent daemon does not run the watcher, the real fence
+or the runner yet; it keeps the development fence.
 
 **Before the agent runs the scope.** The wiring of the watcher and the
 real fence into the agent daemon is a later change. It must:
@@ -3229,7 +3235,7 @@ cross-process access, `execve`, namespaces and mounts, BPF, keys, io_uring,
 further filters, `personality`, `prctl` other than `PR_SET_NAME`, System V
 and POSIX IPC objects (`shmget`, `semget`, `msgget`, `mq_open`), every call
 that creates, links, renames or removes a file, and `open`/`openat` with
-`O_CREAT` or `O_TMPFILE`; allows `write` on the report descriptor (so a
+`O_CREAT`, `O_TMPFILE`, `O_TRUNC` or `O_PATH`; allows `write` on the report descriptor (so a
 failed exec can still be reported) beyond the profile's own descriptors; and
 fails anything unlisted with `ENOSYS`. Arguments the kernel truncates to 32
 bits (ioctl requests, clone and open flags) are compared on their low word
@@ -3272,10 +3278,18 @@ justification, does not require Landlock (outside the development opt-out),
 or has more argv elements (32), typed parameters (16) or table entries than
 the launcher holds, and it refuses a golden call whose expected verdict
 disagrees with the policy. `make verify-launcher-profiles` and a unit test
-fail when a generated file is not current. Today there is one profile, the
-development-only `selftest`; the unprivileged test build adds test-only
-profiles (descriptor plans for 0, 1 and 3 descriptors and a workload whose
-exec fails). Image converter profiles come later.
+fail when a generated file is not current. The profiles are the
+development-only `selftest` and the qemu-img profiles
+([below](#the-static-qemu-img-and-its-profiles-development-builds)); the
+unprivileged test build adds test-only profiles (descriptor plans for 0, 1
+and 3 descriptors, a workload whose exec fails, and copies of the qemu-img
+profiles for running them as the developer's own uid).
+
+A workload's digest set is either pinned in the profile or supplied by the
+build (the selftest program, built with the launcher, and the static
+qemu-img). The selftest digest is required; a launcher built without the
+static qemu-img compiles the qemu-img profiles with an empty digest set, so
+its step 3 refuses every file for them (`EBADMSG`).
 
 **Selftest program.** `vrtg-launcher-selftest` (development artefacts only,
 never in a release) reports on stdout its argv, ids, capability sets,
@@ -3323,6 +3337,196 @@ meaning. `make launcher-mutation` rebuilds the test build once per launcher
 check with that check switched off and expects a test to fail each time; the
 signal, descriptor and Landlock steps and the write-only-on-the-report-pipe
 rule must be caught by the selftest program's own observation.
+
+### The static qemu-img and its profiles (development builds)
+
+The first workloads are qemu-img's `info` and `convert`, for qcow2 images.
+They run a **statically linked** qemu-img, so the launcher's digest pin
+covers all the code that runs: a dynamically linked program would have the
+kernel map its interpreter by path, and the interpreter open its libraries
+by path, outside the pin. A relocatable bundle (a dynamic qemu-img with its
+libraries and loader) is never built.
+
+**The artefact.** `hack/qemu-img-static.sh` downloads pinned sources (QEMU
+10.1.0, GLib 2.82.5, PCRE2 10.44, libffi 3.4.6, zlib 1.3.1, the musl-ready
+kernel headers 4.19.88-2, and the build tools ninja 1.12.1 and meson 1.5.2),
+checks each tarball against its SHA-256 before unpacking it, builds the tools
+with the host compilers (`python3` and `g++` are needed) and everything else
+with the launcher's musl toolchain, fully static (a static PIE, so its
+code loads at a random address), and installs
+`bin/qemu-img/10.1.0/qemu-img` mode `0711` with its host-components manifest
+`bin/qemu-img/10.1.0/qemu-img.json` (component `qemu-img`, source
+`virtrigaud-build`, the binary's digest as both the artefact's and the
+catalog file's). Nothing is installed on the host and nothing outside the
+repository is written. The artefact check
+(`internal/agent/launcher/artefact`, run by the script) refuses anything but
+a static x86-64 PIE (an interpreter or a `NEEDED` entry is a dynamic ELF; a
+static executable that is not position-independent is refused too), a mode
+other than `0711`, or a digest unlike the manifest's; the check itself must
+refuse a dynamic ELF and a static non-PIE ELF, or the build fails.
+
+Each build stage is skipped when its stamp is current; a stamp is a digest of
+the pins, the toolchain, the stage's code and the previous stamp, and does
+not re-hash the stage's outputs (remove `bin/qemu-img-build` to rebuild from
+scratch). The sources are pinned, the host tools are not (`g++`, `python3`,
+`make`, `ar`, `pkg-config` and so on), so two hosts with different tools may
+produce different binaries; CI builds from scratch. A full rebuild on the
+same host was byte-identical.
+
+```bash
+make build-qemu-img    # bin/qemu-img/10.1.0/qemu-img and qemu-img.json
+make verify-qemu-img   # build, artefact check, the check refuses a dynamic and a
+                       # non-PIE ELF, and a scratch conversion as the current user
+```
+
+A host installs it at `/usr/lib/virtrigaud/runtimes/qemu-img/10.1.0/qemu-img`,
+root-owned, mode `0711` (the launcher refuses any other mode; `0711` also
+makes the kernel mark the workload non-dumpable at exec, which closes its
+`/proc/<pid>/fd` and `mem` even to the same uid), with the manifest in the
+read-only manifest directory. When the artefact is present, the launcher
+builds (`make build-launcher`, `make verify-launcher`, `make test-launcher`)
+check it and compile into the qemu-img profiles the digest the check
+printed (the manifest's, which the check found equal to the file's), not a
+second hash of the file; the test build's copy must be that file. No release
+workflow, Dockerfile, goreleaser configuration or release Makefile target
+builds or ships it, and a test enforces it. The static build links GLib
+(LGPL) into a GPL program: distributing it outside development needs a
+licence review first.
+
+**The profiles.** Both run as the operation's slot uid, with no group, no
+capability, no environment, Landlock required, and the image format fixed
+by the image options (never probed):
+
+| Profile | Descriptors | Arguments |
+|---------|-------------|-----------|
+| `qemu-img-info` (id 2) | 3 the source, `O_RDONLY`, Landlock read | `info --output=json --image-opts file.driver=file,file.filename=/proc/self/fd/3,file.locking=off,driver=<format>` |
+| `qemu-img-convert` (id 3) | 3 the source, `O_RDONLY`, Landlock read; 4 the output, `O_RDWR`, Landlock read and write (no truncate) | `convert -S 4k -n --image-opts file.driver=file,file.filename=/proc/self/fd/3,file.locking=off,backing=,driver=<format> --target-image-opts driver=raw,file.driver=file,file.filename=/proc/self/fd/4,file.locking=off` |
+
+The typed parameters are `format` (`qcow2` only) and, for convert, `size`:
+the output's size cap, which is its `RLIMIT_FSIZE` (info's is 0: it writes
+no file). The output is pre-sized by the agent (`-n`: qemu-img creates
+nothing). Other limits: CPU 3600 s, `RLIMIT_NOFILE` 32, `RLIMIT_NPROC` 64
+(the slot uid runs nothing else), address space 2 GiB, no core dump, no
+locked memory. qemu-img reopens the passed files through `/proc/self/fd/N`;
+the Landlock rules keyed on the descriptors grant that reopen and nothing
+else, and the slot uid's ACL entry (below) satisfies its permission check.
+Locking is off because the agent owns the files' exclusivity. The convert
+source options disable the backing chain (`backing=`, an empty reference:
+qemu 10.1 accepts it with a deprecation warning on stderr, and a qemu that
+no longer accepts it refuses the option, so it fails closed); `info` opens no
+backing file and refuses that option. An external data file cannot be
+disabled by an option (qemu refuses the option on an image without one): the
+runner refuses such a source, and Landlock refuses the open.
+
+**The allow-list** comes from a syscall trace of the static build running
+info and convert on passed descriptors. On top of every filter's rules
+(file creation, `O_CREAT`, `O_TMPFILE`, `O_TRUNC` and `O_PATH` denied with `EPERM`, `openat2`
+failing with `ENOSYS`, and so on): `mmap` and `mprotect` never with
+`PROT_EXEC` (the program is static); `write` on any descriptor below
+`RLIMIT_NOFILE` (qemu signals its event notifiers by writing an eventfd whose
+number varies), `writev` only on stdout and stderr; `tkill` only with
+`SIGUSR2` (the coroutine switch of a musl build); `ioctl` only `TIOCGWINSZ`
+and `FS_IOC_FSGETXATTR`; `fcntl` only `F_GETFD`, `F_SETFD`, `F_GETFL` and
+`F_SETFL`; `fallocate` only as `FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE`
+(qemu punches holes for zero runs; every mode that allocates or changes the
+size is refused, since `FALLOC_FL_KEEP_SIZE` alone would allocate past the end
+of the file, beyond `RLIMIT_FSIZE`); the positional and vectored reads and
+writes and the flushes. `prctl` is not listed (qemu's
+`PR_SET_TIMERSLACK` fails with `EPERM`, which it ignores), nor are `readlink`
+and `epoll_create1` (qemu falls back when they fail; it then prints "Failed
+to create epoll instance" on stderr, which is harmless). A call the filter
+denies that qemu-img needed shows as a non-zero exit with the filter id in
+the spawn's readiness report. The trace was taken on one kernel (6.8) with
+small images; heavier conversions or other kernels may need more calls.
+
+**Tests without root.** `make test-launcher` also runs qemu-img under the
+profiles when the artefact was built (the test build carries copies of the
+profiles whose `RLIMIT_NPROC` is a parameter, because the tests run as the
+developer's own uid, whose other processes count against it; the filter is
+the profile's own, which the tests check): a qcow2 image converts exactly
+through the `/proc/self/fd` reopen, info reports it, an output size below the
+image fails on `RLIMIT_FSIZE`, a qcow2 image with an external data file named
+by path fails with `EACCES` under the profile while it converts outside it,
+and an overlay's backing file is neither opened nor read (its unallocated
+clusters convert as zeros). A host without Landlock refuses the qemu-img
+profiles at step 13. With `VRTG_QEMU_IMG_REQUIRED=1` (the CI development job)
+a missing artefact or a host without Landlock fails these tests instead of
+skipping them.
+
+**Inventory.** A development build's catalog adds `virtrigaud-helper`
+(`/usr/lib/virtrigaud/vrtg-helper`), `virtrigaud-launcher`
+(`/usr/lib/virtrigaud/vrtg-launcher`) and `qemu-img` (the path above,
+version 10.1.0 or later). None is required: a host without them omits them
+from its report rather than reporting them `MISSING` (the qcow2 path that
+will use the runner cannot convert there). Every component a host reports must be on the manager's
+allow-list, or the host's components are not ready: a lab that installs the
+helper, the launcher or qemu-img must list them first. A release build's
+catalog has none of them.
+
+### The helper workload runner (development builds)
+
+`internal/agent/storage/helper` runs a qemu-img workload through the `vmm`
+role on files the agent owns. `helper.New` takes the `vmm` client and the
+real fence (`*vmmfence.Scope`, see
+[the real fence](#the-scope-watcher-and-the-real-fence-development-builds));
+`Run` takes the operation id, the workload (`QemuImgInfo` or
+`QemuImgConvert`), the source format, the source (`O_RDONLY`) and, for
+convert, the pre-sized output (`O_RDWR`) and its size cap. Both files must
+be regular, owned by the agent, single-linked, of a mode with no group or
+other permission, and not the same file; anything else, or a parameter
+outside the profile, is `ErrBadRequest`. A qcow2 source that is not a qcow2
+image of version 2 or 3, or whose header names a backing file or an external
+data file, is `ErrSourceRefused` (qemu-img would open either by path). Both
+refusals come before the helper is asked anything.
+
+**The slot ACL lifecycle.** qemu-img's reopen of `/proc/self/fd/N` is a
+fresh permission check with the slot uid's credentials, and the files are
+the agent's `0600`; the parent directories need no search permission (the
+magic link skips the path walk), so per-file entries are enough. A run:
+
+1. reserves the operation's slot (`RESERVE_SLOT`);
+2. sets on its own descriptors the complete access ACL
+   `user::rw-,user:<slot>:r--,group::---,mask::r--,other::---` on the source
+   and `user::rw-,user:<slot>:rw-,group::---,mask::rw-,other::---` on the
+   output (never a default ACL), reads it back and syncs both files;
+3. spawns the profile with the source at descriptor 3 and the output at 4,
+   with stdout and stderr pipes (it keeps up to 1 MiB of info's stdout and
+   64 KiB of convert's and of stderr; the rest is read and dropped), and
+   waits until the workload exited;
+4. before it returns, resets both files' mode to `0600` while the ACL is
+   still present (which sets the mask to nothing, so the group bits never
+   carry the old mask), then removes the access ACL, and verifies on each
+   descriptor that no access ACL is left, the mode grants nothing to the
+   group or others and the agent owns it; then checks that neither file's
+   size changed;
+5. kills (a no-op once the workload exited) and releases the operation's
+   helper leaf and slot (`KILL_HELPERS` through the fence, then
+   `REMOVE_LEAF`), only after step 4, so the slot uid is never handed to
+   another operation while an entry for it is on these files.
+
+A run that fails or is cancelled before the workload exited kills the
+helper leaf first and then revokes the access. Every run is bounded in
+wall-clock time: by the context's deadline, or by `MaxRunTime` (2 hours)
+when it has no earlier one. A nil error means the workload exited 0 and its
+files are back to agent-only access; a non-zero exit or a signal is
+`ErrWorkloadFailed`; any deviation in step 4's access checks, or a kill that
+failed, is `ErrACLResidue`, and a size change is `ErrFileChanged`: in both
+cases the output must be discarded, never hashed or published (recovery
+kills the leaf and removes the operation's files).
+The workload's stdout and stderr are returned for the caller to parse into
+fixed fields, never logged verbatim.
+
+The guard `runner-acl-removed-before-publish` covers step 4. The tests run
+the runner on real files with POSIX ACLs (as the current user) against a
+fake helper and fence: the exact ACLs and modes at the spawn, the order of
+the verbs, the revocation before the release, the mode reset before the
+ACL removal, cancellation, the wall-clock bound, kill, spawn and revocation
+failures, a size change, source header refusals and request refusals; and
+end to end against a
+stand-in helper that spawns the launcher's test build with the static
+qemu-img (`make test-launcher`). The `vmm` role's own tests spawn the
+qemu-img-convert profile and check that its readiness sample compares the
+running workload's status and limits with the profile's.
 
 ## Host key signer
 

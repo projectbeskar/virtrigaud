@@ -82,7 +82,7 @@ jobs:
   test-dev:
     name: Test (development build)
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -119,10 +119,21 @@ jobs:
       - name: Build the launcher toolchain
         run: make launcher-toolchain
 
+      # The static qemu-img the launcher's qemu-img profiles run: pinned
+      # sources (each checked against its SHA-256) built fully static with
+      # the same musl toolchain into bin/. The check refuses a dynamic ELF,
+      # another mode than 0711 or a digest unlike the manifest's. It runs
+      # before the launcher steps, which then compile its digest in and run
+      # it under its profiles.
+      - name: Build and check the static qemu-img (static ELF, mode 0711, manifest digest)
+        run: make verify-qemu-img
+
       - name: Build and check the launcher (generated files current, static, reproducible, no test build or mutation shipped)
         run: make verify-launcher
 
-      - name: Test the launcher (C unit test and real-kernel tests)
+      - name: Test the launcher (C unit test and real-kernel tests, qemu-img under its profiles)
+        env:
+          VRTG_QEMU_IMG_REQUIRED: "1"
         run: make test-launcher
 
       - name: Launcher mutation builds

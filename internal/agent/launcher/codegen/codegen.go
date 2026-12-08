@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/golden"
@@ -156,6 +157,35 @@ func Generate() (map[string][]byte, error) {
 	return out, nil
 }
 
+// buildDigestIdent is the C array of a build-supplied digest.
+func buildDigestIdent(name string) string {
+	return "vrtg_digest_build_" + strings.ReplaceAll(name, "-", "_")
+}
+
+// buildDigestCount is the C macro holding its count (1 when the build
+// supplied it, else 0).
+func buildDigestCount(name string) string {
+	return "VRTG_NDIGESTS_BUILD_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+// buildDigests emits every build-supplied digest: a required one fails the
+// C build when its macro is missing; an optional one compiles to an empty
+// digest set, so the workload verification of its profiles refuses every
+// file.
+func buildDigests(w *bytes.Buffer) {
+	for _, a := range profile.BuildArtefacts {
+		arr, n := buildDigestIdent(a.Name), buildDigestCount(a.Name)
+		if a.Required {
+			fmt.Fprintf(w, "#ifndef %s\n#error \"the build supplies the %s SHA-256 as %s\"\n#endif\n", a.Macro, a.Name, a.Macro)
+			fmt.Fprintf(w, "static const uint8_t %s[1][32] = {{ %s }};\n#define %s 1\n", arr, a.Macro, n)
+			continue
+		}
+		fmt.Fprintf(w, "#ifdef %s\nstatic const uint8_t %s[1][32] = {{ %s }};\n#define %s 1\n", a.Macro, arr, a.Macro, n)
+		fmt.Fprintf(w, "#else\nstatic const uint8_t %s[1][32] = {{ 0 }};\n#define %s 0\n#endif\n", arr, n)
+	}
+	w.WriteString("\n")
+}
+
 func ident(p *profile.Profile) string {
 	return fmt.Sprintf("%s_%d", strings.ReplaceAll(p.Name, "-", "_"), p.Version)
 }
@@ -184,8 +214,7 @@ func profilesHeader(cs []Compiled) []byte {
 	w.WriteString(header)
 	w.WriteString("#ifndef VRTG_PROFILES_GEN_H\n#define VRTG_PROFILES_GEN_H\n\n#include \"profile.h\"\n\n")
 	fmt.Fprintf(w, "#define VRTG_GEN_REPORT_FD %d\n#define VRTG_GEN_WORKLOAD_FD %d\n\n", profile.ReportFD, profile.WorkloadFD)
-	w.WriteString("#ifndef VRTG_SELFTEST_SHA256\n#error \"the build supplies the selftest program's SHA-256 as VRTG_SELFTEST_SHA256\"\n#endif\n")
-	w.WriteString("static const uint8_t vrtg_digest_build_selftest[1][32] = {{ VRTG_SELFTEST_SHA256 }};\n\n")
+	buildDigests(w)
 	fmt.Fprintf(w, "#ifdef %s\n#define VRTG_PICK(normal, mutant) mutant\n#else\n#define VRTG_PICK(normal, mutant) normal\n#endif\n\n", MutationWriteAnyFD)
 	for _, c := range cs {
 		p := &c.Profile
@@ -295,12 +324,9 @@ func profilesHeader(cs []Compiled) []byte {
 		if p.TestOnly {
 			fmt.Fprintf(w, "#ifdef %s\n", TestBuildMacro)
 		}
-		ndig := len(p.Workload.Digests)
-		digests := "vrtg_digest_build_selftest"
-		if ndig > 0 {
-			digests = "vrtg_digests_" + id
-		} else {
-			ndig = 1
+		digests, ndig := "vrtg_digests_"+id, strconv.Itoa(len(p.Workload.Digests))
+		if len(p.Workload.Digests) == 0 {
+			digests, ndig = buildDigestIdent(p.Workload.BuildDigest), buildDigestCount(p.Workload.BuildDigest)
 		}
 		arr := func(prefix string, n int) string {
 			if n == 0 {
@@ -310,7 +336,7 @@ func profilesHeader(cs []Compiled) []byte {
 		}
 		fmt.Fprintf(w, "\t{\n\t\t.name = %s, .version = %d, .id = %d,\n", cString(p.Name), p.Version, p.ID)
 		fmt.Fprintf(w, "\t\t.workload = %s, .workload_base = %s,\n", cString(p.Workload.Path), cString(path.Base(p.Workload.Path)))
-		fmt.Fprintf(w, "\t\t.digests = %s, .ndigests = %d,\n", digests, ndig)
+		fmt.Fprintf(w, "\t\t.digests = %s, .ndigests = %s,\n", digests, ndig)
 		fmt.Fprintf(w, "\t\t.fds = %s, .nfds = %d,\n", arr("vrtg_fds_", len(p.FDs)), len(p.FDs))
 		fmt.Fprintf(w, "\t\t.slots = %s, .nslots = %d,\n", arr("vrtg_slots_", len(p.Slots)), len(p.Slots))
 		fmt.Fprintf(w, "\t\t.argv = vrtg_argv_%s, .nargv = %d,\n", id, len(p.Argv))

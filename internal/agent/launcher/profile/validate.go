@@ -249,6 +249,9 @@ func validateWorkload(p *Profile) error {
 	if w.BuildDigest != "" && !p.Dev && !p.TestOnly {
 		return errors.New("only development profiles take a build-supplied digest")
 	}
+	if _, ok := LookupBuildArtefact(w.BuildDigest); w.BuildDigest != "" && !ok {
+		return fmt.Errorf("unknown build-supplied digest %q", w.BuildDigest)
+	}
 	for _, d := range w.Digests {
 		b, err := hex.DecodeString(d)
 		if err != nil || len(b) != 32 {

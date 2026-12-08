@@ -337,6 +337,17 @@ test-launcher: launcher-toolchain ## Test the launcher: C unit test and unprivil
 launcher-mutation: launcher-toolchain ## Mutation builds of the launcher: every check switched off must make a test fail
 	./hack/launcher.sh mutation
 
+# The static qemu-img the launcher's qemu-img profiles run (development builds
+# only): pinned sources (SHA-256 checked) built fully static with the musl
+# toolchain into bin/qemu-img/. Never built or shipped by a release build.
+.PHONY: build-qemu-img
+build-qemu-img: launcher-toolchain ## Build the development-only static qemu-img and its host-components manifest (bin/qemu-img/)
+	./hack/qemu-img-static.sh build
+
+.PHONY: verify-qemu-img
+verify-qemu-img: launcher-toolchain ## Build the static qemu-img and check it: static ELF, mode 0711, manifest digest; the check refuses a dynamic ELF
+	./hack/qemu-img-static.sh check
+
 .PHONY: build-provider-libvirt
 build-provider-libvirt: proto ## Build libvirt provider binary
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/provider-libvirt ./cmd/provider-libvirt

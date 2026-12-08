@@ -60,16 +60,20 @@ type Entry struct {
 // flagsArg is the index of the open flags argument of open and openat.
 var flagsArg = map[string]uint8{"open": 1, "openat": 2}
 
-// noCreate refuses O_CREAT and O_TMPFILE in an open flags argument.
+// noCreate refuses O_CREAT, O_TMPFILE, O_TRUNC and O_PATH in an open flags
+// argument: no workload creates or truncates a file through open, and none
+// needs a path-only descriptor (which Landlock's file rights do not
+// govern).
 func noCreate(arg uint8) Match {
-	return Match{{Arg: arg, Mask: OCreat | OTmpfileBit, Value: 0, Low32: true}}
+	return Match{{Arg: arg, Mask: OCreat | OTmpfileBit | OTrunc | OPath, Value: 0, Low32: true}}
 }
 
 // Policy merges a profile's allow-list with the rules every filter has:
 //   - the denied set fails with EPERM and clone3 and openat2 with ENOSYS;
 //   - clone is allowed only with CLONE_THREAD (threads, never processes);
 //   - prctl, when listed, is allowed only as PR_SET_NAME;
-//   - open and openat refuse O_CREAT and O_TMPFILE with EPERM;
+//   - open and openat refuse O_CREAT, O_TMPFILE, O_TRUNC and O_PATH with
+//     EPERM;
 //   - write is allowed on the report fd beyond the profile's own fds;
 //   - fcntl(F_GETFD) and exit_group are always allowed (the launcher's
 //     last checks and its exit after a failed exec);

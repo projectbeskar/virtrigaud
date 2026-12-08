@@ -5,6 +5,49 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-07 23:45] - qemu-img workload profiles, the static qemu-img artefact and the storage helper runner with the slot ACL lifecycle (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/launcher/profile/qemuimg.go`, `cmd/vrtg-launcher/profiles_gen.h`, `internal/agent/launcher/golden`: The `qemu-img-info` (id 2) and `qemu-img-convert` (id 3) launcher profiles. They run the static qemu-img at `/usr/lib/virtrigaud/runtimes/qemu-img/10.1.0/qemu-img` as the operation's slot uid: no group, capability or environment; Landlock required. fd 3 is the source (`O_RDONLY`, Landlock read); fd 4, convert only, is the output (`O_RDWR`, Landlock read and write, no truncate), reopened by qemu-img through `/proc/self/fd/N` with locking off. The convert source options disable the backing chain. The format is fixed by the image options (`format` slot: `qcow2`); the output size slot is `RLIMIT_FSIZE`, which is 0 for info. Other limits: CPU 3600 s, `NOFILE` 32, `NPROC` 64, address space 2 GiB, no core and no locked memory. The allow-list comes from a syscall trace of the static build. It forbids executable memory, allows `write` only below `RLIMIT_NOFILE`, `writev` only on stdout and stderr, `tkill` only with `SIGUSR2`, `ioctl` only `TIOCGWINSZ` and `FS_IOC_FSGETXATTR`, four `fcntl` commands, and `fallocate` only as `PUNCH_HOLE|KEEP_SIZE` (no mode that allocates or changes the size), on top of every filter's file-creation denials (`O_CREAT`/`O_TMPFILE`/`O_TRUNC`/`O_PATH`, `creat`, `mknod*`, `mkdir*`, `link*`, `symlink*`, `rename*`, `unlink*`). The golden tables, plus test-only copies of the profiles whose `RLIMIT_NPROC` is a parameter, are for the unprivileged tests.
+- `hack/qemu-img-static.sh`, `Makefile` (`build-qemu-img`, `verify-qemu-img`): Builds qemu-img 10.1.0 as a fully static PIE with the launcher's musl toolchain; a failing command fails its build stage. Stage stamps do not re-hash outputs and the host tools are unpinned (documented). It uses pinned sources, each checked against its SHA-256 before unpacking: QEMU (its signature checked when pinned), GLib, PCRE2, libffi, zlib, musl-ready kernel headers, and ninja and meson as build tools. The binary is installed in `bin/qemu-img/10.1.0/` mode `0711` with its host-components manifest. Nothing is installed on the host.
+- `internal/agent/launcher/artefact`: The artefact check. It refuses anything but a static x86-64 PIE (an interpreter, a `NEEDED` entry, or a static non-PIE), a mode other than `0711`, or a SHA-256 unlike the manifest's. It also writes the manifest and prints the checked digest. The build fails unless the check also refuses a dynamic ELF and a static non-PIE ELF.
+- `internal/agent/storage/helper`: `Runner` runs qemu-img info and convert through the `vmm` role, on agent-owned files that are regular, single-linked, grant no group or other access and are not the same file. A qcow2 source whose header names a backing file or an external data file is refused (`ErrSourceRefused`) before anything runs:
+  - it reserves the operation's slot, sets the complete access ACL for the slot uid (read on the source, read and write on the output, nothing for the owning group or others, no default ACL), reads it back and syncs;
+  - it spawns the profile and waits;
+  - before it returns, it resets the mode to `0600` while the ACL is present (emptying the mask), removes the ACLs and verifies no ACL, no group or other permission and agent ownership; any deviation, or a failed kill, is `ErrACLResidue` (discard the output); a file whose size changed is `ErrFileChanged` (discard the output);
+  - it releases the leaf and slot (`KILL_HELPERS` through the real fence, then `REMOVE_LEAF`) only after that.
+
+  A run that ends before the workload exited kills the leaf first. Every run is bounded in wall-clock time (the context's deadline, or `MaxRunTime`, 2 h). Output is capped (1 MiB for info's stdout, 64 KiB otherwise).
+- `internal/agent/internal/guard`: Guard `runner-acl-removed-before-publish`, killed by the runner's tests.
+- `internal/agent/inventory/catalog_dev.go`: A development build's catalog adds `virtrigaud-helper`, `virtrigaud-launcher` and `qemu-img`, none required. A release build's catalog is unchanged.
+- Tests:
+  - the qemu-img profiles' shape and file-creation denials;
+  - the artefact check on synthetic and host ELFs;
+  - the manifest parsed by the inventory;
+  - real-kernel unprivileged runs of the static qemu-img under the profiles' filter and Landlock rules: convert through the `/proc/self/fd` reopen, info, `RLIMIT_FSIZE`, an external data file Landlock refuses with `EACCES`, and a backing file neither opened nor read; a host without Landlock fails them under `VRTG_QEMU_IMG_REQUIRED`;
+  - the runner on real files with POSIX ACLs against fakes, and end to end against a stand-in helper that spawns the launcher's test build;
+  - the `vmm` role spawning `qemu-img-convert` and comparing the sampled status and limits with the profile's.
+
+### Changed
+- `internal/agent/launcher/codegen`: Build-supplied workload digests are generic. The selftest digest stays required; the qemu-img digest is optional, so without it the qemu-img profiles carry no digest and refuse every file.
+- `internal/agent/launcher/profile/policy.go`: Every filter's `open`/`openat` rule also refuses `O_TRUNC` and `O_PATH`; generated files regenerated.
+- `hack/launcher.sh`: When the static qemu-img is built and passes its check, the launcher builds compile in the digest the check printed (not a second hash of the file) and the test build carries the checked file. `test` also runs the runner's end-to-end test.
+- `internal/agent/storage/vmmfence`: `Scope.Generation` returns the verified scope generation that the spawn and leaf verbs take.
+- `.github/workflows/ci.yml`: The development job builds and checks the static qemu-img before the launcher steps, and requires it in the launcher tests (`VRTG_QEMU_IMG_REQUIRED`). Its timeout is now 60 minutes.
+- `internal/devgate/launcher_release_test.go`: Release build paths must not name the qemu-img script, targets, artefact or check either.
+- `docs/per-host-agent-development.md`: The static qemu-img and its profiles, the helper workload runner and its ACL lifecycle, and the development catalog entries; the slot, launcher and fence sections point to them.
+
+### Why
+The image converter must run only through the launcher, as a slot uid that can reach exactly the two files it is given. The pin must cover all code that runs, so the qemu-img is static. The agent must never hash or publish a file the slot uid can still reach.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Development builds only. The agent daemon does not run the runner yet, so no qcow2 path uses it. There is no CRD or public protobuf change, and the internal helper protocol is unchanged (the qemu-img profile ids were reserved). A lab that installs the helper, the launcher or qemu-img must add them to the manager's component allow-list first. Before any distribution, the static qemu-img (GPL, statically linking LGPL GLib) needs a licence review.
+
 ## [2026-12-07 17:30] - Host helper workload slots, SPAWN through the verified launcher, WAIT and restart on a binary change (development builds only)
 **Author:** @wrkode (William Rizzo)
 

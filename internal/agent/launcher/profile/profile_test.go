@@ -68,6 +68,7 @@ func TestGeneratorRefusals(t *testing.T) {
 		{"bad digest", func(p *Profile) { p.Workload = Workload{Path: "/usr/bin/x", Digests: []string{"abc"}} }, nil, "SHA-256"},
 		{"relative path", func(p *Profile) { p.Workload.Path = "bin/x" }, nil, "absolute"},
 		{"build digest in a release profile", func(p *Profile) { p.Dev, p.TestOnly = false, false }, nil, "development"},
+		{"unknown build digest", func(p *Profile) { p.Workload.BuildDigest = "nope" }, nil, "unknown build-supplied digest"},
 		{"groups", func(p *Profile) { p.Groups = []uint32{36} }, nil, "groups"},
 		{"Landlock on a pipe", func(p *Profile) { p.FDs = []FD{{Kind: FDPipe, Landlock: RightReadFile}} }, nil, "regular files"},
 		{"Landlock dir right on a file", func(p *Profile) { p.FDs = []FD{{Kind: FDRegular, Landlock: RightReadDir}} }, nil, "regular files"},
@@ -127,7 +128,7 @@ func TestGeneratorRefusals(t *testing.T) {
 }
 
 // TestAllProfilesValid: every shipped and test profile validates, and only
-// the selftest profile outside the test build.
+// the selftest and qemu-img profiles outside the test build.
 func TestAllProfilesValid(t *testing.T) {
 	ids := map[uint16]bool{}
 	for _, p := range All() {
@@ -138,7 +139,7 @@ func TestAllProfilesValid(t *testing.T) {
 			t.Fatalf("duplicate id %d", p.ID)
 		}
 		ids[p.ID] = true
-		if !p.TestOnly && p.Name != "selftest" {
+		if !p.TestOnly && p.Name != "selftest" && p.Name != "qemu-img-info" && p.Name != "qemu-img-convert" {
 			t.Fatalf("profile %s outside the test build", p.Key())
 		}
 		if !p.Dev {

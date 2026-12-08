@@ -23,24 +23,25 @@ var Syscalls = map[string]uint32{
 	"read": 0, "write": 1, "open": 2, "close": 3, "fstat": 5, "lseek": 8,
 	"mmap": 9, "mprotect": 10, "munmap": 11, "brk": 12,
 	"rt_sigaction": 13, "rt_sigprocmask": 14, "rt_sigreturn": 15, "ioctl": 16,
-	"pread64": 17, "pwrite64": 18, "madvise": 28, "shmget": 29, "getpid": 39,
+	"pread64": 17, "pwrite64": 18, "readv": 19, "writev": 20, "mremap": 25, "madvise": 28, "shmget": 29, "nanosleep": 35, "getpid": 39,
 	"socket": 41, "connect": 42, "bind": 49, "socketpair": 53,
 	"clone": 56, "execve": 59, "exit": 60, "uname": 63, "semget": 64, "msgget": 68, "fcntl": 72,
 	"fsync": 74, "fdatasync": 75, "ftruncate": 77, "getcwd": 79,
 	"rename": 82, "mkdir": 83, "creat": 85, "link": 86, "unlink": 87,
-	"symlink": 88, "ptrace": 101, "getuid": 102, "getgid": 104,
+	"symlink": 88, "readlink": 89, "ptrace": 101, "getuid": 102, "getgid": 104,
 	"geteuid": 107, "getegid": 108, "getgroups": 115, "getresuid": 118,
-	"getresgid": 120, "getsid": 124, "capget": 125, "sigaltstack": 131,
+	"getresgid": 120, "getsid": 124, "capget": 125, "rt_sigsuspend": 130, "sigaltstack": 131,
 	"mknod": 133, "personality": 135, "pivot_root": 155, "prctl": 157,
-	"arch_prctl": 158, "mount": 165, "gettid": 186, "futex": 202,
+	"arch_prctl": 158, "mount": 165, "gettid": 186, "tkill": 200, "futex": 202,
 	"set_tid_address": 218, "restart_syscall": 219, "clock_gettime": 228,
 	"exit_group": 231, "mq_open": 240, "add_key": 248, "keyctl": 250, "openat": 257,
 	"mkdirat": 258, "mknodat": 259, "unlinkat": 263, "renameat": 264,
-	"linkat": 265, "symlinkat": 266, "unshare": 272, "set_robust_list": 273,
+	"linkat": 265, "symlinkat": 266, "ppoll": 271, "unshare": 272, "set_robust_list": 273,
+	"fallocate": 285, "signalfd4": 289, "eventfd2": 290, "epoll_create1": 291, "preadv": 295, "pwritev": 296,
 	"perf_event_open": 298, "prlimit64": 302, "setns": 308,
 	"process_vm_readv": 310, "process_vm_writev": 311, "kcmp": 312,
 	"renameat2": 316, "seccomp": 317, "getrandom": 318, "bpf": 321,
-	"execveat": 322, "memfd_create": 319, "userfaultfd": 323, "statx": 332, "rseq": 334,
+	"execveat": 322, "memfd_create": 319, "userfaultfd": 323, "preadv2": 327, "pwritev2": 328, "statx": 332, "rseq": 334,
 	"io_uring_setup": 425, "pidfd_open": 434, "clone3": 435, "openat2": 437,
 	"pidfd_getfd": 438,
 }
@@ -79,6 +80,10 @@ const (
 	OCreat uint64 = 0x40
 	// OTmpfileBit is __O_TMPFILE (O_TMPFILE without O_DIRECTORY).
 	OTmpfileBit uint64 = 0x400000
+	// OTrunc is O_TRUNC.
+	OTrunc uint64 = 0x200
+	// OPath is O_PATH.
+	OPath uint64 = 0x200000
 	// PRSetName is PR_SET_NAME.
 	PRSetName uint64 = 15
 	// ArchSetFS is ARCH_SET_FS.

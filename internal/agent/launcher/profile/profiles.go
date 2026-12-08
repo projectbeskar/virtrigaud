@@ -23,6 +23,36 @@ const SelftestPath = "/usr/lib/virtrigaud/dev/vrtg-launcher-selftest"
 // digest.
 const SelftestBuildDigest = "selftest"
 
+// BuildArtefact is a development artefact whose SHA-256 the launcher build
+// supplies as a C macro: the build either requires it (the selftest program,
+// built together with the launcher) or compiles the profiles that run it
+// with an empty digest set when it is absent (the static qemu-img, built
+// separately), so their workload verification refuses every file.
+type BuildArtefact struct {
+	// Name is the name profiles give as Workload.BuildDigest.
+	Name string
+	// Macro is the C macro the build defines with the digest's bytes.
+	Macro string
+	// Required makes a launcher build without the macro fail.
+	Required bool
+}
+
+// BuildArtefacts are the build-supplied digests.
+var BuildArtefacts = []BuildArtefact{
+	{Name: SelftestBuildDigest, Macro: "VRTG_SELFTEST_SHA256", Required: true},
+	{Name: QemuImgBuildDigest, Macro: "VRTG_QEMU_IMG_SHA256"},
+}
+
+// LookupBuildArtefact returns the build artefact called name.
+func LookupBuildArtefact(name string) (BuildArtefact, bool) {
+	for _, a := range BuildArtefacts {
+		if a.Name == name {
+			return a, true
+		}
+	}
+	return BuildArtefact{}, false
+}
+
 // ExecFailPath is the test-only workload that passes verification but
 // cannot be executed.
 const ExecFailPath = "/usr/lib/virtrigaud/dev/vrtg-launcher-execfail"
@@ -217,17 +247,20 @@ var (
 	pipeW  = FD{Kind: FDPipe, Access: AccessWrite}
 )
 
-// All returns every profile: the development selftest profile and the
-// profiles only the unprivileged test build of the launcher carries (the
-// fd plans for 0, 1 and 3 descriptors, and a workload whose exec fails).
+// All returns every profile: the development selftest profile, the
+// qemu-img profiles, and the profiles only the unprivileged test build of
+// the launcher carries (the fd plans for 0, 1 and 3 descriptors, a
+// workload whose exec fails, and the qemu-img copies for the unprivileged
+// tests).
 func All() []Profile {
 	execFail := selftest("execfail", idTestBase+4, true, ExecFailPath, nil)
 	execFail.Workload = Workload{Path: ExecFailPath, Digests: []string{ExecFailSHA256}}
-	return []Profile{
-		selftest("selftest", IDSelftest, false, SelftestPath, []FD{readFD, rwFD}),
+	out := []Profile{selftest("selftest", IDSelftest, false, SelftestPath, []FD{readFD, rwFD})}
+	out = append(out, qemuImgProfiles()...)
+	return append(append(out,
 		selftest("fdplan-0", idTestBase+0, true, SelftestPath, nil),
 		selftest("fdplan-1", idTestBase+1, true, SelftestPath, []FD{readFD}),
 		selftest("fdplan-3", idTestBase+3, true, SelftestPath, []FD{readFD, rwFD, pipeW}),
 		execFail,
-	}
+	), qemuImgTestProfiles()...)
 }

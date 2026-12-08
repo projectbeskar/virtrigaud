@@ -103,7 +103,7 @@ func TestSpawnRequestRefusals(t *testing.T) {
 		"no op":           {op: []byte{}, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
 		"vm uid":          {mod: func(s *pb.Spawn) { s.VmUid = 1000000 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
 		"no profile":      {mod: func(s *pb.Spawn) { s.Profile = 0 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
-		"later profile":   {mod: func(s *pb.Spawn) { s.Profile = pb.Profile_PROFILE_QEMU_IMG_CONVERT }, status: pb.Status_NOT_YET, reason: role.ReasonProfile},
+		"later profile":   {mod: func(s *pb.Spawn) { s.Profile = pb.Profile(99) }, status: pb.Status_NOT_YET, reason: role.ReasonProfile},
 		"profile version": {mod: func(s *pb.Spawn) { s.ProfileVersion = 2 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
 		"missing param":   {mod: func(s *pb.Spawn) { s.Params = s.Params[:1] }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
 		"repeated param": {mod: func(s *pb.Spawn) { s.Params[1] = &pb.SpawnParam{Slot: 0, Value: &pb.SpawnParam_EnumValue{}} },
