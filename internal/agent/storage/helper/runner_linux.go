@@ -36,12 +36,14 @@ limitations under the License.
 //     syncs both files;
 //  3. spawns the workload (SPAWN) with fd 3 the source O_RDONLY and fd 4
 //     the output O_RDWR, and waits (WAIT) until it exited;
-//  4. before it returns anything a caller could hash or publish, removes
-//     the access ACL from both files, resets their mode to 0600 (removing
-//     the ACL leaves the group bits at the old mask) and verifies on each
-//     descriptor that no access ACL is left, the mode grants nothing to the
-//     group or others and the agent owns it; any deviation is
-//     ErrACLResidue, and the output must be discarded, never published;
+//  4. before it returns anything a caller could hash or publish, resets
+//     both files' mode to 0600 (with the ACL still present this sets the
+//     mask to nothing, so no instant grants the group bits the old mask),
+//     removes the access ACL, and verifies on each descriptor that no access
+//     ACL is left, the mode grants nothing to the group or others and the
+//     agent owns it; any deviation is ErrACLResidue, and the output must be
+//     discarded, never published. It then checks that neither file's size
+//     changed (ErrFileChanged: discard the output too);
 //  5. kills (a no-op once the workload exited) and releases the
 //     operation's helper leaf (KILL_HELPERS, which releases the slot, then
 //     REMOVE_LEAF).
@@ -49,6 +51,14 @@ limitations under the License.
 // A run that fails or is cancelled before the workload exited kills the
 // helper leaf first, through the real fence, and then removes the ACLs: the
 // files are never returned while a process of the slot uid may hold them.
+// Every run is bounded in wall-clock time (MaxRunTime, or the context's
+// earlier deadline).
+//
+// Before anything runs, the runner refuses a qcow2 source whose header names
+// a backing file or an external data file (ErrSourceRefused): qemu-img would
+// open those by path. The convert profile also disables the backing chain
+// and Landlock refuses any open beyond the passed files, so this is the
+// first of three controls, and the only one that reports a clear reason.
 //
 // A runner exists only next to the real fence. Recovery kills an
 // operation's helper leaf before it removes anything a helper may have
@@ -62,6 +72,7 @@ package helper
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -94,6 +105,13 @@ var (
 	// ErrACLResidue: a file could not be returned to agent-only access (no
 	// access ACL, mode 0600, agent-owned). The output must be discarded.
 	ErrACLResidue = errors.New("a helper workload's file still grants access beyond the agent; discard the output")
+	// ErrFileChanged: a file's size differs after the run from before it
+	// (qemu-img neither truncates nor extends the pre-sized output). The
+	// output must be discarded.
+	ErrFileChanged = errors.New("a helper workload changed a file's size; discard the output")
+	// ErrSourceRefused: the source is not a qcow2 image, or its header names
+	// a backing file or an external data file.
+	ErrSourceRefused = errors.New("the source image is refused")
 )
 
 // Workload is a helper workload the runner runs.
@@ -126,6 +144,11 @@ const killTimeout = 30 * time.Second
 // drainTimeout bounds the wait for the end of the workload's output once it
 // exited.
 const drainTimeout = 5 * time.Second
+
+// MaxRunTime bounds a run in wall-clock time when the caller's context has
+// no earlier deadline: past it the workload is killed. It is above the
+// profiles' CPU limit (3600 s), which bounds a busy conversion first.
+const MaxRunTime = 2 * time.Hour
 
 // Request is one helper workload.
 type Request struct {
@@ -193,6 +216,7 @@ type fileOps struct {
 	fchmod    func(fd int, mode uint32) error
 	fstat     func(fd int) (fileInfo, error)
 	fsync     func(fd int) error
+	pread     func(fd int, b []byte, off int64) (int, error)
 	accMode   func(fd int) (int, error)
 	euid      func() int
 }
@@ -202,6 +226,9 @@ type fileInfo struct {
 	mode  uint32
 	uid   uint32
 	nlink uint64
+	dev   uint64
+	ino   uint64
+	size  int64
 }
 
 // runner is the vmm-helper-backed Runner.
@@ -209,6 +236,8 @@ type runner struct {
 	h     Helper
 	fence *vmmfence.Scope
 	ops   fileOps
+	// maxRun is MaxRunTime (tests shorten it).
+	maxRun time.Duration
 }
 
 // New returns a runner over the vmm helper, next to the real fence.
@@ -223,7 +252,7 @@ func newRunner(h Helper, fence *vmmfence.Scope, ops fileOps) (*runner, error) {
 	if h == nil {
 		return nil, ErrNoHelper
 	}
-	return &runner{h: h, fence: fence, ops: ops}, nil
+	return &runner{h: h, fence: fence, ops: ops, maxRun: MaxRunTime}, nil
 }
 
 // spec is a workload's compiled shape: its profile and how to fill it.
@@ -278,42 +307,97 @@ func (s spec) params(req Request) ([]client.SpawnParam, error) {
 	return out, nil
 }
 
-// files returns the request's profile files in order, checked against the
-// profile: regular, the declared access mode, agent-owned, a single link and
-// a mode with no group or other permission.
-func (r *runner) files(s spec, req Request) ([]*os.File, error) {
+// files returns the request's profile files in order and what was read of
+// them, checked against the profile: regular, the declared access mode,
+// agent-owned, a single link, a mode with no group or other permission, and
+// no two of them the same file.
+func (r *runner) files(s spec, req Request) ([]*os.File, []fileInfo, error) {
 	given := []*os.File{req.Source}
 	if req.Output != nil {
 		given = append(given, req.Output)
 	}
 	if len(given) != len(s.prof.FDs) || slices.Contains(given, nil) {
-		return nil, fmt.Errorf("%w: %s takes %d files, got %d", ErrBadRequest, s.prof.Name, len(s.prof.FDs), len(given))
+		return nil, nil, fmt.Errorf("%w: %s takes %d files, got %d", ErrBadRequest, s.prof.Name, len(s.prof.FDs), len(given))
 	}
+	infos := make([]fileInfo, len(given))
 	for i, f := range given {
 		want := s.prof.FDs[i]
 		fd := int(f.Fd()) // #nosec G115 -- a descriptor number
 		st, err := r.ops.fstat(fd)
 		if err != nil {
-			return nil, fmt.Errorf("%w: stat file %d: %w", ErrBadRequest, i, err)
+			return nil, nil, fmt.Errorf("%w: stat file %d: %w", ErrBadRequest, i, err)
 		}
 		acc, err := r.ops.accMode(fd)
 		if err != nil {
-			return nil, fmt.Errorf("%w: access mode of file %d: %w", ErrBadRequest, i, err)
+			return nil, nil, fmt.Errorf("%w: access mode of file %d: %w", ErrBadRequest, i, err)
 		}
 		switch {
 		case st.mode&modeTypeMask != modeRegular:
-			return nil, fmt.Errorf("%w: file %d is not a regular file", ErrBadRequest, i)
+			return nil, nil, fmt.Errorf("%w: file %d is not a regular file", ErrBadRequest, i)
 		case acc != int(want.Access):
-			return nil, fmt.Errorf("%w: file %d is open with access mode %d, the profile needs %d", ErrBadRequest, i, acc, want.Access)
+			return nil, nil, fmt.Errorf("%w: file %d is open with access mode %d, the profile needs %d", ErrBadRequest, i, acc, want.Access)
 		case int(st.uid) != r.ops.euid():
-			return nil, fmt.Errorf("%w: file %d is owned by uid %d, not the agent", ErrBadRequest, i, st.uid)
+			return nil, nil, fmt.Errorf("%w: file %d is owned by uid %d, not the agent", ErrBadRequest, i, st.uid)
 		case st.nlink != 1:
-			return nil, fmt.Errorf("%w: file %d has %d links", ErrBadRequest, i, st.nlink)
+			return nil, nil, fmt.Errorf("%w: file %d has %d links", ErrBadRequest, i, st.nlink)
 		case st.mode&0o077 != 0:
-			return nil, fmt.Errorf("%w: file %d is mode %o, which grants the group or others", ErrBadRequest, i, st.mode&0o7777)
+			return nil, nil, fmt.Errorf("%w: file %d is mode %o, which grants the group or others", ErrBadRequest, i, st.mode&0o7777)
 		}
+		for j := range i {
+			if infos[j].dev == st.dev && infos[j].ino == st.ino {
+				return nil, nil, fmt.Errorf("%w: files %d and %d are the same file", ErrBadRequest, j, i)
+			}
+		}
+		infos[i] = st
 	}
-	return given, nil
+	return given, infos, nil
+}
+
+// The qcow2 header fields the source check reads (big-endian; version 3
+// adds the feature bit fields).
+const (
+	qcow2Magic          = 0x514649fb // "QFI\xfb"
+	qcow2HeaderV2Bytes  = 72
+	qcow2HeaderV3Bytes  = 104
+	qcow2BackingOffset  = 8  // u64 backing_file_offset
+	qcow2BackingSize    = 16 // u32 backing_file_size
+	qcow2Incompatible   = 72 // u64 incompatible_features (version 3)
+	qcow2ExternalData   = 1 << 2
+	qcow2MinVersion     = 2
+	qcow2MaxVersion     = 3
+	qcow2VersionOffset  = 4
+	qcow2MagicOffset    = 0
+	qcow2SourceFormatID = "qcow2"
+)
+
+// checkSource refuses a qcow2 source that is not a qcow2 image of a known
+// version, or whose header names a backing file or an external data file:
+// qemu-img would open either by path. It reads the header through the
+// descriptor, before the slot uid can reach the file.
+func (r *runner) checkSource(format string, src *os.File) error {
+	if format != qcow2SourceFormatID {
+		return nil
+	}
+	h := make([]byte, qcow2HeaderV3Bytes)
+	n, err := r.ops.pread(int(src.Fd()), h, 0) // #nosec G115 -- a descriptor number
+	if err != nil {
+		return fmt.Errorf("%w: read the qcow2 header: %w", ErrSourceRefused, err)
+	}
+	if n < qcow2HeaderV2Bytes || binary.BigEndian.Uint32(h[qcow2MagicOffset:]) != qcow2Magic {
+		return fmt.Errorf("%w: not a qcow2 image", ErrSourceRefused)
+	}
+	v := binary.BigEndian.Uint32(h[qcow2VersionOffset:])
+	switch {
+	case v < qcow2MinVersion || v > qcow2MaxVersion:
+		return fmt.Errorf("%w: qcow2 version %d", ErrSourceRefused, v)
+	case binary.BigEndian.Uint64(h[qcow2BackingOffset:]) != 0 || binary.BigEndian.Uint32(h[qcow2BackingSize:]) != 0:
+		return fmt.Errorf("%w: the image names a backing file", ErrSourceRefused)
+	case v == qcow2MaxVersion && n < qcow2HeaderV3Bytes:
+		return fmt.Errorf("%w: a truncated qcow2 version 3 header", ErrSourceRefused)
+	case v == qcow2MaxVersion && binary.BigEndian.Uint64(h[qcow2Incompatible:])&qcow2ExternalData != 0:
+		return fmt.Errorf("%w: the image keeps its data in an external data file", ErrSourceRefused)
+	}
+	return nil
 }
 
 // slotACL is the complete access ACL of a file the slot uid may reach with
@@ -349,7 +433,7 @@ func (r *runner) grant(s spec, files []*os.File, uid uint32) error {
 	return nil
 }
 
-// revoke removes each file's access ACL, resets its mode to 0600 and
+// revoke resets each file's mode to 0600, removes its access ACL and
 // verifies agent-only access: no access ACL, no group or other permission,
 // owned by the agent. Every file is attempted; any deviation is
 // ErrACLResidue.
@@ -360,11 +444,14 @@ func (r *runner) revoke(files []*os.File) error {
 	var errs []error
 	for i, f := range files {
 		fd := int(f.Fd()) // #nosec G115 -- a descriptor number
-		if err := r.ops.removeACL(fd); err != nil && !errors.Is(err, fsx.ErrNoAttr) {
-			errs = append(errs, fmt.Errorf("remove the access ACL of file %d: %w", i, err))
-		}
+		// The mode first: with the ACL still present, fchmod sets the mask
+		// (the group bits) to nothing, so removing the ACL afterwards never
+		// leaves the group bits at the old mask, even for an instant.
 		if err := r.ops.fchmod(fd, agentOnlyMode); err != nil {
 			errs = append(errs, fmt.Errorf("reset the mode of file %d: %w", i, err))
+		}
+		if err := r.ops.removeACL(fd); err != nil && !errors.Is(err, fsx.ErrNoAttr) {
+			errs = append(errs, fmt.Errorf("remove the access ACL of file %d: %w", i, err))
 		}
 		if err := r.agentOnly(fd); err != nil {
 			errs = append(errs, fmt.Errorf("file %d: %w", i, err))
@@ -391,6 +478,20 @@ func (r *runner) agentOnly(fd int) error {
 	}
 	if int(st.uid) != r.ops.euid() {
 		return fmt.Errorf("owned by uid %d, not the agent", st.uid)
+	}
+	return nil
+}
+
+// unchanged checks that no file's size changed during the run.
+func (r *runner) unchanged(files []*os.File, before []fileInfo) error {
+	for i, f := range files {
+		st, err := r.ops.fstat(int(f.Fd())) // #nosec G115 -- a descriptor number
+		if err != nil {
+			return fmt.Errorf("%w: stat file %d: %w", ErrFileChanged, i, err)
+		}
+		if st.size != before[i].size {
+			return fmt.Errorf("%w: file %d was %d bytes, is %d", ErrFileChanged, i, before[i].size, st.size)
+		}
 	}
 	return nil
 }
@@ -439,10 +540,15 @@ func (r *runner) Run(ctx context.Context, req Request) (res Result, err error) {
 	if err != nil {
 		return Result{}, err
 	}
-	files, err := r.files(s, req)
+	files, before, err := r.files(s, req)
 	if err != nil {
 		return Result{}, err
 	}
+	if err := r.checkSource(req.Format, req.Source); err != nil {
+		return Result{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.maxRun)
+	defer cancel()
 	gen, err := r.fence.Generation()
 	if err != nil {
 		return Result{}, fmt.Errorf("helper workload: %w", err)
@@ -456,7 +562,7 @@ func (r *runner) Run(ctx context.Context, req Request) (res Result, err error) {
 	// From here every path revokes the files' access and releases the
 	// leaf: the kill first when the workload may still run.
 	defer func() {
-		if cerr := r.finish(ctx, gen, op, files, exited); cerr != nil {
+		if cerr := r.finish(ctx, gen, op, files, before, exited); cerr != nil {
 			err = errors.Join(err, cerr)
 		}
 	}()
@@ -522,7 +628,7 @@ func (r *runner) spawnAndWait(ctx context.Context, s spec, req Request, gen uint
 // then the files' access revoked and verified, then the leaf killed (a
 // no-op once empty) and released with its slot, and removed. It runs on a
 // context of its own when the run's is done.
-func (r *runner) finish(ctx context.Context, gen uint64, op []byte, files []*os.File, exited bool) error {
+func (r *runner) finish(ctx context.Context, gen uint64, op []byte, files []*os.File, before []fileInfo, exited bool) error {
 	kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
 	defer cancel()
 	var errs []error
@@ -536,6 +642,9 @@ func (r *runner) finish(ctx context.Context, gen uint64, op []byte, files []*os.
 		}
 	}
 	if err := r.revoke(files); err != nil {
+		errs = append(errs, err)
+	}
+	if err := r.unchanged(files, before); err != nil {
 		errs = append(errs, err)
 	}
 	if exited {

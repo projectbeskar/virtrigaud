@@ -71,9 +71,10 @@ func osFileOps() fileOps {
 			if err := unix.Fstat(fd, &st); err != nil {
 				return fileInfo{}, err
 			}
-			return fileInfo{mode: st.Mode, uid: st.Uid, nlink: st.Nlink}, nil
+			return fileInfo{mode: st.Mode, uid: st.Uid, nlink: st.Nlink, dev: st.Dev, ino: st.Ino, size: st.Size}, nil
 		},
 		fsync: unix.Fsync,
+		pread: unix.Pread,
 		accMode: func(fd int) (int, error) {
 			fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0) // #nosec G115 -- a descriptor number
 			if err != nil {

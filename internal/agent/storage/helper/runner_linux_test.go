@@ -21,6 +21,7 @@ package helper
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -232,7 +233,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	ev := &events{}
 	dir := t.TempDir()
-	data := bytes.Repeat([]byte("qcow2-data"), 1000)
+	data := append(qcow2Header(3, 0, 0), bytes.Repeat([]byte("qcow2-data"), 1000)...)
 	srcPath, outPath := filepath.Join(dir, "src"), filepath.Join(dir, "out")
 	if err := os.WriteFile(srcPath, data, 0o600); err != nil {
 		t.Fatal(err)
@@ -523,18 +524,19 @@ func TestRunRefusesBadRequests(t *testing.T) {
 	t.Cleanup(func() { _ = pr.Close(); _ = pw.Close() })
 	base := hs.convertRequest()
 	for name, mutate := range map[string]func(r *Request){
-		"unknown workload":    func(r *Request) { r.Workload = 9 },
-		"no source":           func(r *Request) { r.Source = nil },
-		"no output":           func(r *Request) { r.Output = nil },
-		"output read-only":    func(r *Request) { r.Output = open(hs.out.Name(), os.O_RDONLY) },
-		"source read-write":   func(r *Request) { r.Source = open(hs.src.Name(), os.O_RDWR) },
-		"source group-read":   func(r *Request) { r.Source = open(wide, os.O_RDONLY) },
-		"source hard-linked":  func(r *Request) { r.Source = open(linked, os.O_RDONLY) },
-		"source a pipe":       func(r *Request) { r.Source = pr },
-		"format raw":          func(r *Request) { r.Format = "raw" },
-		"size zero":           func(r *Request) { r.OutputSize = 0 },
-		"size past the cap":   func(r *Request) { r.OutputSize = profile.MaxQemuImgOutputBytes + 1 },
-		"info with an output": func(r *Request) { r.Workload = QemuImgInfo },
+		"unknown workload":     func(r *Request) { r.Workload = 9 },
+		"no source":            func(r *Request) { r.Source = nil },
+		"no output":            func(r *Request) { r.Output = nil },
+		"output read-only":     func(r *Request) { r.Output = open(hs.out.Name(), os.O_RDONLY) },
+		"source read-write":    func(r *Request) { r.Source = open(hs.src.Name(), os.O_RDWR) },
+		"source group-read":    func(r *Request) { r.Source = open(wide, os.O_RDONLY) },
+		"source hard-linked":   func(r *Request) { r.Source = open(linked, os.O_RDONLY) },
+		"source a pipe":        func(r *Request) { r.Source = pr },
+		"source is the output": func(r *Request) { r.Source = open(hs.out.Name(), os.O_RDONLY) },
+		"format raw":           func(r *Request) { r.Format = "raw" },
+		"size zero":            func(r *Request) { r.OutputSize = 0 },
+		"size past the cap":    func(r *Request) { r.OutputSize = profile.MaxQemuImgOutputBytes + 1 },
+		"info with an output":  func(r *Request) { r.Workload = QemuImgInfo },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := base
@@ -602,4 +604,119 @@ func TestNewTakesTheRealFenceByType(t *testing.T) {
 	if !found {
 		t.Fatal("no New")
 	}
+}
+
+// qcow2Header is a minimal qcow2 header of version v with a backing file
+// offset and incompatible feature bits.
+func qcow2Header(v uint32, backing uint64, incompatible uint64) []byte {
+	h := make([]byte, qcow2HeaderV3Bytes)
+	binary.BigEndian.PutUint32(h[0:], qcow2Magic)
+	binary.BigEndian.PutUint32(h[4:], v)
+	binary.BigEndian.PutUint64(h[8:], backing)
+	if backing != 0 {
+		binary.BigEndian.PutUint32(h[16:], 9)
+	}
+	binary.BigEndian.PutUint64(h[72:], incompatible)
+	binary.BigEndian.PutUint32(h[100:], qcow2HeaderV3Bytes)
+	return h
+}
+
+// TestRunRefusesSourceHeader: a source that is not a qcow2 image of a known
+// version, or whose header names a backing file or an external data file, is
+// refused before the helper is asked anything.
+func TestRunRefusesSourceHeader(t *testing.T) {
+	for name, header := range map[string][]byte{
+		"backing file":        qcow2Header(3, 0x200, 0),
+		"backing file (v2)":   qcow2Header(2, 0x200, 0),
+		"external data file":  qcow2Header(3, 0, qcow2ExternalData),
+		"version 4":           qcow2Header(4, 0, 0),
+		"not qcow2":           []byte("this is a raw image, not a qcow2 one ......................................................."),
+		"truncated v3 header": qcow2Header(3, 0, 0)[:80],
+	} {
+		t.Run(name, func(t *testing.T) {
+			hs := newHarness(t)
+			if err := os.WriteFile(hs.src.Name(), header, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := hs.r.Run(context.Background(), hs.convertRequest())
+			if !errors.Is(err, ErrSourceRefused) {
+				t.Fatalf("%v, want ErrSourceRefused", err)
+			}
+			if ev := hs.ev.list(); len(ev) != 0 {
+				t.Errorf("a refused source reached the helper: %v", ev)
+			}
+		})
+	}
+}
+
+// TestRunRevokesModeBeforeACL: the revocation resets the mode while the ACL
+// is still present (which empties the mask), and only then removes the ACL:
+// at no point after the run do the group bits carry the old mask.
+func TestRunRevokesModeBeforeACL(t *testing.T) {
+	hs := newHarness(t)
+	hs.h.run = convert
+	ops := osFileOps()
+	real := ops.removeACL
+	var modes []uint32
+	ops.removeACL = func(fd int) error {
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return err
+		}
+		modes = append(modes, st.Mode&0o7777)
+		return real(fd)
+	}
+	hs.r.ops = ops
+	if _, err := hs.r.Run(context.Background(), hs.convertRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 2 || modes[0] != 0o600 || modes[1] != 0o600 {
+		t.Fatalf("modes when the ACLs were removed: %o, want 0600 (the mask emptied first)", modes)
+	}
+	assertAgentOnly(t, hs.src)
+	assertAgentOnly(t, hs.out)
+}
+
+// TestRunDetectsSizeChange: a workload that extends or truncates the output
+// is ErrFileChanged, even though it exited 0.
+func TestRunDetectsSizeChange(t *testing.T) {
+	for name, delta := range map[string]int64{"extended": 1 << 20, "truncated": -100} {
+		t.Run(name, func(t *testing.T) {
+			hs := newHarness(t)
+			size := int64(len(hs.data))
+			hs.h.run = func(files []int, _, _ *os.File) int32 {
+				if err := unix.Ftruncate(files[1], size+delta); err != nil {
+					return 1
+				}
+				return 0
+			}
+			if _, err := hs.r.Run(context.Background(), hs.convertRequest()); !errors.Is(err, ErrFileChanged) {
+				t.Fatalf("%v, want ErrFileChanged", err)
+			}
+			assertAgentOnly(t, hs.out)
+		})
+	}
+}
+
+// TestRunWallClockCap: a workload that never exits is killed when the run's
+// wall-clock bound passes, even under a context without a deadline.
+func TestRunWallClockCap(t *testing.T) {
+	hs := newHarness(t)
+	hs.r.maxRun = 100 * time.Millisecond
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	hs.h.run = func([]int, *os.File, *os.File) int32 { <-release; return 0 }
+	start := time.Now()
+	_, err := hs.r.Run(context.Background(), hs.convertRequest())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%v, want the run's deadline", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("the run took %v", d)
+	}
+	if hs.ev.index("kill granted") < 0 {
+		t.Errorf("events %v: the workload was not killed", hs.ev.list())
+	}
+	assertAgentOnly(t, hs.src)
+	assertAgentOnly(t, hs.out)
 }

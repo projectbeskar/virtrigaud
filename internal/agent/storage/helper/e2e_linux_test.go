@@ -179,6 +179,9 @@ func TestRunQemuImgEndToEnd(t *testing.T) {
 	}
 	abi, _, errno := syscall.Syscall(444, 0, 0, 1) // landlock_create_ruleset(NULL, 0, VERSION)
 	if errno != 0 || abi == 0 {
+		if os.Getenv("VRTG_QEMU_IMG_REQUIRED") != "" {
+			t.Fatal("VRTG_QEMU_IMG_REQUIRED is set but this host has no Landlock: the qemu-img profiles cannot run")
+		}
 		t.Skip("the qemu-img profiles require Landlock")
 	}
 	hs := newHarness(t)
