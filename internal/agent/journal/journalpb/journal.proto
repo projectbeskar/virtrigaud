@@ -726,6 +726,28 @@ message StorageCacheEntry {
   int64 last_used_unix = 7;
 }
 
+// StorageProject is one filesystem project id the agent allocated to a
+// binding, keyed by the id (big-endian 32 bits). The id is allocated in the
+// transaction that records the create's intent, before anything exists on
+// the pool, and it is released (the record deleted) only in a transaction
+// that follows the removal of every directory holding files of the id: the
+// discarded staging of a create that was not performed, or the trash entry
+// of a delete. A record that names a binding whose files may still exist is
+// never deleted, so a new binding never inherits another one's usage.
+message StorageProject {
+  // pool is the pool the binding lives in.
+  string pool = 1;
+  // vm_uid is the VM of the binding.
+  string vm_uid = 2;
+  // binding_id is the binding (16 bytes).
+  bytes binding_id = 3;
+  // create_op is the operation whose create allocated the id.
+  StorageOpRef create_op = 4;
+  // hard_bytes is the hard limit last set on the id; 0 before the first
+  // set. A grow raises it before it extends the disk, never lowers it.
+  uint64 hard_bytes = 5;
+}
+
 // EALPosition is a position in the manager's external authority log for one
 // Provider, ordered by (generation, seq).
 message EALPosition {
