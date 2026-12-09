@@ -74,6 +74,7 @@ type Pools struct {
 	bumpCrash  bool
 	repairs    int
 	quota      bool
+	unenforced bool
 }
 
 // NewPools creates the pool directory under a test temporary directory.
@@ -140,6 +141,22 @@ func (p *Pools) SetQuota(on bool) {
 	p.smu.Lock()
 	defer p.smu.Unlock()
 	p.quota = on
+}
+
+// SetUnenforced makes QuotaEnforced report false (a remount without
+// enforced project quotas since start).
+func (p *Pools) SetUnenforced(on bool) {
+	p.smu.Lock()
+	defer p.smu.Unlock()
+	p.unenforced = on
+}
+
+// QuotaEnforced reports whether the pool reports quotas and its mount was
+// not made unenforced.
+func (p *Pools) QuotaEnforced(string) (bool, error) {
+	p.smu.Lock()
+	defer p.smu.Unlock()
+	return p.quota && !p.unenforced, nil
 }
 
 // SetFree sets the free space Space reports.

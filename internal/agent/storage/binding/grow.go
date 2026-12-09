@@ -154,10 +154,6 @@ type resizeRun struct {
 	// maintenance loop, a boot, the resume-grow command): like recovery it
 	// never extends the disk, on a ready pool.
 	retry bool
-	// projectID and hard are the binding's project id and the hard limit
-	// this run raised it to (0: not raised).
-	projectID uint32
-	hard      uint64
 }
 
 func (m *Manager) grow(ctx context.Context, ref StepRef, vm string, b []byte, target uint64, online bool) error {
@@ -597,11 +593,24 @@ func (r *resizeRun) steps(ctx context.Context) error {
 			return notPerformed(ReasonGrowReverted, nil)
 		}
 	}
-	// A live grow raises the binding's quota before the disk grows (an
-	// online one before it records what the VMM grew).
+	// A live offline grow raises the binding's quota before the disk
+	// grows. An online grow's limit was raised before the VMM grew the disk
+	// (PrepareOnlineGrow); when it still needs raising, the disk is already
+	// larger, so a failed raise holds the grow for a retry (the retry and
+	// recovery raise it too) instead of ending it not performed.
 	quotaFirst := !guard.Off(guard.StorageGrowQuotaFirst)
-	if !noExtend && quotaFirst {
-		if err := r.raiseQuota(ctx, br); err != nil {
+	onlineHold := r.online && !guard.Off(guard.StorageOnlineGrowQuotaFirst)
+	doRaise := !r.frozen && (!noExtend || onlineHold)
+	raise := func() error {
+		err := r.raiseQuota(ctx, br)
+		var se *Error
+		if err != nil && onlineHold && errors.As(err, &se) && se.Definite {
+			return inDoubt(string(HoldQuotaUnavailable), err)
+		}
+		return err
+	}
+	if doRaise && quotaFirst {
+		if err := raise(); err != nil {
 			return err
 		}
 	}
@@ -610,8 +619,8 @@ func (r *resizeRun) steps(ctx context.Context) error {
 			return err
 		}
 	}
-	if !noExtend && !quotaFirst {
-		if err := r.raiseQuota(ctx, br); err != nil {
+	if doRaise && !quotaFirst {
+		if err := raise(); err != nil {
 			return err
 		}
 	}
@@ -724,11 +733,6 @@ func (r *resizeRun) finish(ctx context.Context) error {
 	}
 	target, ref, pending := r.target, r.ref, r.pending
 	err := m.finishDoneChecked(ctx, r.pool, ref, r.rec, r.recovery, r.stillHeldTx, func(tx *journal.Tx) error {
-		if r.hard > 0 {
-			if err := recordHardTx(tx, r.projectID, r.hard); err != nil {
-				return err
-			}
-		}
 		cur, ok, err := storage.GetBinding(tx, r.vm, r.b)
 		if err != nil {
 			return err
@@ -827,7 +831,7 @@ func clearOpenResize(tx *journal.Tx, vm string, b []byte, ref StepRef) error {
 // need an operator.
 func retryableHold(reason string) bool {
 	switch HoldReason(reason) {
-	case HoldFsyncError, HoldPoolNotReady, HoldUnverifiable, HoldBindingMissing:
+	case HoldFsyncError, HoldPoolNotReady, HoldUnverifiable, HoldBindingMissing, HoldQuotaUnavailable:
 		return true
 	}
 	return false

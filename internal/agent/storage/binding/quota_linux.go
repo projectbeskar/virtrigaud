@@ -54,6 +54,8 @@ import (
 	"errors"
 	"fmt"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
@@ -140,6 +142,15 @@ func (c *createRun) setQuota(ctx context.Context) error {
 		return notPerformed(ReasonQuotaUnavailable, fmt.Errorf("set the binding's project quota: %w", err))
 	}
 	c.m.trace("quota:set")
+	if c.m.o.RequireQuota && !guard.Off(guard.StorageQuotaReadback) {
+		// The id and its inheritance are read back on the agent's own
+		// descriptor: under the regulated profile a binding is never
+		// created with a quota that does not hold.
+		id, inherit, err := c.m.readProjectOf(c.stg)
+		if err != nil || id != c.projectID || !inherit {
+			return notPerformed(ReasonQuotaUnavailable, errors.Join(fmt.Errorf("the staged directory reads project id %d (inherit %v), want %d", id, inherit, c.projectID), err))
+		}
+	}
 	return nil
 }
 
@@ -181,25 +192,45 @@ func recordHardTx(tx *journal.Tx, id uint32, hard uint64) error {
 }
 
 // raiseQuota raises the binding's hard limit to cover the root disk at the
-// grow's target, before the disk is extended. A binding without a project
-// id has no quota to raise. It never lowers a limit. Every refusal is
-// definite: nothing has changed yet.
+// grow's target (raiseTo).
 func (r *resizeRun) raiseQuota(ctx context.Context, br *pb.StorageBinding) error {
-	m := r.m
-	id, rec, ok, err := m.projectOf(ctx, r.vm, r.b)
+	return r.m.raiseTo(ctx, r.root, r.pool, r.vm, r.b, br, r.target)
+}
+
+// raiseTo raises the binding's hard limit to cover its root disk at target,
+// before the disk grows. It never lowers a limit: the limit set is at least
+// the highest one ever recorded as about to be set, which is recorded before
+// the helper is asked (a crash after the set leaves the limit on the
+// filesystem above the confirmed one). A binding without a project id has
+// no quota to raise, unless the regulated profile requires one; a mount that
+// no longer enforces project quotas has nothing to raise either, unless the
+// profile requires it. Every refusal is definite: the disk is unchanged.
+func (m *Manager) raiseTo(ctx context.Context, root *fsx.Root, poolName, vm string, b []byte, br *pb.StorageBinding, target uint64) error {
+	id, rec, ok, err := m.projectOf(ctx, vm, b)
 	if err != nil {
 		return err
 	}
 	if !ok {
+		if m.o.RequireQuota && !guard.Off(guard.StorageRegulatedGrowNeedsProject) {
+			return notPerformed(ReasonQuotaUnavailable, errors.New("the regulated profile requires a project quota and the binding has none"))
+		}
 		return nil
 	}
 	if m.o.Quota == nil {
 		return notPerformed(ReasonQuotaUnavailable, errors.New("the binding has a project quota and no quota hook is configured"))
 	}
+	if !guard.Off(guard.StorageQuotaCurrentMount) {
+		if enforced, err := m.o.Pools.QuotaEnforced(poolName); err != nil || !enforced {
+			if m.o.RequireQuota {
+				return notPerformed(ReasonQuotaUnavailable, errors.Join(errors.New("the pool's mount does not enforce project quotas"), err))
+			}
+			return nil
+		}
+	}
 	var sizes []uint64
 	for _, f := range br.GetFiles() {
 		if f.GetRole() == pb.StorageFileRole_STORAGE_FILE_ROLE_ROOT {
-			sizes = append(sizes, max(f.GetSizeMin(), r.target))
+			sizes = append(sizes, max(f.GetSizeMin(), target))
 			continue
 		}
 		sizes = append(sizes, f.GetSizeMin())
@@ -212,19 +243,153 @@ func (r *resizeRun) raiseQuota(ctx context.Context, br *pb.StorageBinding) error
 	if !ok {
 		return notPerformed(ReasonInvalidRequest, errors.New("the binding's quota overflows"))
 	}
+	if m.o.QuotaMaxBytes > 0 && want > m.o.QuotaMaxBytes {
+		return notPerformed(ReasonInvalidRequest, fmt.Errorf("the binding's quota %d is above the per-binding maximum %d", want, m.o.QuotaMaxBytes))
+	}
 	if want <= rec.GetHardBytes() && !guard.Off(guard.StorageQuotaNeverLowered) {
 		return nil
 	}
-	rel := bindingRel(r.vm, r.b)
-	dir, err := r.root.OpenDir(rel)
+	setTo := want
+	if !guard.Off(guard.StorageGrowIntendedHard) {
+		setTo = max(want, rec.GetHardBytes(), rec.GetIntendedHardBytes())
+		if setTo > rec.GetIntendedHardBytes() {
+			if err := m.update(ctx, "quota-intended", func(tx *journal.Tx) error {
+				cur, ok, err := storage.GetProject(tx, id)
+				if err != nil || !ok {
+					return errors.Join(errors.New("the binding's project record vanished"), err)
+				}
+				cur.IntendedHardBytes = max(cur.GetIntendedHardBytes(), setTo)
+				return storage.PutProject(tx, id, cur)
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	rel := bindingRel(vm, b)
+	dir, err := root.OpenDir(rel)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	if err := m.o.Quota.Set(ctx, dir, fsx.Location{Pool: r.pool, Rel: rel}, id, want); err != nil {
+	if err := m.o.Quota.Set(ctx, dir, fsx.Location{Pool: poolName, Rel: rel}, id, setTo); err != nil {
 		return notPerformed(ReasonQuotaUnavailable, fmt.Errorf("raise the binding's project quota: %w", err))
 	}
 	m.trace("quota:set")
-	r.projectID, r.hard = id, want
+	return m.update(ctx, "quota-raised", func(tx *journal.Tx) error { return recordHardTx(tx, id, setTo) })
+}
+
+// PrepareOnlineGrow raises the binding's project quota to cover its root
+// disk at target before the VMM grows the disk while the VM runs (the step
+// before the VMM's resize; RecordOnlineGrow records the grow after it), so
+// the guest never meets the old limit on the grown disk. It changes nothing
+// but the limit: every failure is definite (wraps executor.ErrNotPerformed)
+// and the VMM must not grow the disk then. A binding without a quota needs
+// nothing (unless the regulated profile requires one).
+func (m *Manager) PrepareOnlineGrow(ctx context.Context, vm string, b []byte, target uint64) error {
+	done, err := m.begin()
+	if err != nil {
+		return notPerformed(ReasonStorageNotReady, err)
+	}
+	defer done()
+	if !vmUIDRE.MatchString(vm) || len(b) != 16 || target == 0 || target > MaxSize {
+		return notPerformed(ReasonInvalidRequest, errors.New("malformed vm uid, binding id or target"))
+	}
+	if guard.Off(guard.StorageOnlineGrowQuotaFirst) {
+		return nil
+	}
+	held, err := m.lockBinding(ctx, vm, b)
+	if err != nil {
+		return notPerformed(ReasonStorageNotReady, err)
+	}
+	defer held.Release()
+	br, ok, err := m.readBinding(ctx, vm, b)
+	switch {
+	case err != nil:
+		return notPerformed(ReasonStorageNotReady, err)
+	case !ok:
+		return notPerformed(ReasonNoBinding, nil)
+	case br.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE:
+		return notPerformed(ReasonBindingNotLive, errors.New("binding "+br.GetState().String()))
+	case target < storeRootSizeMin(br):
+		return notPerformed(ReasonShrinkRefused, nil)
+	}
+	st, ok := m.o.Pools.PoolStatus(br.GetPool())
+	if !ok || !st.Ready {
+		return notPerformed(ReasonStorageNotReady, nil)
+	}
+	root, err := m.o.Pools.Root(br.GetPool(), false)
+	if err != nil {
+		return notPerformed(ReasonStorageNotReady, err)
+	}
+	if err := m.raiseTo(ctx, root, br.GetPool(), vm, b, br, target); err != nil {
+		var se *Error
+		if errors.As(err, &se) {
+			return se
+		}
+		return notPerformed(ReasonQuotaUnavailable, err)
+	}
 	return nil
+}
+
+// quotaRequiredMissing reports, under the regulated profile, a binding that
+// has no project quota: it is refused a boot and a grow, and reported at
+// start.
+func (m *Manager) quotaRequiredMissing(ctx context.Context, vm string, b []byte) (bool, error) {
+	if !m.o.RequireQuota || guard.Off(guard.StorageRegulatedGrowNeedsProject) {
+		return false, nil
+	}
+	_, _, ok, err := m.projectOf(ctx, vm, b)
+	return !ok, err
+}
+
+// reportUnquotaed audits, under the regulated profile, every binding of the
+// pool that has no project quota (one created before the host required
+// them). Such a binding is refused a boot and a grow until it is deleted.
+func (m *Manager) reportUnquotaed(ctx context.Context, poolName string) error {
+	if !m.o.RequireQuota {
+		return nil
+	}
+	type key struct {
+		vm string
+		b  []byte
+	}
+	var keys []key
+	if err := m.o.Journal.View(ctx, func(tx *journal.Tx) error {
+		return tx.ForEach(storage.BucketBindings, nil, func(k, v []byte) error {
+			vm, b, err := storage.ParseBindingKey(k)
+			if err != nil {
+				return err
+			}
+			br := &pb.StorageBinding{}
+			if err := proto.Unmarshal(v, br); err != nil {
+				return fmt.Errorf("%w: %w", storage.ErrCorruptRecord, err)
+			}
+			if br.GetPool() == poolName {
+				keys = append(keys, key{vm: vm, b: b})
+			}
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		missing, err := m.quotaRequiredMissing(ctx, k.vm, k.b)
+		if err != nil {
+			return err
+		}
+		if missing {
+			m.audit(AuditEvent{Event: "binding_without_quota", Pool: poolName, VM: k.vm, Binding: hexID(k.b), Reason: ReasonQuotaUnavailable,
+				Detail: "the regulated profile requires a project quota; the binding is refused boots and grows"})
+		}
+	}
+	return nil
+}
+
+// readProjectOf reads a directory's project id and inheritance flag (a test
+// hook can stand for a filesystem without project ids).
+func (m *Manager) readProjectOf(f *fsx.File) (uint32, bool, error) {
+	if m.h.readProject != nil {
+		return m.h.readProject(f)
+	}
+	return f.ProjectAttr()
 }

@@ -187,6 +187,9 @@ func (m *Manager) recoverPool(ctx context.Context, poolName string, startup bool
 	if err := m.verifyAll(ctx, poolName); err != nil {
 		errs = append(errs, err)
 	}
+	if err := m.reportUnquotaed(ctx, poolName); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 

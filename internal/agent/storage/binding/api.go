@@ -166,6 +166,9 @@ const (
 	// its identity changed (the pool layer holds the pool's operations
 	// with this reason).
 	HoldPoolReregistered HoldReason = "pool_reregistered"
+	// HoldQuotaUnavailable: the VMM grew the disk and the binding's limit
+	// could not be raised to cover it; the grow is retried.
+	HoldQuotaUnavailable HoldReason = "quota_unavailable"
 )
 
 // Not-performed reasons: the closed set a step's definite failure carries.
@@ -361,6 +364,9 @@ type Pools interface {
 	CommitRepair(ctx context.Context, name string, ref opstore.OpRef, step uint16, fn func(tx *journal.Tx) error) error
 	// PoolStatus returns the status of one pool.
 	PoolStatus(name string) (pool.Status, bool)
+	// QuotaEnforced reports whether the pool's mount enforces project
+	// quotas now (the mount table, read at the call).
+	QuotaEnforced(name string) (bool, error)
 	// Status returns the status of every configured pool.
 	Status() []pool.Status
 }
@@ -473,8 +479,14 @@ type Options struct {
 	// it must be valid when Quota is set.
 	ProjectIDs storage.ProjectRange
 	// RequireQuota (the regulated profile) refuses a create on a pool where
-	// the per-binding quota cannot be set.
+	// the per-binding quota cannot be set, and a boot or grow of a binding
+	// that has none.
 	RequireQuota bool
+	// QuotaMaxBytes is the largest hard limit the helper sets for one
+	// binding (its configuration's per-binding maximum); a binding that
+	// would need more is refused as an invalid request. 0 means no check
+	// here (the helper still refuses).
+	QuotaMaxBytes uint64
 	// LabelFor returns the categories of a VM's label (the Key's Type is
 	// ignored: the binding directory gets label.TypeVMDir and its files
 	// label.TypeVMImage); ok false, or a nil LabelFor, gives no label.

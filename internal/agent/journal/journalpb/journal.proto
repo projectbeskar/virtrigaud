@@ -746,6 +746,11 @@ message StorageProject {
   // hard_bytes is the hard limit last set on the id; 0 before the first
   // set. A grow raises it before it extends the disk, never lowers it.
   uint64 hard_bytes = 5;
+  // intended_hard_bytes is the highest hard limit a raise was about to set,
+  // recorded before the helper is asked. The limit on the filesystem lies
+  // between hard_bytes and it (a crash can leave it set and unconfirmed), so
+  // a later raise sets at least this much and never lowers the limit.
+  uint64 intended_hard_bytes = 6;
 }
 
 // EALPosition is a position in the manager's external authority log for one

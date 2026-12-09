@@ -201,6 +201,13 @@ func (c *createRun) run(ctx context.Context) error {
 	}
 	c.root, c.poolUUID, c.poolPath, c.reflink = root, st.PoolUUID, st.Path, st.Reflink
 	c.quota = c.m.o.Quota != nil && st.Quota
+	if c.quota && !guard.Off(guard.StorageQuotaCurrentMount) {
+		// The mount's enforcement now, not only at registration or start:
+		// a pool remounted without it gets no quota (and the regulated
+		// profile refuses below).
+		enforced, err := c.m.o.Pools.QuotaEnforced(s.Pool)
+		c.quota = err == nil && enforced
+	}
 	if c.m.o.RequireQuota && !c.quota && !guard.Off(guard.StorageRegulatedQuota) {
 		return notPerformed(ReasonQuotaUnavailable, errors.New("the regulated profile requires a per-binding project quota on the pool"))
 	}
@@ -507,6 +514,9 @@ func (c *createRun) checkSpace(context.Context) error {
 		}
 		if !ok {
 			return notPerformed(ReasonInvalidRequest, errors.New("the binding's quota overflows"))
+		}
+		if c.m.o.QuotaMaxBytes > 0 && c.hard > c.m.o.QuotaMaxBytes {
+			return notPerformed(ReasonInvalidRequest, fmt.Errorf("the binding's quota %d is above the per-binding maximum %d", c.hard, c.m.o.QuotaMaxBytes))
 		}
 	}
 	avail, err := c.m.o.Images.Available(s.Pool)
@@ -892,6 +902,9 @@ func (c *createRun) discard(ctx context.Context, reason string, cause error) err
 			return c.hold(dctx, HoldFsyncError, err)
 		}
 		return inDoubt("discard", err)
+	}
+	if c.m.crashAt("before-not-performed") {
+		return errCrashed
 	}
 	op, _ := proto.Clone(c.rec).(*pb.StorageOp)
 	op.SubStep, op.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_NOT_PERFORMED, reason

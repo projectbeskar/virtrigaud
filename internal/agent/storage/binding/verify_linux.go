@@ -407,6 +407,9 @@ func (m *Manager) Boot(ctx context.Context, vm string, b []byte, vmUnixUID uint3
 	if !ok || !st.Ready {
 		return fail(string(HoldPoolNotReady), nil)
 	}
+	if missing, err := m.quotaRequiredMissing(ctx, vm, b); err != nil || missing {
+		return fail(ReasonQuotaUnavailable, errors.Join(errors.New("the regulated profile requires a project quota and the binding has none"), err))
+	}
 	root, err := m.o.Pools.Root(br.GetPool(), false)
 	if err != nil {
 		return fail(string(HoldPoolNotReady), err)
