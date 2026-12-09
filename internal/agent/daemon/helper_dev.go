@@ -41,27 +41,26 @@ type helperIdentifier interface {
 // (root-owned) and each helper must authenticate as root (with the
 // configured label), speak this protocol version, be the role dialled and
 // run with the same configuration. With storage the identified helpers are
-// then kept for the local storage (d.helpers): nothing asks them before
-// they all identified. Off (the default), it does nothing.
-func (d *daemon) checkHostHelpers(ctx context.Context) error {
+// then returned for the local storage: nothing asks them before they all
+// identified. Off (the default), it does nothing.
+func (d *daemon) checkHostHelpers(ctx context.Context) (*hostHelpers, error) {
 	mode := d.o.Config.DevHostHelper
 	if mode != config.HostHelperIdentify && mode != config.HostHelperStorage {
-		return nil
+		return nil, nil
 	}
 	hc, err := loadHelperConfig(d.o.Probe)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c := client.New(client.Options{Labels: hc.HelperLabels, ExpectedDigest: hc.Digest()})
 	if mode == config.HostHelperIdentify {
-		return identifyHelpers(ctx, c, d.log)
+		return nil, identifyHelpers(ctx, c, d.log)
 	}
 	h := newHostHelpers(hc, c, d.log)
 	if err := h.identify(ctx, c); err != nil {
-		return err
+		return nil, err
 	}
-	d.helpers = h
-	return nil
+	return h, nil
 }
 
 // loadHelperConfig finds and loads the helper configuration; any failure

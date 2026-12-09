@@ -75,7 +75,7 @@ func TestIdentifyHelpers(t *testing.T) {
 func TestHostHelperCheckOffByDefault(t *testing.T) {
 	for _, v := range []string{"", config.HostHelperOff} {
 		d := &daemon{o: Options{Config: &config.Config{DevHostHelper: v}}}
-		if err := d.checkHostHelpers(context.Background()); err != nil {
+		if _, err := d.checkHostHelpers(context.Background()); err != nil {
 			t.Errorf("%q: %v", v, err)
 		}
 	}
@@ -112,7 +112,7 @@ func TestLoadHelperConfig(t *testing.T) {
 	}
 	// Asked to identify with no configuration, the agent refuses.
 	d := &daemon{o: Options{Config: &config.Config{DevHostHelper: config.HostHelperIdentify}, Probe: missing}}
-	if err := d.checkHostHelpers(context.Background()); err == nil {
+	if _, err := d.checkHostHelpers(context.Background()); err == nil {
 		t.Error("identify without a configuration accepted")
 	}
 }

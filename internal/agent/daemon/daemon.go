@@ -587,9 +587,6 @@ type daemon struct {
 	// stor is the local storage of the fakestorage executor; nil for every
 	// other executor (and in a release build).
 	stor *agentStorage
-	// helpers are the identified host helpers (development builds with
-	// --dev-host-helper=storage), nil otherwise.
-	helpers *hostHelpers
 }
 
 // Run runs the agent until ctx ends or a stop signal arrives on signals, and
@@ -687,7 +684,8 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	d.log.Info("host checks passed", "host", creds.Identity.HostURI)
 	// The privileged host helpers (development builds, when asked): each
 	// one must authenticate and match before the agent serves anything.
-	if err := d.checkHostHelpers(ctx); err != nil {
+	helpers, err := d.checkHostHelpers(ctx)
+	if err != nil {
 		d.log.Error(err, "start refused", "reason", hostcheck.ReasonUnsupportedHost)
 		return fmt.Errorf("%w: %s: %v", ErrStartRefused, hostcheck.ReasonUnsupportedHost, err)
 	}
@@ -707,7 +705,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	// The fakestorage executor's local storage (development builds): its
 	// buckets, its discard hook and its step deadlines go into the store's
 	// options.
-	stor, err := d.newStorage()
+	stor, err := d.newStorage(helpers)
 	if err != nil {
 		d.log.Error(err, "start refused", "reason", ReasonStorageConfig)
 		return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonStorageConfig, err)

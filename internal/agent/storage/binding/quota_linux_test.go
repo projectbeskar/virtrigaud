@@ -259,7 +259,7 @@ func (failLabeler) Verify(*fsx.File, label.Key) error { return nil }
 // storage-project-release-after-removal).
 func TestQuotaReleaseOnlyAfterStagingRemoved(t *testing.T) {
 	x := newBx(t)
-	q := x.withQuota(4)
+	x.withQuota(4)
 	x.o.Labeler = failLabeler{}
 	x.o.LabelFor = func(string, uint32) (label.Key, bool) { return label.Key{C1: 1, C2: 2}, true }
 	x.h.failSync = map[guard.Name]error{guard.StorageSyncDiscard: errors.New("EIO")}
@@ -276,7 +276,7 @@ func TestQuotaReleaseOnlyAfterStagingRemoved(t *testing.T) {
 	// Without the fault the discard removes the staging and releases the id
 	// (a fresh pool: the fault above latched this one).
 	x = newBx(t)
-	q = x.withQuota(4)
+	q := x.withQuota(4)
 	x.o.Labeler = failLabeler{}
 	x.o.LabelFor = func(string, uint32) (label.Key, bool) { return label.Key{C1: 1, C2: 2}, true }
 	x.open()

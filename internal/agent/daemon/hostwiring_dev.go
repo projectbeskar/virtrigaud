@@ -211,14 +211,14 @@ func (g spawnGate) SpawnAllowed(name string) error {
 // storage goes through (the image converter's runner takes it); nil without
 // the host helpers.
 func (s *agentStorage) SpawnGate() helper.PoolGate {
-	if s == nil || s.d.helpers == nil || s.d.helpers.watcher == nil {
+	if s == nil || s.helpers == nil || s.helpers.watcher == nil {
 		return nil
 	}
 	mounts := map[string]string{}
 	for _, p := range s.sc.Pools {
 		mounts[p.Name] = p.Path
 	}
-	return spawnGate{w: s.d.helpers.watcher, mounts: mounts}
+	return spawnGate{w: s.helpers.watcher, mounts: mounts}
 }
 
 // requireQuota is the regulated profile's rule for the bindings.

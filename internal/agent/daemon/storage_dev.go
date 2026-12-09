@@ -67,6 +67,9 @@ type agentStorage struct {
 	sc    *config.StorageConfig
 	exec  *fakestorage.Executor
 	fence vmmfence.Fence
+	// helpers are the identified host helpers (--dev-host-helper=storage),
+	// nil otherwise.
+	helpers *hostHelpers
 
 	locks    *fsx.Root
 	pools    *pool.Manager
@@ -86,7 +89,7 @@ type agentStorage struct {
 
 // newStorage returns the agent's storage when its executor is fakestorage,
 // nil otherwise.
-func (d *daemon) newStorage() (*agentStorage, error) {
+func (d *daemon) newStorage(helpers *hostHelpers) (*agentStorage, error) {
 	exec, ok := d.o.Executor.(*fakestorage.Executor)
 	if !ok {
 		return nil, nil
@@ -99,7 +102,7 @@ func (d *daemon) newStorage() (*agentStorage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &agentStorage{d: d, sc: sc, exec: exec, fence: fence}, nil
+	return &agentStorage{d: d, sc: sc, exec: exec, fence: fence, helpers: helpers}, nil
 }
 
 // journalOptions adds the storage buckets and schema to the store's options.
@@ -203,11 +206,11 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	// The host helpers (--dev-host-helper=storage): the scope watcher's
 	// first pass runs now, after every helper identified; the filesystem
 	// helper sets the bindings' project quotas and labels.
-	hooks, err := d.helpers.storageHooks(s.sc, os.Geteuid())
+	hooks, err := s.helpers.storageHooks(s.sc, os.Geteuid())
 	if err != nil {
 		return fmt.Errorf("the host helpers' storage wiring: %w", err)
 	}
-	if err := d.helpers.startWatcher(ctx, j); err != nil {
+	if err := s.helpers.startWatcher(ctx, j); err != nil {
 		return fmt.Errorf("the VM scope watcher: %w", err)
 	}
 	pm, err := pool.Open(ctx, pool.Options{Journal: j, Pools: cfgs, Profile: profile, Evidence: fenceEvidence{f: s.fence},
@@ -572,7 +575,7 @@ func (s *agentStorage) close(ctx context.Context) {
 	if s.stop != nil {
 		s.stop()
 	}
-	s.d.helpers.stop(ctx)
+	s.helpers.stop(ctx)
 	if s.admin != nil {
 		_ = s.admin.Close()
 	}
