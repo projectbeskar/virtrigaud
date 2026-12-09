@@ -223,6 +223,12 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		return fmt.Errorf("open the storage pools: %w", err)
 	}
 	s.pools = pm
+	// The qcow2 converter (--dev-host-helper=storage only): built after the
+	// scope watcher's first pass, with the real spawn gate.
+	conv, err := s.converter()
+	if err != nil {
+		return fmt.Errorf("the image converter: %w", err)
+	}
 	var srcs []cache.Source
 	for _, is := range s.sc.ImageSources {
 		srcs = append(srcs, cache.Source{ID: is.ID, Scheme: is.Scheme, Host: is.Host, Port: is.Port, PathPrefix: is.PathPrefix, AllowedCIDRs: is.AllowedCIDRs})
@@ -232,7 +238,7 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		return fmt.Errorf("the image source allow-list: %w", err)
 	}
 	if s.cache, err = cache.Open(ctx, cache.Options{Journal: j, Pools: pm, Fetcher: cache.NewFetcher(cache.FetchOptions{Allow: allow, MaxBytes: s.sc.MaxImageBytes}),
-		AgentUID: -1, Log: log.WithName("cache"),
+		Converter: conv, AgentUID: -1, Log: log.WithName("cache"),
 		Audit: func(ev cache.AuditEvent) {
 			log.Info("cache audit", "event", ev.Event, "pool", ev.Pool, "op", ev.Op, "digest", ev.Digest, "source", ev.Source, "reason", ev.Reason)
 		}}); err != nil {

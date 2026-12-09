@@ -36,10 +36,12 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fshelper"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/helper"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/label"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence"
 )
 
 // scopeHelper is the scope role the watcher asks.
@@ -47,6 +49,15 @@ type scopeHelper = scopewatch.Helper
 
 // fsHelper is the filesystem role the storage asks.
 type fsHelper = fshelper.FS
+
+// vmmHelper is the vmm role the image converter's runner (slots, spawn,
+// wait, leaf removal) and the real fence (leaf kills) ask.
+type vmmHelper interface {
+	helper.Helper
+	vmmfence.VMM
+}
+
+var _ vmmHelper = (*client.Client)(nil)
 
 // hostHelpers is the agent's wiring of the privileged host helpers with
 // --dev-host-helper=storage: the helper configuration, the clients of the
@@ -57,6 +68,7 @@ type hostHelpers struct {
 	cfg   *hsconfig.Config
 	scope scopeHelper
 	fs    fsHelper
+	vmm   vmmHelper
 	log   logr.Logger
 	// identified is set once every role answered IDENTIFY; the watcher's
 	// first pass, and every storage request, come after it.
@@ -239,6 +251,35 @@ func (s *agentStorage) SpawnGate() helper.PoolGate {
 	return spawnGate{w: s.helpers.watcher, mounts: mounts}
 }
 
+// converter returns the image cache's qcow2 converter with the host
+// helpers (--dev-host-helper=storage): qemu-img run through the vmm helper,
+// next to the real fence (the scope watcher's verified scope), spawning only
+// through SpawnGate, so a workload can never be spawned onto a pool the VM
+// scope is not ordered after. Without the host helpers it returns nil and
+// the cache keeps refusing qcow2 images. With them, a missing gate or vmm
+// helper is an error: the converter is never built without its gate.
+func (s *agentStorage) converter() (cache.Converter, error) {
+	if s == nil || s.helpers == nil {
+		return nil, nil
+	}
+	gate := s.SpawnGate()
+	if gate == nil {
+		return nil, errors.New("the image converter needs the VM scope watcher's spawn gate")
+	}
+	if s.helpers.vmm == nil {
+		return nil, helper.ErrNoHelper
+	}
+	fence, err := vmmfence.NewScope(vmmfence.ScopeOptions{VMM: s.helpers.vmm, Source: s.helpers.watcher})
+	if err != nil {
+		return nil, err
+	}
+	c, err := helper.NewConverter(s.helpers.vmm, gate, fence)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 // requireQuota is the regulated profile's rule for the bindings.
 func requireQuota(sc *config.StorageConfig) bool {
 	return pool.Profile(sc.Profile) == pool.ProfileRegulated
@@ -259,5 +300,5 @@ func scopeJournalOptions(mode string, o journal.Options) journal.Options {
 // newHostHelpers builds the wiring of --dev-host-helper=storage from the
 // helper configuration and its client.
 func newHostHelpers(hc *hsconfig.Config, c *client.Client, log logr.Logger) *hostHelpers {
-	return &hostHelpers{cfg: hc, scope: c, fs: c, log: log.WithName("host-helpers")}
+	return &hostHelpers{cfg: hc, scope: c, fs: c, vmm: c, log: log.WithName("host-helpers")}
 }
