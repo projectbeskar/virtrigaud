@@ -64,7 +64,7 @@ VM. Neither build links Kubernetes or the VirtRigaud API packages.
 | `--executor` | `none` | `none`, or `fake` in a development build. |
 | `--dev-trust-dir` | (empty: `/usr/share/virtrigaud/trust`) | Development builds only: another trust configuration directory. The start-up checks still apply to it. |
 | `--dev-enrolment-file` | (empty) | Development builds only: the development enrolment file. |
-| `--dev-host-helper` | (empty: off) | Development builds only: `off`, or `identify`: at start, identify the three privileged host helpers and refuse to start unless each one authenticates and matches (see [Host helpers](#host-helpers-development-builds)). A release build refuses the flag with any value. |
+| `--dev-host-helper` | (empty: off) | Development builds only: `off`; `identify`: at start, identify the three privileged host helpers and refuse to start unless each one authenticates and matches; or `storage` (needs `--executor=fakestorage`): identify them, then run the VM scope watcher and set the local storage's per-binding project quotas and security labels through them (see [Host helpers](#host-helpers-development-builds) and [Per-binding project quotas and labels](#per-binding-project-quotas-and-labels-development-builds)). A release build refuses the flag with any value. |
 
 `shutdown-vms` also takes `--timeout` (default `5m`).
 
@@ -1109,6 +1109,15 @@ unless:
   `prjquota` or `pquota` option and a working `FS_IOC_FSGETXATTR`; XFS
   `pqnoenforce` only accounts and does not count) and SELinux labels are
   recorded, not required (except quotas for the regulated profile).
+
+The regulated profile checks project quotas again at every start: a pool
+registered without them (by a standard agent, for one), or whose mount no
+longer enforces them (remounted with `pqnoenforce` or without `prjquota`),
+stays not ready with `unsupported_fs` (`no_prjquota`), so no binding work runs
+on it. A pool's `quota` status means that per-binding project quotas are
+applied on it: its mount enforces project quotas and the agent sets them
+through the host helper (`--dev-host-helper=storage`). A standard agent
+without the helper reports `quota: false`.
 
 The write order is resumable: create the subdirectories and fsync each, fsync
 the root, commit the pool record (`registering`), write the marker of epoch 1
@@ -2156,12 +2165,104 @@ goes through a named durability point and that no `flock` is used.
 - Growing a data disk, and the Cloud Hypervisor call that makes an online
   grow (`RecordOnlineGrow` is its storage half).
 - The real no-VMM fence (VM scope, per-VM leaf, privileged kill, helper
-  leaves), the VM uid allocator, per-binding project quotas and SELinux
-  labels (the label hook exists; nothing sets labels).
+  leaves) as the bindings' fence (the fakestorage executor's fake VMs keep
+  the development fence) and the VM uid allocator. Per-binding project
+  quotas and SELinux labels are set through the host helper with
+  `--dev-host-helper=storage`
+  ([below](#per-binding-project-quotas-and-labels-development-builds)).
 - The boot record `UndoCreate` needs (it refuses without one) and the
   compensation mechanism that would call it.
 - Reporting storage readiness to the manager, metrics, the exhaustive crash
   model and the testbed and hardware evidence runs.
+
+### Per-binding project quotas and labels (development builds)
+
+A VM can write to its own disks, and with write access it can allocate
+blocks (`fallocate`, or `ftruncate` and write) until the pool is full for
+every other VM on it. A per-binding project quota bounds that. The agent
+holds no quota or relabel privilege: with `--dev-host-helper=storage` the
+host helper's filesystem role ([below](#filesystem-role)) sets them.
+
+**Project ids.** Each binding on a pool that reports `quota` gets its own
+project id from the helper configuration's `projectIDs` range: the lowest
+free id, allocated in the transaction that records the create's intent,
+before anything exists on the pool, and kept in the store's `stor_projects`
+records (keyed by id, naming the pool, the VM, the binding and the creating
+operation). A full range refuses the create (`NO_PROJECT_ID`) with nothing
+recorded; a binding that still holds the id of another create is refused the
+same way.
+
+**Limits.** The hard limit is the sum of the binding's virtual sizes (root
+disk, data disks, seed) plus 1 %, at least 64 MiB of slack. The staged
+directory gets the id, its inheritance flag and the limit before any file is
+created in it, so every file of the binding is charged to the id; `vms/`,
+`trash/` and `staging/` themselves never carry the flag (a rename into a
+directory with another inherited id fails). An offline grow raises the limit
+on the published directory before it extends the disk, and an online grow
+before it records what the VMM grew; the limit is recorded with the grow's
+terminal. A grow never lowers a limit, and the helper also refuses any limit
+below what the id already uses (`below_usage`). A refused or failed set ends
+the step not performed (`QUOTA_UNAVAILABLE`): a create removes its staging,
+a grow leaves the disk as it was. Recovery and a retried grow never raise a
+limit (they never extend the disk either); a grow recorded online whose
+raise did not happen leaves the binding at its old limit until its next
+grow.
+
+**Release.** A create that is not performed clears the limit of its staging
+(best effort: the next set of the id replaces every limit anyway), removes
+the staging and releases the id in the commit that records it not
+performed. A delete clears the limit of the trashed directory, removes it
+and releases the id in its terminal commit. An id is never released while a
+directory holding files of it may exist: a create or delete that holds (an
+fsync fault during the removal, a crash after the rename to the trash) keeps
+the id until the binding is resolved, so a new binding never inherits
+another one's usage.
+
+**Profiles.** The regulated profile requires per-binding quotas: a create on
+a pool that does not report `quota` (no helper, or a mount without enforced
+project quotas) is refused before anything is recorded (`QUOTA_UNAVAILABLE`).
+The standard profile creates without one when the pool has none.
+
+**Labels.** With a label map in the helper configuration, every staged
+directory and file is labelled through the helper with the VM's two
+categories: a distinct pair per VM uid of the storage configuration's range
+(the local storage refuses to start when the range holds more uids than
+the categories have pairs). A VM uid outside the range gets a label that fails
+its check, so its create is refused rather than left unlabelled. Labels are
+verified at boot on the agent's own descriptor.
+
+**Pool identity refusals.** After the helper refuses a pool for its identity
+(`pool_identity`, typically a pool mounted outside its mount unit after the
+helper started), the agent asks nothing about that pool for twice the
+helper's idle exit, so the helper can go idle and restart with the mount in
+view. Other pools go on; the helper's maximum lifetime covers the case
+where they keep it busy ([Filesystem role](#filesystem-role)).
+
+**Ownership.** The agent owns every binding file and directory; a VM's uid
+never owns one (it reaches its disks through ACL entries and descriptors
+only). A create refuses a VM uid equal to the agent's (`VM_UID_IS_AGENT`),
+verification requires every file and directory to be agent-owned, and with
+`--dev-host-helper=storage` the local storage refuses to start when the
+agent's own uid is inside the helper configuration's or the storage
+configuration's VM uid range (no operation is then recovered or run).
+
+**Threat model.** A project quota bounds what a binding may use; it is not a
+boundary against the agent. The owner of an inode may change its project id
+(the kernel checks only ownership), so the agent could move its own files
+out of any quota; that is why a VM uid must never own a binding file, and
+why the helper's project checks are bug guards, not security checks.
+
+**Spawns.** The local storage also exposes the gate a helper workload runner
+takes: a workload may be spawned onto a pool only while the VM scope watcher
+verified the scope and found it ordered after that pool's mount unit (a pool
+added after the scope was created is refused until the scope is
+re-created). The image converter that will use the runner is not wired yet.
+
+**Not yet shown on a real host.** The quota and label lifecycle runs in unit
+tests with fake helpers only. Real project quotas on XFS and ext4 (new files
+inheriting the id, a full binding failing its writes with `EDQUOT` while its
+neighbours keep writing) and real SELinux labels under enforcing mode (the
+EL9 run) need a disposable machine with root.
 
 ## Host inventory
 
@@ -2507,6 +2608,15 @@ start and refuses to start with reason `UnsupportedHost` and one of
 `helper_unavailable` (no helper answered, or it refused). The default, off,
 changes nothing.
 
+With `--dev-host-helper=storage` (and the fakestorage executor) the agent
+identifies them the same way, and only then starts the VM scope watcher
+(its first pass at storage start, never before every role identified) and
+hands the filesystem role to the local storage for quotas and labels. A
+development agent opens its store with the VM scope records' schema whatever
+the flag says, so a store that holds a scope record (which raises the
+store's minimum reader version) keeps opening when the agent is restarted
+without the flag.
+
 ### Capability self-check
 
 At start each helper first makes itself non-dumpable (`PR_SET_DUMPABLE` 0).
@@ -2703,6 +2813,15 @@ filesystem-root check refuses an unmounted pool (`pool_identity`). The
 scope anchor's lifeline, and the vmm role is the parent of the workloads it
 started.
 
+Steady requests (about other pools, say) could keep the `fs` role from ever
+being idle for a minute, so it also has a maximum lifetime
+(`role.FSMaxLifetime`, ten minutes): once older, it exits the same clean way
+at the first moment no connection is open. The agent, for its part, asks
+nothing about a pool for two minutes after the helper refused it with
+`pool_identity`, so its own retries never keep a stale view alive. Exiting
+on a refusal would be wrong: a pool that stays unmounted would then spend
+the unit's start limit.
+
 One `fs` helper serves every pool, so the drop-in must never make it require
 a pool: one pool unmounted would stop the helper for all pools, and a
 request would start that pool's mount again against the operator's stop.
@@ -2731,7 +2850,8 @@ idle exit; `systemctl restart vrtg-helper-fs.service` picks it up at once.
 
 **Start limit.** The `fs` unit restarts on a failure only (the idle exit is
 status 0) and allows 30 starts in 5 minutes, against 10 for the other roles,
-because idle exits (at most five in five minutes) and restarts propagated
+because idle exits (at most five in five minutes, plus at most one exit at
+the maximum lifetime per ten minutes) and restarts propagated
 by `PartOf=` from the pools' mount units count towards it. A pool whose
 mount unit restarts more than about twenty times in five minutes can still
 put the role in `start-limit-hit`, and then its socket stops activating it
@@ -2746,10 +2866,12 @@ vrtg-helper-fs.socket`.
   its own files out of any quota; the helper's project checks catch agent
   bugs, they are not a boundary against the agent. For the same reason a
   VM's uid must never own a file or directory in a binding: it reaches its
-  disks through ACL entries and descriptors only. When the agent's storage
-  starts using quotas, check that no path creates a binding file owned by a
-  VM uid, and that a project id is reused only after the trash directory
-  holding its files is fully removed.
+  disks through ACL entries and descriptors only. The agent's storage
+  enforces both: no path creates a binding file owned by a VM uid (a create
+  refuses a VM uid equal to the agent's, verification requires agent
+  ownership), and a project id is released only after the directory holding
+  its files is fully removed
+  ([Per-binding project quotas and labels](#per-binding-project-quotas-and-labels-development-builds)).
 
 **Not yet shown on a real host.** These run only in unit tests with fakes
 and need a disposable machine with root and real XFS and ext4 filesystems

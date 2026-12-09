@@ -5,6 +5,39 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-09 09:20] - Per-binding project quotas and labels through the host helper (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/journal/journalpb/journal.proto`, `internal/agent/storage/projects.go`: A storage bucket `stor_projects` holds the filesystem project id each binding was given (keyed by id; pool, VM, binding, creating operation, last hard limit). Allocation takes the lowest free id of the configured range, idempotent per create; a binding still holding another create's id is refused. Release is explicit.
+- `internal/agent/storage/binding/quota_linux.go`, `create_linux.go`, `grow.go`, `delete_linux.go`: Per-binding project quotas (`Options.Quota`, `ProjectIDs`, `RequireQuota`).
+  - A create on a pool that reports quotas allocates its project id with its intent. It has the host helper set the id and a hard limit (virtual sizes plus 1 %, at least 64 MiB) on the staged directory before any file exists.
+  - An offline grow raises the limit before it extends the disk; an online grow raises it before it records the grow. A grow never lowers a limit.
+  - A create that is not performed clears the limit, removes its staging and releases the id in the commit that records it not performed. A delete clears the trashed directory's limit and releases the id in its terminal, after the trash entry is removed. A create or delete that holds keeps the id.
+  - New not-performed reasons: `QUOTA_UNAVAILABLE`, `NO_PROJECT_ID`, `VM_UID_IS_AGENT`. A create now refuses a VM uid equal to the agent's.
+- `internal/agent/storage/fshelper/backoff_linux.go`: After the filesystem helper refuses a pool for its identity, the agent asks nothing about that pool for twice the helper's idle exit.
+- `internal/agent/hostsup/role/fs.go`, `internal/agent/hostsup/server/idle_linux.go`, `cmd/vrtg-helper/main.go`: The filesystem role has a ten-minute maximum lifetime. Once older, it exits at the first moment no connection is open, so steady requests cannot keep a stale view of the pools' mounts alive.
+- `internal/agent/storage/helper/runner_linux.go`: A helper workload request names its pool. The runner needs a pool gate and refuses a pool the gate does not allow, before any slot or ACL change.
+- `internal/agent/hostsup/scopewatch/watcher_linux.go`, `internal/agent/hostsup/client/vm_linux.go`: `MountOrderCovers` allows a pool only while the scope is verified and ordered after the pool's mount unit. An order it cannot decide is refused.
+- `internal/agent/config/config.go`, `internal/agent/daemon/hostwiring_dev.go`: `--dev-host-helper=storage` (needs `--executor=fakestorage`). The agent identifies every helper first, then starts the scope watcher (its first pass after identification only). The filesystem role sets the bindings' quotas (the helper configuration's project id range; the regulated profile requires them) and labels (a distinct category pair per VM uid; a uid it cannot label is refused). The local storage refuses to start when the agent's uid is inside a VM uid range. It exposes the spawn gate a helper runner takes.
+- `internal/agent/storage/label/pair.go`: `Map.Pairs` and `Map.PairFor`, the distinct category pair of a VM index.
+- `internal/agent/internal/guard`: Guards `storage-regulated-quota`, `storage-quota-before-files`, `storage-project-release-after-removal`, `storage-quota-never-lowered`, `storage-grow-quota-first`, `storage-vm-uid-not-agent`, `pool-regulated-prjquota-start`, `runner-mount-order-gate`, `helper-identify-before-watcher`, `scope-journal-options-kept`, `helper-fs-max-lifetime` and `fshelper-pool-identity-backoff`, each killed by its tests.
+- Tests with fake helpers for every behaviour above: allocation, release and reuse; a release held back while a removal failed or a delete stopped after the rename; the regulated refusal; the order of the limit against the first file and against the grow's truncate; never lowering; the backoff; the maximum lifetime; the spawn gate; the identify-then-watch order; the store reopening without the flag.
+
+### Changed
+- `internal/agent/storage/pool`: A regulated agent also keeps a registered pool not ready at start when it was registered without project quotas or its mount no longer enforces them (`no_prjquota`). A pool's `quota` status now means per-binding quotas are applied (enforced on the mount and set through the helper); a standard agent without the helper reports `false`.
+- `internal/agent/daemon/daemon.go`: A development agent always opens its store with the VM scope records' schema, so a store holding a scope record keeps opening without `--dev-host-helper=storage`.
+- `docs/per-host-agent-development.md`: Per-binding project quotas and labels, `--dev-host-helper=storage`, the regulated start-up quota rule and the pool `quota` status, the filesystem role's maximum lifetime and the agent's backoff, and the threat-model notes. Quotas are not a boundary against the agent itself, and VM uids never own binding files.
+
+### Why
+A VM with write access to its disks can fill a pool for every other VM on it; a per-binding project quota set through the privileged helper bounds that, and the regulated profile requires it. The mount-view, identification and store-opening rules make the helper wiring safe to turn on and off.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-07 23:45] - qemu-img workload profiles, the static qemu-img artefact and the storage helper runner with the slot ACL lifecycle (development builds only)
 **Author:** @wrkode (William Rizzo)
 
