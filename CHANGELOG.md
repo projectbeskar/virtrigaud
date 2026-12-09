@@ -5,6 +5,50 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-09 10:10] - Per-binding project quotas: enforcement, online grows and regulated bindings without a quota (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/storage/binding`: Under the regulated profile, a binding without a project id (created before the host required quotas) is refused grows and boots (`QUOTA_UNAVAILABLE`) and reported at each recovery (`binding_without_quota`).
+- `internal/agent/storage/pool`, `internal/agent/storage/binding`: A pool reports `quota` only while its mount enforces project quotas, and each create and grow reads the mount table again (`Pools.QuotaEnforced`). A pool remounted with `pqnoenforce` or without `prjquota` gets no new quota under the standard profile and is refused under the regulated one.
+- `internal/agent/hostsup/server/fs_linux.go`, `internal/agent/hostsup/role/fs.go`: `SET_PROJECT_QUOTA` is refused (`UNSUPPORTED_HOST`, `quota_not_enforced`) on a pool whose mount does not enforce project quotas.
+- `internal/agent/storage/binding`: Online grows.
+  - New `PrepareOnlineGrow` raises the limit before the VMM grows the disk.
+  - When `RecordOnlineGrow` still has to raise it, a failed raise holds the grow (`quota_unavailable`, retryable) instead of ending it not performed while the disk is already larger.
+- `internal/agent/journal/journalpb/journal.proto`, `internal/agent/storage/binding`: A raise records the limit it is about to set (`intended_hard_bytes`) before asking the helper. A later raise never sets less than any recorded limit.
+- `internal/agent/storage/binding`, `internal/agent/storage/fsx`: Under the regulated profile, the staged directory's project id and inheritance flag are read back after the set (`File.ProjectAttr`), and a create is refused on a mismatch. A binding whose limit would exceed the helper's per-binding maximum is now `INVALID_REQUEST` instead of `QUOTA_UNAVAILABLE`.
+- `internal/agent/storage/helper/runner_linux.go`: Every file of a helper workload must be on the device of the pool its request names (`PoolGate.PoolDevice`, `ErrPoolMismatch`). No agent code runs a helper workload yet, so nothing spawns through the gate today.
+- `internal/agent/hostsup/scopewatch/watcher_linux.go`: A pass that creates the scope now notes its mount order.
+- `internal/agent/internal/guard`: Guards `helper-fs-quota-enforced`, `storage-regulated-grow-needs-project`, `storage-quota-current-mount`, `storage-online-grow-quota-first`, `storage-grow-intended-hard`, `storage-quota-readback`, `runner-pool-device` and `scope-mount-order-parse`, each killed by its tests.
+- Tests:
+  - a crash before the not-performed commit and before the delete terminal;
+  - the refusal of an id held by another create;
+  - the helper's enforcement refusal;
+  - the pool's current enforcement;
+  - the runner's device check;
+  - the watcher's create path.
+
+### Changed
+- `docs/per-host-agent-development.md`:
+  - enforcement, online grows, intended limits and the regulated handling of bindings without a quota;
+  - the helper's `quota_not_enforced` refusal;
+  - the spawn gate is not used by any spawn yet;
+  - the lifetime exit needs a moment with no connection open, and the agent's client holds one connection per request only.
+
+### Why
+The review found the following gaps:
+- a regulated host could grow or boot bindings without quotas;
+- the quota status could trust a stale mount;
+- an online grow could leave the guest above its limit;
+- a crashed raise could later be lowered;
+- the runner trusted the named pool.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-09 09:20] - Per-binding project quotas and labels through the host helper (development builds only)
 **Author:** @wrkode (William Rizzo)
 

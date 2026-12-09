@@ -2198,15 +2198,24 @@ directory gets the id, its inheritance flag and the limit before any file is
 created in it, so every file of the binding is charged to the id; `vms/`,
 `trash/` and `staging/` themselves never carry the flag (a rename into a
 directory with another inherited id fails). An offline grow raises the limit
-on the published directory before it extends the disk, and an online grow
-before it records what the VMM grew; the limit is recorded with the grow's
-terminal. A grow never lowers a limit, and the helper also refuses any limit
-below what the id already uses (`below_usage`). A refused or failed set ends
+on the published directory before it extends the disk. An online grow raises
+it before the VMM grows the disk (`PrepareOnlineGrow`, the step before the
+VMM's resize); when the record of the grow (`RecordOnlineGrow`) still has to
+raise it, the disk is already larger, so a failed raise holds the grow
+(`quota_unavailable`, retried by the maintenance loop, a boot or the
+resume-grow command, which
+raise it then) instead of ending it not performed. A raise first records
+the limit it is about to set, then asks the helper, then records the limit
+as set; a later raise never sets less than any limit recorded either way, so
+a limit left on the filesystem by a raise whose grow then reverted is never
+lowered. The helper also refuses any limit below what the id already uses
+(`below_usage`). A refused or failed set of a create or an offline grow ends
 the step not performed (`QUOTA_UNAVAILABLE`): a create removes its staging,
-a grow leaves the disk as it was. Recovery and a retried grow never raise a
-limit (they never extend the disk either); a grow recorded online whose
-raise did not happen leaves the binding at its old limit until its next
-grow.
+a grow leaves the disk as it was. A binding whose limit would exceed the
+helper configuration's `maxBytesPerBinding` is an invalid request
+(`INVALID_REQUEST`), not an outage. Under the regulated profile the staged
+directory's project id and inheritance flag are read back on the agent's own
+descriptor after the set; a mismatch refuses the create.
 
 **Release.** A create that is not performed clears the limit of its staging
 (best effort: the next set of the id replaces every limit anyway), removes
@@ -2218,10 +2227,24 @@ fsync fault during the removal, a crash after the rename to the trash) keeps
 the id until the binding is resolved, so a new binding never inherits
 another one's usage.
 
+**Enforcement.** A binding gets a quota only while its pool's mount enforces
+project quotas now: the pool's `quota` status reflects the mount at start,
+and each create (and grow) reads the mount table again, so a pool remounted
+with `pqnoenforce` or without `prjquota` gets no new quota. The helper
+checks too: it refuses to set a limit on a mount that does not enforce
+project quotas (`UNSUPPORTED_HOST`, `quota_not_enforced`), so a limit is
+never reported set where it would bound nothing.
+
 **Profiles.** The regulated profile requires per-binding quotas: a create on
-a pool that does not report `quota` (no helper, or a mount without enforced
-project quotas) is refused before anything is recorded (`QUOTA_UNAVAILABLE`).
-The standard profile creates without one when the pool has none.
+a pool that does not report `quota` or whose mount does not enforce project
+quotas now (no helper, a mount without `prjquota`, or remounted with
+`pqnoenforce`) is refused before anything is recorded (`QUOTA_UNAVAILABLE`).
+A binding without a project id (created before the host required quotas,
+for example by a standard agent) is refused grows and boots
+(`QUOTA_UNAVAILABLE`) and reported at each recovery (audit event
+`binding_without_quota`) until it is deleted. The standard profile creates
+and grows without a quota when the pool has none or its mount stopped
+enforcing them.
 
 **Labels.** With a label map in the helper configuration, every staged
 directory and file is labelled through the helper with the VM's two
@@ -2252,11 +2275,14 @@ boundary against the agent. The owner of an inode may change its project id
 out of any quota; that is why a VM uid must never own a binding file, and
 why the helper's project checks are bug guards, not security checks.
 
-**Spawns.** The local storage also exposes the gate a helper workload runner
-takes: a workload may be spawned onto a pool only while the VM scope watcher
-verified the scope and found it ordered after that pool's mount unit (a pool
-added after the scope was created is refused until the scope is
-re-created). The image converter that will use the runner is not wired yet.
+**Spawns.** The helper workload runner requires a pool gate: it refuses a
+workload onto a pool unless the VM scope watcher verified the scope and
+found it ordered after that pool's mount unit (a pool added after the scope
+was created is refused until the scope is re-created), and unless every file
+of the workload is on that pool's device (the named pool is not taken on
+trust). The local storage builds such a gate (`SpawnGate`), but nothing in
+the agent runs a helper workload yet: the image converter that will use the
+runner is not wired, so no spawn goes through the gate today.
 
 **Not yet shown on a real host.** The quota and label lifecycle runs in unit
 tests with fake helpers only. Real project quotas on XFS and ext4 (new files
@@ -2784,7 +2810,10 @@ the VM would fail its writes. Clearing makes the id
 unlimited and leaves the id on the directory: the agent may reuse an id
 only once the trash directory holding its files is fully removed, or a new
 binding would inherit their usage. A filesystem without project quotas
-answers `UNSUPPORTED_HOST` (`probe`).
+answers `UNSUPPORTED_HOST` (`probe`), and `SET_PROJECT_QUOTA` on a pool whose
+mount does not enforce them (the mount table's super options lack
+`prjquota`, `pquota` or `prjjquota`, or carry `pqnoenforce`) answers
+`UNSUPPORTED_HOST` (`quota_not_enforced`) before anything is set.
 
 **Labels.** The agent sends a label type and two categories, never a
 context string (`internal/agent/storage/label`). The helper builds the
@@ -2816,7 +2845,10 @@ started.
 Steady requests (about other pools, say) could keep the `fs` role from ever
 being idle for a minute, so it also has a maximum lifetime
 (`role.FSMaxLifetime`, ten minutes): once older, it exits the same clean way
-at the first moment no connection is open. The agent, for its part, asks
+at the first moment no connection is open. Like the idle exit it needs such
+a moment: a client that kept a connection open would keep the helper up.
+The agent's client opens one connection per request and closes it when the
+answer arrives or the request's deadline passes. The agent, for its part, asks
 nothing about a pool for two minutes after the helper refused it with
 `pool_identity`, so its own retries never keep a stale view alive. Exiting
 on a refusal would be wrong: a pool that stays unmounted would then spend
