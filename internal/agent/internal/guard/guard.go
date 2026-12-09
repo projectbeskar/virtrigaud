@@ -1294,6 +1294,22 @@ const (
 	HelperIdentifyBeforeWatcher Name = "helper-identify-before-watcher"
 	// ScopeJournalOptionsKept: a development agent opens its store with the scope records' options whatever its host helper mode, so a store holding a scope record keeps opening.
 	ScopeJournalOptionsKept Name = "scope-journal-options-kept"
+	// HelperFSQuotaEnforced: the filesystem helper sets a project limit only on a pool whose mount enforces project quotas.
+	HelperFSQuotaEnforced Name = "helper-fs-quota-enforced"
+	// StorageRegulatedGrowNeedsProject: a regulated agent refuses to grow, or boot, a binding that has no project quota.
+	StorageRegulatedGrowNeedsProject Name = "storage-regulated-grow-needs-project"
+	// StorageQuotaCurrentMount: a binding gets a project quota only while the pool's mount enforces project quotas now, not only at registration.
+	StorageQuotaCurrentMount Name = "storage-quota-current-mount"
+	// StorageOnlineGrowQuotaFirst: an online grow raises the binding's limit before the VMM grows the disk, and a failed raise after the disk grew holds.
+	StorageOnlineGrowQuotaFirst Name = "storage-online-grow-quota-first"
+	// StorageGrowIntendedHard: a grow records the limit it is about to set before it sets it, so a later grow never lowers it.
+	StorageGrowIntendedHard Name = "storage-grow-intended-hard"
+	// StorageQuotaReadback: under the regulated profile the staged directory's project id and inheritance flag are read back after the limit is set.
+	StorageQuotaReadback Name = "storage-quota-readback"
+	// RunnerPoolDevice: a helper workload's files must live on the device of the pool the request names.
+	RunnerPoolDevice Name = "runner-pool-device"
+	// ScopeMountOrderParse: a scope mount order that may have been cut, or names the pool's unit as missing, never counts as covering the pool.
+	ScopeMountOrderParse Name = "scope-mount-order-parse"
 )
 
 // The guards of the VM scope, its leaves and the real fence (development
@@ -1563,5 +1579,7 @@ func All() []Name {
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,
 		HelperIdentifyBeforeWatcher, ScopeJournalOptionsKept,
+		HelperFSQuotaEnforced, StorageRegulatedGrowNeedsProject, StorageQuotaCurrentMount, StorageOnlineGrowQuotaFirst,
+		StorageGrowIntendedHard, StorageQuotaReadback, RunnerPoolDevice, ScopeMountOrderParse,
 	}
 }

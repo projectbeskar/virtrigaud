@@ -96,6 +96,8 @@ type mountEntry struct {
 	root   string
 	point  string
 	fsType string
+	// superOpts are the filesystem's super options (the last field).
+	superOpts string
 }
 
 // Check implements MountChecker.
@@ -230,7 +232,11 @@ func parseMountLine(line string) (mountEntry, error) {
 	if err1 != nil || err2 != nil {
 		return mountEntry{}, fmt.Errorf("malformed device %q", f[2])
 	}
-	return mountEntry{major: uint32(ma), minor: uint32(mi), root: unescapeMount(f[3]), point: unescapeMount(f[4]), fsType: f[sep+1]}, nil
+	e := mountEntry{major: uint32(ma), minor: uint32(mi), root: unescapeMount(f[3]), point: unescapeMount(f[4]), fsType: f[sep+1]}
+	if sep+3 < len(f) {
+		e.superOpts = f[sep+3]
+	}
+	return e, nil
 }
 
 // unescapeMount undoes the mount table's octal escapes (\040 for a space).

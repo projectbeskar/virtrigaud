@@ -312,13 +312,28 @@ func TestStartupRegulatedNeedsProjectQuotas(t *testing.T) {
 		assert.False(t, st.Ready)
 		assert.Equal(t, detailNoPrjquota, st.Detail)
 
-		// The standard profile serves the same pool (and reports no quota).
+		// The standard profile serves the same pool, and reports no quota
+		// even with the bindings applying quotas: the mount no longer
+		// enforces them (read now, not at registration).
 		h.o.Profile = ProfileStandard
+		h.o.QuotasApplied = true
 		h.open()
 		h.m.RecoveryDone()
 		st = h.status()
 		assert.True(t, st.Ready, st.Detail)
 		assert.False(t, st.Quota)
+		enforced, err := h.m.QuotaEnforced(testPool)
+		require.NoError(t, err)
+		assert.False(t, enforced)
+
+		// Mounted with enforcement again: reported as enforced at the call.
+		h.mntOpts = "rw,prjquota"
+		h.writeMounts()
+		enforced, err = h.m.QuotaEnforced(testPool)
+		require.NoError(t, err)
+		assert.True(t, enforced)
+		_, err = h.m.QuotaEnforced("pool-other")
+		assert.Error(t, err)
 	})
 }
 
