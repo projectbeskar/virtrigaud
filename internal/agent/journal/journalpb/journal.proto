@@ -608,6 +608,11 @@ message StorageOp {
   // url_sha256 is the digest of the source URL of a cache publish; the URL
   // itself is never stored.
   bytes url_sha256 = 16;
+  // raw_sha256 is the SHA-256 of the raw image a cache publish publishes,
+  // recorded with its publishing sub-step: the source digest of a raw image,
+  // the hash of a converted one. A roll-forward of a converted image
+  // publishes the staged file only when its hash matches.
+  bytes raw_sha256 = 17;
 }
 
 // StorageHold records why a binding is held and by which operation.

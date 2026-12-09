@@ -177,8 +177,11 @@ const (
 	// DefaultScrubBytesPerSecond is the deep scrub's read rate.
 	DefaultScrubBytesPerSecond = 50 << 20
 	// DefaultMaxVirtualBytes caps the virtual size of a converted image
-	// (2 TiB).
-	DefaultMaxVirtualBytes uint64 = 2 << 40
+	// (256 GiB): above common cloud images' virtual sizes (a few GiB to
+	// tens of GiB; a VM's root disk grows beyond its image at create), and
+	// small enough that the output reservation a conversion takes stays a
+	// fraction of a typical pool.
+	DefaultMaxVirtualBytes uint64 = 256 << 30
 )
 
 // Options configure a Cache.

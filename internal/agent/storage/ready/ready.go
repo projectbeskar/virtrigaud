@@ -115,7 +115,11 @@ type File struct {
 type Image struct {
 	// Digest is "sha256:" and 64 hex digits.
 	Digest string
-	// Format is FormatRaw or FormatQcow2.
+	// Format is FormatRaw or FormatQcow2: the SOURCE format of the base
+	// image, recorded for audit. The binding's disks are always raw files
+	// whatever it says (a qcow2 source was converted, and its bytes are raw
+	// and guest-controlled): a VMM or tool must open them explicitly as
+	// raw, never as qcow2 and never with format probing.
 	Format string
 }
 

@@ -794,24 +794,32 @@ func (c *Cache) recoverPublish(ctx context.Context, root *fsx.Root, o internalOp
 		return c.commit(ctx, "publish-done", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, o.id, p.rec) })
 	}
 	if !recorded {
-		if ok, err := c.verifyAt(root, path.Join(dirSha256, p.name, imageName), staged[0]); err != nil {
+		ok, err := c.verifyAt(root, path.Join(dirSha256, p.name, imageName), staged[0])
+		if err != nil {
 			return err
-		} else if ok {
-			if p.rawDigest, err = c.rawDigestAt(ctx, root, path.Join(dirSha256, p.name, imageName), p); err != nil {
+		}
+		if ok {
+			if p.rawDigest, ok, err = c.rollForwardDigest(ctx, root, path.Join(dirSha256, p.name, imageName), p); err != nil {
 				return err
 			}
+		}
+		if ok {
 			if err := c.commitDone(ctx, p); err != nil {
 				return err
 			}
 			c.audit(AuditEvent{Event: evRecovered, Pool: p.pool, Op: p.op, Digest: fmt.Sprintf("%x", digest), Format: string(f), Detail: "publish rolled forward"})
 			return nil
 		}
-		if ok, err := c.verifyAt(root, path.Join(dirTmp, p.op, imageName), staged[0]); err != nil {
+		ok, err = c.verifyAt(root, path.Join(dirTmp, p.op, imageName), staged[0])
+		if err != nil {
 			return err
-		} else if ok {
-			if p.rawDigest, err = c.rawDigestAt(ctx, root, path.Join(dirTmp, p.op, imageName), p); err != nil {
+		}
+		if ok {
+			if p.rawDigest, ok, err = c.rollForwardDigest(ctx, root, path.Join(dirTmp, p.op, imageName), p); err != nil {
 				return err
 			}
+		}
+		if ok {
 			if err := c.publishRename(ctx, root, tmp, p); err != nil {
 				c.recordFault(ctx, p.pool, err)
 				return err

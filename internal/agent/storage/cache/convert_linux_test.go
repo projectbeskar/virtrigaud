@@ -421,6 +421,83 @@ func TestQcow2ReservesOutputSpace(t *testing.T) {
 	requireReason(t, err, ReasonFormatUnsupported, "")
 }
 
+// A converted image is hashed while the publish can still be cancelled: a
+// publish abandoned during the hash is an ordinary discard before the
+// publishing record (the leaf killed first, the staging removed, the
+// operation not performed), and nothing is published (guard
+// cache-hash-before-detach).
+func TestQcow2HashCancellable(t *testing.T) {
+	x := newCx(t)
+	src := testImage()
+	x.serve("/img/a.qcow2", src)
+	conv := x.withConverter()
+	x.h.beforeHash = func(abandon func()) { abandon() }
+	x.open()
+	r := x.qreq("/img/a.qcow2", src)
+	_, err := x.acquire(r)
+	requireReason(t, err, ReasonFetchFailed, SubAbandoned)
+	_, ok := x.cacheEntry(r)
+	assert.False(t, ok, "nothing is published")
+	assert.Empty(t, x.names(dirTmp))
+	assert.Empty(t, x.names(dirSha256))
+	ev := conv.list()
+	assert.Equal(t, "kill:present", ev[len(ev)-1])
+	ops := x.opsOf(pb.StorageOpKind_STORAGE_OP_KIND_CACHE_PUBLISH)
+	require.Len(t, ops, 1)
+	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_NOT_PERFORMED, ops[0].GetSubStep())
+	assert.Equal(t, npAbandoned, ops[0].GetHoldReason())
+	assert.Empty(t, ops[0].GetStagedIdentity(), "no publishing record was written")
+}
+
+// The publishing record of a converted image holds its raw digest; a
+// roll-forward publishes the staged file only when its hash matches it. A
+// staged image whose bytes changed in place (same inode, size, stamp and
+// mode) is quarantined and the publish ends not performed (guard
+// cache-roll-forward-raw-digest).
+func TestQcow2RollForwardChecksRawDigest(t *testing.T) {
+	x := newCx(t)
+	src := testImage()
+	x.serve("/img/a.qcow2", src)
+	x.withConverter()
+	x.h.crash = func(p string) bool { return p == "publish-publishing" }
+	x.open()
+	r := x.qreq("/img/a.qcow2", src)
+	_, err := x.acquire(r)
+	require.Error(t, err)
+	ops := x.opsOf(pb.StorageOpKind_STORAGE_OP_KIND_CACHE_PUBLISH)
+	require.Len(t, ops, 1)
+	sum := sha256.Sum256(invert(src))
+	assert.Equal(t, sum[:], ops[0].GetRawSha256(), "the publishing record holds the raw digest")
+	names := x.names(dirTmp)
+	require.Len(t, names, 1)
+	staged := x.path(dirTmp, names[0], imageName)
+	require.NoError(t, os.Chmod(staged, 0o600))
+	f, err := os.OpenFile(staged, os.O_WRONLY, 0) // #nosec G304 -- a test file
+	require.NoError(t, err)
+	_, err = f.WriteAt([]byte{0x42}, 7)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.NoError(t, os.Chmod(staged, imageMode))
+
+	x.restart()
+	_, ok := x.cacheEntry(r)
+	assert.False(t, ok, "a staged image that does not match its digest is not published")
+	assert.Empty(t, x.names(dirSha256))
+	ops = x.opsOf(pb.StorageOpKind_STORAGE_OP_KIND_CACHE_PUBLISH)
+	assert.Equal(t, pb.StorageSubStep_STORAGE_SUB_STEP_NOT_PERFORMED, ops[0].GetSubStep())
+	assert.Equal(t, npLost, ops[0].GetHoldReason())
+
+	// A raw publish records the source digest.
+	img := x.mustAcquire(x.req("/img/a.qcow2", src))
+	require.NoError(t, img.Close())
+	srcSum := sha256.Sum256(src)
+	for _, op := range x.opsOf(pb.StorageOpKind_STORAGE_OP_KIND_CACHE_PUBLISH) {
+		if op.GetTarget().GetFormat() == string(FormatRaw) {
+			assert.Equal(t, srcSum[:], op.GetRawSha256())
+		}
+	}
+}
+
 // TestDup: an fsx handle's duplicate shares its access mode and survives
 // as a separate descriptor.
 func TestDup(t *testing.T) {

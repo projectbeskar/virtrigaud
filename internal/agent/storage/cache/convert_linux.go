@@ -19,6 +19,7 @@ limitations under the License.
 package cache
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -212,18 +213,33 @@ func hashImage(ctx context.Context, f *fsx.File) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// rawDigestAt returns the digest of the raw image a publish publishes: the
-// source digest of a raw image; for a converted image the hash of the file
-// at rel below root (recovery's roll-forward, the file verified against its
-// recorded identity first).
-func (c *Cache) rawDigestAt(ctx context.Context, root *fsx.Root, rel string, p *pub) ([]byte, error) {
+// rollForwardDigest returns the digest of the raw image a recovered
+// publish publishes, and whether the file at rel below root (already
+// verified against its recorded identity) may be rolled forward: a raw
+// image's is its source digest; a converted image's is the raw digest its
+// publishing record holds, and the file is rolled forward only when its hash
+// matches it (a record without one never matches). The bytes on the pool are
+// never trusted alone.
+func (c *Cache) rollForwardDigest(ctx context.Context, root *fsx.Root, rel string, p *pub) ([]byte, bool, error) {
 	if p.rec.GetTarget().GetFormat() == string(FormatRaw) {
-		return p.rec.GetTarget().GetDigest(), nil
+		return p.rec.GetTarget().GetDigest(), true, nil
 	}
+	want := p.rec.GetRawSha256()
 	f, err := root.OpenFile(rel, unix.O_RDONLY|unix.O_NONBLOCK)
 	if err != nil {
-		return nil, fmt.Errorf("open a staged cache image: %w", err)
+		return nil, false, fmt.Errorf("open a staged cache image: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	return hashImage(ctx, f)
+	got, err := hashImage(ctx, f)
+	if err != nil {
+		return nil, false, err
+	}
+	if guard.Off(guard.CacheRollForwardRawDigest) {
+		return got, true, nil
+	}
+	if len(want) != sha256.Size || !bytes.Equal(got, want) {
+		c.o.Log.Info("image cache recovery: a staged converted image does not match its recorded digest", "pool", p.pool, "op", p.op)
+		return nil, false, nil
+	}
+	return got, true, nil
 }

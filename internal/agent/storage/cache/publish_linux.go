@@ -47,7 +47,12 @@ type Image struct {
 	Size uint64
 	// Digest is the source digest.
 	Digest [sha256.Size]byte
-	// Format is the source format.
+	// Format is the SOURCE format, part of the entry's key; it never says
+	// how to open File. File is always a raw image: a qcow2 source was
+	// converted, and its bytes are raw and guest-controlled (they may even
+	// look like a qcow2 or another format's header). Every consumer opens
+	// File, and every disk made from it, explicitly as raw: never as qcow2,
+	// never with format probing or auto-detection.
 	Format Format
 
 	release func()
@@ -552,6 +557,7 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 	// discarded (or, at a shutdown, left to recovery, which kills the leaf
 	// again before it removes anything).
 	img := part
+	p.rawDigest = req.Digest[:]
 	if req.Format == FormatQCOW2 {
 		out, err := c.convertImage(ctx, p, dir)
 		if err != nil {
@@ -562,6 +568,21 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 		// nothing for the group or others, the agent's, one link): the
 		// helper workload's slot uid could reach it while it ran.
 		if err := c.agentOnly(out); err != nil {
+			return c.failBeforePublishing(ctx, p, tmp, err)
+		}
+		// The converted image's own digest, which the publishing record
+		// and the entry hold and the scrub checks. It is read while the
+		// publish can still be cancelled: hashing a large sparse image
+		// takes minutes, and a cancellation here is an ordinary discard
+		// before the publishing record.
+		if c.h.beforeHash != nil {
+			c.h.beforeHash(func() { fl.cancel(errAbandoned) })
+		}
+		hctx := ctx
+		if guard.Off(guard.CacheHashBeforeDetach) {
+			hctx = context.WithoutCancel(ctx)
+		}
+		if p.rawDigest, err = hashImage(hctx, out); err != nil {
 			return c.failBeforePublishing(ctx, p, tmp, err)
 		}
 		img = out
@@ -615,17 +636,12 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 		return c.failBeforePublishing(ctx, p, tmp, err)
 	}
 	size := n
-	p.rawDigest = req.Digest[:]
 	if img != part {
-		// A converted image has its own digest, which the entry records
-		// and the scrub checks.
-		if p.rawDigest, err = hashImage(ctx, img); err != nil {
-			return c.failBeforePublishing(ctx, p, tmp, err)
-		}
 		size = uint64(st.Size) // #nosec G115 -- a size is not negative
 	}
 	p.rec.SubStep = pb.StorageSubStep_STORAGE_SUB_STEP_PUBLISHING
 	p.rec.Target.SizeBytes = n
+	p.rec.RawSha256 = p.rawDigest
 	p.rec.StagedIdentity = []*pb.StorageFileIdentity{{Name: imageName, Ino: st.Ino, BtimeNs: uint64(st.Btime.UnixNano()), Stamp: stamp, Size: size}} // #nosec G115 -- after 1970
 	if err := c.commit(ctx, "publish-publishing", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, id, p.rec) }); err != nil {
 		if guard.Off(guard.CachePublishingCommitCleanup) {

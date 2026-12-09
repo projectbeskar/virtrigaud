@@ -124,6 +124,9 @@ type hooks struct {
 	// beforeIntent is called just before a download commits its intent,
 	// with a function that cancels the download as superseded.
 	beforeIntent func(supersede func())
+	// beforeHash is called before a converted image is hashed, with a
+	// function that abandons the download.
+	beforeHash func(abandon func())
 	// afterStream is called once a download's body is complete, with a
 	// function that abandons the download.
 	afterStream func(abandon func())
