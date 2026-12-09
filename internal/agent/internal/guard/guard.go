@@ -1316,6 +1316,12 @@ const (
 	StorageGrowUnenforcedRefused Name = "storage-grow-unenforced-refused"
 	// HelperFSQuotaLive: the filesystem helper asks the filesystem itself whether project quotas are enforced before it sets a limit.
 	HelperFSQuotaLive Name = "helper-fs-quota-live"
+	// ConvertVirtualSizeCap: the image converter refuses a qcow2 image whose virtual size is above the cap.
+	ConvertVirtualSizeCap Name = "convert-virtual-size-cap"
+	// CacheConvertedACLCheck: a converted image is published only after the cache verified on its own descriptor that it carries no access ACL and is agent-only.
+	CacheConvertedACLCheck Name = "cache-converted-acl-check"
+	// CacheConvertReservesOutput: a conversion reserves the output's virtual size beyond the download's reservation before the output is created.
+	CacheConvertReservesOutput Name = "cache-convert-reserves-output"
 )
 
 // The guards of the VM scope, its leaves and the real fence (development
@@ -1588,5 +1594,6 @@ func All() []Name {
 		HelperFSQuotaEnforced, StorageRegulatedGrowNeedsProject, StorageQuotaCurrentMount, StorageOnlineGrowQuotaFirst,
 		StorageGrowIntendedHard, StorageQuotaReadback, RunnerPoolDevice, ScopeMountOrderParse,
 		StorageOnlineGrowPermanentHold, StorageGrowUnenforcedRefused, HelperFSQuotaLive,
+		ConvertVirtualSizeCap, CacheConvertedACLCheck, CacheConvertReservesOutput,
 	}
 }
