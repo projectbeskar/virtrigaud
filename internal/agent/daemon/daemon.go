@@ -587,6 +587,9 @@ type daemon struct {
 	// stor is the local storage of the fakestorage executor; nil for every
 	// other executor (and in a release build).
 	stor *agentStorage
+	// helpers are the identified host helpers (development builds with
+	// --dev-host-helper=storage), nil otherwise.
+	helpers *hostHelpers
 }
 
 // Run runs the agent until ctx ends or a stop signal arrives on signals, and
@@ -713,8 +716,8 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	var opened *opstore.Store
 	deadlines := stor.stepDeadlines(d.o.StepDeadlines)
 	st, err := opstore.Open(ctx, opstore.Options{
-		Journal: stor.journalOptions(journal.Options{Dir: d.o.Config.StateDir, FS: d.o.JournalFS, Events: d.journalEvent,
-			Hooks: hooks, AnchorRotateBytes: rotate, LedgerRetention: config.DevBuild}),
+		Journal: scopeJournalOptions(d.o.Config.DevHostHelper, stor.journalOptions(journal.Options{Dir: d.o.Config.StateDir, FS: d.o.JournalFS, Events: d.journalEvent,
+			Hooks: hooks, AnchorRotateBytes: rotate, LedgerRetention: config.DevBuild})),
 		Executor: d.o.Executor,
 		BeforeDiscard: stor.beforeDiscard(func() *journal.Store {
 			if opened == nil {

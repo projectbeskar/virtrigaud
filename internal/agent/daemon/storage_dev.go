@@ -200,8 +200,19 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		cfgs = append(cfgs, pool.Config{Name: p.Name, Path: p.Path})
 	}
 	profile := pool.Profile(s.sc.Profile)
+	// The host helpers (--dev-host-helper=storage): the scope watcher's
+	// first pass runs now, after every helper identified; the filesystem
+	// helper sets the bindings' project quotas and labels.
+	hooks, err := d.helpers.storageHooks(s.sc, os.Geteuid())
+	if err != nil {
+		return fmt.Errorf("the host helpers' storage wiring: %w", err)
+	}
+	if err := d.helpers.startWatcher(ctx, j); err != nil {
+		return fmt.Errorf("the VM scope watcher: %w", err)
+	}
 	pm, err := pool.Open(ctx, pool.Options{Journal: j, Pools: cfgs, Profile: profile, Evidence: fenceEvidence{f: s.fence},
-		StateDir: d.o.Config.StateDir, Log: log.WithName("pool"),
+		QuotasApplied: hooks.quota != nil,
+		StateDir:      d.o.Config.StateDir, Log: log.WithName("pool"),
 		Audit: func(ev pool.AuditEvent) {
 			log.Info("pool audit", "event", ev.Event, "pool", ev.Pool, "result", ev.Result, "reason", string(ev.Reason), "detail", ev.Detail)
 		}})
@@ -230,8 +241,13 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	if s.locks, err = fsx.OpenRoot(d.o.Config.StateDir, fsx.Options{}); err != nil {
 		return fmt.Errorf("open the state directory: %w", err)
 	}
+	var labeler fsx.Labeler
+	if hooks.labeler != nil {
+		labeler = hooks.labeler
+	}
 	if s.bindings, err = binding.Open(ctx, binding.Options{Journal: j, Pools: pm, Images: s.cache, Fence: s.fence, Locks: s.locks,
 		AgentUID: -1, Log: log.WithName("bindings"),
+		Quota: hooks.quota, ProjectIDs: hooks.projects, RequireQuota: requireQuota(s.sc), Labeler: labeler, LabelFor: hooks.labelFor,
 		Audit: func(ev binding.AuditEvent) {
 			log.Info("binding audit", "event", ev.Event, "pool", ev.Pool, "vm", ev.VM, "binding", ev.Binding, "op", ev.Op, "reason", ev.Reason)
 		}}); err != nil {
@@ -556,6 +572,7 @@ func (s *agentStorage) close(ctx context.Context) {
 	if s.stop != nil {
 		s.stop()
 	}
+	s.d.helpers.stop(ctx)
 	if s.admin != nil {
 		_ = s.admin.Close()
 	}
