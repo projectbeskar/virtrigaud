@@ -37,19 +37,30 @@ type helperIdentifier interface {
 }
 
 // checkHostHelpers identifies every host helper role when
-// --dev-host-helper=identify: the helper configuration is read (root-owned)
-// and each helper must authenticate as root (with the configured label),
-// speak this protocol version, be the role dialled and run with the same
-// configuration. Off (the default), it does nothing.
-func (d *daemon) checkHostHelpers(ctx context.Context) error {
-	if d.o.Config.DevHostHelper != config.HostHelperIdentify {
-		return nil
+// --dev-host-helper=identify or storage: the helper configuration is read
+// (root-owned) and each helper must authenticate as root (with the
+// configured label), speak this protocol version, be the role dialled and
+// run with the same configuration. With storage the identified helpers are
+// then returned for the local storage: nothing asks them before they all
+// identified. Off (the default), it does nothing.
+func (d *daemon) checkHostHelpers(ctx context.Context) (*hostHelpers, error) {
+	mode := d.o.Config.DevHostHelper
+	if mode != config.HostHelperIdentify && mode != config.HostHelperStorage {
+		return nil, nil
 	}
 	hc, err := loadHelperConfig(d.o.Probe)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return identifyHelpers(ctx, client.New(client.Options{Labels: hc.HelperLabels, ExpectedDigest: hc.Digest()}), d.log)
+	c := client.New(client.Options{Labels: hc.HelperLabels, ExpectedDigest: hc.Digest()})
+	if mode == config.HostHelperIdentify {
+		return nil, identifyHelpers(ctx, c, d.log)
+	}
+	h := newHostHelpers(hc, c, d.log)
+	if err := h.identify(ctx, c); err != nil {
+		return nil, err
+	}
+	return h, nil
 }
 
 // loadHelperConfig finds and loads the helper configuration; any failure
@@ -69,13 +80,21 @@ func loadHelperConfig(p hostcheck.Probe) (*hsconfig.Config, error) {
 // identifyHelpers identifies every role, in order, and returns the first
 // failure prefixed with its refusal reason.
 func identifyHelpers(ctx context.Context, id helperIdentifier, log logr.Logger) error {
+	_, err := identifyAll(ctx, id, log)
+	return err
+}
+
+// identifyAll is identifyHelpers that also returns each role's identity.
+func identifyAll(ctx context.Context, id helperIdentifier, log logr.Logger) (map[role.Role]*client.Identity, error) {
+	out := map[role.Role]*client.Identity{}
 	for _, r := range role.All() {
 		got, err := id.Identify(ctx, r)
 		if err != nil {
-			return fmt.Errorf("%s: host helper %s: %w", client.Reason(err), r, err)
+			return nil, fmt.Errorf("%s: host helper %s: %w", client.Reason(err), r, err)
 		}
 		log.Info("host helper identified", "role", got.Role, "version", got.HelperVersion,
 			"protocol", got.ProtocolVersion, "seccomp_filters", got.SeccompFilters)
+		out[r] = got
 	}
-	return nil
+	return out, nil
 }

@@ -611,9 +611,45 @@ func identityMismatch(rec *pb.StoragePool, id Identity, mk *Marker) string {
 }
 
 // statusFromRecord fills the registered facts of a status.
-func statusFromRecord(rec *pb.StoragePool) Status {
+func (m *Manager) statusFromRecord(rec *pb.StoragePool) Status {
 	return Status{PoolUUID: rec.GetPoolUuid(), FSType: rec.GetFsType(), EpochHW: rec.GetEpochHw(),
-		Reflink: rec.GetProbes()[probeReflink], Quota: rec.GetProbes()[probePrjquota], SELinux: rec.GetProbes()[probeSELinux]}
+		Reflink: rec.GetProbes()[probeReflink], Quota: m.o.QuotasApplied && rec.GetProbes()[probePrjquota],
+		SELinux: rec.GetProbes()[probeSELinux]}
+}
+
+// QuotaEnforced reports whether the pool's mount enforces project quotas
+// now, read from the mount table at the call: a pool remounted without them
+// (or with pqnoenforce) since it was registered or started reports false.
+//
+// It reads mount options only, which do not show every way enforcement is
+// switched off: on ext4, quotaoff -P turns it off while the options still
+// say prjquota (XFS shows pqnoenforce). The host helper asks the filesystem
+// for its live quota state before it sets any limit and refuses then, so no
+// limit is reported set that would bound nothing; switching quotas off takes
+// host root.
+func (m *Manager) QuotaEnforced(name string) (bool, error) {
+	m.mu.Lock()
+	p, ok := m.pools[name]
+	m.mu.Unlock()
+	if !ok {
+		return false, fmt.Errorf("pool %q is not configured", name)
+	}
+	mounts, err := m.o.Paths.readMounts()
+	if err != nil {
+		return false, err
+	}
+	mt, found := FindMount(mounts, p.cfg.Path)
+	return found && quotaEnforced(mt), nil
+}
+
+// quotaOK applies the regulated profile's quota rule at start: the pool was
+// registered with project quotas and its mount still enforces them. A pool
+// remounted without them stays not ready (no binding work runs on it).
+func (m *Manager) quotaOK(rec *pb.StoragePool, mt Mount) bool {
+	if m.o.Profile != ProfileRegulated || guard.Off(guard.PoolRegulatedPrjquotaStart) {
+		return true
+	}
+	return rec.GetProbes()[probePrjquota] && quotaEnforced(mt)
 }
 
 // latchFor returns a latch restored from the record's fsync fault, if any.
@@ -658,7 +694,7 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 		}
 		return st, nil
 	}
-	st := statusFromRecord(rec)
+	st := m.statusFromRecord(rec)
 	p.verifyPass = rec.GetVerifyPass().GetRequestedSeq()
 	notReady := func(r Reason, d string) (Status, error) {
 		st.Reason, st.Detail = r, d
@@ -706,6 +742,12 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 	if !m.encryptedOK(id) {
 		return notReady(ReasonUnsupportedFS, detailNotEncrypted)
 	}
+	if !m.quotaOK(rec, s.mount) {
+		return notReady(ReasonUnsupportedFS, detailNoPrjquota)
+	}
+	// Quotas are reported only while the mount enforces them now, not only
+	// when the pool was registered.
+	st.Quota = st.Quota && quotaEnforced(s.mount)
 	if err := m.checkDuplicates(name, rec.GetPoolUuid()); err != nil {
 		if r := ReasonOf(err); r != "" {
 			var re *RefusedError
@@ -725,7 +767,8 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 		if rec, _, err = m.readRecord(ctx, name); err != nil {
 			return Status{}, err
 		}
-		st = statusFromRecord(rec)
+		st = m.statusFromRecord(rec)
+		st.Quota = st.Quota && quotaEnforced(s.mount)
 		dec = Decision{Row: RowConsistent, Reason: ReasonReady}
 		if rec.GetFault() != nil {
 			dec.Reason = ReasonFsyncFault

@@ -195,6 +195,11 @@ func (m *Manager) deleteBinding(ctx context.Context, ref StepRef, vm string, b [
 				return err
 			}
 		}
+		if guard.Off(guard.StorageProjectReleaseAfterRemoval) {
+			if err := releaseProjectTx(tx, vm, b, false, ref); err != nil {
+				return err
+			}
+		}
 		next, _ := proto.Clone(br).(*pb.StorageBinding)
 		next.State = pb.StorageBindingState_STORAGE_BINDING_STATE_DELETING
 		next.LastOp = &pb.StorageOpRef{EnrolmentId: ref.EnrolmentID, OpId: ref.OpID}
@@ -336,6 +341,13 @@ func (d *deleteRun) steps(ctx context.Context) error {
 	if err := d.removeStagings(ctx); err != nil {
 		return err
 	}
+	// The binding's project id is cleared on the trashed directory and
+	// released only in the terminal below, after the directory is removed.
+	if pid, _, ok, err := m.projectOf(ctx, d.vm, d.b); err != nil {
+		return err
+	} else if ok {
+		m.clearQuota(ctx, d.root, d.pool, dirTrash+"/"+trashName(d.ref.OpID), pid, d.event("", ""))
+	}
 	trashD, err := d.root.OpenDir(dirTrash)
 	if err != nil {
 		return err
@@ -357,6 +369,11 @@ func (d *deleteRun) steps(ctx context.Context) error {
 	tombstone := d.tombstone
 	createOp := d.ref.opRef()
 	if err := m.finishDone(ctx, d.pool, d.ref, d.rec, d.recovery, func(tx *journal.Tx) error {
+		// Every directory of the binding (published, trashed, staged) is
+		// gone: its project id is free again.
+		if err := releaseProjectTx(tx, d.vm, d.b, false, d.ref); err != nil {
+			return err
+		}
 		if tombstone {
 			return storage.RemoveBinding(tx, d.vm, d.b)
 		}

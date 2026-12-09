@@ -258,7 +258,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	h := &fakeHelper{t: t, ev: ev}
-	r, err := newRunner(h, fence, osFileOps())
+	r, err := newRunner(h, hs0Gate, fence, osFileOps())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func convert(files []int, stdout, _ *os.File) int32 {
 }
 
 func (hs *harness) convertRequest() Request {
-	return Request{OpID: [16]byte{1, 2, 3}, Workload: QemuImgConvert, Format: "qcow2", Source: hs.src, Output: hs.out,
+	return Request{OpID: [16]byte{1, 2, 3}, Pool: testGatePool, Workload: QemuImgConvert, Format: "qcow2", Source: hs.src, Output: hs.out,
 		OutputSize: uint64(len(hs.data))}
 }
 
@@ -373,7 +373,7 @@ func TestRunInfo(t *testing.T) {
 	hs := newHarness(t)
 	big := bytes.Repeat([]byte("x"), InfoStdoutCap+1000)
 	hs.h.run = func(_ []int, stdout, _ *os.File) int32 { _, _ = stdout.Write(big); return 0 }
-	res, err := hs.r.Run(context.Background(), Request{OpID: [16]byte{9}, Workload: QemuImgInfo, Format: "qcow2", Source: hs.src})
+	res, err := hs.r.Run(context.Background(), Request{OpID: [16]byte{9}, Pool: testGatePool, Workload: QemuImgInfo, Format: "qcow2", Source: hs.src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,20 +556,23 @@ func TestRunRefusesBadRequests(t *testing.T) {
 // without it (or without the helper) New refuses.
 func TestRunnerRequiresFence(t *testing.T) {
 	h := &fakeHelper{t: t, ev: &events{}}
-	if _, err := New(h, nil); !errors.Is(err, ErrNoFence) {
+	if _, err := New(h, hs0Gate, nil); !errors.Is(err, ErrNoFence) {
 		t.Errorf("without a fence: %v", err)
 	}
-	if _, err := New(h, &vmmfence.Scope{}); !errors.Is(err, ErrNoFence) {
+	if _, err := New(h, hs0Gate, &vmmfence.Scope{}); !errors.Is(err, ErrNoFence) {
 		t.Errorf("with a zero fence: %v", err)
 	}
 	fence, err := vmmfence.NewScope(vmmfence.ScopeOptions{VMM: &fakeVMM{ev: &events{}}, Source: source{gen: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(nil, fence); !errors.Is(err, ErrNoHelper) {
+	if _, err := New(nil, hs0Gate, fence); !errors.Is(err, ErrNoHelper) {
 		t.Errorf("without a helper: %v", err)
 	}
-	if _, err := New(h, fence); err != nil {
+	if _, err := New(h, nil, fence); !errors.Is(err, ErrNoGate) {
+		t.Errorf("without a gate: %v", err)
+	}
+	if _, err := New(h, hs0Gate, fence); err != nil {
 		t.Fatal(err)
 	}
 }

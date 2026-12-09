@@ -30,6 +30,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/label"
@@ -165,6 +166,16 @@ const (
 	// its identity changed (the pool layer holds the pool's operations
 	// with this reason).
 	HoldPoolReregistered HoldReason = "pool_reregistered"
+	// HoldQuotaUnavailable: the VMM grew the disk and the binding's limit
+	// could not be raised to cover it for a reason that may clear (the
+	// helper unavailable, the mount not enforcing quotas); the grow is
+	// retried.
+	HoldQuotaUnavailable HoldReason = "quota_unavailable"
+	// HoldQuotaRefused: the VMM grew the disk and the binding's limit can
+	// never be raised to cover it (above the per-binding maximum, or a
+	// binding without a project id under the regulated profile). It is not
+	// retried: an operator resolves it (a fenced Delete).
+	HoldQuotaRefused HoldReason = "quota_refused"
 )
 
 // Not-performed reasons: the closed set a step's definite failure carries.
@@ -220,6 +231,17 @@ const (
 	// ReasonPendingReady: a pending READY rewrite of an earlier grow could
 	// not be completed, so no new grow was started.
 	ReasonPendingReady = "PENDING_READY"
+	// ReasonQuotaUnavailable: the binding needs a per-binding project quota
+	// (the regulated profile, or a grow of a binding that has one) and it
+	// could not be set: no quota on the pool, or the host helper refused or
+	// failed. Nothing of the step remains.
+	ReasonQuotaUnavailable = "QUOTA_UNAVAILABLE"
+	// ReasonNoProjectID: every project id of the configured range is
+	// allocated, or the binding still holds the id of another create.
+	ReasonNoProjectID = "NO_PROJECT_ID"
+	// ReasonVMUIDIsAgent: the VM unix uid is the agent's own uid; a VM uid
+	// must never own a binding file.
+	ReasonVMUIDIsAgent = "VM_UID_IS_AGENT"
 )
 
 // Limits.
@@ -349,6 +371,9 @@ type Pools interface {
 	CommitRepair(ctx context.Context, name string, ref opstore.OpRef, step uint16, fn func(tx *journal.Tx) error) error
 	// PoolStatus returns the status of one pool.
 	PoolStatus(name string) (pool.Status, bool)
+	// QuotaEnforced reports whether the pool's mount enforces project
+	// quotas now (the mount table, read at the call).
+	QuotaEnforced(name string) (bool, error)
 	// Status returns the status of every configured pool.
 	Status() []pool.Status
 }
@@ -385,6 +410,27 @@ type AuditEvent struct {
 	// Detail qualifies the event; never a secret.
 	Detail string
 }
+
+// QuotaHook sets and clears the project quota of a binding directory (the
+// host helper's filesystem role; fshelper.Quota satisfies it). The agent
+// holds no quota privilege itself.
+type QuotaHook interface {
+	// Set gives the directory d, at at, the project id and a hard limit of
+	// hardBytes: a staged directory before any file is created in it, or a
+	// published one whose limit a grow raises.
+	Set(ctx context.Context, d *fsx.File, at fsx.Location, projectID uint32, hardBytes uint64) error
+	// Clear makes the project id of the directory d, at at, unlimited.
+	Clear(ctx context.Context, d *fsx.File, at fsx.Location, projectID uint32) error
+}
+
+// Per-binding quota sizing: the hard limit is the sum of the binding's
+// virtual sizes plus QuotaSlackPercent of it, at least QuotaSlackMinBytes.
+const (
+	// QuotaSlackPercent is the share of the virtual size added as slack.
+	QuotaSlackPercent = 1
+	// QuotaSlackMinBytes is the smallest slack.
+	QuotaSlackMinBytes = 64 << 20
+)
 
 // Defaults of Options.
 const (
@@ -433,6 +479,21 @@ type Options struct {
 	// Labeler sets and checks the MAC label of disks and seeds; nil is
 	// fsx.NopLabeler (hosts without SELinux).
 	Labeler fsx.Labeler
+	// Quota sets and clears the per-binding project quota through the host
+	// helper; nil sets none (the pools then report no quota).
+	Quota QuotaHook
+	// ProjectIDs is the range the bindings' project ids are allocated from;
+	// it must be valid when Quota is set.
+	ProjectIDs storage.ProjectRange
+	// RequireQuota (the regulated profile) refuses a create on a pool where
+	// the per-binding quota cannot be set, and a boot or grow of a binding
+	// that has none.
+	RequireQuota bool
+	// QuotaMaxBytes is the largest hard limit the helper sets for one
+	// binding (its configuration's per-binding maximum); a binding that
+	// would need more is refused as an invalid request. 0 means no check
+	// here (the helper still refuses).
+	QuotaMaxBytes uint64
 	// LabelFor returns the categories of a VM's label (the Key's Type is
 	// ignored: the binding directory gets label.TypeVMDir and its files
 	// label.TypeVMImage); ok false, or a nil LabelFor, gives no label.

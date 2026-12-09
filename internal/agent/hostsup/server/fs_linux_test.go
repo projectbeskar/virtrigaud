@@ -60,21 +60,25 @@ var fsTestStaging = "staging/vm-1." + fsTestB32 + "." + fsTestOp32
 // filesystem identity ioctls answer.
 type fsFake struct {
 	mu        sync.Mutex
-	uuid      [16]byte
-	uuidErr   error
-	fsType    int64
-	fsid      [2]int32
-	xfsUUID   [16]byte
-	projects  map[uint64]fsxattr
-	quotas    []fsDiskQuota
-	usage     map[uint32]fsDiskQuota
-	labels    map[uint64][]byte
-	readback  func([]byte) []byte
-	setErr    error
-	uidOf     map[uint64]uint32
-	statxHook func(st *unix.Statx_t)
-	notRoot   bool
-	mtab      string
+	superOpts string
+	// quotaOff and quotaStateErr are the live quota state's answer.
+	quotaOff      bool
+	quotaStateErr error
+	uuid          [16]byte
+	uuidErr       error
+	fsType        int64
+	fsid          [2]int32
+	xfsUUID       [16]byte
+	projects      map[uint64]fsxattr
+	quotas        []fsDiskQuota
+	usage         map[uint32]fsDiskQuota
+	labels        map[uint64][]byte
+	readback      func([]byte) []byte
+	setErr        error
+	uidOf         map[uint64]uint32
+	statxHook     func(st *unix.Statx_t)
+	notRoot       bool
+	mtab          string
 	// mountType is the pool mount's type in the default mount table
 	// ("xfs" when empty).
 	mountType string
@@ -96,6 +100,11 @@ func (f *fsFake) ops() *fsOps {
 		defer f.mu.Unlock()
 		return 42, !f.notRoot, nil
 	}
+	o.quotaState = func(int) (bool, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return !f.quotaOff, f.quotaStateErr
+	}
 	o.mountinfo = func() ([]byte, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -106,7 +115,11 @@ func (f *fsFake) ops() *fsOps {
 		if mt == "" {
 			mt = fsident.FSTypeXFS
 		}
-		return []byte("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n42 1 8:2 / /srv/pool rw shared:7 - " + mt + " /dev/sdb rw\n"), nil
+		so := f.superOpts
+		if so == "" {
+			so = "rw,prjquota"
+		}
+		return []byte("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n42 1 8:2 / /srv/pool rw shared:7 - " + mt + " /dev/sdb " + so + "\n"), nil
 	}
 	o.ident = fsident.Ops{
 		GetFSUUID: func(int) ([16]byte, error) {
@@ -373,6 +386,52 @@ func TestFSSetQuota(t *testing.T) {
 	recs := h.logs.records(msgRequest)
 	if len(recs) == 0 || recs[len(recs)-1]["target"] != fsTestPool+":vms/vm-1/"+fsTestB32 || recs[len(recs)-1]["state_changing"] != true {
 		t.Errorf("last record %v", recs[len(recs)-1])
+	}
+}
+
+// TestFSSetQuotaNeedsEnforcement: a pool whose mount has no project quotas,
+// or only accounts them (pqnoenforce), is refused UNSUPPORTED_HOST
+// (quota_not_enforced) before any limit is set: a limit there would bound
+// nothing (guard helper-fs-quota-enforced).
+func TestFSSetQuotaNeedsEnforcement(t *testing.T) {
+	for _, so := range []string{"rw", "rw,prjquota,pqnoenforce", "rw,usrquota"} {
+		h := startFS(t, nil)
+		h.fake.mu.Lock()
+		h.fake.superOpts = so
+		h.fake.mu.Unlock()
+		tg := h.mkdir(t, fsTestStaging)
+		expect(t, so, h.send(t, setQuotaReq(tg, 1005, 1<<30), nil), pb.Status_UNSUPPORTED_HOST, role.ReasonQuotaNotEnforced)
+		if q := h.quotas(); len(q) != 0 {
+			t.Errorf("%s: quota set on an unenforced mount: %+v", so, q)
+		}
+	}
+	// The mount options say prjquota while the filesystem's live state says
+	// limits are off (ext4 after quotaoff -P), or cannot be read: refused
+	// (guard helper-fs-quota-live).
+	for _, tc := range []struct {
+		off bool
+		err error
+	}{{true, nil}, {false, unix.EPERM}} {
+		h := startFS(t, nil)
+		h.fake.mu.Lock()
+		h.fake.quotaOff, h.fake.quotaStateErr = tc.off, tc.err
+		h.fake.mu.Unlock()
+		tg := h.mkdir(t, fsTestStaging)
+		expect(t, "live state", h.send(t, setQuotaReq(tg, 1005, 1<<30), nil), pb.Status_UNSUPPORTED_HOST, role.ReasonQuotaNotEnforced)
+		if q := h.quotas(); len(q) != 0 {
+			t.Errorf("quota set with enforcement off: %+v", q)
+		}
+	}
+	if n := unsafe.Sizeof(fsQuotaStatV{}); n != 160 {
+		t.Errorf("fs_quota_statv is %d bytes, want 160", n)
+	}
+	for _, so := range []string{"rw,pquota", "rw,prjjquota"} {
+		h := startFS(t, nil)
+		h.fake.mu.Lock()
+		h.fake.superOpts = so
+		h.fake.mu.Unlock()
+		tg := h.mkdir(t, fsTestStaging)
+		expect(t, so, h.send(t, setQuotaReq(tg, 1005, 1<<30), nil), pb.Status_OK, "")
 	}
 }
 
@@ -897,8 +956,8 @@ func TestFSPoolFilesystemRoot(t *testing.T) {
 			}
 		})
 	}
-	if root, typ, ok := mountByID([]byte("7 1 0:5 / /x rw - tmpfs t rw\n70 7 0:6 /a\\040b /y rw master:3 - xfs d rw\n"), 70); !ok || root != "/a\\040b" || typ != "xfs" {
-		t.Errorf("mountByID = %q, %q, %v", root, typ, ok)
+	if root, e, ok := mountByID([]byte("7 1 0:5 / /x rw - tmpfs t rw\n70 7 0:6 /a\\040b /y rw master:3 - xfs d rw,prjquota\n"), 70); !ok || root != "/a\\040b" || e.fsType != "xfs" || e.superOpts != "rw,prjquota" {
+		t.Errorf("mountByID = %q, %+v, %v", root, e, ok)
 	}
 	if _, _, ok := mountByID([]byte("70 7 0:6 / /y rw\n"), 70); ok {
 		t.Error("a line without the separator was accepted")

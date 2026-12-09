@@ -118,6 +118,11 @@ type Options struct {
 	// IdleExit, when positive, ends Serve (nil) once no connection has been
 	// open for that long; only the fs role may set it (role.IdleExit).
 	IdleExit time.Duration
+	// MaxLifetime, when positive, ends Serve (nil) at the first moment no
+	// connection is open once the server has run that long, however busy
+	// it was; only the fs role may set it (role.MaxLifetime). It needs
+	// IdleExit.
+	MaxLifetime time.Duration
 	// Scope configures the scope role's VM scope verbs (nil: they answer
 	// NOT_IMPLEMENTED).
 	Scope *ScopeOptions
@@ -209,7 +214,7 @@ func New(o Options) (*Server, error) {
 	if o.isFUSE == nil {
 		o.isFUSE = onFUSE
 	}
-	if err := checkIdleExit(o.Role, o.IdleExit); err != nil {
+	if err := checkIdleExit(o.Role, o.IdleExit+o.MaxLifetime); err != nil {
 		return nil, err
 	}
 	s := &Server{

@@ -44,12 +44,15 @@ const (
 	// BucketCache holds the image cache entries, keyed by pool, digest and
 	// format.
 	BucketCache = "stor_cache"
+	// BucketProjects holds the filesystem project ids allocated to
+	// bindings, keyed by be32(project id).
+	BucketProjects = "stor_projects"
 )
 
 // Buckets returns the storage buckets, to be appended to the journal's client
 // buckets.
 func Buckets() []string {
-	return []string{BucketPools, BucketOps, BucketInternal, BucketBindings, BucketTombstones, BucketCache}
+	return []string{BucketPools, BucketOps, BucketInternal, BucketBindings, BucketTombstones, BucketCache, BucketProjects}
 }
 
 // JournalOptions returns o with the storage buckets, the storage migration

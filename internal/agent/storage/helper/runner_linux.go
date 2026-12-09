@@ -112,7 +112,27 @@ var (
 	// ErrSourceRefused: the source is not a qcow2 image, or its header names
 	// a backing file or an external data file.
 	ErrSourceRefused = errors.New("the source image is refused")
+	// ErrNoGate: a runner was asked for without a pool gate.
+	ErrNoGate = errors.New("a helper runner needs a pool gate")
+	// ErrPoolNotCovered: the workload's pool is not one the VM scope is
+	// ordered after (or the scope is not verified); nothing was spawned.
+	ErrPoolNotCovered = errors.New("the VM scope is not ordered after the workload's pool")
+	// ErrPoolMismatch: a workload file does not live on the device of the
+	// pool the request names; nothing was spawned.
+	ErrPoolMismatch = errors.New("a helper workload's file is not on the named pool")
 )
+
+// PoolGate decides whether a workload may be spawned onto a pool: the
+// agent's gate answers nil only for a pool whose mount the verified VM scope
+// is ordered after, so no workload holding a pool's files can outlive that
+// pool's mount at shutdown.
+type PoolGate interface {
+	// SpawnAllowed returns nil when a workload may run on the pool.
+	SpawnAllowed(pool string) error
+	// PoolDevice returns the device number of the pool's mount: every
+	// file of a workload on the pool must be on it.
+	PoolDevice(pool string) (uint64, error)
+}
 
 // Workload is a helper workload the runner runs.
 type Workload uint8
@@ -155,6 +175,9 @@ type Request struct {
 	// OpID is the storage operation the workload belongs to; its leaf is
 	// helpers/<OpID in hex>, and its slot is the operation's.
 	OpID [16]byte
+	// Pool is the pool the workload's files live on. Required: the runner
+	// refuses a pool its gate does not allow.
+	Pool string
 	// Workload is what runs.
 	Workload Workload
 	// Format is the source format, one of profile.QemuImgSourceFormats.
@@ -235,24 +258,29 @@ type fileInfo struct {
 type runner struct {
 	h     Helper
 	fence *vmmfence.Scope
+	gate  PoolGate
 	ops   fileOps
 	// maxRun is MaxRunTime (tests shorten it).
 	maxRun time.Duration
 }
 
-// New returns a runner over the vmm helper, next to the real fence.
-func New(h Helper, fence *vmmfence.Scope) (Runner, error) {
-	return newRunner(h, fence, osFileOps())
+// New returns a runner over the vmm helper, next to the real fence, that
+// spawns only onto the pools gate allows.
+func New(h Helper, gate PoolGate, fence *vmmfence.Scope) (Runner, error) {
+	return newRunner(h, gate, fence, osFileOps())
 }
 
-func newRunner(h Helper, fence *vmmfence.Scope, ops fileOps) (*runner, error) {
+func newRunner(h Helper, gate PoolGate, fence *vmmfence.Scope, ops fileOps) (*runner, error) {
 	if !fence.Valid() && !guard.Off(guard.RunnerRequiresFence) {
 		return nil, ErrNoFence
 	}
 	if h == nil {
 		return nil, ErrNoHelper
 	}
-	return &runner{h: h, fence: fence, ops: ops, maxRun: MaxRunTime}, nil
+	if gate == nil {
+		return nil, ErrNoGate
+	}
+	return &runner{h: h, fence: fence, gate: gate, ops: ops, maxRun: MaxRunTime}, nil
 }
 
 // spec is a workload's compiled shape: its profile and how to fill it.
@@ -546,6 +574,26 @@ func (r *runner) Run(ctx context.Context, req Request) (res Result, err error) {
 	}
 	if err := r.checkSource(req.Format, req.Source); err != nil {
 		return Result{}, err
+	}
+	// Before anything changes (no slot, no ACL): the pool must be one the
+	// VM scope is ordered after.
+	if req.Pool == "" {
+		return Result{}, fmt.Errorf("%w: no pool", ErrBadRequest)
+	}
+	if err := r.gate.SpawnAllowed(req.Pool); err != nil && !guard.Off(guard.RunnerMountOrderGate) {
+		return Result{}, fmt.Errorf("%w: %w", ErrPoolNotCovered, err)
+	}
+	// The pool is not taken on trust: every file must be on its device.
+	if !guard.Off(guard.RunnerPoolDevice) {
+		dev, err := r.gate.PoolDevice(req.Pool)
+		if err != nil {
+			return Result{}, fmt.Errorf("%w: %w", ErrPoolMismatch, err)
+		}
+		for i, st := range before {
+			if st.dev != dev {
+				return Result{}, fmt.Errorf("%w: file %d is on device %d, the pool %s on %d", ErrPoolMismatch, i, st.dev, req.Pool, dev)
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.maxRun)
 	defer cancel()

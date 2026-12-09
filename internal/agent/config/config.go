@@ -126,6 +126,11 @@ const (
 	HostHelperOff = "off"
 	// HostHelperIdentify: the agent identifies every host helper at start.
 	HostHelperIdentify = "identify"
+	// HostHelperStorage: the agent identifies every host helper at start,
+	// then runs the VM scope watcher and has the filesystem helper set the
+	// per-binding project quotas and security labels of its local storage
+	// (the fakestorage executor).
+	HostHelperStorage = "storage"
 )
 
 // ErrDevOnly is returned when a release build is asked for a
@@ -181,7 +186,8 @@ type Config struct {
 	// helpers at start (development builds only): unset or HostHelperOff,
 	// nothing; HostHelperIdentify, ask each helper who it is and refuse to
 	// start unless every one authenticates as root and matches the
-	// protocol version and the helper configuration.
+	// protocol version and the helper configuration; HostHelperStorage,
+	// identify them, then wire them into the local storage.
 	DevHostHelper string
 }
 
@@ -203,7 +209,7 @@ func Register(fs *flag.FlagSet) *Config {
 	fs.IntVar(&c.AuditRetainEvents, FlagAuditRetainEvents, 0, "development builds only: the newest audit events the operation store keeps (0: 100000); the system journal keeps every event")
 	fs.Int64Var(&c.AuditRetainBytes, FlagAuditRetainBytes, 0, "development builds only: the record bytes of the audit events the operation store keeps (0: 32 MiB)")
 	fs.StringVar(&c.DevStorageConfig, FlagDevStorageConfig, "", "development builds only: the local storage configuration file (pools, image sources, VM uid range) of the fakestorage executor")
-	fs.StringVar(&c.DevHostHelper, FlagDevHostHelper, "", "development builds only: off, or identify (at start, identify the privileged host helpers and refuse to start unless each one authenticates and matches)")
+	fs.StringVar(&c.DevHostHelper, FlagDevHostHelper, "", "development builds only: off; identify (at start, identify the privileged host helpers and refuse to start unless each one authenticates and matches); or storage (identify them, then run the VM scope watcher and set the local storage's per-binding project quotas and labels through them; needs --executor=fakestorage)")
 	return c
 }
 
@@ -263,8 +269,14 @@ func (c *Config) Validate() error {
 		if !DevBuild {
 			return fmt.Errorf("--%s: %w", FlagDevHostHelper, ErrDevOnly)
 		}
-		if c.DevHostHelper != HostHelperOff && c.DevHostHelper != HostHelperIdentify {
-			return fmt.Errorf("--%s=%q is not %s or %s", FlagDevHostHelper, c.DevHostHelper, HostHelperOff, HostHelperIdentify)
+		switch c.DevHostHelper {
+		case HostHelperOff, HostHelperIdentify:
+		case HostHelperStorage:
+			if c.Executor != ExecutorFakeStorage {
+				return fmt.Errorf("--%s=%s needs --%s=%s", FlagDevHostHelper, HostHelperStorage, FlagExecutor, ExecutorFakeStorage)
+			}
+		default:
+			return fmt.Errorf("--%s=%q is not %s, %s or %s", FlagDevHostHelper, c.DevHostHelper, HostHelperOff, HostHelperIdentify, HostHelperStorage)
 		}
 	}
 	for name, v := range map[string]int64{FlagAuditRetainEvents: int64(c.AuditRetainEvents), FlagAuditRetainBytes: c.AuditRetainBytes} {

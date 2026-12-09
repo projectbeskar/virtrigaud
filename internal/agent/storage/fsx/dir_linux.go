@@ -95,9 +95,21 @@ func (f *File) FSUUID() ([16]byte, error) {
 // FS_IOC_FSGETXATTR ioctl (a read; it needs no privilege). A filesystem that
 // does not implement the ioctl gives an error wrapping ErrUnsupported.
 func (f *File) ProjectID() (uint32, error) {
+	id, _, err := f.ProjectAttr()
+	return id, err
+}
+
+// fsXflagProjinherit is FS_XFLAG_PROJINHERIT.
+const fsXflagProjinherit = 0x200
+
+// ProjectAttr returns the project identifier of the inode and whether it
+// carries the project inheritance flag, through FS_IOC_FSGETXATTR (a read;
+// it needs no privilege). A filesystem that does not implement the ioctl
+// gives an error wrapping ErrUnsupported.
+func (f *File) ProjectAttr() (uint32, bool, error) {
 	fd, done, err := f.use()
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer done()
 	// struct fsxattr: fsx_xflags, fsx_extsize, fsx_nextents, fsx_projid,
@@ -106,11 +118,14 @@ func (f *File) ProjectID() (uint32, error) {
 	f.r.note("ioctl-fsgetxattr", "")
 	if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), fsIocFSGetXattr, uintptr(unsafe.Pointer(&buf[0]))); e != 0 {
 		if unsupportedIoctl(e) {
-			return 0, fmt.Errorf("%w: FS_IOC_FSGETXATTR: %w", ErrUnsupported, e)
+			return 0, false, fmt.Errorf("%w: FS_IOC_FSGETXATTR: %w", ErrUnsupported, e)
 		}
-		return 0, fmt.Errorf("FS_IOC_FSGETXATTR on %q: %w", f.rel, e)
+		return 0, false, fmt.Errorf("FS_IOC_FSGETXATTR on %q: %w", f.rel, e)
 	}
-	return uint32(buf[12]) | uint32(buf[13])<<8 | uint32(buf[14])<<16 | uint32(buf[15])<<24, nil
+	le := func(i int) uint32 {
+		return uint32(buf[i]) | uint32(buf[i+1])<<8 | uint32(buf[i+2])<<16 | uint32(buf[i+3])<<24
+	}
+	return le(12), le(0)&fsXflagProjinherit != 0, nil
 }
 
 // unsupportedIoctl reports whether e says that the ioctl is not implemented.

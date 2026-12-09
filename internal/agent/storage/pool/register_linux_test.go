@@ -250,6 +250,7 @@ func TestRegisterRefusals(t *testing.T) {
 		h.mntOpts = "rw,prjquota"
 		h.writeMounts()
 		h.o.Profile = ProfileRegulated
+		h.o.QuotasApplied = true
 		h.open()
 		d, err := os.Open(h.dir)
 		require.NoError(t, err)
@@ -260,6 +261,79 @@ func TestRegisterRefusals(t *testing.T) {
 		}
 		h.register()
 		assert.True(t, h.status().Quota)
+
+		// Without the bindings applying quotas the pool reports none.
+		h.o.QuotasApplied = false
+		h.open()
+		h.m.RecoveryDone()
+		assert.False(t, h.status().Quota)
+	})
+}
+
+// A regulated agent keeps a registered pool not ready at start when it was
+// registered without project quotas (a standard agent registered it) or its
+// mount no longer enforces them (guard pool-regulated-prjquota-start).
+func TestStartupRegulatedNeedsProjectQuotas(t *testing.T) {
+	encrypt := func(h *hx) {
+		require.NoError(t, os.WriteFile(filepath.Join(h.sys.paths.Sys, "devices/virtual/block/dm-7/dm/uuid"), []byte("CRYPT-LUKS2-0011-pool\n"), 0o644))
+	}
+	t.Run("registered without project quotas", func(t *testing.T) {
+		h := newHx(t)
+		encrypt(h)
+		h.register()
+		h.o.Profile = ProfileRegulated
+		h.open()
+		h.m.RecoveryDone()
+		st := h.status()
+		assert.False(t, st.Ready)
+		assert.Equal(t, ReasonUnsupportedFS, st.Reason)
+		assert.Equal(t, detailNoPrjquota, st.Detail)
+	})
+	t.Run("remounted without enforcement", func(t *testing.T) {
+		h := newHx(t)
+		encrypt(h)
+		h.mntOpts = "rw,prjquota"
+		h.writeMounts()
+		h.o.Profile = ProfileRegulated
+		h.open()
+		d, err := os.Open(h.dir)
+		require.NoError(t, err)
+		_, _, errno := unix.Syscall(unix.SYS_IOCTL, d.Fd(), 0x801c581f, uintptr(0))
+		_ = d.Close()
+		if errno == unix.ENOTTY || errno == unix.EOPNOTSUPP {
+			t.Skip("FS_IOC_FSGETXATTR is not available on the runner filesystem")
+		}
+		h.register()
+		h.mntOpts = "rw,prjquota,pqnoenforce"
+		h.writeMounts()
+		h.open()
+		h.m.RecoveryDone()
+		st := h.status()
+		assert.False(t, st.Ready)
+		assert.Equal(t, detailNoPrjquota, st.Detail)
+
+		// The standard profile serves the same pool, and reports no quota
+		// even with the bindings applying quotas: the mount no longer
+		// enforces them (read now, not at registration).
+		h.o.Profile = ProfileStandard
+		h.o.QuotasApplied = true
+		h.open()
+		h.m.RecoveryDone()
+		st = h.status()
+		assert.True(t, st.Ready, st.Detail)
+		assert.False(t, st.Quota)
+		enforced, err := h.m.QuotaEnforced(testPool)
+		require.NoError(t, err)
+		assert.False(t, enforced)
+
+		// Mounted with enforcement again: reported as enforced at the call.
+		h.mntOpts = "rw,prjquota"
+		h.writeMounts()
+		enforced, err = h.m.QuotaEnforced(testPool)
+		require.NoError(t, err)
+		assert.True(t, enforced)
+		_, err = h.m.QuotaEnforced("pool-other")
+		assert.Error(t, err)
 	})
 }
 

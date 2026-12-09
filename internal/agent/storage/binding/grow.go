@@ -593,8 +593,39 @@ func (r *resizeRun) steps(ctx context.Context) error {
 			return notPerformed(ReasonGrowReverted, nil)
 		}
 	}
+	// A live offline grow raises the binding's quota before the disk
+	// grows. An online grow's limit was raised before the VMM grew the disk
+	// (PrepareOnlineGrow); when it still needs raising, the disk is already
+	// larger, so a failed raise holds the grow for a retry (the retry and
+	// recovery raise it too) instead of ending it not performed.
+	quotaFirst := !guard.Off(guard.StorageGrowQuotaFirst)
+	onlineHold := r.online && !guard.Off(guard.StorageOnlineGrowQuotaFirst)
+	doRaise := !r.frozen && (!noExtend || onlineHold)
+	raise := func() error {
+		err := r.raiseQuota(ctx, br)
+		var se *Error
+		if err != nil && onlineHold && errors.As(err, &se) && se.Definite {
+			// A refusal no retry clears holds for an operator; any other
+			// is retried.
+			if permanentQuotaRefusal(se) && !guard.Off(guard.StorageOnlineGrowPermanentHold) {
+				return inDoubt(string(HoldQuotaRefused), err)
+			}
+			return inDoubt(string(HoldQuotaUnavailable), err)
+		}
+		return err
+	}
+	if doRaise && quotaFirst {
+		if err := raise(); err != nil {
+			return err
+		}
+	}
 	if truncate {
 		if err := r.extend(ctx, disk); err != nil {
+			return err
+		}
+	}
+	if doRaise && !quotaFirst {
+		if err := raise(); err != nil {
 			return err
 		}
 	}
@@ -805,7 +836,7 @@ func clearOpenResize(tx *journal.Tx, vm string, b []byte, ref StepRef) error {
 // need an operator.
 func retryableHold(reason string) bool {
 	switch HoldReason(reason) {
-	case HoldFsyncError, HoldPoolNotReady, HoldUnverifiable, HoldBindingMissing:
+	case HoldFsyncError, HoldPoolNotReady, HoldUnverifiable, HoldBindingMissing, HoldQuotaUnavailable:
 		return true
 	}
 	return false

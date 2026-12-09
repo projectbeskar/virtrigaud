@@ -43,7 +43,7 @@ func TestBuckets_NoneReserved(t *testing.T) {
 		assert.False(t, seen[b], "duplicate %s", b)
 		seen[b] = true
 	}
-	assert.Len(t, storage.Buckets(), 6)
+	assert.Len(t, storage.Buckets(), 7)
 }
 
 func TestKeys_Layouts(t *testing.T) {

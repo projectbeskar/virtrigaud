@@ -684,7 +684,8 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	d.log.Info("host checks passed", "host", creds.Identity.HostURI)
 	// The privileged host helpers (development builds, when asked): each
 	// one must authenticate and match before the agent serves anything.
-	if err := d.checkHostHelpers(ctx); err != nil {
+	helpers, err := d.checkHostHelpers(ctx)
+	if err != nil {
 		d.log.Error(err, "start refused", "reason", hostcheck.ReasonUnsupportedHost)
 		return fmt.Errorf("%w: %s: %v", ErrStartRefused, hostcheck.ReasonUnsupportedHost, err)
 	}
@@ -704,7 +705,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	// The fakestorage executor's local storage (development builds): its
 	// buckets, its discard hook and its step deadlines go into the store's
 	// options.
-	stor, err := d.newStorage()
+	stor, err := d.newStorage(helpers)
 	if err != nil {
 		d.log.Error(err, "start refused", "reason", ReasonStorageConfig)
 		return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonStorageConfig, err)
@@ -713,8 +714,8 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	var opened *opstore.Store
 	deadlines := stor.stepDeadlines(d.o.StepDeadlines)
 	st, err := opstore.Open(ctx, opstore.Options{
-		Journal: stor.journalOptions(journal.Options{Dir: d.o.Config.StateDir, FS: d.o.JournalFS, Events: d.journalEvent,
-			Hooks: hooks, AnchorRotateBytes: rotate, LedgerRetention: config.DevBuild}),
+		Journal: scopeJournalOptions(d.o.Config.DevHostHelper, stor.journalOptions(journal.Options{Dir: d.o.Config.StateDir, FS: d.o.JournalFS, Events: d.journalEvent,
+			Hooks: hooks, AnchorRotateBytes: rotate, LedgerRetention: config.DevBuild})),
 		Executor: d.o.Executor,
 		BeforeDiscard: stor.beforeDiscard(func() *journal.Store {
 			if opened == nil {

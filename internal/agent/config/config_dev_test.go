@@ -57,13 +57,20 @@ func TestDevBuildSettings(t *testing.T) {
 	}
 }
 
-// TestHelperFlagDev: a development build accepts off and identify for the
-// host helper flag and refuses anything else.
+// TestHelperFlagDev: a development build accepts off, identify and (with
+// the fakestorage executor) storage for the host helper flag and refuses
+// anything else.
 func TestHelperFlagDev(t *testing.T) {
 	for _, v := range []string{config.HostHelperOff, config.HostHelperIdentify} {
 		if err := parse(t, "--dev-host-helper="+v).Validate(); err != nil {
 			t.Errorf("--dev-host-helper=%s: %v", v, err)
 		}
+	}
+	if err := parse(t, "--dev-host-helper=storage").Validate(); err == nil {
+		t.Error("--dev-host-helper=storage accepted without the fakestorage executor")
+	}
+	if err := parse(t, "--dev-host-helper=storage", "--executor=fakestorage", "--dev-storage-config=/etc/virtrigaud/storage.json").Validate(); err != nil {
+		t.Errorf("--dev-host-helper=storage --executor=fakestorage: %v", err)
 	}
 	if err := parse(t, "--dev-host-helper=on").Validate(); err == nil {
 		t.Error("--dev-host-helper=on accepted")

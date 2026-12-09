@@ -73,6 +73,8 @@ type Pools struct {
 	bumpFault  error
 	bumpCrash  bool
 	repairs    int
+	quota      bool
+	unenforced bool
 }
 
 // NewPools creates the pool directory under a test temporary directory.
@@ -132,6 +134,29 @@ func (p *Pools) SetState(ready, recovering bool) {
 	p.smu.Lock()
 	defer p.smu.Unlock()
 	p.ready, p.recovering = ready, recovering
+}
+
+// SetQuota sets whether the pool reports per-binding project quotas.
+func (p *Pools) SetQuota(on bool) {
+	p.smu.Lock()
+	defer p.smu.Unlock()
+	p.quota = on
+}
+
+// SetUnenforced makes QuotaEnforced report false (a remount without
+// enforced project quotas since start).
+func (p *Pools) SetUnenforced(on bool) {
+	p.smu.Lock()
+	defer p.smu.Unlock()
+	p.unenforced = on
+}
+
+// QuotaEnforced reports whether the pool reports quotas and its mount was
+// not made unenforced.
+func (p *Pools) QuotaEnforced(string) (bool, error) {
+	p.smu.Lock()
+	defer p.smu.Unlock()
+	return p.quota && !p.unenforced, nil
 }
 
 // SetFree sets the free space Space reports.
@@ -282,7 +307,7 @@ func (p *Pools) PoolStatus(name string) (pool.Status, bool) {
 	}
 	p.smu.Lock()
 	defer p.smu.Unlock()
-	st := pool.Status{Name: PoolName, Path: p.dir, Ready: p.ready, Reason: pool.ReasonReady, PoolUUID: PoolUUID}
+	st := pool.Status{Name: PoolName, Path: p.dir, Ready: p.ready, Reason: pool.ReasonReady, PoolUUID: PoolUUID, Quota: p.quota}
 	switch {
 	case p.ready:
 	case p.recovering:

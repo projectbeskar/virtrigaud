@@ -34,6 +34,11 @@ package server
 // races the exit stays queued on it and re-activates the helper; one
 // accepted before the close is served.
 //
+// Steady requests (about other pools, say) could keep the role from ever
+// being idle for that long, so it also has a maximum lifetime
+// (role.FSMaxLifetime): once older, it exits at the first moment no
+// connection is open, with the same clean exit.
+//
 // The scope and vmm roles never exit when idle (role.IdleExit).
 
 import (
@@ -64,14 +69,39 @@ func (s *Server) touch() {
 }
 
 // idleWatch closes the listener once no connection has been open for
-// IdleExit, which ends Serve after the connections it accepted are done.
+// IdleExit, or at the first moment no connection is open after MaxLifetime,
+// which ends Serve after the connections it accepted are done.
 func (s *Server) idleWatch(ctx context.Context, ln *net.UnixListener) {
 	t := time.NewTimer(s.o.IdleExit)
 	defer t.Stop()
+	var life <-chan time.Time
+	if s.o.MaxLifetime > 0 && !guard.Off(guard.HelperFSMaxLifetime) {
+		lt := time.NewTimer(s.o.MaxLifetime)
+		defer lt.Stop()
+		life = lt.C
+	}
+	expired := false
+	exitIfFree := func() bool {
+		s.mu.Lock()
+		free := s.active == 0
+		s.mu.Unlock()
+		if !free {
+			return false
+		}
+		s.o.Log.Info("host helper reached its maximum lifetime; exiting for socket activation to restart it", "role", s.o.Role.String(),
+			"lifetime", s.o.MaxLifetime.String())
+		_ = ln.Close()
+		return true
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-life:
+			life, expired = nil, true
+			if exitIfFree() {
+				return
+			}
 		case <-s.activity:
 			if !t.Stop() {
 				select {
@@ -80,6 +110,9 @@ func (s *Server) idleWatch(ctx context.Context, ln *net.UnixListener) {
 				}
 			}
 			t.Reset(s.o.IdleExit)
+			if expired && exitIfFree() {
+				return
+			}
 		case <-t.C:
 			s.mu.Lock()
 			exiting := s.active == 0 || guard.Off(guard.HelperIdleExitNoConnection)

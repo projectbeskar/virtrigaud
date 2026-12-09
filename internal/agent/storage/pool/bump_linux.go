@@ -374,7 +374,10 @@ func (m *Manager) CommitRepair(ctx context.Context, name string, ref opstore.OpR
 	failed := p.st.Reason == ReasonRecoveryFailed || (p.needRecovery && !guard.Off(guard.PoolRecoveryNeededSticky))
 	m.mu.Unlock()
 	p.repair, p.pending = nil, nil
-	st := statusFromRecord(next)
+	st := m.statusFromRecord(next)
+	m.mu.Lock()
+	st.Quota = st.Quota && p.st.Quota // the mount's enforcement, read at start
+	m.mu.Unlock()
 	if r, d := m.preparePart(p); r != "" {
 		st.Reason, st.Detail = r, d
 	} else {

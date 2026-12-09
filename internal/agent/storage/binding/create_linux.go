@@ -89,6 +89,11 @@ func (m *Manager) PrepareBinding(ctx context.Context, ref StepRef, spec *Binding
 	if err := spec.validate(); err != nil {
 		return notPerformed(ReasonInvalidRequest, err)
 	}
+	if int64(spec.VMUnixUID) == int64(m.o.AgentUID) && !guard.Off(guard.StorageVMUIDNotAgent) {
+		// The agent owns every binding file; a VM uid must never own one
+		// (a project quota does not bind an inode's owner).
+		return notPerformed(ReasonVMUIDIsAgent, nil)
+	}
 	c := &createRun{m: m, ref: ref, spec: spec, name: stagingName(spec.VMUID, spec.BindingID, ref.OpID)}
 	defer c.close()
 	return c.run(ctx)
@@ -153,6 +158,12 @@ type createRun struct {
 
 	publishing bool
 	recheck    string
+
+	// quota is set when the binding gets a per-binding project quota: its
+	// project id (allocated with the intent) and hard limit.
+	quota     bool
+	projectID uint32
+	hard      uint64
 }
 
 func (c *createRun) close() {
@@ -189,6 +200,17 @@ func (c *createRun) run(ctx context.Context) error {
 		return notPerformed(ReasonStorageNotReady, err)
 	}
 	c.root, c.poolUUID, c.poolPath, c.reflink = root, st.PoolUUID, st.Path, st.Reflink
+	c.quota = c.m.o.Quota != nil && st.Quota
+	if c.quota && !guard.Off(guard.StorageQuotaCurrentMount) {
+		// The mount's enforcement now, not only at registration or start:
+		// a pool remounted without it gets no quota (and the regulated
+		// profile refuses below).
+		enforced, err := c.m.o.Pools.QuotaEnforced(s.Pool)
+		c.quota = err == nil && enforced
+	}
+	if c.m.o.RequireQuota && !c.quota && !guard.Off(guard.StorageRegulatedQuota) {
+		return notPerformed(ReasonQuotaUnavailable, errors.New("the regulated profile requires a per-binding project quota on the pool"))
+	}
 	if c.held, err = c.m.lockBinding(ctx, s.VMUID, s.BindingID); err != nil {
 		if ctx.Err() != nil {
 			return notPerformed(ReasonDeadline, err)
@@ -204,6 +226,10 @@ func (c *createRun) run(ctx context.Context) error {
 	intentFirst := !guard.Off(guard.StorageIntentFirst)
 	if intentFirst {
 		if err := c.intent(ctx); err != nil {
+			var se *Error
+			if errors.As(err, &se) {
+				return se
+			}
 			return inDoubt("store", err)
 		}
 	}
@@ -214,7 +240,15 @@ func (c *createRun) run(ctx context.Context) error {
 	if !intentFirst {
 		steps = append(steps, c.intent)
 	}
-	steps = append(steps, c.mkRoot, c.mkData, c.mkSeed, c.syncStaging, c.identify, c.writeReady, c.staged, c.markPublishing)
+	quotaFirst := !guard.Off(guard.StorageQuotaBeforeFiles)
+	if quotaFirst {
+		steps = append(steps, c.setQuota)
+	}
+	steps = append(steps, c.mkRoot, c.mkData, c.mkSeed)
+	if !quotaFirst {
+		steps = append(steps, c.setQuota)
+	}
+	steps = append(steps, c.syncStaging, c.identify, c.writeReady, c.staged, c.markPublishing)
 	for _, step := range steps {
 		if err := step(ctx); err != nil {
 			return c.fail(ctx, err)
@@ -310,7 +344,15 @@ func (c *createRun) intent(ctx context.Context) error {
 	op := &pb.StorageOp{Kind: pb.StorageOpKind_STORAGE_OP_KIND_CREATE, Pool: s.Pool, VmUid: s.VMUID, BindingId: s.BindingID,
 		SubStep: pb.StorageSubStep_STORAGE_SUB_STEP_INTENT, StagingName: c.name,
 		Target: &pb.StorageTarget{Digest: append([]byte(nil), s.Image.Digest[:]...), Format: string(s.Image.Format), SizeBytes: s.RootSize}}
-	if err := c.commit(ctx, "intent", op); err != nil {
+	var extra func(tx *journal.Tx) error
+	if c.quota {
+		extra = c.allocateProjectTx
+	}
+	if err := c.commitWith(ctx, "intent", op, extra); err != nil {
+		var np *noProjectID
+		if errors.As(err, &np) {
+			return notPerformed(ReasonNoProjectID, np.err)
+		}
 		return err
 	}
 	if c.m.crashAt("after-intent") {
@@ -321,11 +363,24 @@ func (c *createRun) intent(ctx context.Context) error {
 
 // commit writes op as the step's record and keeps it as the current one.
 func (c *createRun) commit(ctx context.Context, what string, op *pb.StorageOp) error {
+	return c.commitWith(ctx, what, op, nil)
+}
+
+// commitWith is commit with extra, when set, run first in the same
+// transaction (its error aborts it).
+func (c *createRun) commitWith(ctx context.Context, what string, op *pb.StorageOp, extra func(tx *journal.Tx) error) error {
 	next, ok := proto.Clone(op).(*pb.StorageOp)
 	if !ok {
 		return errors.New("storage record does not clone")
 	}
-	if err := c.m.opCommit(ctx, c.spec.Pool, c.ref, what, func(tx *journal.Tx) error { return putOpTx(tx, c.ref, next) }); err != nil {
+	if err := c.m.opCommit(ctx, c.spec.Pool, c.ref, what, func(tx *journal.Tx) error {
+		if extra != nil {
+			if err := extra(tx); err != nil {
+				return err
+			}
+		}
+		return putOpTx(tx, c.ref, next)
+	}); err != nil {
 		return err
 	}
 	c.rec = next
@@ -451,6 +506,18 @@ func (c *createRun) checkSpace(context.Context) error {
 	need, ok := sumSizes(c.m.o.HeadroomBytes, virtual/100*uint64(c.m.o.HeadroomPercent), uint64(seedSize), alloc) // #nosec G115 -- bounded, positive
 	if !ok && !guard.Off(guard.StorageSizeOverflow) {
 		return notPerformed(ReasonInvalidRequest, errors.New("the binding's space need overflows"))
+	}
+	if c.quota {
+		withSeed, ok := sumSizes(virtual, uint64(seedSize)) // #nosec G115 -- positive
+		if ok {
+			c.hard, ok = quotaHard(withSeed)
+		}
+		if !ok {
+			return notPerformed(ReasonInvalidRequest, errors.New("the binding's quota overflows"))
+		}
+		if c.m.o.QuotaMaxBytes > 0 && c.hard > c.m.o.QuotaMaxBytes {
+			return notPerformed(ReasonInvalidRequest, fmt.Errorf("the binding's quota %d is above the per-binding maximum %d", c.hard, c.m.o.QuotaMaxBytes))
+		}
 	}
 	avail, err := c.m.o.Images.Available(s.Pool)
 	if err != nil {
@@ -685,7 +752,11 @@ func (c *createRun) staged(ctx context.Context) error {
 		op.StagedIdentity = append(op.StagedIdentity, sf.id)
 	}
 	op.Target.SizeBytes = c.rootSize
-	if err := c.commit(ctx, "staged", op); err != nil {
+	var extra func(tx *journal.Tx) error
+	if c.quota {
+		extra = func(tx *journal.Tx) error { return recordHardTx(tx, c.projectID, c.hard) }
+	}
+	if err := c.commitWith(ctx, "staged", op, extra); err != nil {
 		return err
 	}
 	if c.m.crashAt("after-staged") {
@@ -809,6 +880,22 @@ func (c *createRun) discard(ctx context.Context, reason string, cause error) err
 		_ = c.stg.Close()
 		c.stg = nil
 	}
+	// The create's project id (allocated with its intent) is cleared here
+	// and released only in the commit below, after the staging holding its
+	// files is removed.
+	pid, prec, hasProject, err := c.m.projectOf(dctx, c.spec.VMUID, c.spec.BindingID)
+	if err != nil {
+		return inDoubt("store", err)
+	}
+	hasProject = hasProject && ownProject(prec, c.ref)
+	if hasProject {
+		c.m.clearQuota(dctx, c.root, c.spec.Pool, dirStaging+"/"+c.name, pid, c.event("", ""))
+		if guard.Off(guard.StorageProjectReleaseAfterRemoval) {
+			if err := c.m.update(dctx, "project-released", func(tx *journal.Tx) error { return storage.ReleaseProject(tx, pid) }); err != nil {
+				return inDoubt("store", err)
+			}
+		}
+	}
 	if err := c.m.removeStaging(dctx, c.root, c.ref.OpID, []string{c.name}, guard.StorageSyncDiscard); err != nil {
 		if isFault(err) {
 			c.m.recordFault(dctx, c.spec.Pool, c.ref, err)
@@ -816,9 +903,16 @@ func (c *createRun) discard(ctx context.Context, reason string, cause error) err
 		}
 		return inDoubt("discard", err)
 	}
+	if c.m.crashAt("before-not-performed") {
+		return errCrashed
+	}
 	op, _ := proto.Clone(c.rec).(*pb.StorageOp)
 	op.SubStep, op.HoldReason = pb.StorageSubStep_STORAGE_SUB_STEP_NOT_PERFORMED, reason
-	if err := c.commit(dctx, "not-performed", op); err != nil {
+	var release func(tx *journal.Tx) error
+	if hasProject {
+		release = func(tx *journal.Tx) error { return releaseProjectTx(tx, c.spec.VMUID, c.spec.BindingID, true, c.ref) }
+	}
+	if err := c.commitWith(dctx, "not-performed", op, release); err != nil {
 		return inDoubt("store", err)
 	}
 	c.m.audit(c.event("binding_not_performed", reason))

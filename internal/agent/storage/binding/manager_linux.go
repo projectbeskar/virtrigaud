@@ -127,6 +127,9 @@ type hooks struct {
 	// afterBootRetry is called after a boot ran a held grow again, before
 	// it reads the binding back.
 	afterBootRetry func()
+	// readProject, when set, replaces the read of a directory's project id
+	// and inheritance flag.
+	readProject func(f *fsx.File) (uint32, bool, error)
 }
 
 // Manager is the disk bindings of the agent's pools.
@@ -163,6 +166,9 @@ func openWith(o Options, h hooks) (*Manager, error) {
 	}
 	if o.Fence == nil {
 		o.Fence = vmmfence.Unknown{}
+	}
+	if o.Quota != nil && !o.ProjectIDs.Valid() {
+		return nil, errors.New("storage bindings: a quota hook needs a valid project id range")
 	}
 	if o.LockFile == "" {
 		o.LockFile = DefaultLockFile

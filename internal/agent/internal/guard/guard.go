@@ -1265,6 +1265,57 @@ const (
 	HelperIdleExitFSOnly Name = "helper-idle-exit-fs-only"
 	// HelperIdleExitNoConnection: a helper exits when idle only while no connection is open, so an accepted request is always served first.
 	HelperIdleExitNoConnection Name = "helper-idle-exit-no-connection"
+	// HelperFSMaxLifetime: the filesystem helper exits, once no connection is open, after its maximum lifetime even when steady requests never let it go idle, so a pool mounted since its start is eventually seen.
+	HelperFSMaxLifetime Name = "helper-fs-max-lifetime"
+	// FSHelperPoolIdentityBackoff: after a pool identity refusal the agent asks the filesystem helper about that pool again only after a pause longer than the helper's idle exit.
+	FSHelperPoolIdentityBackoff Name = "fshelper-pool-identity-backoff"
+)
+
+// The guards of per-binding project quotas and labels (development builds
+// only).
+const (
+	// StorageRegulatedQuota: a regulated agent refuses a create on a pool where the per-binding project quota cannot be set.
+	StorageRegulatedQuota Name = "storage-regulated-quota"
+	// StorageQuotaBeforeFiles: a staged binding directory gets its project id and hard limit before any file is created in it.
+	StorageQuotaBeforeFiles Name = "storage-quota-before-files"
+	// StorageProjectReleaseAfterRemoval: a binding's project id is released only in a commit after every directory holding its files was removed.
+	StorageProjectReleaseAfterRemoval Name = "storage-project-release-after-removal"
+	// StorageQuotaNeverLowered: a grow only raises a binding's hard limit, never lowers it.
+	StorageQuotaNeverLowered Name = "storage-quota-never-lowered"
+	// StorageGrowQuotaFirst: an offline grow raises the binding's hard limit before it extends the disk.
+	StorageGrowQuotaFirst Name = "storage-grow-quota-first"
+	// StorageVMUIDNotAgent: a create refuses a VM unix uid equal to the agent's own uid, so a VM uid never owns a binding file.
+	StorageVMUIDNotAgent Name = "storage-vm-uid-not-agent"
+	// PoolRegulatedPrjquotaStart: a regulated agent keeps a registered pool not ready at start when its mount no longer enforces project quotas.
+	PoolRegulatedPrjquotaStart Name = "pool-regulated-prjquota-start"
+	// RunnerMountOrderGate: a helper runner refuses to spawn a workload onto a pool the VM scope is not ordered after.
+	RunnerMountOrderGate Name = "runner-mount-order-gate"
+	// HelperIdentifyBeforeWatcher: the agent identifies every host helper before the scope watcher's first pass.
+	HelperIdentifyBeforeWatcher Name = "helper-identify-before-watcher"
+	// ScopeJournalOptionsKept: a development agent opens its store with the scope records' options whatever its host helper mode, so a store holding a scope record keeps opening.
+	ScopeJournalOptionsKept Name = "scope-journal-options-kept"
+	// HelperFSQuotaEnforced: the filesystem helper sets a project limit only on a pool whose mount enforces project quotas.
+	HelperFSQuotaEnforced Name = "helper-fs-quota-enforced"
+	// StorageRegulatedGrowNeedsProject: a regulated agent refuses to grow, or boot, a binding that has no project quota.
+	StorageRegulatedGrowNeedsProject Name = "storage-regulated-grow-needs-project"
+	// StorageQuotaCurrentMount: a binding gets a project quota only while the pool's mount enforces project quotas now, not only at registration.
+	StorageQuotaCurrentMount Name = "storage-quota-current-mount"
+	// StorageOnlineGrowQuotaFirst: an online grow raises the binding's limit before the VMM grows the disk, and a failed raise after the disk grew holds.
+	StorageOnlineGrowQuotaFirst Name = "storage-online-grow-quota-first"
+	// StorageGrowIntendedHard: a grow records the limit it is about to set before it sets it, so a later grow never lowers it.
+	StorageGrowIntendedHard Name = "storage-grow-intended-hard"
+	// StorageQuotaReadback: under the regulated profile the staged directory's project id and inheritance flag are read back after the limit is set.
+	StorageQuotaReadback Name = "storage-quota-readback"
+	// RunnerPoolDevice: a helper workload's files must live on the device of the pool the request names.
+	RunnerPoolDevice Name = "runner-pool-device"
+	// ScopeMountOrderParse: a scope mount order that may have been cut, or names the pool's unit as missing, never counts as covering the pool.
+	ScopeMountOrderParse Name = "scope-mount-order-parse"
+	// StorageOnlineGrowPermanentHold: an online grow whose limit can never be raised holds for an operator instead of being retried forever.
+	StorageOnlineGrowPermanentHold Name = "storage-online-grow-permanent-hold"
+	// StorageGrowUnenforcedRefused: a grow of a binding that has a project id is refused while its pool's mount does not enforce project quotas, whatever the profile.
+	StorageGrowUnenforcedRefused Name = "storage-grow-unenforced-refused"
+	// HelperFSQuotaLive: the filesystem helper asks the filesystem itself whether project quotas are enforced before it sets a limit.
+	HelperFSQuotaLive Name = "helper-fs-quota-live"
 )
 
 // The guards of the VM scope, its leaves and the real fence (development
@@ -1530,5 +1581,12 @@ func All() []Name {
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
+		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
+		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
+		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,
+		HelperIdentifyBeforeWatcher, ScopeJournalOptionsKept,
+		HelperFSQuotaEnforced, StorageRegulatedGrowNeedsProject, StorageQuotaCurrentMount, StorageOnlineGrowQuotaFirst,
+		StorageGrowIntendedHard, StorageQuotaReadback, RunnerPoolDevice, ScopeMountOrderParse,
+		StorageOnlineGrowPermanentHold, StorageGrowUnenforcedRefused, HelperFSQuotaLive,
 	}
 }

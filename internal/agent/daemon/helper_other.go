@@ -23,14 +23,21 @@ import (
 	"errors"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 )
+
+// hostHelpers: no host helpers in this build or platform.
+type hostHelpers struct{}
 
 // checkHostHelpers: a release build (which refuses the flag) and a
 // development build on a platform other than Linux have no host helpers;
 // asking to identify them is refused rather than ignored.
-func (d *daemon) checkHostHelpers(context.Context) error {
-	if d.o.Config.DevHostHelper == config.HostHelperIdentify {
-		return errors.New("host helpers are not supported by this build or platform")
+func (d *daemon) checkHostHelpers(context.Context) (*hostHelpers, error) {
+	if m := d.o.Config.DevHostHelper; m == config.HostHelperIdentify || m == config.HostHelperStorage {
+		return nil, errors.New("host helpers are not supported by this build or platform")
 	}
-	return nil
+	return nil, nil
 }
+
+// scopeJournalOptions: no VM scope records in this build or platform.
+func scopeJournalOptions(_ string, o journal.Options) journal.Options { return o }

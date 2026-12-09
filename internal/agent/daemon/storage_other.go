@@ -32,7 +32,7 @@ import (
 // platform other than Linux) has no local storage.
 type agentStorage struct{}
 
-func (d *daemon) newStorage() (*agentStorage, error) { return nil, nil }
+func (d *daemon) newStorage(*hostHelpers) (*agentStorage, error) { return nil, nil }
 
 func (s *agentStorage) journalOptions(o journal.Options) journal.Options { return o }
 

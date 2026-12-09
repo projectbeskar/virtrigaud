@@ -67,6 +67,9 @@ type agentStorage struct {
 	sc    *config.StorageConfig
 	exec  *fakestorage.Executor
 	fence vmmfence.Fence
+	// helpers are the identified host helpers (--dev-host-helper=storage),
+	// nil otherwise.
+	helpers *hostHelpers
 
 	locks    *fsx.Root
 	pools    *pool.Manager
@@ -86,7 +89,7 @@ type agentStorage struct {
 
 // newStorage returns the agent's storage when its executor is fakestorage,
 // nil otherwise.
-func (d *daemon) newStorage() (*agentStorage, error) {
+func (d *daemon) newStorage(helpers *hostHelpers) (*agentStorage, error) {
 	exec, ok := d.o.Executor.(*fakestorage.Executor)
 	if !ok {
 		return nil, nil
@@ -99,7 +102,7 @@ func (d *daemon) newStorage() (*agentStorage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &agentStorage{d: d, sc: sc, exec: exec, fence: fence}, nil
+	return &agentStorage{d: d, sc: sc, exec: exec, fence: fence, helpers: helpers}, nil
 }
 
 // journalOptions adds the storage buckets and schema to the store's options.
@@ -200,8 +203,19 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		cfgs = append(cfgs, pool.Config{Name: p.Name, Path: p.Path})
 	}
 	profile := pool.Profile(s.sc.Profile)
+	// The host helpers (--dev-host-helper=storage): the scope watcher's
+	// first pass runs now, after every helper identified; the filesystem
+	// helper sets the bindings' project quotas and labels.
+	hooks, err := s.helpers.storageHooks(s.sc, os.Geteuid())
+	if err != nil {
+		return fmt.Errorf("the host helpers' storage wiring: %w", err)
+	}
+	if err := s.helpers.startWatcher(ctx, j); err != nil {
+		return fmt.Errorf("the VM scope watcher: %w", err)
+	}
 	pm, err := pool.Open(ctx, pool.Options{Journal: j, Pools: cfgs, Profile: profile, Evidence: fenceEvidence{f: s.fence},
-		StateDir: d.o.Config.StateDir, Log: log.WithName("pool"),
+		QuotasApplied: hooks.quota != nil,
+		StateDir:      d.o.Config.StateDir, Log: log.WithName("pool"),
 		Audit: func(ev pool.AuditEvent) {
 			log.Info("pool audit", "event", ev.Event, "pool", ev.Pool, "result", ev.Result, "reason", string(ev.Reason), "detail", ev.Detail)
 		}})
@@ -230,8 +244,13 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	if s.locks, err = fsx.OpenRoot(d.o.Config.StateDir, fsx.Options{}); err != nil {
 		return fmt.Errorf("open the state directory: %w", err)
 	}
+	var labeler fsx.Labeler
+	if hooks.labeler != nil {
+		labeler = hooks.labeler
+	}
 	if s.bindings, err = binding.Open(ctx, binding.Options{Journal: j, Pools: pm, Images: s.cache, Fence: s.fence, Locks: s.locks,
 		AgentUID: -1, Log: log.WithName("bindings"),
+		Quota: hooks.quota, ProjectIDs: hooks.projects, QuotaMaxBytes: hooks.maxBytes, RequireQuota: requireQuota(s.sc), Labeler: labeler, LabelFor: hooks.labelFor,
 		Audit: func(ev binding.AuditEvent) {
 			log.Info("binding audit", "event", ev.Event, "pool", ev.Pool, "vm", ev.VM, "binding", ev.Binding, "op", ev.Op, "reason", ev.Reason)
 		}}); err != nil {
@@ -556,6 +575,7 @@ func (s *agentStorage) close(ctx context.Context) {
 	if s.stop != nil {
 		s.stop()
 	}
+	s.helpers.stop(ctx)
 	if s.admin != nil {
 		_ = s.admin.Close()
 	}

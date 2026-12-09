@@ -216,11 +216,11 @@ func TestRunQemuImgEndToEnd(t *testing.T) {
 	}
 	hs.vmm.files = []string{qcow2, outPath}
 	lh := &launcherHelper{fakeHelper: hs.h, spawn: launcherSpawn(t, dir)}
-	r, err := newRunner(lh, hs.r.fence, osFileOps())
+	r, err := newRunner(lh, hs0Gate, hs.r.fence, osFileOps())
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.Run(context.Background(), Request{OpID: [16]byte{0xe2, 0xe}, Workload: QemuImgConvert, Format: "qcow2",
+	res, err := r.Run(context.Background(), Request{OpID: [16]byte{0xe2, 0xe}, Pool: testGatePool, Workload: QemuImgConvert, Format: "qcow2",
 		Source: src, Output: out, OutputSize: uint64(len(data))})
 	if err != nil {
 		t.Fatalf("%v\nstderr:\n%s", err, res.Stderr)
@@ -239,7 +239,7 @@ func TestRunQemuImgEndToEnd(t *testing.T) {
 	}
 
 	// The same through info: qemu-img's JSON on stdout.
-	res, err = r.Run(context.Background(), Request{OpID: [16]byte{0xe2, 0xf}, Workload: QemuImgInfo, Format: "qcow2", Source: src})
+	res, err = r.Run(context.Background(), Request{OpID: [16]byte{0xe2, 0xf}, Pool: testGatePool, Workload: QemuImgInfo, Format: "qcow2", Source: src})
 	if err != nil || !bytes.Contains(res.Stdout, []byte(`"virtual-size": 4194304`)) {
 		t.Fatalf("info: %v\nstdout:\n%s\nstderr:\n%s", err, res.Stdout, res.Stderr)
 	}

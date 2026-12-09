@@ -5,6 +5,119 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-09 12:30] - Per-binding project quotas: permanent online grow refusals, unenforced grows and the live quota state (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/storage/binding/grow.go`, `quota_linux.go`, `api.go`: Online grows now split quota refusals by whether a retry can clear them.
+  - A refusal no retry can clear holds with the new, non-retryable `quota_refused`, which needs an operator. This covers a limit above the helper's per-binding maximum, and a binding without a project id under the regulated profile.
+  - Causes that may clear keep the retryable `quota_unavailable`. These are the helper being unavailable or paused, and the mount not enforcing quotas.
+- `internal/agent/storage/binding/quota_linux.go`: A binding that has a project id is not grown while its pool's mount does not enforce project quotas (`QUOTA_UNAVAILABLE`, whatever the profile). Otherwise a disk grown past its unraised limit would fail its writes once enforcement returned.
+- `internal/agent/hostsup/server/fs_linux.go`, `fs_sys_linux.go`: Before every limit, the filesystem helper also asks the filesystem for its live quota state (`quotactl_fd` `Q_XGETQSTATV`, no privilege needed). It refuses (`quota_not_enforced`) unless project limits are enforced; a read error refuses too. This catches ext4 after `quotaoff -P`, whose mount options still say `prjquota`.
+- `internal/agent/internal/guard`: Guards `storage-online-grow-permanent-hold`, `storage-grow-unenforced-refused` and `helper-fs-quota-live`, each killed by its tests.
+- Tests:
+  - permanent and transient online refusals;
+  - the unenforced grow refusal and its recovery;
+  - the helper's live-state refusal, including a read error;
+  - the size of `fs_quota_statv`.
+
+### Changed
+- `docs/per-host-agent-development.md`, `internal/agent/storage/pool/manager_linux.go`:
+  - the two online-grow hold kinds;
+  - the unenforced grow refusal;
+  - the residual that the agent reads mount options only (ext4 `quotaoff -P`), covered by the helper's live check;
+  - a binding created before root switched quotas off stays unbounded (switching quotas off takes host root).
+
+### Why
+The re-review found three gaps:
+- permanent refusals were retried forever with no operator signal;
+- a standard grow could leave a disk past its limit;
+- the mount options alone could miss enforcement being switched off.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-09 10:10] - Per-binding project quotas: enforcement, online grows and regulated bindings without a quota (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/storage/binding`: Under the regulated profile, a binding without a project id (created before the host required quotas) is refused grows and boots (`QUOTA_UNAVAILABLE`) and reported at each recovery (`binding_without_quota`).
+- `internal/agent/storage/pool`, `internal/agent/storage/binding`: A pool reports `quota` only while its mount enforces project quotas, and each create and grow reads the mount table again (`Pools.QuotaEnforced`). A pool remounted with `pqnoenforce` or without `prjquota` gets no new quota under the standard profile and is refused under the regulated one.
+- `internal/agent/hostsup/server/fs_linux.go`, `internal/agent/hostsup/role/fs.go`: `SET_PROJECT_QUOTA` is refused (`UNSUPPORTED_HOST`, `quota_not_enforced`) on a pool whose mount does not enforce project quotas.
+- `internal/agent/storage/binding`: Online grows.
+  - New `PrepareOnlineGrow` raises the limit before the VMM grows the disk.
+  - When `RecordOnlineGrow` still has to raise it, a failed raise holds the grow (`quota_unavailable`, retryable) instead of ending it not performed while the disk is already larger.
+- `internal/agent/journal/journalpb/journal.proto`, `internal/agent/storage/binding`: A raise records the limit it is about to set (`intended_hard_bytes`) before asking the helper. A later raise never sets less than any recorded limit.
+- `internal/agent/storage/binding`, `internal/agent/storage/fsx`: Under the regulated profile, the staged directory's project id and inheritance flag are read back after the set (`File.ProjectAttr`), and a create is refused on a mismatch. A binding whose limit would exceed the helper's per-binding maximum is now `INVALID_REQUEST` instead of `QUOTA_UNAVAILABLE`.
+- `internal/agent/storage/helper/runner_linux.go`: Every file of a helper workload must be on the device of the pool its request names (`PoolGate.PoolDevice`, `ErrPoolMismatch`). No agent code runs a helper workload yet, so nothing spawns through the gate today.
+- `internal/agent/hostsup/scopewatch/watcher_linux.go`: A pass that creates the scope now notes its mount order.
+- `internal/agent/internal/guard`: Guards `helper-fs-quota-enforced`, `storage-regulated-grow-needs-project`, `storage-quota-current-mount`, `storage-online-grow-quota-first`, `storage-grow-intended-hard`, `storage-quota-readback`, `runner-pool-device` and `scope-mount-order-parse`, each killed by its tests.
+- Tests:
+  - a crash before the not-performed commit and before the delete terminal;
+  - the refusal of an id held by another create;
+  - the helper's enforcement refusal;
+  - the pool's current enforcement;
+  - the runner's device check;
+  - the watcher's create path.
+
+### Changed
+- `docs/per-host-agent-development.md`:
+  - enforcement, online grows, intended limits and the regulated handling of bindings without a quota;
+  - the helper's `quota_not_enforced` refusal;
+  - the spawn gate is not used by any spawn yet;
+  - the lifetime exit needs a moment with no connection open, and the agent's client holds one connection per request only.
+
+### Why
+The review found the following gaps:
+- a regulated host could grow or boot bindings without quotas;
+- the quota status could trust a stale mount;
+- an online grow could leave the guest above its limit;
+- a crashed raise could later be lowered;
+- the runner trusted the named pool.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-09 09:20] - Per-binding project quotas and labels through the host helper (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/journal/journalpb/journal.proto`, `internal/agent/storage/projects.go`: A storage bucket `stor_projects` holds the filesystem project id each binding was given (keyed by id; pool, VM, binding, creating operation, last hard limit). Allocation takes the lowest free id of the configured range, idempotent per create; a binding still holding another create's id is refused. Release is explicit.
+- `internal/agent/storage/binding/quota_linux.go`, `create_linux.go`, `grow.go`, `delete_linux.go`: Per-binding project quotas (`Options.Quota`, `ProjectIDs`, `RequireQuota`).
+  - A create on a pool that reports quotas allocates its project id with its intent. It has the host helper set the id and a hard limit (virtual sizes plus 1 %, at least 64 MiB) on the staged directory before any file exists.
+  - An offline grow raises the limit before it extends the disk; an online grow raises it before it records the grow. A grow never lowers a limit.
+  - A create that is not performed clears the limit, removes its staging and releases the id in the commit that records it not performed. A delete clears the trashed directory's limit and releases the id in its terminal, after the trash entry is removed. A create or delete that holds keeps the id.
+  - New not-performed reasons: `QUOTA_UNAVAILABLE`, `NO_PROJECT_ID`, `VM_UID_IS_AGENT`. A create now refuses a VM uid equal to the agent's.
+- `internal/agent/storage/fshelper/backoff_linux.go`: After the filesystem helper refuses a pool for its identity, the agent asks nothing about that pool for twice the helper's idle exit.
+- `internal/agent/hostsup/role/fs.go`, `internal/agent/hostsup/server/idle_linux.go`, `cmd/vrtg-helper/main.go`: The filesystem role has a ten-minute maximum lifetime. Once older, it exits at the first moment no connection is open, so steady requests cannot keep a stale view of the pools' mounts alive.
+- `internal/agent/storage/helper/runner_linux.go`: A helper workload request names its pool. The runner needs a pool gate and refuses a pool the gate does not allow, before any slot or ACL change.
+- `internal/agent/hostsup/scopewatch/watcher_linux.go`, `internal/agent/hostsup/client/vm_linux.go`: `MountOrderCovers` allows a pool only while the scope is verified and ordered after the pool's mount unit. An order it cannot decide is refused.
+- `internal/agent/config/config.go`, `internal/agent/daemon/hostwiring_dev.go`: `--dev-host-helper=storage` (needs `--executor=fakestorage`). The agent identifies every helper first, then starts the scope watcher (its first pass after identification only). The filesystem role sets the bindings' quotas (the helper configuration's project id range; the regulated profile requires them) and labels (a distinct category pair per VM uid; a uid it cannot label is refused). The local storage refuses to start when the agent's uid is inside a VM uid range. It exposes the spawn gate a helper runner takes.
+- `internal/agent/storage/label/pair.go`: `Map.Pairs` and `Map.PairFor`, the distinct category pair of a VM index.
+- `internal/agent/internal/guard`: Guards `storage-regulated-quota`, `storage-quota-before-files`, `storage-project-release-after-removal`, `storage-quota-never-lowered`, `storage-grow-quota-first`, `storage-vm-uid-not-agent`, `pool-regulated-prjquota-start`, `runner-mount-order-gate`, `helper-identify-before-watcher`, `scope-journal-options-kept`, `helper-fs-max-lifetime` and `fshelper-pool-identity-backoff`, each killed by its tests.
+- Tests with fake helpers for every behaviour above: allocation, release and reuse; a release held back while a removal failed or a delete stopped after the rename; the regulated refusal; the order of the limit against the first file and against the grow's truncate; never lowering; the backoff; the maximum lifetime; the spawn gate; the identify-then-watch order; the store reopening without the flag.
+
+### Changed
+- `internal/agent/storage/pool`: A regulated agent also keeps a registered pool not ready at start when it was registered without project quotas or its mount no longer enforces them (`no_prjquota`). A pool's `quota` status now means per-binding quotas are applied (enforced on the mount and set through the helper); a standard agent without the helper reports `false`.
+- `internal/agent/daemon/daemon.go`: A development agent always opens its store with the VM scope records' schema, so a store holding a scope record keeps opening without `--dev-host-helper=storage`.
+- `packaging/systemd/vrtg-helper-fs.service`: The start-limit comment counts the maximum-lifetime exit.
+- `docs/per-host-agent-development.md`: Per-binding project quotas and labels, `--dev-host-helper=storage`, the regulated start-up quota rule and the pool `quota` status, the filesystem role's maximum lifetime and the agent's backoff, and the threat-model notes. Quotas are not a boundary against the agent itself, and VM uids never own binding files.
+
+### Why
+A VM with write access to its disks can fill a pool for every other VM on it; a per-binding project quota set through the privileged helper bounds that, and the regulated profile requires it. The mount-view, identification and store-opening rules make the helper wiring safe to turn on and off.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-07 23:45] - qemu-img workload profiles, the static qemu-img artefact and the storage helper runner with the slot ACL lifecycle (development builds only)
 **Author:** @wrkode (William Rizzo)
 

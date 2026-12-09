@@ -176,6 +176,9 @@ type fsRole struct {
 // opened is a pool and a target opened and checked for a verb.
 type opened struct {
 	pool, target int
+	// quotaEnforced reports that the pool's mount enforces project quotas
+	// (its super options, read from the mount table at open).
+	quotaEnforced bool
 }
 
 // close closes both descriptors.
@@ -208,6 +211,23 @@ func (f *fsRole) setQuota(r *pb.SetProjectQuota) error {
 		return err
 	}
 	defer o.close()
+	// A limit on a mount that only accounts (or has no project quotas)
+	// would bound nothing: refuse it, so the agent never believes a
+	// binding is bounded when it is not. The mount options are one signal;
+	// they do not follow everything (on ext4, quotaoff -P switches
+	// enforcement off while the options still say prjquota; XFS shows
+	// pqnoenforce), so the filesystem is also asked for its live quota
+	// state (Q_XGETQSTATV), and anything but "project limits enforced",
+	// including an error, refuses. Switching quotas off takes host root.
+	if !o.quotaEnforced && !guard.Off(guard.HelperFSQuotaEnforced) {
+		return refuse(pb.Status_UNSUPPORTED_HOST, role.ReasonQuotaNotEnforced, errors.New("the pool's mount does not enforce project quotas"))
+	}
+	if !guard.Off(guard.HelperFSQuotaLive) {
+		if on, err := f.ops.quotaState(o.pool); err != nil || !on {
+			return refuse(pb.Status_UNSUPPORTED_HOST, role.ReasonQuotaNotEnforced,
+				errors.Join(errors.New("the filesystem does not enforce project quota limits now"), err))
+		}
+	}
 	cur, err := f.ops.getProject(o.target)
 	if err != nil {
 		return err
@@ -378,10 +398,11 @@ func (f *fsRole) open(t *pb.Target) (*opened, error) {
 			o.close()
 		}
 	}()
-	fsType, err := f.checkFilesystemRoot(o.pool)
+	fsType, superOpts, err := f.checkFilesystemRoot(o.pool)
 	if err != nil {
 		return nil, err
 	}
+	o.quotaEnforced = quotaEnforced(superOpts)
 	if err := f.checkFSUUID(o.pool, fsType, pool.FSUUID); err != nil {
 		return nil, err
 	}
@@ -407,32 +428,32 @@ func poolMismatch(format string, args ...any) error {
 // mount root in any case; the bind of a mounted pool still has the
 // filesystem root as its root, while the bind of an unmounted mount point
 // or of a sub-directory of some filesystem does not.
-func (f *fsRole) checkFilesystemRoot(poolFD int) (string, error) {
+func (f *fsRole) checkFilesystemRoot(poolFD int) (fsType, superOpts string, err error) {
 	id, isRoot, err := f.ops.mountOf(poolFD)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	off := guard.Off(guard.HelperFSPoolFilesystemRoot)
 	if !isRoot && !off {
-		return "", poolMismatch("the pool is not the root of a mount")
+		return "", "", poolMismatch("the pool is not the root of a mount")
 	}
 	info, err := f.ops.mountinfo()
 	if err != nil {
-		return "", fmt.Errorf("read the mount table: %w", err)
+		return "", "", fmt.Errorf("read the mount table: %w", err)
 	}
-	root, fsType, ok := mountByID(info, id)
+	root, e, ok := mountByID(info, id)
 	if !ok {
-		return "", poolMismatch("the pool's mount %d is not in the mount table", id)
+		return "", "", poolMismatch("the pool's mount %d is not in the mount table", id)
 	}
 	if root != "/" && !off {
-		return "", poolMismatch("the pool's mount shows %q of its filesystem, not its root", root)
+		return "", "", poolMismatch("the pool's mount shows %q of its filesystem, not its root", root)
 	}
-	return fsType, nil
+	return e.fsType, e.superOpts, nil
 }
 
-// mountByID returns the root field and the filesystem type of mount id in
-// a mountinfo table.
-func mountByID(info []byte, id uint64) (root, fsType string, ok bool) {
+// mountByID returns the root field and the entry of mount id in a
+// mountinfo table.
+func mountByID(info []byte, id uint64) (root string, e mountEntry, ok bool) {
 	want := strconv.FormatUint(id, 10)
 	for _, line := range strings.Split(string(info), "\n") {
 		fields := strings.Fields(line)
@@ -441,11 +462,27 @@ func mountByID(info []byte, id uint64) (root, fsType string, ok bool) {
 		}
 		e, err := parseMountLine(line)
 		if err != nil {
-			return "", "", false
+			return "", mountEntry{}, false
 		}
-		return fields[3], e.fsType, true
+		return fields[3], e, true
 	}
-	return "", "", false
+	return "", mountEntry{}, false
+}
+
+// quotaEnforced reports whether a mount's super options enforce project
+// quotas: prjquota (or its aliases) and not pqnoenforce, which only
+// accounts.
+func quotaEnforced(superOpts string) bool {
+	on := false
+	for _, o := range strings.Split(superOpts, ",") {
+		switch o {
+		case "pqnoenforce":
+			return false
+		case "prjquota", "pquota", "prjjquota":
+			on = true
+		}
+	}
+	return on
 }
 
 // checkFSUUID checks that the filesystem of the pool root, of mount table
