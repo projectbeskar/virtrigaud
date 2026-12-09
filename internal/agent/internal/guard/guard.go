@@ -1310,6 +1310,12 @@ const (
 	RunnerPoolDevice Name = "runner-pool-device"
 	// ScopeMountOrderParse: a scope mount order that may have been cut, or names the pool's unit as missing, never counts as covering the pool.
 	ScopeMountOrderParse Name = "scope-mount-order-parse"
+	// StorageOnlineGrowPermanentHold: an online grow whose limit can never be raised holds for an operator instead of being retried forever.
+	StorageOnlineGrowPermanentHold Name = "storage-online-grow-permanent-hold"
+	// StorageGrowUnenforcedRefused: a grow of a binding that has a project id is refused while its pool's mount does not enforce project quotas, whatever the profile.
+	StorageGrowUnenforcedRefused Name = "storage-grow-unenforced-refused"
+	// HelperFSQuotaLive: the filesystem helper asks the filesystem itself whether project quotas are enforced before it sets a limit.
+	HelperFSQuotaLive Name = "helper-fs-quota-live"
 )
 
 // The guards of the VM scope, its leaves and the real fence (development
@@ -1581,5 +1587,6 @@ func All() []Name {
 		HelperIdentifyBeforeWatcher, ScopeJournalOptionsKept,
 		HelperFSQuotaEnforced, StorageRegulatedGrowNeedsProject, StorageQuotaCurrentMount, StorageOnlineGrowQuotaFirst,
 		StorageGrowIntendedHard, StorageQuotaReadback, RunnerPoolDevice, ScopeMountOrderParse,
+		StorageOnlineGrowPermanentHold, StorageGrowUnenforcedRefused, HelperFSQuotaLive,
 	}
 }

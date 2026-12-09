@@ -620,6 +620,13 @@ func (m *Manager) statusFromRecord(rec *pb.StoragePool) Status {
 // QuotaEnforced reports whether the pool's mount enforces project quotas
 // now, read from the mount table at the call: a pool remounted without them
 // (or with pqnoenforce) since it was registered or started reports false.
+//
+// It reads mount options only, which do not show every way enforcement is
+// switched off: on ext4, quotaoff -P turns it off while the options still
+// say prjquota (XFS shows pqnoenforce). The host helper asks the filesystem
+// for its live quota state before it sets any limit and refuses then, so no
+// limit is reported set that would bound nothing; switching quotas off takes
+// host root.
 func (m *Manager) QuotaEnforced(name string) (bool, error) {
 	m.mu.Lock()
 	p, ok := m.pools[name]

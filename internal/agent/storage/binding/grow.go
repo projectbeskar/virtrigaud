@@ -605,6 +605,11 @@ func (r *resizeRun) steps(ctx context.Context) error {
 		err := r.raiseQuota(ctx, br)
 		var se *Error
 		if err != nil && onlineHold && errors.As(err, &se) && se.Definite {
+			// A refusal no retry clears holds for an operator; any other
+			// is retried.
+			if permanentQuotaRefusal(se) && !guard.Off(guard.StorageOnlineGrowPermanentHold) {
+				return inDoubt(string(HoldQuotaRefused), err)
+			}
 			return inDoubt(string(HoldQuotaUnavailable), err)
 		}
 		return err

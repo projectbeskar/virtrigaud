@@ -167,8 +167,15 @@ const (
 	// with this reason).
 	HoldPoolReregistered HoldReason = "pool_reregistered"
 	// HoldQuotaUnavailable: the VMM grew the disk and the binding's limit
-	// could not be raised to cover it; the grow is retried.
+	// could not be raised to cover it for a reason that may clear (the
+	// helper unavailable, the mount not enforcing quotas); the grow is
+	// retried.
 	HoldQuotaUnavailable HoldReason = "quota_unavailable"
+	// HoldQuotaRefused: the VMM grew the disk and the binding's limit can
+	// never be raised to cover it (above the per-binding maximum, or a
+	// binding without a project id under the regulated profile). It is not
+	// retried: an operator resolves it (a fenced Delete).
+	HoldQuotaRefused HoldReason = "quota_refused"
 )
 
 // Not-performed reasons: the closed set a step's definite failure carries.

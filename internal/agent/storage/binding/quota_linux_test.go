@@ -497,9 +497,17 @@ func TestQuotaUnenforcedMountNow(t *testing.T) {
 	x.mustCreate(s2)
 	x.pools.SetUnenforced(true)
 	n := len(q.all())
+	size := x.diskSize(s2)
 	_, err := x.grow(s2, s2.RootSize+8<<20)
-	require.NoError(t, err, "nothing to raise on an unenforced mount")
+	assert.Equal(t, ReasonQuotaUnavailable, ReasonOf(err), "a binding with a project id is not grown past a limit it cannot raise")
+	assert.Equal(t, size, x.diskSize(s2))
 	assert.Len(t, q.all(), n)
+	_, err = x.grow(s, s.RootSize+8<<20)
+	require.NoError(t, err, "a binding without a quota grows without one")
+	x.pools.SetUnenforced(false)
+	_, err = x.grow(s2, s2.RootSize+8<<20)
+	require.NoError(t, err, "once enforcement is back the grow raises and goes on")
+	x.pools.SetUnenforced(true)
 
 	x.o.RequireQuota = true
 	x.open()
@@ -685,4 +693,51 @@ func TestQuotaProjectHeldByAnotherCreate(t *testing.T) {
 	_, ok := x.op(ref)
 	assert.False(t, ok)
 	assert.Empty(t, q.all())
+}
+
+// An online grow whose limit can never be raised (above the helper's
+// per-binding maximum) holds for an operator, not retried; one that may
+// clear (the helper unavailable) holds retryably (guard
+// storage-online-grow-permanent-hold).
+func TestQuotaOnlineGrowPermanentRefusalHolds(t *testing.T) {
+	x := newBx(t)
+	x.withQuota(4)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	target := s.RootSize + 64<<20
+	x.o.QuotaMaxBytes = specHard(t, s, s.RootSize)
+	x.open()
+	x.setDisk(s, int64(target)) // #nosec G115 -- a test size
+	ref, _ := x.runnable()
+	err := x.m.RecordOnlineGrow(context.Background(), ref, s.VMUID, s.BindingID, target)
+	require.ErrorIs(t, err, ErrInDoubt)
+	assert.Equal(t, string(HoldQuotaRefused), ReasonOf(err))
+	assert.False(t, retryableHold(string(HoldQuotaRefused)))
+	assert.True(t, retryableHold(string(HoldQuotaUnavailable)))
+	res, err := x.m.RetryHeldGrows(context.Background(), testPool, DefaultGrowRetryBatch)
+	require.NoError(t, err)
+	assert.Equal(t, 0, res.Tried, "a permanent refusal is not retried")
+
+	// A regulated binding without a project id: permanent too.
+	y := newBx(t)
+	s2 := y.spec(4096)
+	y.mustCreate(s2)
+	y.withQuota(4)
+	y.o.RequireQuota = true
+	y.open()
+	y.setDisk(s2, int64(s2.RootSize+8<<20)) // #nosec G115 -- a test size
+	ref2, _ := y.runnable()
+	err = y.m.RecordOnlineGrow(context.Background(), ref2, s2.VMUID, s2.BindingID, s2.RootSize+8<<20)
+	assert.Equal(t, string(HoldQuotaRefused), ReasonOf(err))
+
+	// An unenforced mount may come back: retryable.
+	z := newBx(t)
+	z.withQuota(4)
+	s3 := z.spec(4096)
+	z.mustCreate(s3)
+	z.pools.SetUnenforced(true)
+	z.setDisk(s3, int64(s3.RootSize+8<<20)) // #nosec G115 -- a test size
+	ref3, _ := z.runnable()
+	err = z.m.RecordOnlineGrow(context.Background(), ref3, s3.VMUID, s3.BindingID, s3.RootSize+8<<20)
+	assert.Equal(t, string(HoldQuotaUnavailable), ReasonOf(err))
 }

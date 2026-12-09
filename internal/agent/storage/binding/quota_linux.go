@@ -63,6 +63,18 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
 )
 
+// errQuotaPermanent marks a quota refusal that no retry can clear (the
+// request itself, or the binding, does not fit the rules); an online grow
+// holds on it for an operator rather than retrying.
+var errQuotaPermanent = errors.New("permanent quota refusal")
+
+// permanentQuotaRefusal reports a definite quota refusal no retry clears:
+// an invalid request (above the per-binding maximum, an overflow) or one
+// marked errQuotaPermanent.
+func permanentQuotaRefusal(se *Error) bool {
+	return se.Reason == ReasonInvalidRequest || errors.Is(se.Err, errQuotaPermanent)
+}
+
 // quotaHard is the hard limit of a binding whose files' virtual sizes sum to
 // virtual: virtual plus QuotaSlackPercent of it, at least QuotaSlackMinBytes
 // of slack. ok is false on an overflow.
@@ -212,7 +224,7 @@ func (m *Manager) raiseTo(ctx context.Context, root *fsx.Root, poolName, vm stri
 	}
 	if !ok {
 		if m.o.RequireQuota && !guard.Off(guard.StorageRegulatedGrowNeedsProject) {
-			return notPerformed(ReasonQuotaUnavailable, errors.New("the regulated profile requires a project quota and the binding has none"))
+			return notPerformed(ReasonQuotaUnavailable, fmt.Errorf("%w: the regulated profile requires a project quota and the binding has none", errQuotaPermanent))
 		}
 		return nil
 	}
@@ -221,8 +233,13 @@ func (m *Manager) raiseTo(ctx context.Context, root *fsx.Root, poolName, vm stri
 	}
 	if !guard.Off(guard.StorageQuotaCurrentMount) {
 		if enforced, err := m.o.Pools.QuotaEnforced(poolName); err != nil || !enforced {
-			if m.o.RequireQuota {
-				return notPerformed(ReasonQuotaUnavailable, errors.Join(errors.New("the pool's mount does not enforce project quotas"), err))
+			// The binding has a project id, so its limit will bound it
+			// again once the mount enforces quotas again: a disk grown now
+			// without a raise would then fail its writes (EDQUOT). Refuse
+			// the grow until enforcement is back (a transient refusal),
+			// whatever the profile.
+			if m.o.RequireQuota || !guard.Off(guard.StorageGrowUnenforcedRefused) {
+				return notPerformed(ReasonQuotaUnavailable, errors.Join(errors.New("the pool's mount does not enforce project quotas now"), err))
 			}
 			return nil
 		}
