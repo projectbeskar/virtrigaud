@@ -118,6 +118,10 @@ type Options struct {
 	Pools []Config
 	// Profile is the compliance profile (standard when empty).
 	Profile Profile
+	// QuotasApplied reports that the bindings set per-binding project
+	// quotas through the host helper; a pool's status reports quota only
+	// then (and when its mount enforces project quotas).
+	QuotasApplied bool
 	// Paths are the host paths the identity probe reads.
 	Paths SysPaths
 	// HostID returns the enrolled host identity, "" when the agent is not
@@ -163,7 +167,10 @@ type Status struct {
 	// Reflink reports whether the filesystem clones files (XFS); false is
 	// the degraded, copying mode (ext4).
 	Reflink bool `json:"reflink"`
-	// Quota reports whether project quotas are enabled on the mount.
+	// Quota reports whether per-binding project quotas are applied on the
+	// pool: its mount enforces project quotas (recorded at registration)
+	// and the agent sets them through the host helper. A standard agent
+	// without the helper reports false.
 	Quota bool `json:"quota"`
 	// SELinux reports whether the filesystem carries security labels.
 	SELinux bool `json:"selinux"`

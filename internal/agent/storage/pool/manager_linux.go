@@ -611,9 +611,20 @@ func identityMismatch(rec *pb.StoragePool, id Identity, mk *Marker) string {
 }
 
 // statusFromRecord fills the registered facts of a status.
-func statusFromRecord(rec *pb.StoragePool) Status {
+func (m *Manager) statusFromRecord(rec *pb.StoragePool) Status {
 	return Status{PoolUUID: rec.GetPoolUuid(), FSType: rec.GetFsType(), EpochHW: rec.GetEpochHw(),
-		Reflink: rec.GetProbes()[probeReflink], Quota: rec.GetProbes()[probePrjquota], SELinux: rec.GetProbes()[probeSELinux]}
+		Reflink: rec.GetProbes()[probeReflink], Quota: m.o.QuotasApplied && rec.GetProbes()[probePrjquota],
+		SELinux: rec.GetProbes()[probeSELinux]}
+}
+
+// quotaOK applies the regulated profile's quota rule at start: the pool was
+// registered with project quotas and its mount still enforces them. A pool
+// remounted without them stays not ready (no binding work runs on it).
+func (m *Manager) quotaOK(rec *pb.StoragePool, mt Mount) bool {
+	if m.o.Profile != ProfileRegulated || guard.Off(guard.PoolRegulatedPrjquotaStart) {
+		return true
+	}
+	return rec.GetProbes()[probePrjquota] && quotaEnforced(mt)
 }
 
 // latchFor returns a latch restored from the record's fsync fault, if any.
@@ -658,7 +669,7 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 		}
 		return st, nil
 	}
-	st := statusFromRecord(rec)
+	st := m.statusFromRecord(rec)
 	p.verifyPass = rec.GetVerifyPass().GetRequestedSeq()
 	notReady := func(r Reason, d string) (Status, error) {
 		st.Reason, st.Detail = r, d
@@ -706,6 +717,9 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 	if !m.encryptedOK(id) {
 		return notReady(ReasonUnsupportedFS, detailNotEncrypted)
 	}
+	if !m.quotaOK(rec, s.mount) {
+		return notReady(ReasonUnsupportedFS, detailNoPrjquota)
+	}
 	if err := m.checkDuplicates(name, rec.GetPoolUuid()); err != nil {
 		if r := ReasonOf(err); r != "" {
 			var re *RefusedError
@@ -725,7 +739,7 @@ func (m *Manager) evaluate(ctx context.Context, p *pool) (Status, error) {
 		if rec, _, err = m.readRecord(ctx, name); err != nil {
 			return Status{}, err
 		}
-		st = statusFromRecord(rec)
+		st = m.statusFromRecord(rec)
 		dec = Decision{Row: RowConsistent, Reason: ReasonReady}
 		if rec.GetFault() != nil {
 			dec.Reason = ReasonFsyncFault
