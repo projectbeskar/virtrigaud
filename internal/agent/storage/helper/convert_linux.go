@@ -35,8 +35,8 @@ import (
 )
 
 // DefaultMaxVirtualBytes is the largest virtual size of an image the
-// converter accepts when its caller sets no smaller cap (2 TiB).
-const DefaultMaxVirtualBytes uint64 = 2 << 40
+// converter accepts when its caller sets no cap (256 GiB).
+const DefaultMaxVirtualBytes uint64 = 256 << 30
 
 // Cluster sizes a qcow2 image may declare (qemu's own bounds): a power of
 // two from 512 bytes to 2 MiB.
@@ -64,41 +64,72 @@ type ImageInfo struct {
 	ClusterSize uint64
 }
 
-// infoJSON is the part of qemu-img info --output=json the check reads. Any
-// key that names a backing image is refused whatever its value, so those
-// are read from the raw object (backingKey).
-type infoJSON struct {
-	VirtualSize    *uint64 `json:"virtual-size"`
-	ClusterSize    *uint64 `json:"cluster-size"`
-	Format         string  `json:"format"`
-	Encrypted      *bool   `json:"encrypted"`
-	DirtyFlag      *bool   `json:"dirty-flag"`
-	FormatSpecific *struct {
-		Type string          `json:"type"`
-		Data json.RawMessage `json:"data"`
-	} `json:"format-specific"`
-}
-
-// qcow2Specific is format-specific.data of a qcow2 image: the keys that
-// matter are read from the raw object so that their presence alone refuses.
-type qcow2Specific struct {
-	Corrupt *bool `json:"corrupt"`
-}
-
-// Keys of the description whose presence refuses the image: a backing
-// chain at the top level, an external data file or encryption in the qcow2
+// Keys of the description whose presence refuses the image, compared in
+// lower case: a backing chain at the top level (any key that starts with
+// one of the prefixes), an external data file or encryption in the qcow2
 // data.
 var (
 	refusedTopKeyPrefixes = []string{"backing", "full-backing"}
 	refusedQcow2Keys      = []string{"data-file", "data-file-raw", "encrypt"}
 )
 
+// jsonObject decodes a JSON object into its members by exact key. Every
+// field the check reads is taken from such a map by its exact, lower-case
+// name (encoding/json would match a struct field case-insensitively), and an
+// object with any key that is not all lower case is refused: qemu's
+// descriptions use lower-case keys only, so a key that differs from a field
+// only in case can neither be read as that field nor hide beside it.
+func jsonObject(raw []byte) (map[string]json.RawMessage, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return nil, fmt.Errorf("%w: not a JSON object", ErrInfoRefused)
+	}
+	for k := range m {
+		if strings.ToLower(k) != k {
+			return nil, fmt.Errorf("%w: a key that is not lower case", ErrInfoRefused)
+		}
+	}
+	return m, nil
+}
+
+// member decodes the member key of m into v; ok is false when it is absent.
+func member(m map[string]json.RawMessage, key string, v any) (bool, error) {
+	raw, ok := m[key]
+	if !ok {
+		return false, nil
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return true, fmt.Errorf("%w: %s has an unexpected type", ErrInfoRefused, key)
+	}
+	return true, nil
+}
+
+// hasKey reports whether m has a key that, in lower case, is one of keys or
+// starts with one of prefixes.
+func hasKey(m map[string]json.RawMessage, keys, prefixes []string) (string, bool) {
+	for k := range m {
+		lk := strings.ToLower(k)
+		for _, want := range keys {
+			if lk == want {
+				return want, true
+			}
+		}
+		for _, p := range prefixes {
+			if strings.HasPrefix(lk, p) {
+				return p, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ParseInfo parses qemu-img info --output=json of a qcow2 source into fixed
 // fields and refuses (ErrInfoRefused) anything that is not a plain qcow2
-// image: a backing file (any backing key), an external data file, encryption,
-// a corrupt or dirty image, a cluster size that is not a power of two from
-// 512 bytes to 2 MiB, a virtual size of zero or above maxVirtual (0 means
-// DefaultMaxVirtualBytes), or output cut at the runner's cap.
+// image: a backing file (any backing key, in any case), an external data
+// file, encryption, a corrupt or dirty image, a cluster size that is not a
+// power of two from 512 bytes to 2 MiB, a virtual size of zero or above
+// maxVirtual (0 means DefaultMaxVirtualBytes), or output cut at the runner's
+// cap. Fields are read by their exact names only.
 func ParseInfo(out []byte, maxVirtual uint64) (ImageInfo, error) {
 	if maxVirtual == 0 {
 		maxVirtual = DefaultMaxVirtualBytes
@@ -106,57 +137,83 @@ func ParseInfo(out []byte, maxVirtual uint64) (ImageInfo, error) {
 	if len(out) == 0 || len(out) >= InfoStdoutCap {
 		return ImageInfo{}, fmt.Errorf("%w: %d bytes of description", ErrInfoRefused, len(out))
 	}
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(out, &top); err != nil {
-		return ImageInfo{}, fmt.Errorf("%w: not a JSON object", ErrInfoRefused)
+	top, err := jsonObject(out)
+	if err != nil {
+		return ImageInfo{}, err
 	}
-	for k := range top {
-		for _, p := range refusedTopKeyPrefixes {
-			if strings.HasPrefix(k, p) {
-				return ImageInfo{}, fmt.Errorf("%w: the image names a backing image", ErrInfoRefused)
-			}
+	if _, bad := hasKey(top, nil, refusedTopKeyPrefixes); bad {
+		return ImageInfo{}, fmt.Errorf("%w: the image names a backing image", ErrInfoRefused)
+	}
+	var (
+		format                     string
+		encrypted, dirty           bool
+		virtualSize, clusterSize   uint64
+		hasVirtual, hasCluster, ok bool
+		specRaw                    json.RawMessage
+	)
+	for _, f := range []struct {
+		key string
+		v   any
+		ok  *bool
+	}{
+		{"format", &format, nil}, {"encrypted", &encrypted, nil}, {"dirty-flag", &dirty, nil},
+		{"virtual-size", &virtualSize, &hasVirtual}, {"cluster-size", &clusterSize, &hasCluster},
+		{"format-specific", &specRaw, &ok},
+	} {
+		got, err := member(top, f.key, f.v)
+		if err != nil {
+			return ImageInfo{}, err
 		}
-	}
-	var in infoJSON
-	if err := json.Unmarshal(out, &in); err != nil {
-		return ImageInfo{}, fmt.Errorf("%w: unexpected field types", ErrInfoRefused)
+		if f.ok != nil {
+			*f.ok = got
+		}
 	}
 	switch {
-	case in.Format != qcow2FormatName:
-		return ImageInfo{}, fmt.Errorf("%w: format %.32q", ErrInfoRefused, in.Format)
-	case in.Encrypted != nil && *in.Encrypted:
+	case format != qcow2FormatName:
+		return ImageInfo{}, fmt.Errorf("%w: format %.32q", ErrInfoRefused, format)
+	case encrypted:
 		return ImageInfo{}, fmt.Errorf("%w: the image is encrypted", ErrInfoRefused)
-	case in.DirtyFlag != nil && *in.DirtyFlag:
+	case dirty:
 		return ImageInfo{}, fmt.Errorf("%w: the image is marked dirty", ErrInfoRefused)
-	case in.FormatSpecific == nil || in.FormatSpecific.Type != qcow2FormatName:
+	case !ok:
 		return ImageInfo{}, fmt.Errorf("%w: no qcow2 description", ErrInfoRefused)
 	}
-	var data map[string]json.RawMessage
-	if err := json.Unmarshal(in.FormatSpecific.Data, &data); err != nil {
-		return ImageInfo{}, fmt.Errorf("%w: unreadable qcow2 description", ErrInfoRefused)
+	spec, err := jsonObject(specRaw)
+	if err != nil {
+		return ImageInfo{}, err
 	}
-	for _, k := range refusedQcow2Keys {
-		if _, ok := data[k]; ok {
-			return ImageInfo{}, fmt.Errorf("%w: the image has %s", ErrInfoRefused, k)
-		}
+	var specType string
+	if _, err := member(spec, "type", &specType); err != nil {
+		return ImageInfo{}, err
 	}
-	var spec qcow2Specific
-	if err := json.Unmarshal(in.FormatSpecific.Data, &spec); err != nil {
-		return ImageInfo{}, fmt.Errorf("%w: unexpected qcow2 field types", ErrInfoRefused)
+	var dataRaw json.RawMessage
+	if got, err := member(spec, "data", &dataRaw); err != nil || !got || specType != qcow2FormatName {
+		return ImageInfo{}, errors.Join(fmt.Errorf("%w: no qcow2 description", ErrInfoRefused), err)
 	}
-	if spec.Corrupt != nil && *spec.Corrupt {
+	data, err := jsonObject(dataRaw)
+	if err != nil {
+		return ImageInfo{}, err
+	}
+	if k, bad := hasKey(data, refusedQcow2Keys, nil); bad {
+		return ImageInfo{}, fmt.Errorf("%w: the image has %s", ErrInfoRefused, k)
+	}
+	var corrupt bool
+	if _, err := member(data, "corrupt", &corrupt); err != nil {
+		return ImageInfo{}, err
+	}
+	if corrupt {
 		return ImageInfo{}, fmt.Errorf("%w: the image is marked corrupt", ErrInfoRefused)
 	}
-	if in.ClusterSize == nil || *in.ClusterSize < minClusterSize || *in.ClusterSize > maxClusterSize || bits.OnesCount64(*in.ClusterSize) != 1 {
+	if !hasCluster || clusterSize < minClusterSize || clusterSize > maxClusterSize || bits.OnesCount64(clusterSize) != 1 {
 		return ImageInfo{}, fmt.Errorf("%w: cluster size", ErrInfoRefused)
 	}
-	if in.VirtualSize == nil || *in.VirtualSize == 0 {
+	if !hasVirtual || virtualSize == 0 {
 		return ImageInfo{}, fmt.Errorf("%w: no virtual size", ErrInfoRefused)
 	}
-	if (*in.VirtualSize > maxVirtual || *in.VirtualSize > profile.MaxQemuImgOutputBytes) && !guard.Off(guard.ConvertVirtualSizeCap) {
-		return ImageInfo{}, fmt.Errorf("%w: virtual size %d above the cap %d", ErrInfoRefused, *in.VirtualSize, maxVirtual)
+	if (virtualSize > maxVirtual || virtualSize > profile.MaxQemuImgOutputBytes) && !guard.Off(guard.ConvertVirtualSizeCap) {
+		return ImageInfo{}, fmt.Errorf("%w: virtual size %d above the cap %d", ErrInfoRefused, virtualSize, maxVirtual)
 	}
-	return ImageInfo{VirtualSize: *in.VirtualSize, ClusterSize: *in.ClusterSize}, nil
+	return ImageInfo{VirtualSize: virtualSize, ClusterSize: clusterSize}, nil
 }
 
 // refusal marks an error that refuses the image itself (as opposed to a
@@ -199,10 +256,20 @@ func NewConverter(h Helper, gate PoolGate, fence *vmmfence.Scope) (*Converter, e
 }
 
 // qemuImgExitedNonZero reports a workload that ran and said no itself (an
-// exit status, not a signal): for a pre-checked image, qemu-img's refusal of
-// its content.
+// exit status, not a signal), with nothing else wrong: for a pre-checked
+// image, qemu-img's refusal of its content. When the run also failed to
+// return the files to agent-only access (ErrACLResidue), saw a file's size
+// change (ErrFileChanged) or could not kill or release its leaf (any error
+// joined to the exit), the failure is the host's, not the image's.
 func qemuImgExitedNonZero(res Result, err error) bool {
-	return errors.Is(err, ErrWorkloadFailed) && res.Signal == 0 && res.ExitCode != 0
+	if !errors.Is(err, ErrWorkloadFailed) || res.Signal != 0 || res.ExitCode == 0 {
+		return false
+	}
+	if errors.Is(err, ErrACLResidue) || errors.Is(err, ErrFileChanged) {
+		return false
+	}
+	var joined interface{ Unwrap() []error }
+	return !errors.As(err, &joined) || guard.Off(guard.ConvertRefusalSoleError)
 }
 
 // Info runs the info pre-check of the qcow2 source src (opened read-only,

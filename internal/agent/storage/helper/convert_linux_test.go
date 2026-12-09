@@ -26,6 +26,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence"
 )
@@ -107,6 +109,14 @@ func TestParseInfo(t *testing.T) {
 		"no virtual size":    with(`"virtual-size": 4194304,`, ``),
 		"negative size":      with(`"virtual-size": 4194304,`, `"virtual-size": -1,`),
 		"over the cap":       with(`"virtual-size": 4194304,`, `"virtual-size": 2199023255553,`),
+		"Backing-filename":   with(`"format": "qcow2",`, `"format": "qcow2", "Backing-filename": "base.raw",`),
+		"FULL-BACKING":       with(`"format": "qcow2",`, `"format": "qcow2", "FULL-BACKING-FILENAME": "x",`),
+		"Data-File":          with(`"corrupt": false,`, `"Data-File": "d.raw", "corrupt": false,`),
+		"Encrypt":            with(`"corrupt": false,`, `"Encrypt": {}, "corrupt": false,`),
+		"Format only":        with(`"format": "qcow2",`, `"Format": "qcow2",`),
+		"Virtual-Size only":  with(`"virtual-size": 4194304,`, `"Virtual-Size": 4194304,`),
+		"Corrupt case":       with(`"corrupt": false,`, `"Corrupt": true, "corrupt": false,`),
+		"wrong type":         with(`"cluster-size": 65536,`, `"cluster-size": "65536",`),
 		"not an object":      `["qcow2"]`,
 		"not JSON":           `virtual-size: 4194304`,
 		"empty":              ``,
@@ -195,6 +205,27 @@ func TestConverterConvert(t *testing.T) {
 	if err := c.Convert(context.Background(), [16]byte{8}, testGatePool, hs.src, hs.out, uint64(len(hs.data))); !ImageRefused(err) {
 		t.Errorf("qemu-img's own refusal: %v", err)
 	}
+	// A non-zero exit joined with a host fault is the host's failure, not a
+	// refusal of the image (guard convert-refusal-sole-error): a size change
+	// of the output, and a leaf that could not be released.
+	hs.h.run = func(files []int, _, _ *os.File) int32 {
+		_ = unix.Ftruncate(files[1], int64(len(hs.data)+4096))
+		return 1
+	}
+	err = c.Convert(context.Background(), [16]byte{8}, testGatePool, hs.src, hs.out, uint64(len(hs.data)+4096))
+	if !errors.Is(err, ErrFileChanged) || !errors.Is(err, ErrWorkloadFailed) || ImageRefused(err) {
+		t.Errorf("an exit with a size change: %v (refused %v)", err, ImageRefused(err))
+	}
+	if err := os.Truncate(hs.out.Name(), int64(len(hs.data))); err != nil {
+		t.Fatal(err)
+	}
+	hs.h.run = infoWorkload("", 1)
+	hs.vmm.err = errors.New("release failed")
+	err = c.Convert(context.Background(), [16]byte{8}, testGatePool, hs.src, hs.out, uint64(len(hs.data)))
+	if !errors.Is(err, ErrWorkloadFailed) || ImageRefused(err) {
+		t.Errorf("an exit with a leaf release failure: %v (refused %v)", err, ImageRefused(err))
+	}
+	hs.vmm.err = nil
 	n := len(hs.ev.list())
 	if err := c.Convert(context.Background(), [16]byte{8}, testGatePool, hs.src, hs.out, 1<<50); !ImageRefused(err) {
 		t.Errorf("an output beyond the profile's range: %v", err)

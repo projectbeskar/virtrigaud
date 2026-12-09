@@ -1322,6 +1322,12 @@ const (
 	CacheConvertedACLCheck Name = "cache-converted-acl-check"
 	// CacheConvertReservesOutput: a conversion reserves the output's virtual size beyond the download's reservation before the output is created.
 	CacheConvertReservesOutput Name = "cache-convert-reserves-output"
+	// ConvertRefusalSoleError: a non-zero qemu-img exit refuses the image only when it is the run's only failure; a joined residue, size change or leaf failure is the host's.
+	ConvertRefusalSoleError Name = "convert-refusal-sole-error"
+	// CacheRollForwardRawDigest: recovery rolls a converted publish forward only when the staged file's hash matches the raw digest its publishing record holds.
+	CacheRollForwardRawDigest Name = "cache-roll-forward-raw-digest"
+	// CacheHashBeforeDetach: a converted image is hashed while its publish can still be cancelled (abandonment, deadline, shutdown), before the publish detaches.
+	CacheHashBeforeDetach Name = "cache-hash-before-detach"
 )
 
 // The guards of the VM scope, its leaves and the real fence (development
@@ -1595,5 +1601,6 @@ func All() []Name {
 		StorageGrowIntendedHard, StorageQuotaReadback, RunnerPoolDevice, ScopeMountOrderParse,
 		StorageOnlineGrowPermanentHold, StorageGrowUnenforcedRefused, HelperFSQuotaLive,
 		ConvertVirtualSizeCap, CacheConvertedACLCheck, CacheConvertReservesOutput,
+		ConvertRefusalSoleError, CacheRollForwardRawDigest, CacheHashBeforeDetach,
 	}
 }

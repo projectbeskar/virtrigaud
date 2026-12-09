@@ -56,8 +56,9 @@ limitations under the License.
 //
 // Before anything runs, the runner refuses a qcow2 source whose header names
 // a backing file or an external data file (ErrSourceRefused): qemu-img would
-// open those by path. It also refuses a header marked dirty or corrupt, or
-// one with an incompatible feature bit qemu does not know. The convert
+// open those by path. It also refuses an encrypted image (a crypt method
+// other than none), a header marked dirty or corrupt, or one with an
+// incompatible feature bit qemu does not know. The convert
 // profile also disables the backing chain and Landlock refuses any open
 // beyond the passed files, so this is the first of three controls, and the
 // only one that reports a clear reason.
@@ -391,6 +392,7 @@ const (
 	qcow2HeaderV3Bytes = 104
 	qcow2BackingOffset = 8  // u64 backing_file_offset
 	qcow2BackingSize   = 16 // u32 backing_file_size
+	qcow2CryptMethod   = 32 // u32 crypt_method (0: none)
 	qcow2Incompatible  = 72 // u64 incompatible_features (version 3)
 	qcow2ExternalData  = 1 << 2
 	// qcow2Dirty and qcow2Corrupt are the dirty and corrupt incompatible
@@ -426,6 +428,8 @@ func (r *runner) checkSource(format string, src *os.File) error {
 	switch {
 	case v < qcow2MinVersion || v > qcow2MaxVersion:
 		return fmt.Errorf("%w: qcow2 version %d", ErrSourceRefused, v)
+	case binary.BigEndian.Uint32(h[qcow2CryptMethod:]) != 0:
+		return fmt.Errorf("%w: the image is encrypted", ErrSourceRefused)
 	case binary.BigEndian.Uint64(h[qcow2BackingOffset:]) != 0 || binary.BigEndian.Uint32(h[qcow2BackingSize:]) != 0:
 		return fmt.Errorf("%w: the image names a backing file", ErrSourceRefused)
 	case v == qcow2MaxVersion && n < qcow2HeaderV3Bytes:
