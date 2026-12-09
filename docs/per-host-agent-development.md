@@ -2202,9 +2202,13 @@ on the published directory before it extends the disk. An online grow raises
 it before the VMM grows the disk (`PrepareOnlineGrow`, the step before the
 VMM's resize); when the record of the grow (`RecordOnlineGrow`) still has to
 raise it, the disk is already larger, so a failed raise holds the grow
-(`quota_unavailable`, retried by the maintenance loop, a boot or the
-resume-grow command, which
-raise it then) instead of ending it not performed. A raise first records
+instead of ending it not performed: `quota_unavailable` when the cause may
+clear (the helper unavailable, its pause after a pool refusal, the mount not
+enforcing quotas), retried by the maintenance loop, a boot or the
+resume-grow command, which raise it then; `quota_refused` when no retry can
+clear it (a limit above the per-binding maximum, a binding without a project
+id under the regulated profile), which is not retried and needs an operator
+(a fenced Delete). A raise first records
 the limit it is about to set, then asks the helper, then records the limit
 as set; a later raise never sets less than any limit recorded either way, so
 a limit left on the filesystem by a raise whose grow then reverted is never
@@ -2230,10 +2234,23 @@ another one's usage.
 **Enforcement.** A binding gets a quota only while its pool's mount enforces
 project quotas now: the pool's `quota` status reflects the mount at start,
 and each create (and grow) reads the mount table again, so a pool remounted
-with `pqnoenforce` or without `prjquota` gets no new quota. The helper
-checks too: it refuses to set a limit on a mount that does not enforce
-project quotas (`UNSUPPORTED_HOST`, `quota_not_enforced`), so a limit is
-never reported set where it would bound nothing.
+with `pqnoenforce` or without `prjquota` gets no new quota. A binding that
+already has a project id is not grown while its mount does not enforce
+project quotas (`QUOTA_UNAVAILABLE`, whatever the profile): once enforcement
+came back, a disk grown without a raised limit would fail its writes. The
+helper checks too: it refuses to set a limit on a mount that does not
+enforce project quotas (`UNSUPPORTED_HOST`, `quota_not_enforced`), so a
+limit is never reported set where it would bound nothing.
+
+The mount options do not show every way enforcement is switched off: on
+ext4, `quotaoff -P` turns project quota enforcement off while the mount
+options still say `prjquota` (XFS shows `pqnoenforce`). The agent reads the
+mount options only. The helper also asks the filesystem for its live quota
+state (`Q_XGETQSTATV`) before every limit it sets and refuses unless
+project limits are enforced (an error refuses too), so it never reports a
+limit set that would bound nothing. A binding created while enforcement was
+on stays unbounded if root switches it off later; switching quotas off
+takes host root, which is outside what the agent defends against.
 
 **Profiles.** The regulated profile requires per-binding quotas: a create on
 a pool that does not report `quota` or whose mount does not enforce project
@@ -2273,7 +2290,10 @@ configuration's VM uid range (no operation is then recovered or run).
 boundary against the agent. The owner of an inode may change its project id
 (the kernel checks only ownership), so the agent could move its own files
 out of any quota; that is why a VM uid must never own a binding file, and
-why the helper's project checks are bug guards, not security checks.
+why the helper's project checks are bug guards, not security checks. Host
+root can also switch enforcement off (`quotaoff -P` on ext4 leaves the mount
+options unchanged); the helper's live check refuses new limits then, but
+bindings already created are unbounded until enforcement returns.
 
 **Spawns.** The helper workload runner requires a pool gate: it refuses a
 workload onto a pool unless the VM scope watcher verified the scope and
@@ -2813,7 +2833,10 @@ binding would inherit their usage. A filesystem without project quotas
 answers `UNSUPPORTED_HOST` (`probe`), and `SET_PROJECT_QUOTA` on a pool whose
 mount does not enforce them (the mount table's super options lack
 `prjquota`, `pquota` or `prjjquota`, or carry `pqnoenforce`) answers
-`UNSUPPORTED_HOST` (`quota_not_enforced`) before anything is set.
+`UNSUPPORTED_HOST` (`quota_not_enforced`) before anything is set; so does a
+filesystem whose live quota state (`Q_XGETQSTATV`, which needs no
+privilege) does not report project limits enforced, which also catches
+ext4 after `quotaoff -P`, whose mount options still say `prjquota`.
 
 **Labels.** The agent sends a label type and two categories, never a
 context string (`internal/agent/storage/label`). The helper builds the

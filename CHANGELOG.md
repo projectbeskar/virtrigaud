@@ -5,6 +5,41 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-09 12:30] - Per-binding project quotas: permanent online grow refusals, unenforced grows and the live quota state (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/storage/binding/grow.go`, `quota_linux.go`, `api.go`: Online grows now split quota refusals by whether a retry can clear them.
+  - A refusal no retry can clear holds with the new, non-retryable `quota_refused`, which needs an operator. This covers a limit above the helper's per-binding maximum, and a binding without a project id under the regulated profile.
+  - Causes that may clear keep the retryable `quota_unavailable`. These are the helper being unavailable or paused, and the mount not enforcing quotas.
+- `internal/agent/storage/binding/quota_linux.go`: A binding that has a project id is not grown while its pool's mount does not enforce project quotas (`QUOTA_UNAVAILABLE`, whatever the profile). Otherwise a disk grown past its unraised limit would fail its writes once enforcement returned.
+- `internal/agent/hostsup/server/fs_linux.go`, `fs_sys_linux.go`: Before every limit, the filesystem helper also asks the filesystem for its live quota state (`quotactl_fd` `Q_XGETQSTATV`, no privilege needed). It refuses (`quota_not_enforced`) unless project limits are enforced; a read error refuses too. This catches ext4 after `quotaoff -P`, whose mount options still say `prjquota`.
+- `internal/agent/internal/guard`: Guards `storage-online-grow-permanent-hold`, `storage-grow-unenforced-refused` and `helper-fs-quota-live`, each killed by its tests.
+- Tests:
+  - permanent and transient online refusals;
+  - the unenforced grow refusal and its recovery;
+  - the helper's live-state refusal, including a read error;
+  - the size of `fs_quota_statv`.
+
+### Changed
+- `docs/per-host-agent-development.md`, `internal/agent/storage/pool/manager_linux.go`:
+  - the two online-grow hold kinds;
+  - the unenforced grow refusal;
+  - the residual that the agent reads mount options only (ext4 `quotaoff -P`), covered by the helper's live check;
+  - a binding created before root switched quotas off stays unbounded (switching quotas off takes host root).
+
+### Why
+The re-review found three gaps:
+- permanent refusals were retried forever with no operator signal;
+- a standard grow could leave a disk past its limit;
+- the mount options alone could miss enforcement being switched off.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-09 10:10] - Per-binding project quotas: enforcement, online grows and regulated bindings without a quota (development builds only)
 **Author:** @wrkode (William Rizzo)
 
