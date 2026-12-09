@@ -228,6 +228,28 @@ func (w *Watcher) VerifiedScope() (uint64, bool) {
 	return s.Identity.CgroupID, true
 }
 
+// ErrMountOrder is returned by MountOrderCovers for a mount the scope is
+// not known to be ordered after.
+var ErrMountOrder = errors.New("the VM scope is not ordered after the mount")
+
+// MountOrderCovers returns nil when the last pass verified the scope (no
+// older than two periods) and found it ordered after the mount unit of the
+// mount point mountPath. A process spawned into the scope from a pool the
+// scope is not ordered after could outlive that pool's mount at shutdown;
+// callers refuse such a spawn.
+func (w *Watcher) MountOrderCovers(mountPath string) error {
+	if _, ok := w.VerifiedScope(); !ok {
+		return fmt.Errorf("%w: the scope is not verified", ErrMountOrder)
+	}
+	w.mu.Lock()
+	order := w.mountOrder
+	w.mu.Unlock()
+	if !(client.ScopeInfo{MountOrder: order}).MountOrderCovers(mountPath) {
+		return fmt.Errorf("%w: %s (mount order %q)", ErrMountOrder, mountPath, truncate(order, 128))
+	}
+	return nil
+}
+
 // dirSignal is what the scope directory says.
 type dirSignal uint8
 

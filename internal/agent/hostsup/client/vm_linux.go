@@ -22,6 +22,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
@@ -31,10 +33,14 @@ import (
 
 // Layout readback entries of a scope answer.
 const (
-	layoutAnchor      = "layout.anchor"
-	layoutComplete    = "layout.complete"
-	layoutMountOrder  = "layout.mount_order"
-	mountOrderCovered = "covered"
+	layoutAnchor        = "layout.anchor"
+	layoutComplete      = "layout.complete"
+	layoutMountOrder    = "layout.mount_order"
+	mountOrderCovered   = "covered"
+	mountOrderUncovered = "uncovered"
+	// mountOrderMaxBytes is the scope role's cap on a readback value: a
+	// list that long may have been cut.
+	mountOrderMaxBytes = 256
 )
 
 // PropertyReadback is one scope property as the scope role read it back.
@@ -64,6 +70,23 @@ type ScopeInfo struct {
 // MountOrderCovered reports whether the scope is ordered after every
 // configured mount.
 func (s ScopeInfo) MountOrderCovered() bool { return s.MountOrder == mountOrderCovered }
+
+// MountOrderCovers reports whether the scope is ordered after the mount unit
+// of the mount point mountPath: the order is covered, or it is uncovered and
+// that unit is not among the ones it lacks. Anything it cannot decide (an
+// empty or unknown value, a list that may have been cut at the readback cap,
+// a path with no mount unit name) is false.
+func (s ScopeInfo) MountOrderCovers(mountPath string) bool {
+	if s.MountOrder == mountOrderCovered {
+		return true
+	}
+	fields := strings.Fields(s.MountOrder)
+	unit := layout.MountUnit(mountPath)
+	if len(fields) < 2 || fields[0] != mountOrderUncovered || len(s.MountOrder) >= mountOrderMaxBytes || unit == "" {
+		return false
+	}
+	return !slices.Contains(fields[1:], unit)
+}
 
 // LeafLimits are a leaf's limits (zero: the configured maximum).
 type LeafLimits struct {
