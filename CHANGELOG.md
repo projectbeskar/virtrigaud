@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `internal/agent/storage/pool`: A regulated agent also keeps a registered pool not ready at start when it was registered without project quotas or its mount no longer enforces them (`no_prjquota`). A pool's `quota` status now means per-binding quotas are applied (enforced on the mount and set through the helper); a standard agent without the helper reports `false`.
 - `internal/agent/daemon/daemon.go`: A development agent always opens its store with the VM scope records' schema, so a store holding a scope record keeps opening without `--dev-host-helper=storage`.
+- `packaging/systemd/vrtg-helper-fs.service`: The start-limit comment counts the maximum-lifetime exit.
 - `docs/per-host-agent-development.md`: Per-binding project quotas and labels, `--dev-host-helper=storage`, the regulated start-up quota rule and the pool `quota` status, the filesystem role's maximum lifetime and the agent's backoff, and the threat-model notes. Quotas are not a boundary against the agent itself, and VM uids never own binding files.
 
 ### Why
