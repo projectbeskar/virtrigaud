@@ -60,8 +60,9 @@ type ImageRef struct {
 	URL string
 	// Digest is the SHA-256 of the source bytes.
 	Digest [sha256.Size]byte
-	// Format is the source format (raw; qcow2 needs the confined converter,
-	// which comes later).
+	// Format is the source format: raw, or qcow2, which the image cache
+	// converts to raw through the confined converter and refuses
+	// (IMAGE_FORMAT_UNSUPPORTED) when none is configured.
 	Format cache.Format
 }
 

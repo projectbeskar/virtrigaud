@@ -745,6 +745,12 @@ func (c *Cache) Recover(ctx context.Context, pool string) error {
 // image verifies against the recorded identity, and otherwise whatever
 // exists is quarantined and it ends not performed (the cache is not visible
 // to tenants; the image is fetched again on demand).
+//
+// A publish that may have run a conversion helper (any but a raw image)
+// first has its helper leaf killed, and the kill confirmed, before anything
+// is removed or moved: a conversion a crash interrupted may still run.
+// Without a converter to kill it, the operation stays open and the
+// recovery fails.
 func (c *Cache) recoverPublish(ctx context.Context, root *fsx.Root, o internalOp) error {
 	t := o.op.GetTarget()
 	f := Format(t.GetFormat())
@@ -761,6 +767,11 @@ func (c *Cache) recoverPublish(ctx context.Context, root *fsx.Root, o internalOp
 		defer unlock()
 	}
 	defer c.markBusy(p.op)()
+	if mayRunHelper(o.op) && !guard.Off(guard.StorageHelperKillFirst) {
+		if err := c.killHelper(ctx, o.id); err != nil {
+			return err
+		}
+	}
 	tmp, err := root.OpenDir(dirTmp)
 	if err != nil {
 		return fmt.Errorf("open the cache scratch: %w", err)
@@ -786,6 +797,9 @@ func (c *Cache) recoverPublish(ctx context.Context, root *fsx.Root, o internalOp
 		if ok, err := c.verifyAt(root, path.Join(dirSha256, p.name, imageName), staged[0]); err != nil {
 			return err
 		} else if ok {
+			if p.rawDigest, err = c.rawDigestAt(ctx, root, path.Join(dirSha256, p.name, imageName), p); err != nil {
+				return err
+			}
 			if err := c.commitDone(ctx, p); err != nil {
 				return err
 			}
@@ -795,6 +809,9 @@ func (c *Cache) recoverPublish(ctx context.Context, root *fsx.Root, o internalOp
 		if ok, err := c.verifyAt(root, path.Join(dirTmp, p.op, imageName), staged[0]); err != nil {
 			return err
 		} else if ok {
+			if p.rawDigest, err = c.rawDigestAt(ctx, root, path.Join(dirTmp, p.op, imageName), p); err != nil {
+				return err
+			}
 			if err := c.publishRename(ctx, root, tmp, p); err != nil {
 				c.recordFault(ctx, p.pool, err)
 				return err

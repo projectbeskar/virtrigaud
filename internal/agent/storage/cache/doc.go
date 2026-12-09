@@ -38,7 +38,16 @@ limitations under the License.
 //     releasing their own slot and binding lock while they wait; a per-pool
 //     fetch limit; a per-pool space reservation every free-space check
 //     subtracts; a fetch nobody waits for any more is abandoned after a grace
-//     period; raw images are published by rename; a hit is verified against
+//     period; raw images are published by rename; qcow2 images, only when a
+//     converter is configured (Options.Converter, the confined qemu-img run
+//     through the storage helper runner), are pre-checked (qemu-img info:
+//     no backing image, no external data file, no encryption, a virtual size
+//     within the cap), converted to raw into the staging with the output's
+//     space reserved, checked agent-only on their own descriptor, hashed and
+//     published raw under (source digest, qcow2), the source discarded; any
+//     failure discards the staging after the operation's helper leaf was
+//     killed, and recovery kills that leaf before it removes or moves
+//     anything of an interrupted conversion; a hit is verified against
 //     the recorded identity of the file; eviction (least recently used, never
 //     a pinned entry), trash and quarantine collection, a rate-limited deep
 //     scrub, and start-up recovery of every unfinished cache operation.

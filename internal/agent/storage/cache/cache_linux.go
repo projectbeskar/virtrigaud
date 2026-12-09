@@ -237,6 +237,9 @@ func openWith(o Options, h hooks) (*Cache, error) {
 	if o.ScrubBytesPerSecond <= 0 {
 		o.ScrubBytesPerSecond = DefaultScrubBytesPerSecond
 	}
+	if o.MaxVirtualBytes == 0 {
+		o.MaxVirtualBytes = DefaultMaxVirtualBytes
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
