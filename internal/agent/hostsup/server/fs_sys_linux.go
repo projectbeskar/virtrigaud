@@ -47,6 +47,14 @@ const (
 	// quotaCmdXGetQuota is QCMD(Q_XGETQUOTA, PRJQUOTA): Q_XGETQUOTA is
 	// XQM_CMD(3).
 	quotaCmdXGetQuota = (('X'<<8)+3)<<8 | 2
+	// quotaCmdXGetQStatV is QCMD(Q_XGETQSTATV, PRJQUOTA): Q_XGETQSTATV is
+	// XQM_CMD(8). It needs no privilege.
+	quotaCmdXGetQStatV = (('X'<<8)+8)<<8 | 2
+	// fsQStatVVersion1 is FS_QSTATV_VERSION1, set by the caller.
+	fsQStatVVersion1 = 1
+	// fsQuotaPDQEnfd is FS_QUOTA_PDQ_ENFD in fs_quota_statv.qs_flags:
+	// project quota limits are enforced.
+	fsQuotaPDQEnfd = 1 << 5
 	// fs_disk_quota versions and flags.
 	fsDquotVersion = 1
 	fsProjQuota    = 2
@@ -137,6 +145,9 @@ type fsOps struct {
 	setProject func(fd int, a fsxattr) error
 	// setQuota runs quotactl_fd(Q_XSETQLIM, PRJQUOTA) on the pool root.
 	setQuota func(poolFD int, q *fsDiskQuota) error
+	// quotaState runs quotactl_fd(Q_XGETQSTATV) on the pool root and
+	// reports whether the filesystem enforces project quota limits now.
+	quotaState func(poolFD int) (bool, error)
 	// getQuota runs quotactl_fd(Q_XGETQUOTA, PRJQUOTA) on the pool root:
 	// the id's limits and usage (ENOENT when the filesystem has no record
 	// of the id).
@@ -176,6 +187,15 @@ func realFSOps() *fsOps {
 				return fmt.Errorf("quotactl_fd Q_XSETQLIM: %w", e)
 			}
 			return nil
+		},
+		quotaState: func(poolFD int) (bool, error) {
+			s := fsQuotaStatV{Version: fsQStatVVersion1}
+			// #nosec G103 -- the kernel fills the fs_quota_statv structure
+			_, _, e := unix.Syscall6(unix.SYS_QUOTACTL_FD, uintptr(poolFD), quotaCmdXGetQStatV, 0, uintptr(unsafe.Pointer(&s)), 0, 0)
+			if e != 0 {
+				return false, fmt.Errorf("quotactl_fd Q_XGETQSTATV: %w", e)
+			}
+			return s.Flags&fsQuotaPDQEnfd != 0, nil
 		},
 		getQuota: func(poolFD int, id uint32) (fsDiskQuota, error) {
 			var q fsDiskQuota
@@ -282,4 +302,20 @@ func setProject(fd int, a fsxattr) error {
 		return fmt.Errorf("FS_IOC_FSSETXATTR: %w", err)
 	}
 	return nil
+}
+
+// fsQuotaStatV is struct fs_quota_statv (include/uapi/linux/dqblk_xfs.h),
+// 160 bytes: the quota state of a filesystem.
+type fsQuotaStatV struct {
+	Version   int8
+	Pad1      uint8
+	Flags     uint16
+	Incoredqs uint32
+	// UQuota, GQuota and PQuota are struct fs_qfilestatv (24 bytes each).
+	UQuota, GQuota, PQuota               [24]byte
+	BTimeLimit, ITimeLimit, RTBTimeLimit int32
+	BWarnLimit, IWarnLimit, RTBWarnLimit uint16
+	Pad3                                 uint16
+	Pad4                                 uint32
+	Pad2                                 [7]uint64
 }

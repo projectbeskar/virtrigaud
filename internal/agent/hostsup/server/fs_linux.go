@@ -213,9 +213,20 @@ func (f *fsRole) setQuota(r *pb.SetProjectQuota) error {
 	defer o.close()
 	// A limit on a mount that only accounts (or has no project quotas)
 	// would bound nothing: refuse it, so the agent never believes a
-	// binding is bounded when it is not.
+	// binding is bounded when it is not. The mount options are one signal;
+	// they do not follow everything (on ext4, quotaoff -P switches
+	// enforcement off while the options still say prjquota; XFS shows
+	// pqnoenforce), so the filesystem is also asked for its live quota
+	// state (Q_XGETQSTATV), and anything but "project limits enforced",
+	// including an error, refuses. Switching quotas off takes host root.
 	if !o.quotaEnforced && !guard.Off(guard.HelperFSQuotaEnforced) {
 		return refuse(pb.Status_UNSUPPORTED_HOST, role.ReasonQuotaNotEnforced, errors.New("the pool's mount does not enforce project quotas"))
+	}
+	if !guard.Off(guard.HelperFSQuotaLive) {
+		if on, err := f.ops.quotaState(o.pool); err != nil || !on {
+			return refuse(pb.Status_UNSUPPORTED_HOST, role.ReasonQuotaNotEnforced,
+				errors.Join(errors.New("the filesystem does not enforce project quota limits now"), err))
+		}
 	}
 	cur, err := f.ops.getProject(o.target)
 	if err != nil {

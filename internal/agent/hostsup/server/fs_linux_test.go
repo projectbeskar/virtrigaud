@@ -61,21 +61,24 @@ var fsTestStaging = "staging/vm-1." + fsTestB32 + "." + fsTestOp32
 type fsFake struct {
 	mu        sync.Mutex
 	superOpts string
-	uuid      [16]byte
-	uuidErr   error
-	fsType    int64
-	fsid      [2]int32
-	xfsUUID   [16]byte
-	projects  map[uint64]fsxattr
-	quotas    []fsDiskQuota
-	usage     map[uint32]fsDiskQuota
-	labels    map[uint64][]byte
-	readback  func([]byte) []byte
-	setErr    error
-	uidOf     map[uint64]uint32
-	statxHook func(st *unix.Statx_t)
-	notRoot   bool
-	mtab      string
+	// quotaOff and quotaStateErr are the live quota state's answer.
+	quotaOff      bool
+	quotaStateErr error
+	uuid          [16]byte
+	uuidErr       error
+	fsType        int64
+	fsid          [2]int32
+	xfsUUID       [16]byte
+	projects      map[uint64]fsxattr
+	quotas        []fsDiskQuota
+	usage         map[uint32]fsDiskQuota
+	labels        map[uint64][]byte
+	readback      func([]byte) []byte
+	setErr        error
+	uidOf         map[uint64]uint32
+	statxHook     func(st *unix.Statx_t)
+	notRoot       bool
+	mtab          string
 	// mountType is the pool mount's type in the default mount table
 	// ("xfs" when empty).
 	mountType string
@@ -96,6 +99,11 @@ func (f *fsFake) ops() *fsOps {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return 42, !f.notRoot, nil
+	}
+	o.quotaState = func(int) (bool, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return !f.quotaOff, f.quotaStateErr
 	}
 	o.mountinfo = func() ([]byte, error) {
 		f.mu.Lock()
@@ -396,6 +404,26 @@ func TestFSSetQuotaNeedsEnforcement(t *testing.T) {
 		if q := h.quotas(); len(q) != 0 {
 			t.Errorf("%s: quota set on an unenforced mount: %+v", so, q)
 		}
+	}
+	// The mount options say prjquota while the filesystem's live state says
+	// limits are off (ext4 after quotaoff -P), or cannot be read: refused
+	// (guard helper-fs-quota-live).
+	for _, tc := range []struct {
+		off bool
+		err error
+	}{{true, nil}, {false, unix.EPERM}} {
+		h := startFS(t, nil)
+		h.fake.mu.Lock()
+		h.fake.quotaOff, h.fake.quotaStateErr = tc.off, tc.err
+		h.fake.mu.Unlock()
+		tg := h.mkdir(t, fsTestStaging)
+		expect(t, "live state", h.send(t, setQuotaReq(tg, 1005, 1<<30), nil), pb.Status_UNSUPPORTED_HOST, role.ReasonQuotaNotEnforced)
+		if q := h.quotas(); len(q) != 0 {
+			t.Errorf("quota set with enforcement off: %+v", q)
+		}
+	}
+	if n := unsafe.Sizeof(fsQuotaStatV{}); n != 160 {
+		t.Errorf("fs_quota_statv is %d bytes, want 160", n)
 	}
 	for _, so := range []string{"rw,pquota", "rw,prjjquota"} {
 		h := startFS(t, nil)
