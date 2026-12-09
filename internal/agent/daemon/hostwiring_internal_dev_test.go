@@ -226,6 +226,14 @@ func TestSpawnGate(t *testing.T) {
 	if err := (spawnGate{mounts: map[string]string{"pool-a": "/srv/a"}}).SpawnAllowed("pool-a"); err == nil {
 		t.Error("a gate without a watcher allowed a spawn")
 	}
+	dir := t.TempDir()
+	dg := spawnGate{mounts: map[string]string{"pool-a": dir}}
+	if dev, err := dg.PoolDevice("pool-a"); err != nil || dev == 0 {
+		t.Errorf("the pool's device: %d %v", dev, err)
+	}
+	if _, err := dg.PoolDevice("pool-x"); err == nil {
+		t.Error("an unknown pool has a device")
+	}
 	var nilStorage *agentStorage
 	if nilStorage.SpawnGate() != nil {
 		t.Error("no storage, but a gate")
