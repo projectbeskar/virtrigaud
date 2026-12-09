@@ -26,9 +26,15 @@ import (
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 )
 
-// ErrNoProjectID is returned when every project id of the configured range
-// is allocated.
-var ErrNoProjectID = errors.New("no free project id in the configured range")
+// Errors of the project id allocation.
+var (
+	// ErrNoProjectID is returned when every project id of the configured
+	// range is allocated.
+	ErrNoProjectID = errors.New("no free project id in the configured range")
+	// ErrProjectHeld is returned when the binding already holds a project id
+	// allocated by another operation's create, whose files may still exist.
+	ErrProjectHeld = errors.New("the binding holds a project id of another create")
+)
 
 // ProjectRange is the range of filesystem project ids the agent allocates
 // from: [Base, Base+Count). Id 0 (no project) is never allocated.
@@ -100,14 +106,21 @@ func ProjectOfBinding(tx *journal.Tx, vm string, b []byte) (id uint32, p *pb.Sto
 }
 
 // AllocateProject allocates the lowest free id of r to p's binding and writes
-// its record. A binding that already holds an id keeps it (the same id is
-// returned), so an allocation is idempotent per binding.
+// its record. A binding that already holds an id allocated by the same create
+// operation keeps it (the same id is returned), so an allocation is
+// idempotent; one allocated by another create is refused with
+// ErrProjectHeld, since that create's files may still exist under the id.
 func AllocateProject(tx *journal.Tx, r ProjectRange, p *pb.StorageProject) (uint32, error) {
 	if !r.Valid() {
 		return 0, fmt.Errorf("%w: project id range [%d, +%d)", ErrInvalidRecord, r.Base, r.Count)
 	}
-	if id, _, ok, err := ProjectOfBinding(tx, p.GetVmUid(), p.GetBindingId()); err != nil || ok {
-		return id, err
+	if id, cur, ok, err := ProjectOfBinding(tx, p.GetVmUid(), p.GetBindingId()); err != nil {
+		return 0, err
+	} else if ok {
+		if !sameOpRef(cur.GetCreateOp(), p.GetCreateOp()) {
+			return 0, fmt.Errorf("%w: project %d", ErrProjectHeld, id)
+		}
+		return id, nil
 	}
 	next := uint64(r.Base)
 	end := uint64(r.Base) + uint64(r.Count)
@@ -133,4 +146,10 @@ func AllocateProject(tx *journal.Tx, r ProjectRange, p *pb.StorageProject) (uint
 	}
 	id := uint32(next) // #nosec G115 -- next < end <= 1<<32
 	return id, PutProject(tx, id, p)
+}
+
+// sameOpRef reports whether two operation references name the same
+// operation.
+func sameOpRef(a, b *pb.StorageOpRef) bool {
+	return bytes.Equal(a.GetEnrolmentId(), b.GetEnrolmentId()) && bytes.Equal(a.GetOpId(), b.GetOpId())
 }

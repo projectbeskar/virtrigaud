@@ -154,6 +154,10 @@ type resizeRun struct {
 	// maintenance loop, a boot, the resume-grow command): like recovery it
 	// never extends the disk, on a ready pool.
 	retry bool
+	// projectID and hard are the binding's project id and the hard limit
+	// this run raised it to (0: not raised).
+	projectID uint32
+	hard      uint64
 }
 
 func (m *Manager) grow(ctx context.Context, ref StepRef, vm string, b []byte, target uint64, online bool) error {
@@ -593,8 +597,21 @@ func (r *resizeRun) steps(ctx context.Context) error {
 			return notPerformed(ReasonGrowReverted, nil)
 		}
 	}
+	// A live grow raises the binding's quota before the disk grows (an
+	// online one before it records what the VMM grew).
+	quotaFirst := !guard.Off(guard.StorageGrowQuotaFirst)
+	if !noExtend && quotaFirst {
+		if err := r.raiseQuota(ctx, br); err != nil {
+			return err
+		}
+	}
 	if truncate {
 		if err := r.extend(ctx, disk); err != nil {
+			return err
+		}
+	}
+	if !noExtend && !quotaFirst {
+		if err := r.raiseQuota(ctx, br); err != nil {
 			return err
 		}
 	}
@@ -707,6 +724,11 @@ func (r *resizeRun) finish(ctx context.Context) error {
 	}
 	target, ref, pending := r.target, r.ref, r.pending
 	err := m.finishDoneChecked(ctx, r.pool, ref, r.rec, r.recovery, r.stillHeldTx, func(tx *journal.Tx) error {
+		if r.hard > 0 {
+			if err := recordHardTx(tx, r.projectID, r.hard); err != nil {
+				return err
+			}
+		}
 		cur, ok, err := storage.GetBinding(tx, r.vm, r.b)
 		if err != nil {
 			return err

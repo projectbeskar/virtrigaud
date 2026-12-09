@@ -164,6 +164,9 @@ func openWith(o Options, h hooks) (*Manager, error) {
 	if o.Fence == nil {
 		o.Fence = vmmfence.Unknown{}
 	}
+	if o.Quota != nil && !o.ProjectIDs.Valid() {
+		return nil, errors.New("storage bindings: a quota hook needs a valid project id range")
+	}
 	if o.LockFile == "" {
 		o.LockFile = DefaultLockFile
 	}

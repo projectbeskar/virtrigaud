@@ -28,8 +28,10 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 )
 
+var testCreateOp = &pb.StorageOpRef{EnrolmentId: make([]byte, 16), OpId: make([]byte, 16)}
+
 func projectOf(vm string, b []byte) *pb.StorageProject {
-	return &pb.StorageProject{Pool: "p1", VmUid: vm, BindingId: b}
+	return &pb.StorageProject{Pool: "p1", VmUid: vm, BindingId: b, CreateOp: testCreateOp}
 }
 
 func TestProjects_AllocateLowestFreeReleaseAndReuse(t *testing.T) {
@@ -58,6 +60,15 @@ func TestProjects_AllocateLowestFreeReleaseAndReuse(t *testing.T) {
 	again, err := alloc("vm-b", b2)
 	require.NoError(t, err)
 	assert.EqualValues(t, 101, again)
+
+	// Another create of the same binding is refused.
+	_, err = f.j.Update(ctx, func(tx *journal.Tx) error {
+		other := projectOf("vm-b", b2)
+		other.CreateOp = &pb.StorageOpRef{EnrolmentId: rid(), OpId: rid()}
+		_, err := storage.AllocateProject(tx, r, other)
+		return err
+	})
+	assert.ErrorIs(t, err, storage.ErrProjectHeld)
 
 	// The range is exhausted.
 	_, err = alloc("vm-d", b4)
