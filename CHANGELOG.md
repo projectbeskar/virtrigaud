@@ -5,6 +5,43 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-09 21:24] - qcow2 images: review fixes to refusal classification, hashing, the virtual-size cap and roll-forward (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/storage/helper/convert_linux.go`: a non-zero qemu-img exit refuses the image only when it is the run's only failure. Joined with `ErrACLResidue`, `ErrFileChanged` or a leaf kill or release failure, it is the host's failure: `CACHE_INTERNAL`, logged as an error, never `IMAGE_FORMAT_UNSUPPORTED`.
+- `internal/agent/storage/cache/publish_linux.go`: a converted image is hashed while the publish can still be cancelled, before it detaches, so abandonment, the deadline or a shutdown no longer waits on a long hash of a large sparse image. A cancellation there is an ordinary discard before the publishing record.
+- `internal/agent/storage/helper/convert_linux.go`: `ParseInfo` reads fields by exact key only and refuses an object with any key that is not lower case. Previously the struct decode was case-insensitive while the refused-key scan was exact.
+
+### Added
+- `internal/agent/config/storage_dev.go`, `internal/agent/daemon/storage_dev.go`: `maxVirtualBytes` in the storage configuration. It is 0 (the default) or from 1 MiB to 16 TiB (the convert profile's output limit), and it is plumbed into the cache.
+- `internal/agent/journal/journalpb/journal.proto`: additive internal field `StorageOp.raw_sha256` (17), regenerated with the pinned protoc-gen-go v1.34.2.
+  - The publishing record of a cache publish holds the raw image's digest.
+  - Recovery rolls a converted publish forward only when the staged file's hash matches it; otherwise the staging is quarantined and the publish ends not performed.
+- `internal/agent/storage/helper/runner_linux.go`: the header check refuses an encrypted image (non-zero `crypt_method`) before any spawn.
+- `internal/agent/internal/guard`: guards `convert-refusal-sole-error`, `cache-hash-before-detach` and `cache-roll-forward-raw-digest`, each killed by its tests.
+- Tests:
+  - a joined exit (size change, leaf release failure) is not a refusal;
+  - cancellation during the hash discards;
+  - a staged image changed in place is not rolled forward;
+  - an encrypted header is refused;
+  - case-variant keys are refused;
+  - `maxVirtualBytes` bounds.
+
+### Changed
+- `internal/agent/storage/cache/options.go`, `internal/agent/storage/helper/convert_linux.go`: the default virtual-size cap is 256 GiB, down from 2 TiB.
+- `internal/agent/storage/cache/publish_linux.go`, `internal/agent/storage/ready/ready.go`: `Image.Format` documents that it is the source format. Published files are always raw and guest-controlled; they must be opened explicitly as raw, never as qcow2 and never with format probing. No separate field was added.
+- `docs/per-host-agent-development.md`: the above.
+
+### Why
+Security review of the qcow2 slice.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-09 16:17] - qcow2 images in the image cache through the confined converter (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -1735,13 +1735,23 @@ built by the agent with `--dev-host-helper=storage` from the
 
 1. the pre-check: `qemu-img info` on `source.part` through the runner. The
    runner first refuses a header that names a backing file or an external
-   data file, is marked dirty or corrupt, or has an incompatible feature bit
-   qemu does not know; the JSON answer (at most 1 MiB, never logged) is then
-   read into fixed fields and refused for any backing key, an external data
-   file, encryption, a corrupt or dirty image, a cluster size that is not a
-   power of two from 512 bytes to 2 MiB, or a virtual size of zero or above
-   the cap (`MaxVirtualBytes`, 2 TiB by default). A refusal, or qemu-img's
-   own non-zero exit, is `IMAGE_FORMAT_UNSUPPORTED`;
+   data file, is encrypted (a crypt method other than none), is marked dirty
+   or corrupt, or has an incompatible feature bit qemu does not know; the
+   JSON answer (at most 1 MiB, never logged) is then read into fixed fields,
+   by exact key only (an object with a key that is not lower case is
+   refused), and refused for any backing key, an external data file,
+   encryption, a corrupt or dirty image, a cluster size that is not a power
+   of two from 512 bytes to 2 MiB, or a virtual size of zero or above the
+   cap. The cap is the storage configuration's `maxVirtualBytes` (at least
+   1 MiB, at most 16 TiB, the convert profile's output limit), 256 GiB when
+   unset: above common cloud images' virtual sizes (a root disk grows past
+   its image at create), and small enough that the output reservation of
+   step 2 stays a fraction of a pool. A refusal, or qemu-img's own non-zero
+   exit when nothing else went wrong in the run, is
+   `IMAGE_FORMAT_UNSUPPORTED`; a non-zero exit joined with a host fault (the
+   runner's `ErrACLResidue` or `ErrFileChanged`, a leaf that could not be
+   killed or released) is the host's failure, `CACHE_INTERNAL`, logged as
+   an error;
 2. the output's virtual size is reserved beyond the download's reservation
    (`INSUFFICIENT_SPACE` when the pool cannot hold it);
 3. `image.raw` is created agent-only (`0600`), pre-sized to the virtual size,
@@ -1750,9 +1760,18 @@ built by the agent with `--dev-host-helper=storage` from the
 4. the publish-time check, on the output's own descriptor: no access or
    default ACL, no group or other permission, owned by the agent, one link
    (the slot uid of the workload could reach the file while it ran);
-5. the stamp, mode `0400` and fsyncs as for a raw image, then the image is
-   hashed: the entry records the raw image's own digest and size (and the
+5. the image is hashed while the publish can still be cancelled (a
+   cancellation is an ordinary discard), then stamped, made `0400` and
+   fsynced as a raw image is; the publishing record holds the raw digest,
+   and the entry records the raw image's own digest and size (and the
    source's size), so hits and the deep scrub check the converted bytes.
+
+The entry's format (and a binding's READY image format) is the *source*
+format. The published file, and every disk cloned from it, is always raw:
+a converted image's bytes are raw and guest-controlled, so any consumer must
+open them explicitly as raw, never as qcow2 and never with format probing.
+No separate published-format field was added (the published format is
+always raw); `cache.Image.Format` and `ready.Image.Format` say so.
 
 The conversion runs on the publish's own context: abandonment, the publish
 deadline and a shutdown stop it (the runner kills its helper leaf). Any
@@ -1762,10 +1781,15 @@ the real fence and found empty; a kill that fails leaves the staging and the
 open intent to recovery. Recovery kills the helper leaf of every open publish
 whose record is not a raw image before it removes, quarantines or rolls
 forward anything; without a converter it removes nothing and the pool's
-recovery fails (it is retried). A roll-forward of a converted image records
-the hash of the file it verified. Guards: `storage-helper-kill-first`,
+recovery fails (it is retried). A roll-forward of a converted image hashes
+the file it verified against its identity and publishes it only when the
+hash matches the raw digest of the publishing record (journal field
+`StorageOp.raw_sha256`); otherwise the staging is quarantined and the
+publish ends not performed. Guards: `storage-helper-kill-first`,
 `cache-converted-acl-check`, `cache-convert-reserves-output`,
-`convert-virtual-size-cap` and `cache-format-check`. The unit tests use a
+`convert-virtual-size-cap`, `convert-refusal-sole-error`,
+`cache-hash-before-detach`, `cache-roll-forward-raw-digest` and
+`cache-format-check`. The unit tests use a
 fake converter; `TestQcow2CacheEndToEnd` converts a qcow2 image made by the
 static qemu-img through the cache with the real runner and the launcher's
 test build (`make test-launcher`). An agent killed during a long conversion
@@ -2172,6 +2196,7 @@ or others, at most 64 KiB, no unknown member):
   "profile": "standard",
   "imageSources": [{"id": "mirror", "host": "mirror.example.org", "pathPrefix": "/images/"}],
   "maxImageBytes": 0,
+  "maxVirtualBytes": 0,
   "vmUIDBase": 200000,
   "vmUIDCount": 100000,
   "adminSocket": "/run/virtrigaud-agent/admin.sock"
@@ -3708,8 +3733,8 @@ be regular, owned by the agent, single-linked, of a mode with no group or
 other permission, and not the same file; anything else, or a parameter
 outside the profile, is `ErrBadRequest`. A qcow2 source that is not a qcow2
 image of version 2 or 3, whose header names a backing file or an external
-data file (qemu-img would open either by path), is marked dirty or corrupt,
-or has an incompatible feature bit qemu does not know, is
+data file (qemu-img would open either by path), is encrypted, is marked
+dirty or corrupt, or has an incompatible feature bit qemu does not know, is
 `ErrSourceRefused`. Both refusals come before the helper is asked anything.
 
 **The slot ACL lifecycle.** qemu-img's reopen of `/proc/self/fd/N` is a
@@ -3769,7 +3794,9 @@ virtual size; `Convert` runs the convert workload into the pre-sized output; `Ki
 helper leaf through the fence (which reads the leaf again itself) and then
 removes it with `REMOVE_LEAF`. An error for which `helper.ImageRefused` is
 true refuses the image (a refused header or description, qemu-img's own
-non-zero exit); any other error is a failure of the converter.
+non-zero exit as the run's only failure); any other error, a non-zero exit
+joined with a residue, size change or leaf failure included, is a failure
+of the converter.
 
 ## Host key signer
 

@@ -238,7 +238,7 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		return fmt.Errorf("the image source allow-list: %w", err)
 	}
 	if s.cache, err = cache.Open(ctx, cache.Options{Journal: j, Pools: pm, Fetcher: cache.NewFetcher(cache.FetchOptions{Allow: allow, MaxBytes: s.sc.MaxImageBytes}),
-		Converter: conv, AgentUID: -1, Log: log.WithName("cache"),
+		Converter: conv, MaxVirtualBytes: s.sc.MaxVirtualBytes, AgentUID: -1, Log: log.WithName("cache"),
 		Audit: func(ev cache.AuditEvent) {
 			log.Info("cache audit", "event", ev.Event, "pool", ev.Pool, "op", ev.Op, "digest", ev.Digest, "source", ev.Source, "reason", ev.Reason)
 		}}); err != nil {

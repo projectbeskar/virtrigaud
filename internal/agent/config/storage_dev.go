@@ -70,6 +70,11 @@ type StorageConfig struct {
 	ImageSources []ImageSource `json:"imageSources,omitempty"`
 	// MaxImageBytes caps an image download; 0 is the cache's default.
 	MaxImageBytes uint64 `json:"maxImageBytes,omitempty"`
+	// MaxVirtualBytes caps the virtual size of a qcow2 image the cache
+	// converts (the raw output's size, reserved on the pool before the
+	// conversion); 0 is the cache's default (256 GiB). When set it is at
+	// least MinVirtualBytes and at most MaxVirtualBytesLimit.
+	MaxVirtualBytes uint64 `json:"maxVirtualBytes,omitempty"`
 	// VMUIDBase and VMUIDCount are the development VM unix uid range.
 	VMUIDBase  uint32 `json:"vmUIDBase"`
 	VMUIDCount uint32 `json:"vmUIDCount"`
@@ -81,6 +86,15 @@ type StorageConfig struct {
 // maxStoragePools bounds the configured pools: the pools a signed host
 // answer can carry (hostidentity.MaxStoragePools).
 const maxStoragePools = hostidentity.MaxStoragePools
+
+// Bounds of StorageConfig.MaxVirtualBytes.
+const (
+	// MinVirtualBytes is the smallest configurable cap (1 MiB).
+	MinVirtualBytes uint64 = 1 << 20
+	// MaxVirtualBytesLimit is the largest configurable cap: the qemu-img
+	// convert profile's output size limit (16 TiB).
+	MaxVirtualBytesLimit uint64 = 1 << 44
+)
 
 // maxStorageConfigBytes bounds the storage configuration file.
 const maxStorageConfigBytes = 64 << 10
@@ -134,6 +148,8 @@ func ParseStorageConfig(data []byte) (*StorageConfig, error) {
 		return nil, errors.New("storage configuration: the VM uid range must be non-empty, start at 1000 or above and end below 2^31")
 	case sc.AdminSocket != "" && (!filepath.IsAbs(sc.AdminSocket) || filepath.Clean(sc.AdminSocket) != sc.AdminSocket):
 		return nil, errors.New("storage configuration: the admin socket must be a clean absolute path")
+	case sc.MaxVirtualBytes != 0 && (sc.MaxVirtualBytes < MinVirtualBytes || sc.MaxVirtualBytes > MaxVirtualBytesLimit):
+		return nil, fmt.Errorf("storage configuration: maxVirtualBytes %d is outside [%d, %d]", sc.MaxVirtualBytes, MinVirtualBytes, MaxVirtualBytesLimit)
 	}
 	return &sc, nil
 }

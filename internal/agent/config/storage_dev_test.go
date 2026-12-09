@@ -26,7 +26,35 @@ import (
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 )
+
+// TestStorageConfigMaxVirtualBytes: maxVirtualBytes is optional (0: the
+// cache's default) and, when set, between MinVirtualBytes and
+// MaxVirtualBytesLimit, which is the qemu-img convert profile's output cap.
+func TestStorageConfigMaxVirtualBytes(t *testing.T) {
+	if config.MaxVirtualBytesLimit != profile.MaxQemuImgOutputBytes {
+		t.Fatalf("the configurable limit %d is not the convert profile's output cap %d", config.MaxVirtualBytesLimit, profile.MaxQemuImgOutputBytes)
+	}
+	with := func(v uint64) string {
+		return strings.Replace(goodStorage, `"defaultPool"`, fmt.Sprintf(`"maxVirtualBytes":%d,"defaultPool"`, v), 1)
+	}
+	sc, err := config.ParseStorageConfig([]byte(goodStorage))
+	if err != nil || sc.MaxVirtualBytes != 0 {
+		t.Fatalf("unset: %+v %v", sc, err)
+	}
+	for _, v := range []uint64{config.MinVirtualBytes, 64 << 30, config.MaxVirtualBytesLimit} {
+		sc, err := config.ParseStorageConfig([]byte(with(v)))
+		if err != nil || sc.MaxVirtualBytes != v {
+			t.Errorf("%d: %+v %v", v, sc, err)
+		}
+	}
+	for _, v := range []uint64{1, config.MinVirtualBytes - 1, config.MaxVirtualBytesLimit + 1} {
+		if _, err := config.ParseStorageConfig([]byte(with(v))); err == nil {
+			t.Errorf("%d: accepted", v)
+		}
+	}
+}
 
 const goodStorage = `{"pools":[{"name":"pool-a","path":"/srv/pool-a"}],"defaultPool":"pool-a","vmUIDBase":200000,"vmUIDCount":1000,
 "imageSources":[{"id":"mirror","host":"mirror.example.org","pathPrefix":"/images/"}]}`
