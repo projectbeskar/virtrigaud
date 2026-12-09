@@ -5,6 +5,49 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-09 16:17] - qcow2 images in the image cache through the confined converter (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/storage/helper/convert_linux.go`: `helper.Converter`, built like the runner only with the `vmm` client, a pool gate and the real fence.
+  - `Info` runs `qemu-img info` and reads its JSON into fixed fields (`ParseInfo`). It refuses a backing image, an external data file, encryption, a corrupt or dirty image, an odd cluster size, and a virtual size of zero or above the cap (2 TiB by default).
+  - `Convert` runs `qemu-img convert` into the pre-sized output.
+  - `Kill` kills an operation's helper leaf through the fence and removes it.
+  - `helper.ImageRefused` tells a refusal of the image from a failure of the converter.
+- `internal/agent/storage/cache/convert_linux.go`, `publish_linux.go`, `maint_linux.go`, `options.go`: With `Options.Converter` set, a qcow2 image is published raw under (source digest, `qcow2`). The publish:
+  - downloads and digest-checks the image as before, then pre-checks it;
+  - reserves the output's virtual size and converts into the staging on the pool;
+  - checks the output agent-only on its own descriptor (no ACL, no group or other permission, the agent's, one link);
+  - hashes it, so the entry records the raw image's own digest and size.
+  Without a converter qcow2 stays refused (`IMAGE_FORMAT_UNSUPPORTED`).
+- Kill before cleanup. Any conversion failure discards the staging only after the operation's helper leaf was killed and found empty; a failed kill leaves the staging to recovery. Recovery kills the helper leaf of every open publish that is not a raw image before it removes, quarantines or rolls forward anything, and removes nothing without a converter.
+- `internal/agent/daemon/hostwiring_dev.go`, `storage_dev.go`: With `--dev-host-helper=storage` the agent builds the converter over the `vmm` helper, the real fence and `SpawnGate()`; it is never built without the gate.
+- `internal/agent/storage/fsx/dup_linux.go`: `File.Dup`, an `*os.File` on a close-on-exec duplicate of a handle's descriptor.
+- `internal/agent/storage/helper/helpertest`: the launcher stand-ins (spawn of the launcher's test build, the real fence over a fake scope, a pool gate), shared by the runner's and the cache's end-to-end tests.
+- `internal/agent/internal/guard`: guards `convert-virtual-size-cap`, `cache-converted-acl-check` and `cache-convert-reserves-output`, each killed by its tests. `storage-helper-kill-first` now covers the cache too.
+- Tests:
+  - the cache's conversion with a fake converter: publish, refusals, failures, kill failure, recovery kill and roll-forward, ACL and link checks, space reservation;
+  - `TestQcow2CacheEndToEnd`: a qcow2 image made by the static qemu-img goes through the cache with the real runner under the launcher's test build;
+  - a daemon test: a conversion on a pool the verified VM scope is not ordered after is refused before the `vmm` helper is asked anything.
+
+### Changed
+- `internal/agent/storage/helper/runner_linux.go`: the source header check also refuses a qcow2 header marked dirty or corrupt, or with an incompatible feature bit qemu does not know.
+- `hack/launcher.sh`: `test` also runs `TestQcow2CacheEndToEnd`.
+- `docs/per-host-agent-development.md`: qcow2 images in the cache, the converter, the spawn gate in use and the daemon's wiring.
+
+### Fixed
+- `internal/agent/storage/binding/quota_linux.go`: a grow that the binding's recorded hard limit already covers is no longer refused on a mount that stopped enforcing project quotas. Nothing needs raising, so the enforcement check now comes after that early return. This is the case for the record of an online grow whose limit was raised before the resize.
+- `internal/agent/storage/binding/api.go`: GoDoc on `Options.QuotaMaxBytes`: with 0, the helper's refusal of a limit over its maximum comes back as the retryable `QUOTA_UNAVAILABLE`.
+
+### Why
+qcow2 is the common cloud image format. The confined qemu-img runner and its spawn gate now exist, so the cache can convert qcow2 images without parsing them in the agent, and without leaving a helper running behind a cleanup.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-09 12:30] - Per-binding project quotas: permanent online grow refusals, unenforced grows and the live quota state (development builds only)
 **Author:** @wrkode (William Rizzo)
 
