@@ -36,7 +36,8 @@ Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-hos
 Requires=vrtg-agent-setup.service vrtg-helper-fs.socket
 After=vrtg-agent-setup.service vrtg-helper-fs.socket
 Before=vrtg-vm-shutdown.service
-# Idle exits (at most five per five minutes) and restarts propagated from
+# Idle exits (at most five per five minutes, plus one exit at the maximum
+# lifetime per ten minutes) and restarts propagated from
 # the pools' mount units count towards the start limit, so it is higher
 # than the other roles' ten: a mount flapping more than about twenty times
 # in five minutes still stops the role until systemctl reset-failed.
@@ -48,7 +49,7 @@ Type=notify
 NotifyAccess=main
 ExecStart=/usr/lib/virtrigaud/vrtg-helper serve --role=fs
 Slice=vrtg.slice
-# Restart on a failure only: the idle exit is status 0, after which
+# Restart on a failure only: the idle and lifetime exits are status 0, after which
 # socket activation, not a restart, starts the helper again.
 Restart=on-failure
 RestartSec=2
