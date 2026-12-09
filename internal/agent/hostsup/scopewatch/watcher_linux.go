@@ -461,6 +461,7 @@ func (w *Watcher) create(ctx context.Context, boot [16]byte) State {
 	if info.CgroupID != ino || info.BootID != boot {
 		return State{Verdict: Unreadable, Err: fmt.Errorf("the helper created scope %d, the directory is %d", info.CgroupID, ino)}
 	}
+	w.noteMountOrder(info)
 	return w.verified(ctx, boot, ino, info)
 }
 

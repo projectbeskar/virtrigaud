@@ -154,7 +154,7 @@ func TestStorageHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hooks.quota == nil || hooks.projects != (storage.ProjectRange{Base: 5000, Count: 64}) {
+	if hooks.quota == nil || hooks.projects != (storage.ProjectRange{Base: 5000, Count: 64}) || hooks.maxBytes != 1<<40 {
 		t.Errorf("quota hook %v, range %+v", hooks.quota, hooks.projects)
 	}
 	if hooks.labeler == nil || hooks.labelFor == nil {

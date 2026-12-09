@@ -117,6 +117,9 @@ var (
 	// ErrPoolNotCovered: the workload's pool is not one the VM scope is
 	// ordered after (or the scope is not verified); nothing was spawned.
 	ErrPoolNotCovered = errors.New("the VM scope is not ordered after the workload's pool")
+	// ErrPoolMismatch: a workload file does not live on the device of the
+	// pool the request names; nothing was spawned.
+	ErrPoolMismatch = errors.New("a helper workload's file is not on the named pool")
 )
 
 // PoolGate decides whether a workload may be spawned onto a pool: the
@@ -126,6 +129,9 @@ var (
 type PoolGate interface {
 	// SpawnAllowed returns nil when a workload may run on the pool.
 	SpawnAllowed(pool string) error
+	// PoolDevice returns the device number of the pool's mount: every
+	// file of a workload on the pool must be on it.
+	PoolDevice(pool string) (uint64, error)
 }
 
 // Workload is a helper workload the runner runs.
@@ -576,6 +582,18 @@ func (r *runner) Run(ctx context.Context, req Request) (res Result, err error) {
 	}
 	if err := r.gate.SpawnAllowed(req.Pool); err != nil && !guard.Off(guard.RunnerMountOrderGate) {
 		return Result{}, fmt.Errorf("%w: %w", ErrPoolNotCovered, err)
+	}
+	// The pool is not taken on trust: every file must be on its device.
+	if !guard.Off(guard.RunnerPoolDevice) {
+		dev, err := r.gate.PoolDevice(req.Pool)
+		if err != nil {
+			return Result{}, fmt.Errorf("%w: %w", ErrPoolMismatch, err)
+		}
+		for i, st := range before {
+			if st.dev != dev {
+				return Result{}, fmt.Errorf("%w: file %d is on device %d, the pool %s on %d", ErrPoolMismatch, i, st.dev, req.Pool, dev)
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.maxRun)
 	defer cancel()

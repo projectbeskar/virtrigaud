@@ -29,6 +29,7 @@ import (
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 )
 
 // Layout readback entries of a scope answer.
@@ -82,6 +83,9 @@ func (s ScopeInfo) MountOrderCovers(mountPath string) bool {
 	}
 	fields := strings.Fields(s.MountOrder)
 	unit := layout.MountUnit(mountPath)
+	if guard.Off(guard.ScopeMountOrderParse) {
+		return len(fields) > 0 && fields[0] == mountOrderUncovered
+	}
 	if len(fields) < 2 || fields[0] != mountOrderUncovered || len(s.MountOrder) >= mountOrderMaxBytes || unit == "" {
 		return false
 	}

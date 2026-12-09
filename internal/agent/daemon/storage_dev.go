@@ -250,7 +250,7 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	}
 	if s.bindings, err = binding.Open(ctx, binding.Options{Journal: j, Pools: pm, Images: s.cache, Fence: s.fence, Locks: s.locks,
 		AgentUID: -1, Log: log.WithName("bindings"),
-		Quota: hooks.quota, ProjectIDs: hooks.projects, RequireQuota: requireQuota(s.sc), Labeler: labeler, LabelFor: hooks.labelFor,
+		Quota: hooks.quota, ProjectIDs: hooks.projects, QuotaMaxBytes: hooks.maxBytes, RequireQuota: requireQuota(s.sc), Labeler: labeler, LabelFor: hooks.labelFor,
 		Audit: func(ev binding.AuditEvent) {
 			log.Info("binding audit", "event", ev.Event, "pool", ev.Pool, "vm", ev.VM, "binding", ev.Binding, "op", ev.Op, "reason", ev.Reason)
 		}}); err != nil {

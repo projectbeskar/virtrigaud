@@ -24,6 +24,7 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
@@ -134,6 +135,8 @@ type storageHooks struct {
 	quota binding.QuotaHook
 	// projects is the project id range of the helper configuration.
 	projects storage.ProjectRange
+	// maxBytes is the helper configuration's per-binding maximum limit.
+	maxBytes uint64
 	// labeler and labelFor label VM files (nil: no label).
 	labeler  *fshelper.Labeler
 	labelFor func(vmUID string, vmUnixUID uint32) (label.Key, bool)
@@ -161,6 +164,7 @@ func (h *hostHelpers) storageHooks(sc *config.StorageConfig, agentUID int) (stor
 	out := storageHooks{
 		quota:    fshelper.Quota{Helper: backoff},
 		projects: storage.ProjectRange{Base: h.cfg.ProjectIDs.Base, Count: h.cfg.ProjectIDs.Count},
+		maxBytes: h.cfg.ProjectIDs.MaxBytesPerBinding,
 	}
 	if !out.projects.Valid() {
 		return storageHooks{}, fmt.Errorf("the helper configuration's project id range [%d, +%d) is not usable", out.projects.Base, out.projects.Count)
@@ -197,6 +201,20 @@ type spawnGate struct {
 }
 
 var _ helper.PoolGate = spawnGate{}
+
+// PoolDevice implements helper.PoolGate: the device of the pool's mount
+// point.
+func (g spawnGate) PoolDevice(name string) (uint64, error) {
+	path, ok := g.mounts[name]
+	if !ok {
+		return 0, fmt.Errorf("pool %q is not a configured pool", name)
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		return 0, fmt.Errorf("stat pool %q: %w", name, err)
+	}
+	return st.Dev, nil
+}
 
 // SpawnAllowed implements helper.PoolGate.
 func (g spawnGate) SpawnAllowed(name string) error {

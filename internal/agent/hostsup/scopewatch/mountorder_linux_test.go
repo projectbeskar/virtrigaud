@@ -81,3 +81,18 @@ func TestScopeInfoMountOrderCovers(t *testing.T) {
 		}
 	}
 }
+
+// TestMountOrderNotedOnCreate: a pass that creates the scope notes its
+// mount order too, so a spawn is allowed right after the scope is created.
+func TestMountOrderNotedOnCreate(t *testing.T) {
+	wh := newWatch(t)
+	wh.h.statusErr = missingErr
+	wh.h.createOnEnsure = true
+	wh.h.mountOrder = "covered"
+	if s := wh.w.Check(context.Background()); s.Verdict != Replaced {
+		t.Fatalf("pass %+v", s)
+	}
+	if err := wh.w.MountOrderCovers("/srv/vrtg/a"); err != nil {
+		t.Errorf("after the create pass: %v", err)
+	}
+}
