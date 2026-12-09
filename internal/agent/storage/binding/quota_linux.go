@@ -214,9 +214,11 @@ func (r *resizeRun) raiseQuota(ctx context.Context, br *pb.StorageBinding) error
 // the highest one ever recorded as about to be set, which is recorded before
 // the helper is asked (a crash after the set leaves the limit on the
 // filesystem above the confirmed one). A binding without a project id has
-// no quota to raise, unless the regulated profile requires one; a mount that
-// no longer enforces project quotas has nothing to raise either, unless the
-// profile requires it. Every refusal is definite: the disk is unchanged.
+// no quota to raise, unless the regulated profile requires one. A grow the
+// recorded limit already covers raises nothing, whatever the mount's state;
+// one that needs a raise on a mount that does not enforce project quotas
+// now is refused (QUOTA_UNAVAILABLE, retryable). Every refusal is definite:
+// the disk is unchanged.
 func (m *Manager) raiseTo(ctx context.Context, root *fsx.Root, poolName, vm string, b []byte, br *pb.StorageBinding, target uint64) error {
 	id, rec, ok, err := m.projectOf(ctx, vm, b)
 	if err != nil {
@@ -230,19 +232,6 @@ func (m *Manager) raiseTo(ctx context.Context, root *fsx.Root, poolName, vm stri
 	}
 	if m.o.Quota == nil {
 		return notPerformed(ReasonQuotaUnavailable, errors.New("the binding has a project quota and no quota hook is configured"))
-	}
-	if !guard.Off(guard.StorageQuotaCurrentMount) {
-		if enforced, err := m.o.Pools.QuotaEnforced(poolName); err != nil || !enforced {
-			// The binding has a project id, so its limit will bound it
-			// again once the mount enforces quotas again: a disk grown now
-			// without a raise would then fail its writes (EDQUOT). Refuse
-			// the grow until enforcement is back (a transient refusal),
-			// whatever the profile.
-			if m.o.RequireQuota || !guard.Off(guard.StorageGrowUnenforcedRefused) {
-				return notPerformed(ReasonQuotaUnavailable, errors.Join(errors.New("the pool's mount does not enforce project quotas now"), err))
-			}
-			return nil
-		}
 	}
 	var sizes []uint64
 	for _, f := range br.GetFiles() {
@@ -264,7 +253,22 @@ func (m *Manager) raiseTo(ctx context.Context, root *fsx.Root, poolName, vm stri
 		return notPerformed(ReasonInvalidRequest, fmt.Errorf("the binding's quota %d is above the per-binding maximum %d", want, m.o.QuotaMaxBytes))
 	}
 	if want <= rec.GetHardBytes() && !guard.Off(guard.StorageQuotaNeverLowered) {
+		// Already covered by the recorded limit: nothing is raised, so the
+		// mount's enforcement does not matter to this grow.
 		return nil
+	}
+	if !guard.Off(guard.StorageQuotaCurrentMount) {
+		if enforced, err := m.o.Pools.QuotaEnforced(poolName); err != nil || !enforced {
+			// The binding has a project id, so its limit will bound it
+			// again once the mount enforces quotas again: a disk grown now
+			// without a raise would then fail its writes (EDQUOT). Refuse
+			// the grow until enforcement is back (a transient refusal),
+			// whatever the profile.
+			if m.o.RequireQuota || !guard.Off(guard.StorageGrowUnenforcedRefused) {
+				return notPerformed(ReasonQuotaUnavailable, errors.Join(errors.New("the pool's mount does not enforce project quotas now"), err))
+			}
+			return nil
+		}
 	}
 	setTo := want
 	if !guard.Off(guard.StorageGrowIntendedHard) {

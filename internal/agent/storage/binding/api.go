@@ -492,7 +492,10 @@ type Options struct {
 	// QuotaMaxBytes is the largest hard limit the helper sets for one
 	// binding (its configuration's per-binding maximum); a binding that
 	// would need more is refused as an invalid request. 0 means no check
-	// here (the helper still refuses).
+	// here: the helper still refuses a limit over its maximum, and that
+	// refusal comes back as QUOTA_UNAVAILABLE, which is retryable, so a
+	// grow over the maximum is then held for retry instead of refused for
+	// good. Set it from the helper configuration.
 	QuotaMaxBytes uint64
 	// LabelFor returns the categories of a VM's label (the Key's Type is
 	// ignored: the binding directory gets label.TypeVMDir and its files

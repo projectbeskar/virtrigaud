@@ -541,6 +541,29 @@ func TestQuotaPrepareOnlineGrow(t *testing.T) {
 	assert.Equal(t, ReasonQuotaUnavailable, ReasonOf(x.m.PrepareOnlineGrow(context.Background(), s.VMUID, s.BindingID, target+8<<20)))
 }
 
+// A grow the recorded limit already covers raises nothing, so a mount that
+// stopped enforcing project quotas in between does not refuse it: the
+// record of an online grow whose limit was raised before the VMM's resize
+// succeeds on an unenforced mount, while a grow that needs a raise there is
+// still refused.
+func TestQuotaCoveredGrowOnUnenforcedMount(t *testing.T) {
+	x := newBx(t)
+	q := x.withQuota(4)
+	s := x.spec(4096)
+	x.mustCreate(s)
+	target := s.RootSize + 8<<20
+	require.NoError(t, x.m.PrepareOnlineGrow(context.Background(), s.VMUID, s.BindingID, target))
+	n := len(q.sets())
+	x.pools.SetUnenforced(true)
+	x.setDisk(s, int64(target)) // #nosec G115 -- a test size
+	ref, _ := x.runnable()
+	require.NoError(t, x.m.RecordOnlineGrow(context.Background(), ref, s.VMUID, s.BindingID, target),
+		"a grow the recorded limit covers is not refused on an unenforced mount")
+	assert.Len(t, q.sets(), n, "nothing was raised")
+	assert.Equal(t, ReasonQuotaUnavailable, ReasonOf(x.m.PrepareOnlineGrow(context.Background(), s.VMUID, s.BindingID, target+8<<20)),
+		"a grow that needs a raise is still refused on an unenforced mount")
+}
+
 // When the VMM grew the disk and the limit still cannot be raised, the
 // record holds (retryable) rather than ending not performed while the disk
 // is larger; the retry raises it and finishes (guard
