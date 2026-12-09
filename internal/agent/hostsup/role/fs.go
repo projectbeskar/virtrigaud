@@ -41,6 +41,25 @@ var StateChangingRoleRate = Rate{PerSec: 50, Burst: 200}
 // to at most five per five minutes, well inside the unit's start limit.
 const FSIdleExit = 60 * time.Second
 
+// FSMaxLifetime bounds how long one fs role process serves: once it is
+// older, it exits as soon as no connection is open, even when steady
+// requests about other pools never let it reach FSIdleExit. That bounds how
+// stale its view of the pools' mounts can get (a pool mounted outside its
+// mount unit after the start is refused with pool_identity until the next
+// start) without coupling the helper to any pool's mount unit. It adds at
+// most one start per ten minutes to the unit's start limit.
+const FSMaxLifetime = 10 * time.Minute
+
+// MaxLifetime returns how long one process of role r may serve before it
+// exits at its next idle moment; 0 means no bound. Only the fs role has one,
+// for the reason IdleExit gives.
+func MaxLifetime(r Role) time.Duration {
+	if r == FS {
+		return FSMaxLifetime
+	}
+	return 0
+}
+
 // IdleExit returns how long role r may stay idle before it exits; 0 means
 // never. Only the fs role exits when idle: the scope role holds the VM
 // scope anchor's lifeline, whose end would end the anchor and the scope,

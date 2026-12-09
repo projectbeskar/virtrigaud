@@ -150,3 +150,45 @@ func TestNoIdleExitScopeVMM(t *testing.T) {
 		}
 	}
 }
+
+// TestMaxLifetimeExitsDespiteSteadyRequests: requests more often than the
+// idle exit keep the fs role from ever being idle; past its maximum
+// lifetime it still exits at the first moment no connection is open, so a
+// pool mounted since its start is eventually seen (guard
+// helper-fs-max-lifetime).
+func TestMaxLifetimeExitsDespiteSteadyRequests(t *testing.T) {
+	if role.MaxLifetime(role.FS) <= role.FSIdleExit || role.MaxLifetime(role.Scope) != 0 || role.MaxLifetime(role.VMM) != 0 {
+		t.Fatal("only the fs role has a maximum lifetime, longer than its idle exit")
+	}
+	h, done := idleServer(t, role.FS, time.Hour, func(o *Options) { o.MaxLifetime = 300 * time.Millisecond })
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Serve: %v", err)
+			}
+			return
+		case <-deadline:
+			t.Fatal("the fs helper did not exit after its maximum lifetime")
+		case <-time.After(20 * time.Millisecond):
+			_, _ = h.try(role.VerbIdentify, nil)
+		}
+	}
+}
+
+// TestMaxLifetimeOnlyFSRole: a scope or vmm server with a maximum lifetime
+// is refused at construction.
+func TestMaxLifetimeOnlyFSRole(t *testing.T) {
+	for _, r := range []role.Role{role.Scope, role.VMM} {
+		ln, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: filepath.Join(t.TempDir(), "s"), Net: "unixpacket"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = New(Options{Role: r, Config: testConfig(t, nil), Listener: ln, MaxLifetime: time.Minute})
+		_ = ln.Close()
+		if err == nil {
+			t.Errorf("a %s server with a maximum lifetime was built", r)
+		}
+	}
+}
