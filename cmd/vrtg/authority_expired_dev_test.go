@@ -69,5 +69,5 @@ func TestCertifyIssuer_RecomputesTheProposal(t *testing.T) {
 	f.logs.maxGen = 4
 	_, err := f.run()
 	require.ErrorIs(t, err, errCertify, "a log names generation 4: the next is 5")
-	assert.ErrorContains(t, err, "computes 5")
+	assert.ErrorContains(t, err, "computes at least 5")
 }

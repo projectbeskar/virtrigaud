@@ -190,7 +190,8 @@ func TestCertifyIssuer_ConfigMapBinding(t *testing.T) {
 
 // A request in a phase other than Approved or AwaitingIssuer is refused;
 // when the manager verified every restored head current the proposal must
-// be the next generation, and otherwise it must take the margin; an
+// be at least the next generation (a higher one is the manager's to judge),
+// and otherwise it must take the margin; an
 // expected head is compared with the target's last record before the
 // ceremony's own.
 func TestCertifyIssuer_PhaseAndVerifiedCurrent(t *testing.T) {
@@ -210,7 +211,7 @@ func TestCertifyIssuer_PhaseAndVerifiedCurrent(t *testing.T) {
 	expect(f, true)
 	f.in = "certify 258\n"
 	_, err = f.run()
-	require.ErrorIs(t, err, errCertify, "a verified-current head takes no margin")
+	require.NoError(t, err, "a proposal above the tool's own is left to the manager, which counts more")
 
 	f = newCertifyFixture(t, 2)
 	expect(f, false)

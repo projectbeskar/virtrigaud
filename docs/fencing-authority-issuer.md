@@ -172,8 +172,10 @@ to compare with yet.) It reads, shows and checks, failing closed at every step:
    names and every issuer ConfigMap name, plus the margin when its own survey finds a
    jammed log with a hidden valid record, or when the manager did not verify every
    restored head current (a head the tool cannot judge: it does not read the floor
-   records). The manager's verdict can add the margin, never remove it. A proposal that
-   differs is refused.
+   records). The manager's verdict can add the margin, never remove it. A proposal below
+   the tool's figure is refused; a higher one is left to the manager, which also counts
+   what the tool cannot read (the Lease, host-proved positions, acknowledged counters)
+   and accepts the certification only for the generation it proposes itself.
 
 Then it asks you to type `certify <g>`. With `--yes` it does not ask, but only together
 with `--expect-spec-digest`. After the confirmation it trusts nothing it read before:

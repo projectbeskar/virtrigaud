@@ -439,11 +439,14 @@ type RecomputedProposal struct {
 	ManagerUnverified bool
 }
 
-// CheckRecomputedProposal refuses a proposed generation g other than the
-// one the tool computes: one above the highest of MaxCertified, Logged and
-// Taken, plus the margin when its own survey found a hidden record, or when
-// the manager did not verify every head current. The manager's verdict can
-// only add the margin, never remove it.
+// CheckRecomputedProposal refuses a proposed generation g below the one the
+// tool computes: one above the highest of MaxCertified, Logged and Taken,
+// plus the margin when its own survey found a hidden record, or when the
+// manager did not verify every head current. The manager's verdict can only
+// add the margin, never remove it. A higher g is not refused here: the
+// manager also counts what the tool cannot read (the Lease, host-proved
+// positions, acknowledged counters), and it accepts the certification only
+// for the generation it proposes itself.
 func CheckRecomputedProposal(g uint64, in RecomputedProposal) error {
 	known := max(in.MaxCertified, in.Taken)
 	if !mutationOff(guardToolCountsLogs) {
@@ -457,12 +460,12 @@ func CheckRecomputedProposal(g uint64, in RecomputedProposal) error {
 	if margin {
 		want = known + GenerationMargin + 1
 	}
-	if g != want {
+	if g < want {
 		why := "no margin: every restored head current"
 		if margin {
 			why = "with the margin: a restored head not verified current"
 		}
-		return fmt.Errorf("%w: the request proposes %d, the tool computes %d (%s)", ErrProposedGeneration, g, want, why)
+		return fmt.Errorf("%w: the request proposes %d, the tool computes at least %d (%s)", ErrProposedGeneration, g, want, why)
 	}
 	return nil
 }
