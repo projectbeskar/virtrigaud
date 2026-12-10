@@ -215,26 +215,98 @@ func TestFencingV3_Activate(t *testing.T) {
 }
 
 // TestFencingV3_RequestShapes: the strict request check of a host in
-// fencing mode accepts a challenge with a fencing_version and an activation,
-// and still refuses the time and reset challenges and the administrative and
-// time synchronisation requests; the identity-mode check refuses all of
-// them as before.
+// fencing mode accepts a challenge with a fencing_version, a time challenge,
+// an activation and a time synchronisation, and still refuses the reset
+// challenge and the administrative request; the identity-mode check refuses
+// all of them as before.
 func TestFencingV3_RequestShapes(t *testing.T) {
 	nonce := bytesOf(0x11, 16)
 	ch := &providerv1.ChallengeRequest{TargetHostId: testHostID, AnswerNonce: nonce,
 		Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST, FencingVersion: 1}
 	require.NoError(t, grantverify.CheckStrictRequestAt(ch, grantverify.FencingGrantVersion))
 	assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(ch, LedgerGrantVersion)))
-	act := &providerv1.ActivateRequest{TargetHostId: testHostID, AnswerNonce: nonce}
-	require.NoError(t, grantverify.CheckStrictRequestAt(act, grantverify.FencingGrantVersion))
 	for name, m := range map[string]proto.Message{
+		"activate":  &providerv1.ActivateRequest{TargetHostId: testHostID, AnswerNonce: nonce},
 		"time":      &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME},
-		"reset":     &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET},
-		"admin":     &providerv1.AdminRequest{},
-		"time sync": &providerv1.TimeSyncRequest{},
+		"time sync": &providerv1.TimeSyncRequest{TargetHostId: testHostID, AnswerNonce: nonce},
+	} {
+		require.NoError(t, grantverify.CheckStrictRequestAt(m, grantverify.FencingGrantVersion), name)
+		assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(m, LedgerGrantVersion)), name)
+	}
+	for name, m := range map[string]proto.Message{
+		"reset": &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET},
+		"admin": &providerv1.AdminRequest{},
 	} {
 		assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(m, grantverify.FencingGrantVersion)), name)
 	}
+}
+
+// timeSyncCall signs a valid time synchronisation body for pki, edited by
+// edit, as a TimeSyncRequest.
+func timeSyncCall(t testing.TB, pki *testPKI, edit func(*providerv1.GrantBody)) *providerv1.TimeSyncRequest {
+	t.Helper()
+	b := &providerv1.GrantBody{
+		GrantVersion: grantverify.FencingGrantVersion, GrantKind: providerv1.GrantKind_GRANT_KIND_TIME_SYNC,
+		InstallId: pki.installID, ProviderUid: testProviderUID, HostId: testHostID, EnrolmentId: testEnrolment,
+		AuthorityGeneration: 1, Epoch: &providerv1.Epoch{Counter: 9, Holder: bytesOf(0xC9, IDLen)},
+		SingleUseNonce: bytesOf(0x22, 16),
+		IssuedAt:       timestamppb.New(testEpoch), NotAfter: timestamppb.New(testEpoch.Add(DefaultGrantLifetime)),
+	}
+	if edit != nil {
+		edit(b)
+	}
+	return &providerv1.TimeSyncRequest{TargetHostId: testHostID, AnswerNonce: bytesOf(0x11, 16), Grant: signBody(t, pki, b)}
+}
+
+// TestFencingV3_TimeSync: a time synchronisation grant carries the common
+// fields and the time challenge nonce and nothing else; only a verifier at
+// version 3 accepts it, on the TimeSync method only; the manager mints it.
+func TestFencingV3_TimeSync(t *testing.T) {
+	pki := validPKI(t)
+	v := fencingVerifier(t, pki)
+	method := providerv1.HostAuthority_TimeSync_FullMethodName
+	got, err := v.VerifyAuthority(method, timeSyncCall(t, pki, nil), nil)
+	require.NoError(t, err)
+	assert.Equal(t, providerv1.GrantKind_GRANT_KIND_TIME_SYNC, got.Body.GetGrantKind())
+
+	cases := map[string]struct {
+		edit func(*providerv1.GrantBody)
+		rule Rule
+	}{
+		"no nonce":        {func(b *providerv1.GrantBody) { b.SingleUseNonce = nil }, RuleMalformedField},
+		"short nonce":     {func(b *providerv1.GrantBody) { b.SingleUseNonce = bytesOf(1, 8) }, RuleMalformedField},
+		"eal_seq":         {func(b *providerv1.GrantBody) { b.EalSeq = 1 }, RuleFieldNotForKind},
+		"session":         {func(b *providerv1.GrantBody) { b.AttestationId = bytesOf(1, 16) }, RuleFieldNotForKind},
+		"issued_floor":    {func(b *providerv1.GrantBody) { b.IssuedFloor = 1 }, RuleFieldNotForKind},
+		"ledger":          {func(b *providerv1.GrantBody) { b.Ledger = &providerv1.LedgerPosition{} }, RuleFieldNotForKind},
+		"reset floor":     {func(b *providerv1.GrantBody) { b.ResetFloor = timestamppb.New(testEpoch) }, RuleFieldNotForKind},
+		"ceremony digest": {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, RuleFencingReserved},
+		"operation field": {func(b *providerv1.GrantBody) { b.VmUid = "x" }, RuleFieldNotForKind},
+		"zero holder":     {func(b *providerv1.GrantBody) { b.Epoch.Holder = make([]byte, IDLen) }, RuleMalformedField},
+		"activate kind":   {func(b *providerv1.GrantBody) { b.GrantKind = providerv1.GrantKind_GRANT_KIND_ACTIVATE }, RuleGrantKind},
+		"version 2":       {func(b *providerv1.GrantBody) { b.GrantVersion = LedgerGrantVersion }, RuleGrantVersion},
+		"another host":    {func(b *providerv1.GrantBody) { b.HostId = "host-b" }, RuleBinding},
+	}
+	for name, c := range cases {
+		_, err := v.VerifyAuthority(method, timeSyncCall(t, pki, c.edit), nil)
+		assert.Equal(t, c.rule, ruleOf(t, err), name)
+	}
+	_, err = ledgerVerifier(t, pki).VerifyAuthority(method, timeSyncCall(t, pki, nil), nil)
+	assert.Equal(t, RuleWrongRPC, ruleOf(t, err), "an identity-mode verifier carries no time synchronisation")
+	_, err = v.VerifyAuthority(providerv1.HostAuthority_Activate_FullMethodName, timeSyncCall(t, pki, nil), nil)
+	assert.Equal(t, RuleWrongRPC, ruleOf(t, err), "a time synchronisation request on another method")
+
+	g, err := MintTimeSyncGrant(context.Background(), pki, TimeSyncMintRequest{ProviderUID: testProviderUID, HostID: testHostID,
+		EnrolmentID: testEnrolment, Epoch: Epoch{Counter: 9, Holder: bytesOf(0xC9, IDLen)}, ChallengeNonce: bytesOf(0x22, 16),
+		IssuedAt: testEpoch})
+	require.NoError(t, err)
+	_, err = v.VerifyAuthority(method, &providerv1.TimeSyncRequest{TargetHostId: testHostID, AnswerNonce: bytesOf(0x11, 16), Grant: g}, nil)
+	require.NoError(t, err, "a minted time synchronisation grant verifies")
+	_, err = MintTimeSyncGrant(context.Background(), pki, TimeSyncMintRequest{ProviderUID: testProviderUID, HostID: testHostID,
+		EnrolmentID: testEnrolment, Epoch: Epoch{Counter: 9, Holder: bytesOf(0xC9, IDLen)}, IssuedAt: testEpoch})
+	require.Error(t, err, "a time synchronisation grant without its challenge")
+	_, err = MintTimeSyncGrant(context.Background(), nil, TimeSyncMintRequest{})
+	require.ErrorIs(t, err, ErrNoSigner)
 }
 
 // TestFencingV3_MinterRefuses: the manager mints no version 3 grant yet.

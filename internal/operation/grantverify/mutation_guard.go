@@ -53,11 +53,17 @@ const (
 	// guardEpochHolderNonzero: a version 3 grant's epoch has a holder that is
 	// not all zero.
 	guardEpochHolderNonzero mutationGuard = "verify-epoch-holder-nonzero"
+	// guardTimeSyncFields: a time synchronisation grant carries a 16-byte
+	// time challenge nonce and none of the other kinds' fields.
+	guardTimeSyncFields mutationGuard = "verify-time-sync-fields"
+	// guardResetChallengeRefused: a RESET challenge is refused (the reset
+	// ceremony is not implemented).
+	guardResetChallengeRefused mutationGuard = "verify-reset-challenge-refused"
 )
 
 // mutationGuards lists every verifier mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardGenerationBinding, guardLeafAuthorityName, guardLeafLifetimeCap, guardOperationSessionRequired,
 		guardAttestFencingFields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordRefused,
-		guardEpochHolderNonzero}
+		guardEpochHolderNonzero, guardTimeSyncFields, guardResetChallengeRefused}
 }
