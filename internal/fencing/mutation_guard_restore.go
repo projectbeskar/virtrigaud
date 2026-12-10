@@ -113,6 +113,10 @@ const (
 	// evidence of the request's full consumption; an issuer ConfigMap bound
 	// to the request is not such evidence.
 	guardExecResumeNeedsLogEvidence mutationGuard = "fencing-exec-resume-needs-log-evidence"
+	// guardExecApprovalBeforeCutoff: while an issuer ConfigMap bound to the
+	// request keeps it from expiring, an approval counts only when it was
+	// created by the request's notAfter and by that ConfigMap's creation.
+	guardExecApprovalBeforeCutoff mutationGuard = "fencing-exec-approval-before-cutoff"
 )
 
 // restoreMutationGuards lists the guards declared in this file.
@@ -124,5 +128,5 @@ func restoreMutationGuards() []mutationGuard {
 		guardExecUnverifiedAcknowledged, guardExecCertBinding, guardExecCertKeyMatchesCustody, guardExecCertOnce,
 		guardExecCurrentAtOpen, guardAppendAtLogGeneration, guardExecFreshGeneration, guardExecOneCeremony,
 		guardExecTakenNames, guardTailAckExact, guardExecFloorNotBehind, guardExecCertBeforeNotAfter, guardToolCountsLogs,
-		guardToolOwnSurveyMargin, guardExecResumeNeedsLogEvidence}
+		guardToolOwnSurveyMargin, guardExecResumeNeedsLogEvidence, guardExecApprovalBeforeCutoff}
 }

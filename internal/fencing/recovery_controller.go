@@ -334,6 +334,18 @@ type evalSources struct {
 	certifiedAt time.Time
 }
 
+// approvalCutoff reports whether an issuer ConfigMap bound to the request
+// was created at or before notAfter (ok), and then the latest creation time
+// an approval may have to count: the earlier of notAfter and that
+// ConfigMap's creation. Such a ConfigMap keeps the request from expiring,
+// so approvals filed later must not keep collecting toward its quorum.
+func (s evalSources) approvalCutoff(notAfter time.Time) (time.Time, bool) {
+	if s.certifiedAt.IsZero() || s.certifiedAt.After(notAfter) {
+		return time.Time{}, false
+	}
+	return s.certifiedAt, true
+}
+
 // evaluation is one request evaluation in progress.
 type evaluation struct {
 	r         *RecoveryReconciler
@@ -407,7 +419,7 @@ func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1
 	e.digest = digest
 	e.status.SpecDigest = digest
 	created := fr.CreationTimestamp.Time
-	certifiedInTime := !src.certifiedAt.IsZero() && !src.certifiedAt.After(fr.Spec.NotAfter.Time)
+	_, certifiedInTime := src.approvalCutoff(fr.Spec.NotAfter.Time)
 	if !src.resume && !certifiedInTime && !e.now.Before(fr.Spec.NotAfter.Time) && !mutationOff(guardRecoveryNotAfter) {
 		return e.finish(infrav1alpha1.PhaseExpired, ReasonExpired, "notAfter passed before the request was acted on")
 	}
@@ -642,6 +654,13 @@ func (r *RecoveryReconciler) approvals(ctx context.Context, e *evaluation, diges
 	return approved, rejected, nil
 }
 
+// approvedTooLate reports whether approval a was created after the cutoff
+// an issuer ConfigMap bound to the request sets (see approvalCutoff).
+func approvedTooLate(e *evaluation, a *infrav1alpha1.FencingRecoveryApproval) bool {
+	cutoff, ok := e.src.approvalCutoff(e.fr.Spec.NotAfter.Time)
+	return ok && a.CreationTimestamp.After(cutoff)
+}
+
 // approvalProblem says why approval a does not count (empty: it counts).
 func (r *RecoveryReconciler) approvalProblem(ctx context.Context, e *evaluation, a *infrav1alpha1.FencingRecoveryApproval,
 	digest string, effective time.Time, providers []coveredProvider, counted []infrav1alpha1.RecoveryIdentity) (string, error) {
@@ -652,6 +671,8 @@ func (r *RecoveryReconciler) approvalProblem(ctx context.Context, e *evaluation,
 		return "the approval names another request uid", nil
 	case a.Spec.SpecDigest != digest && !mutationOff(guardRecoveryApprovalBinding):
 		return "the approval names another spec digest", nil
+	case approvedTooLate(e, a) && !mutationOff(guardExecApprovalBeforeCutoff):
+		return "created after the request's notAfter or after its issuer ConfigMap", nil
 	case !e.src.resume && !a.CreationTimestamp.After(effective) && !mutationOff(guardRecoveryCreatedAfterPolicy):
 		return "created at or before the recovery policy in force took force", nil
 	case systemIdentity(a.Spec.Approver) && !mutationOff(guardRecoveryNoSystemIdentity):

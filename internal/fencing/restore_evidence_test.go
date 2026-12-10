@@ -174,3 +174,22 @@ func TestAppendLogRecord_OnlyAdvanceNamesItsGeneration(t *testing.T) {
 	require.ErrorIs(t, err, ErrRecoveryHistoryUnavailable)
 	assert.ErrorContains(t, err, "names generation 5")
 }
+
+// While an issuer ConfigMap created by the request's notAfter keeps the
+// request from expiring, an approval filed after notAfter does not count
+// (guard fencing-exec-approval-before-cutoff): the request stays pending
+// and nothing moves.
+func TestRestore_LateApprovalDoesNotCount(t *testing.T) {
+	f := newRestoreFixture(t)
+	f.jamCh()
+	req := f.file(alice, "restore-late", func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Spec.NotAfter = metav1.NewTime(time.Now().Add(3 * time.Second))
+	})
+	f.principal(req, 2)
+	time.Sleep(4 * time.Second) // the approval's creation time is the API server's
+	f.approve(bob, req, infrav1alpha1.DecisionApprove, nil)
+	req = f.settleRuns(req, 4)
+	assert.Equal(t, infrav1alpha1.PhasePending, req.Status.Phase, "%+v", req.Status.Conditions)
+	assert.Equal(t, uint64(1), leaseGen(t, f.admin, f.ns))
+	assert.Equal(t, uint64(1), f.custody.AuthorityGeneration())
+}
