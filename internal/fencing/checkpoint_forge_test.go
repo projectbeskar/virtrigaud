@@ -112,7 +112,7 @@ func TestObjectLog_GenerationNeverFalls(t *testing.T) {
 	f.forge(t, f.signer, f.key(uid, pos(3)), LogRecord{Kind: LogRecordReserve, InstallID: testInstallHex, ProviderUID: uid,
 		Position: pos(3), Generation: 1, Counter: 2, TermNonce: testNonce}, o.digest, 0)
 	_, err = f.newLog(t, f.signer).Records(ctx, uid)
-	_ = requireJam(t, err, "older generation")
+	_ = requireJam(t, err, "newer generation than its own")
 }
 
 // A checkpoint that names another record than the one before it is refused
@@ -156,7 +156,7 @@ func TestAuthority_AbsorbOnlyCurrentGeneration(t *testing.T) {
 			Generation: 2, TermNonce: testNonce, HostID: "ns/h", EnrolmentID: testEnrolment(4)}
 		_, err = log.Append(context.Background(), rec)
 		require.NoError(t, err)
-		requireHeld(t, a, uid, HeldLogAhead)
+		requireHeld(t, a, uid, HeldLogJammed) // a generation change without an advance
 		assert.Zero(t, sink.count(testEnrolment(4)), "no effect of a foreign generation's revocation")
 	}
 }

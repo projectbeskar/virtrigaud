@@ -325,6 +325,40 @@ const (
 	// approval list on a record of another kind than request_consumed is
 	// refused.
 	guardRecordRequestFieldsOnlyConsumed mutationGuard = "fencing-record-request-fields-only-consumed"
+	// guardRecordAdvanceSignedByNew: a generation advance is signed at the
+	// generation it announces (by the new generation's issuer).
+	guardRecordAdvanceSignedByNew mutationGuard = "fencing-record-advance-signed-by-new"
+	// guardLogIncarnationOpener: only a genesis or a restore record opens
+	// an incarnation, and a restore record only opens one, at its own
+	// generation.
+	guardLogIncarnationOpener mutationGuard = "fencing-log-incarnation-opener"
+	// guardRestoreCounterRegion: a restore record's counter floor lies in
+	// the new generation's counter region.
+	guardRestoreCounterRegion mutationGuard = "fencing-restore-counter-region"
+	// guardLogGenesisFirst: a genesis listed after older records is an
+	// incarnation anomaly.
+	guardLogGenesisFirst mutationGuard = "fencing-log-genesis-first"
+	// guardLogIncarnationAbove: a new incarnation's generation exceeds
+	// every generation before it.
+	guardLogIncarnationAbove mutationGuard = "fencing-log-incarnation-above"
+	// guardLogGenerationOnlyAdvances: inside an incarnation the generation
+	// moves only at a generation advance, which raises it.
+	guardLogGenerationOnlyAdvances mutationGuard = "fencing-log-generation-only-advances"
+	// guardAbsorbAdvanceReflected: a generation advance one record ahead is
+	// absorbed only once the Lease and the floor record reflect it.
+	guardAbsorbAdvanceReflected mutationGuard = "fencing-absorb-advance-reflected"
+	// guardAdvanceAboveLog: a generation advance is appended only above
+	// every generation the log names.
+	guardAdvanceAboveLog mutationGuard = "fencing-advance-above-log"
+	// guardIssuerCertifiedOnce: a generation's issuer is certified in the
+	// log by one certificate only.
+	guardIssuerCertifiedOnce mutationGuard = "fencing-issuer-certified-once"
+	// guardOpenIncarnationAbove: a new incarnation is opened only above
+	// every generation the log names.
+	guardOpenIncarnationAbove mutationGuard = "fencing-open-incarnation-above"
+	// guardRestoreCounterAbove: a new incarnation's counter floor exceeds
+	// every counter the log, the floor record and the Lease recorded.
+	guardRestoreCounterAbove mutationGuard = "fencing-restore-counter-above"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -351,5 +385,8 @@ func mutationGuards() []mutationGuard {
 		guardRecoveryApprovalBinding, guardRecoveryApproverDistinct, guardRecoveryApprovalCount, guardRecoveryRejectFinal,
 		guardRecoverySealUpdate, guardRecoverySealSameObjects, guardRecoveryLocalAPIService, guardRecoveryRequesterDeniedFinal,
 		guardRecoveryPendingCap, guardRecoveryApprovalNotDeleting, guardConsumedRecordFresh, guardHistoryAbsorbFirst,
-		guardRecordRequestFieldsOnlyConsumed}
+		guardRecordRequestFieldsOnlyConsumed, guardRecordAdvanceSignedByNew, guardLogIncarnationOpener,
+		guardRestoreCounterRegion, guardLogGenesisFirst, guardLogIncarnationAbove, guardLogGenerationOnlyAdvances,
+		guardAbsorbAdvanceReflected, guardAdvanceAboveLog, guardIssuerCertifiedOnce, guardOpenIncarnationAbove,
+		guardRestoreCounterAbove}
 }

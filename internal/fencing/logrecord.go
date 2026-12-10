@@ -52,13 +52,16 @@ const (
 
 // recordKinds maps the kinds this package writes to the wire kinds.
 var recordKinds = map[LogRecordKind]providerv1.EALRecordKind{
-	LogRecordGenesis:         providerv1.EALRecordKind_EAL_RECORD_KIND_GENESIS,
-	LogRecordReserve:         providerv1.EALRecordKind_EAL_RECORD_KIND_RESERVE,
-	LogRecordCheckpoint:      providerv1.EALRecordKind_EAL_RECORD_KIND_CHECKPOINT,
-	LogRecordRevokeHost:      providerv1.EALRecordKind_EAL_RECORD_KIND_REVOKE_HOST,
-	LogRecordRetireProvider:  providerv1.EALRecordKind_EAL_RECORD_KIND_RETIRE_PROVIDER,
-	LogRecordRequestConsumed: providerv1.EALRecordKind_EAL_RECORD_KIND_REQUEST_CONSUMED,
-	LogRecordRecoveryPolicy:  providerv1.EALRecordKind_EAL_RECORD_KIND_RECOVERY_POLICY,
+	LogRecordGenesis:           providerv1.EALRecordKind_EAL_RECORD_KIND_GENESIS,
+	LogRecordReserve:           providerv1.EALRecordKind_EAL_RECORD_KIND_RESERVE,
+	LogRecordCheckpoint:        providerv1.EALRecordKind_EAL_RECORD_KIND_CHECKPOINT,
+	LogRecordRevokeHost:        providerv1.EALRecordKind_EAL_RECORD_KIND_REVOKE_HOST,
+	LogRecordRetireProvider:    providerv1.EALRecordKind_EAL_RECORD_KIND_RETIRE_PROVIDER,
+	LogRecordRequestConsumed:   providerv1.EALRecordKind_EAL_RECORD_KIND_REQUEST_CONSUMED,
+	LogRecordRecoveryPolicy:    providerv1.EALRecordKind_EAL_RECORD_KIND_RECOVERY_POLICY,
+	LogRecordGenerationAdvance: providerv1.EALRecordKind_EAL_RECORD_KIND_GENERATION_ADVANCE,
+	LogRecordIssuerCertified:   providerv1.EALRecordKind_EAL_RECORD_KIND_ISSUER_CERTIFIED,
+	LogRecordCeremony:          providerv1.EALRecordKind_EAL_RECORD_KIND_CEREMONY,
 }
 
 // kindOf is the LogRecordKind of a wire kind: the kinds this package writes
@@ -179,6 +182,37 @@ func encodeRecord(rec LogRecord, installID, prevDigest []byte, writtenAt time.Ti
 			return nil, err
 		}
 		m.Payload = &providerv1.EALRecord_RecoveryPolicy{RecoveryPolicy: pm}
+	case LogRecordGenerationAdvance:
+		if rec.Advance == nil || rec.Advance.Generation != rec.Generation {
+			return nil, fmt.Errorf("%w: a generation advance without content, or not at its own generation", errRecordInvalid)
+		}
+		am, err := advanceMessage(*rec.Advance)
+		if err != nil {
+			return nil, err
+		}
+		m.Payload = &providerv1.EALRecord_GenerationAdvance{GenerationAdvance: am}
+	case LogRecordIssuerCertified:
+		if rec.Certified == nil {
+			return nil, fmt.Errorf("%w: an issuer certification record has no content", errRecordInvalid)
+		}
+		cm, err := certificationMessage(*rec.Certified)
+		if err != nil {
+			return nil, err
+		}
+		m.Payload = &providerv1.EALRecord_IssuerCertified{IssuerCertified: cm}
+	case LogRecordCeremony:
+		if rec.Restore == nil || rec.Position.Seq != 1 || rec.Generation != rec.Position.Incarnation {
+			return nil, fmt.Errorf("%w: a restore record without content, or not opening an incarnation of its generation",
+				errRecordInvalid)
+		}
+		rm, err := restoreMessage(*rec.Restore, rec.Position)
+		if err != nil {
+			return nil, err
+		}
+		if err := setConsumed(m, rec.Restore.Request); err != nil {
+			return nil, err
+		}
+		m.Payload = &providerv1.EALRecord_AuthorityRestore{AuthorityRestore: rm}
 	}
 	return proto.MarshalOptions{Deterministic: true}.Marshal(m)
 }
@@ -359,6 +393,11 @@ func checkpointMessage(c LogCheckpoint) (*providerv1.EALCheckpoint, error) {
 		}
 		m.RecoveryPolicy = pm
 	}
+	certified, err := certifiedMessages(c.CertifiedIssuers)
+	if err != nil {
+		return nil, err
+	}
+	m.CertifiedIssuers = certified
 	return m, nil
 }
 
@@ -479,9 +518,43 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 		return rec, fmt.Errorf("%w: a checkpoint payload on another kind, or a checkpoint without one", errRecordInvalid)
 	case (rec.Kind == LogRecordRecoveryPolicy) != (m.GetRecoveryPolicy() != nil):
 		return rec, fmt.Errorf("%w: a recovery policy payload on another kind, or a recovery policy record without one", errRecordInvalid)
-	case rec.Kind != LogRecordRequestConsumed && (m.GetRequestUid() != "" || len(m.GetSpecDigest()) != 0 || len(m.GetApprovals()) != 0) &&
+	case rec.Kind != LogRecordRequestConsumed && rec.Kind != LogRecordCeremony &&
+		(m.GetRequestUid() != "" || len(m.GetSpecDigest()) != 0 || len(m.GetApprovals()) != 0) &&
 		!mutationOff(guardRecordRequestFieldsOnlyConsumed):
 		return rec, fmt.Errorf("%w: a request uid, spec digest or approval list on a record that consumes no request", errRecordInvalid)
+	case (rec.Kind == LogRecordGenerationAdvance) != (m.GetGenerationAdvance() != nil):
+		return rec, fmt.Errorf("%w: a generation advance payload on another kind, or a generation advance without one", errRecordInvalid)
+	case (rec.Kind == LogRecordIssuerCertified) != (m.GetIssuerCertified() != nil):
+		return rec, fmt.Errorf("%w: an issuer certification payload on another kind, or an issuer certification without one",
+			errRecordInvalid)
+	case (rec.Kind == LogRecordCeremony) != (m.GetAuthorityRestore() != nil):
+		return rec, fmt.Errorf("%w: a restore payload on another kind, or a ceremony record without one", errRecordInvalid)
+	case rec.Position.Seq == 1 && rec.Kind != LogRecordGenesis && rec.Kind != LogRecordCeremony &&
+		!mutationOff(guardLogIncarnationOpener):
+		return rec, fmt.Errorf("%w: an incarnation opened by a record that is neither a genesis nor a restore", errRecordInvalid)
+	case rec.Kind == LogRecordCeremony && (rec.Position.Seq != 1 || rec.Generation != rec.Position.Incarnation) &&
+		!mutationOff(guardLogIncarnationOpener):
+		return rec, fmt.Errorf("%w: a restore record that does not open an incarnation of its own generation", errRecordInvalid)
+	}
+	switch rec.Kind {
+	case LogRecordGenerationAdvance:
+		a, err := advanceOf(m.GetGenerationAdvance(), rec.Generation)
+		if err != nil {
+			return rec, err
+		}
+		rec.Advance = a
+	case LogRecordIssuerCertified:
+		c, err := certificationOf(m.GetIssuerCertified())
+		if err != nil {
+			return rec, err
+		}
+		rec.Certified = c
+	case LogRecordCeremony:
+		r, err := restoreOf(m, rec.Position)
+		if err != nil {
+			return rec, err
+		}
+		rec.Restore = r
 	}
 	if rec.Kind == LogRecordRequestConsumed {
 		c, err := consumedOf(m)
@@ -528,6 +601,11 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 			}
 			c.Policy = p
 		}
+		certified, err := certifiedOf(cp.GetCertifiedIssuers())
+		if err != nil {
+			return rec, err
+		}
+		c.CertifiedIssuers = certified
 		if (!bytes.Equal(cp.GetHeadDigest(), m.GetPrevDigest()) || c.Head.Next() != rec.Position) && !mutationOff(guardLogCheckpointHead) {
 			return rec, fmt.Errorf("%w: the checkpoint does not summarise the record before it", errRecordInvalid)
 		}

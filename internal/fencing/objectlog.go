@@ -382,6 +382,12 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 		}
 		return nil, &LogJamError{Position: keys[0].pos, Reason: "the log's oldest record is neither a genesis nor a checkpoint"}
 	}
+	if start > 0 && back[len(back)-1].rec.Kind == LogRecordGenesis && !mutationOff(guardLogGenesisFirst) {
+		// A genesis starts a log: a genesis listed after other records
+		// (a second log begun over the first, in a later incarnation) is
+		// an incarnation anomaly, never a fresh start.
+		return nil, &LogJamError{Position: back[len(back)-1].rec.Position, Reason: "a genesis after older records"}
+	}
 	out := make([]openedAt, 0, len(back))
 	for i := len(back) - 1; i >= 0; i-- {
 		out = append(out, back[i])
@@ -435,7 +441,14 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 	want := cp.rec.Position
 	for i := idx - 1; i >= 0; i-- {
 		kv := keys[i]
-		if kv.pos.Next() != want {
+		// The record before want is the one at the previous sequence
+		// number, or, for the first record of an incarnation, the newest
+		// record of an older incarnation (the chain check below proves it
+		// is the one want names). The segment of a new incarnation's
+		// checkpoint thus runs back to the previous incarnation's newest
+		// checkpoint.
+		crossing := want.Seq == 1 && kv.pos.Incarnation < want.Incarnation
+		if kv.pos.Next() != want && !crossing {
 			break // an expired record: the segment is incomplete
 		}
 		if err := l.checkVersions(ctx, kv, keys[i:]); err != nil {
@@ -478,7 +491,8 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 func sameSummary(a, b LogCheckpoint) bool {
 	return a.HighestCounter == b.HighestCounter && a.HighestGeneration == b.HighestGeneration &&
 		a.ProviderRetired == b.ProviderRetired && slices.Equal(a.RevokedEnrolments, b.RevokedEnrolments) &&
-		slices.Equal(a.ConsumedRequests, b.ConsumedRequests) && samePolicy(a.Policy, b.Policy)
+		slices.Equal(a.ConsumedRequests, b.ConsumedRequests) && samePolicy(a.Policy, b.Policy) &&
+		slices.Equal(a.CertifiedIssuers, b.CertifiedIssuers)
 }
 
 // samePolicy reports whether a and b are the same recovery policy (both
@@ -569,25 +583,14 @@ func (l *ObjectLog) openVersion(ctx context.Context, providerUID string, kv keyV
 // checkChain refuses records that are not consecutive within an
 // incarnation, or whose previous digest is not the record before.
 //
-// Generations only rise along the log, and no record after a checkpoint is
-// older than the highest generation it summarises. While the installation's
-// generation never advances (no ceremony is implemented), a record's
-// generation is also its incarnation; that rule changes when generation
-// advances land (a generation_advance record moves the generation inside an
-// incarnation).
+// The generation rules (checkGenerations) come first.
 func checkChain(recs []openedAt) error {
-	var floor uint64
-	for i, r := range recs {
-		if r.rec.Generation != r.rec.Position.Incarnation && !mutationOff(guardLogGenerationIsIncarnation) {
-			return &LogJamError{Position: r.rec.Position, Reason: "a record whose generation is not its incarnation's"}
-		}
-		if r.rec.Generation < floor && !mutationOff(guardLogGenerationMonotone) {
-			return &LogJamError{Position: r.rec.Position, Reason: "a record of an older generation than the records before it"}
-		}
-		floor = max(floor, r.rec.Generation)
-		if r.rec.Kind == LogRecordCheckpoint && r.rec.Checkpoint != nil && i < len(recs)-1 {
-			floor = max(floor, r.rec.Checkpoint.HighestGeneration)
-		}
+	plain := make([]LogRecord, 0, len(recs))
+	for _, r := range recs {
+		plain = append(plain, r.rec)
+	}
+	if err := checkGenerations(plain); err != nil {
+		return err
 	}
 	for i := 1; i < len(recs); i++ {
 		prev, cur := recs[i-1], recs[i]
@@ -643,15 +646,25 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 			l.cfg.Signer.AuthorityGeneration())
 	case rec.Position.Incarnation == 0 || rec.Position.Seq == 0 || rec.ProviderUID == "":
 		return LogRecord{}, errors.New("authority log: the record has no position or Provider")
-	case rec.Position.Seq == 1 && rec.Kind != LogRecordGenesis:
-		return LogRecord{}, errors.New("authority log: only a genesis opens an incarnation")
-	case rec.Kind == LogRecordGenesis && rec.Position.Seq != 1:
-		return LogRecord{}, errors.New("authority log: a genesis opens an incarnation")
+	case rec.Position.Seq == 1 && rec.Kind != LogRecordGenesis && rec.Kind != LogRecordCeremony:
+		return LogRecord{}, errors.New("authority log: only a genesis or a restore opens an incarnation")
+	case (rec.Kind == LogRecordGenesis || rec.Kind == LogRecordCeremony) && rec.Position.Seq != 1:
+		return LogRecord{}, errors.New("authority log: a genesis or a restore opens an incarnation")
+	case rec.Kind == LogRecordCeremony && (rec.Restore == nil || rec.Restore.OldHead.IsZero() ||
+		rec.Restore.OldHead.Incarnation >= rec.Position.Incarnation):
+		return LogRecord{}, errors.New("authority log: a restore names no old head in an older incarnation")
 	}
 	var prev []byte
+	if rec.Kind == LogRecordCeremony {
+		// A new incarnation chains to the previous incarnation's head.
+		var err error
+		if prev, err = l.digestAt(ctx, rec.ProviderUID, rec.Restore.OldHead); err != nil {
+			return LogRecord{}, err
+		}
+	}
 	if rec.Position.Seq > 1 {
 		var err error
-		if prev, err = l.prevDigest(ctx, rec.ProviderUID, rec.Position); err != nil {
+		if prev, err = l.digestAt(ctx, rec.ProviderUID, LogPosition{Incarnation: rec.Position.Incarnation, Seq: rec.Position.Seq - 1}); err != nil {
 			return LogRecord{}, err
 		}
 		if rec.Kind == LogRecordCheckpoint {
@@ -701,10 +714,10 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 	return o.rec, nil
 }
 
-// prevDigest is the digest of the record before pos: from the last read
-// when it holds it, else read from the store and verified.
-func (l *ObjectLog) prevDigest(ctx context.Context, providerUID string, pos LogPosition) ([]byte, error) {
-	before := LogPosition{Incarnation: pos.Incarnation, Seq: pos.Seq - 1}
+// digestAt is the digest of the record at before (the record an append
+// chains to): from the last read when it holds it, else read from the store
+// and verified.
+func (l *ObjectLog) digestAt(ctx context.Context, providerUID string, before LogPosition) ([]byte, error) {
 	l.mu.Lock()
 	if c := l.cache[providerUID]; c != nil {
 		for i := len(c.recs) - 1; i >= 0; i-- {

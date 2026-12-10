@@ -17,6 +17,7 @@ limitations under the License.
 package fencing
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -107,6 +108,7 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 	var cp LogCheckpoint
 	revoked := map[string]bool{}
 	consumed := map[string]bool{}
+	certified := map[uint64]string{}
 	for _, r := range recs {
 		cp.HighestGeneration = max(cp.HighestGeneration, r.Generation)
 		switch r.Kind {
@@ -124,9 +126,20 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 				if c.Policy != nil {
 					cp.Policy = clonePolicy(c.Policy)
 				}
+				for _, ic := range c.CertifiedIssuers {
+					certified[ic.Generation] = ic.CertificateDigest
+				}
 			}
 		case LogRecordReserve:
 			cp.HighestCounter = max(cp.HighestCounter, r.Counter)
+		case LogRecordCeremony:
+			if r.Restore != nil {
+				cp.HighestCounter = max(cp.HighestCounter, r.Restore.CounterFloor)
+			}
+		case LogRecordIssuerCertified:
+			if r.Certified != nil {
+				certified[r.Certified.Generation] = r.Certified.CertificateDigest
+			}
 		case LogRecordRevokeHost:
 			revoked[r.EnrolmentID] = true
 		case LogRecordRetireProvider:
@@ -149,6 +162,10 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 		cp.ConsumedRequests = append(cp.ConsumedRequests, u)
 	}
 	slices.Sort(cp.ConsumedRequests)
+	for g, d := range certified {
+		cp.CertifiedIssuers = append(cp.CertifiedIssuers, IssuerCertification{Generation: g, CertificateDigest: d})
+	}
+	slices.SortFunc(cp.CertifiedIssuers, func(a, b IssuerCertification) int { return cmp.Compare(a.Generation, b.Generation) })
 	return cp
 }
 

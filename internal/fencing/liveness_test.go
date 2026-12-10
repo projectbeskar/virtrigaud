@@ -172,7 +172,13 @@ func TestAuthority_ForeignRecordNotAbsorbed(t *testing.T) {
 			_, err := log.Append(context.Background(), rec)
 			require.NoError(t, err)
 			_, a = nextTerm(t, cs, ns, log)
-			requireHeld(t, a, uid, HeldLogAhead)
+			want := HeldLogAhead
+			if rec.Generation != 1 {
+				// A generation change without a generation advance is
+				// an anomaly of the log itself.
+				want = HeldLogJammed
+			}
+			requireHeld(t, a, uid, want)
 		})
 	}
 }
