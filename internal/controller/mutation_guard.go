@@ -170,6 +170,13 @@ const (
 	// storage (a downgrade) keeps a False StorageReady (off: the condition
 	// is removed, which the scheduler does not filter).
 	guardStorageDowngradeStale mutationGuard = "storage-downgrade-stale"
+	// guardRetireAfterCeremony: an operation marker that last changed at or
+	// before the last restore ceremony of its Provider is never retired as
+	// unknown to its host.
+	guardRetireAfterCeremony mutationGuard = "retire-after-ceremony"
+	// guardCeremonyRetiresEnrolments: a restore ceremony retires every
+	// enrolment the restored authority logs revoke.
+	guardCeremonyRetiresEnrolments mutationGuard = "ceremony-retires-enrolments"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -183,6 +190,7 @@ func mutationGuards() []mutationGuard {
 		guardUnloggedRevocationKept, guardRevocationRecordedOnly,
 		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo,
 		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk, guardStorageDefaultPoolReady,
-		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale,
+		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale, guardRetireAfterCeremony,
+		guardCeremonyRetiresEnrolments,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
 }

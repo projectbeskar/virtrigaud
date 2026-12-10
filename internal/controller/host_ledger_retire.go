@@ -227,6 +227,18 @@ func held(res ctrl.Result) attemptDecision { return attemptDecision{step: stepHe
 func (r *VirtualMachineReconciler) retireUnknown(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, ia identityAttempt,
 	a *infravirtrigaudiov1beta1.OperationAttempt, p contracts.PreparedOperation, poll opPoll) (d attemptDecision, done bool) {
 	logger := log.FromContext(ctx).WithValues("host", a.HostID)
+	// A marker older than the last restore ceremony may predate what the
+	// host's store holds: it is never retired as unknown, the re-send rules
+	// apply to it.
+	old, err := r.HostAnswers.predatesCeremony(ctx, ia.providerCR, a.LastTransitionTime.Time)
+	if err != nil {
+		logger.Info("The last restore ceremony cannot be read; the attempt is not retired now", "error", err.Error())
+		return decided(r.noSignedAnswer(ctx, vm, a, "the last restore ceremony cannot be read to decide a retirement")), true
+	}
+	if old && !mutationOff(guardRetireAfterCeremony) {
+		logger.V(1).Info("The attempt predates the last restore ceremony; it is not retired as unknown")
+		return attemptDecision{}, false
+	}
 	rec, err := r.HostAnswers.Ledger.LoadBound(ctx, ia.providerCR, a.HostID, poll.v.Position.StoreID)
 	if err != nil {
 		logger.Info("The store's ledger cannot be read; the attempt is not retired now", "error", err.Error())
