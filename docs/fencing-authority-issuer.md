@@ -166,9 +166,14 @@ to compare with yet.) It reads, shows and checks, failing closed at every step:
    must be the target Provider's old head.
 5. The issuer ConfigMaps (those that verify are certified; g must have none yet) and the
    certifications the logs record; g must pass the checks of
-   [Certified generations](#certified-generations). When the manager verified every
-   restored head current, g must be the next generation; when one is not, g must take
-   the margin.
+   [Certified generations](#certified-generations). The tool then computes the proposal
+   itself, never taking it from the status (which the seal does not cover): one above
+   the highest certified generation, every generation any version of a covered log
+   names and every issuer ConfigMap name, plus the margin when its own survey finds a
+   jammed log with a hidden valid record, or when the manager did not verify every
+   restored head current (a head the tool cannot judge: it does not read the floor
+   records). The manager's verdict can add the margin, never remove it. A proposal that
+   differs is refused.
 
 Then it asks you to type `certify <g>`. With `--yes` it does not ask, but only together
 with `--expect-spec-digest`. After the confirmation it trusts nothing it read before:
@@ -214,22 +219,41 @@ request is reused when the executor resumes; it is never allocated twice.
 ## The signer moves to the new generation
 
 The authority signer sidecar loads its issuer keys again when the manager asks
-(`POST /v1/reload` on its Unix socket): the reloaded keys must name the same anchor,
-trust domain and install, and keep every generation it held. The manager asks once the
-proposed generation's ConfigMap exists, to read the custody's key for g. Records are
-signed only by the highest generation the signer holds, with one exception: the
-generation just before it signs the record of the highest generation's issuer
-certification, which every fencing Provider's log takes at its old generation. Then:
+(`POST /v1/reload` on its Unix socket, rate limited): the reloaded keys must name the
+same anchor, trust domain and install, and keep every generation it held with the very
+same issuer certificate. The manager asks once the proposed generation's ConfigMap
+exists, to read the custody's key for g.
 
-- authority log records are signed at g once the certification is in every log;
-- the grant key moves to g after the Lease and the floor records did, and the old key is
-  dropped first.
+The sidecar signs only at generations the manager **declares** (`POST /v1/declare`),
+never at the highest one it holds: the record generation (every record), optionally a
+next generation above it (only a restore record, the checkpoint at sequence 2 of its
+incarnation, and generation advances to it), and the grant generation (grant keys are
+certified only under it). Within one sidecar process a declared record or grant
+generation never goes down; a sidecar that restarted signs nothing until the manager
+declares again, which it does when told. So an issuer that the custody holds but the
+manager never declared (an uncertified one left in the custody Secret) signs nothing and
+does not stop the generation in force from signing. During a ceremony:
 
-A manager that restarts during a ceremony runs its signer at the Lease's generation,
-not at the highest one the signer holds, so nothing is signed under g before the
-ceremony's records are written. The sidecar checks only the current generation's
-issuer against the clock when it loads: an earlier generation's issuer may have
-expired.
+- issuer certifications are recorded at the old generation, like every ordinary record;
+- the ceremony's own records are signed at g, declared as the next generation;
+- the record generation moves to g once the Lease and the floor records did;
+- the grant key moves to g after that, and the old key is dropped first.
+
+At start the manager runs its signer at the Lease's generation, failing closed: a Lease
+it cannot read is retried and then stops the manager; a Lease generation the custody
+cannot sign at stops it; with no generation on the Lease and several in the custody,
+every fencing Provider is held and the signer runs at the lowest, never the highest.
+The sidecar checks only the current generation's issuer against the clock when it
+loads: an earlier generation's issuer may have expired.
+
+**Order of the ceremony principal's writes.** `certify-issuer` writes the issuer key into
+the custody Secret before it creates the issuer ConfigMap, so that a run stopped in
+between resumes with the key it already wrote (a ConfigMap written first would certify a
+key that could be lost). An issuer left in the Secret without its ConfigMap is harmless:
+it is not declared, so it signs nothing, and the next proposal moves past any
+generation a ConfigMap name takes. To remove it, delete its `issuer-g<g>.crt` and
+`issuer-g<g>.key` from the custody Secret and restart the authority signer (a reload
+refuses to drop a generation).
 
 ## RBAC for the ceremony principal
 

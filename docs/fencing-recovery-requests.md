@@ -346,13 +346,19 @@ the authority objects before the request's status:
    request must cover it, and the request waits with `PreconditionFailed` naming it.
    When a restored head is not verified current, the request must say so
    (`acknowledgeUnverifiedHead: true`); an `expectedHead` must be the target
-   Provider's head.
+   Provider's head. One ceremony runs at a time: while another request's ceremony is in
+   progress (it holds a Provider in this manager, or the logs show it consumed or
+   certified without its restore record, and the request still exists and is not
+   final), the request waits.
 2. **Consume.** See [Uncached consumption](#uncached-consumption). The restored
    Providers are held from here on (reason `awaiting_issuer_certification`).
 3. **Propose.** g is one above every generation known: the Lease's, every generation in
-   every version of every log object, host-proved log positions, the regions of the
-   counters the host ledgers acknowledge, the supplied record, and the highest certified
-   generation. When a restored head is not verified current, g also takes the margin of
+   every version of every log object (and the incarnation of any tail key),
+   host-proved log positions, the regions of the counters the host ledgers acknowledge,
+   the supplied record, the highest certified generation, and the generation of every
+   well-formed issuer ConfigMap name, whether its certificate verifies or not (an
+   earlier generation's issuer is counted when its anchor, profile, name and binding
+   verify, even after its validity period). When a restored head is not verified current, g also takes the margin of
    256. The request goes to `AwaitingIssuer` with `status.generation.proposed = g` and
    the per-Provider verdicts in `status.generation.providers`.
 4. **Certify.** Once the ceremony principal created g's issuer ConfigMap
@@ -360,11 +366,21 @@ the authority objects before the request's status:
    it: the anchor chain and the issuer profile, the request uid and spec digest it is
    bound to (this request's), the custody's own key for g (the manager asks the
    authority signer to load its keys again, so no restart is needed), and that no log
-   certifies another issuer for g. It then appends `issuer_certified` to every log that
-   reads, the restored ones and every other one. A g already certified for the request
-   is reused, never allocated twice; a ConfigMap of g certified for another request
-   makes the proposal move past g.
-5. **Open.** Records are now signed by g's issuer. Each restored log gets incarnation g:
+   certifies another issuer for g. A ConfigMap bound to the request is accepted only for
+   the generation the manager proposes itself at that moment (never one the status, which
+   the seal does not cover, or the ceremony principal chose), and only when it was created
+   before the request's `notAfter`. It then appends `issuer_certified` to every log that
+   reads, the restored ones and every other one, at the old generation. Once a log
+   records the certification, it is authoritative: the request is resumed with that g,
+   never allocated twice; a ConfigMap of g certified for another request makes the
+   proposal move past g.
+5. **Open.** The authority and every ordinary record stay at the old generation; only
+   the ceremony's own records are signed by g's issuer (the custody signs them at a
+   declared next generation). Every append goes through one check: a record must carry
+   the generation of the log's last record (only a generation advance or a restore
+   record raises it), so a revocation or a reservation that lands meanwhile in a log the
+   ceremony already moved is queued, never written at the old generation. Each restored
+   log gets incarnation g:
    a restore record at sequence 1, chained to the old head, carrying the request, the
    new counter floor, whether the heads were verified current, the excluded hosts and
    the issuer's digest, then a checkpoint at sequence 2. Before the restore record, in
@@ -382,7 +398,9 @@ the authority objects before the request's status:
    the new checkpoint; every other one to its generation advance) and records the
    ceremony time; then the Lease moves to g with the restored Providers' epochs at their
    counter floors and a fresh term nonce (every write tests the values it read); then a
-   missing initialised marker is created. The manager starts a new leadership term.
+   missing initialised marker is created. The manager starts a new leadership term, the
+   authority runs at g and records are signed at g; revocations queued meanwhile are
+   written then.
 8. **Delegate.** The grant key moves to g and the old one is dropped. The restored
    Providers leave the ceremony's hold.
 9. **Gate.** Operation markers that last changed at or before the ceremony time are
@@ -395,8 +413,11 @@ the Host condition `AwaitingGenerationAttestation=True`. The attestation of each
 at g is the next step and is not implemented yet.
 
 Before the certification, a request whose `notAfter` passes becomes `Expired`: no
-generation was used and the restored Providers leave the ceremony's hold. After it, the
-request is never expired: the ceremony completes. A request that cannot complete
+generation was used and the restored Providers leave the ceremony's hold. After it (a
+log records the certification, or a verified issuer ConfigMap is bound to the request),
+the request is never expired: the ceremony completes, and when its approver list must
+be rebuilt (no readable log kept the consumed record) neither `notAfter` nor the
+authorisations are checked again; at least one approval must still bind the request. A request that cannot complete
 becomes `Failed` (an issuer ConfigMap that does not verify, is bound to another request
 or does not carry the custody's key; a restored head that is no longer verified current
 when the proposal took no margin; a counter floor that would leave g's region).
@@ -406,8 +427,9 @@ when the proposal took no margin; a counter floor that would leave g's region).
 The consumption reads the request and its approvals uncached, through the API reader,
 between two reads of the `v1alpha1.infra.virtrigaud.io` APIService. Both reads must
 find it served locally (no `spec.service`) at the same resourceVersion, and the manager
-must itself have seen that resourceVersion at least 30 seconds earlier, on its own
-clock (the server's times are not used). The full evaluation then runs again under the
+must itself have seen that version (its uid and resourceVersion) at least 30 seconds
+earlier, on its own clock and within its current leadership term (the server's times
+are not used). The full evaluation then runs again under the
 evaluation lock of every restored Provider, and the `request_consumed` records are
 appended in the same critical section, built from that evaluation. A request whose
 APIService version is too recent waits with `APIServiceSettling`.
@@ -420,9 +442,10 @@ the last valid record, and records a deposed writer left in an older incarnation
 the head a newer incarnation chained to. A log whose tail holds no valid version, in
 any version, with its last valid record at the floor record's applied position, is
 **jammed but consistent**: it is restored without the margin (g is the next
-generation). The restore record acknowledges the tails: reads skip their keys from then
-on, the revocations found in them are carried into the new checkpoint, and anything
-written outside them still jams. An object at or above g's incarnation in a tail
+generation). The restore record acknowledges the tails, naming exactly the keys it
+found: reads skip those keys from then on, the revocations found in them are carried
+into the new checkpoint, and anything written outside them, a gap between them
+included, still jams. An object at or above g's incarnation in a tail
 refuses the restore.
 
 ### Status

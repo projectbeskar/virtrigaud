@@ -381,11 +381,18 @@ masked valid record makes the restore take the margin.
 
 **The jam exit.** The new incarnation's restore record chains to the last valid record
 and names the tails as **acknowledged tails** (an incarnation, the sequence number the
-range follows, its last sequence number, and the enrolment ids of the valid revocations
-found in it). From then on, every read skips the keys of an acknowledged range instead
-of jamming on them, and the checkpoint that follows the restore record carries the
-range's revocations. A record written into the old incarnation outside the range jams
-again. A restore of a jammed log refuses when a tail key lies at or above the new
+range follows, its last sequence number, exactly the sequence numbers of the keys found,
+and the enrolment ids of the valid revocations found in them). From then on, every read
+skips exactly those keys instead of jamming on them, and the checkpoint that follows the
+restore record carries their revocations. A record written into the old incarnation at
+any other key, a gap between acknowledged keys included, jams again.
+
+**One generation per log.** Every append the authority makes goes through one check: a
+record must carry the generation of the log's last record; only a generation advance or
+a restore record (which opens a new incarnation) carries a higher one. During a restore
+ceremony the authority stays at the old generation until the Lease moves, so a
+revocation that lands in a log the ceremony already moved is queued in the floor record
+and written at the new generation afterwards, never at the old one. A restore of a jammed log refuses when a tail key lies at or above the new
 incarnation. The same acknowledgement ends a jam on an old incarnation's tail found
 after an earlier restore.
 
