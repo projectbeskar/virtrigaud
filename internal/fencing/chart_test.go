@@ -91,7 +91,7 @@ func TestChart_FencingAuthority(t *testing.T) {
 	require.NoError(t, err, raw)
 	docs := chartDocs(t, raw)
 
-	require.Len(t, docs["ValidatingAdmissionPolicy"], 2, "the reserved-keys policy and the fencing policy")
+	require.Len(t, docs["ValidatingAdmissionPolicy"], 3, "the reserved-keys policy, the fencing policy and the recovery seal")
 	var got *admissionregistrationv1.ValidatingAdmissionPolicy
 	for _, d := range docs["ValidatingAdmissionPolicy"] {
 		p := &admissionregistrationv1.ValidatingAdmissionPolicy{}

@@ -1,0 +1,173 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: fencingrecoveryapprovals.infra.virtrigaud.io
+spec:
+  group: infra.virtrigaud.io
+  names:
+    kind: FencingRecoveryApproval
+    listKind: FencingRecoveryApprovalList
+    plural: fencingrecoveryapprovals
+    shortNames:
+    - fra
+    singular: fencingrecoveryapproval
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.requestRef.name
+      name: Request
+      type: string
+    - jsonPath: .spec.decision
+      name: Decision
+      type: string
+    - jsonPath: .spec.approver.username
+      name: Approver
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          FencingRecoveryApproval approves or rejects one FencingRecoveryRequest
+          (development builds only). Its spec is immutable and sealed to its
+          creator.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              FencingRecoveryApprovalSpec is an immutable decision on one recovery
+              request.
+            properties:
+              approver:
+                description: |-
+                  Approver is the user deciding; it must equal the creating user
+                  exactly.
+                properties:
+                  extra:
+                    additionalProperties:
+                      description: RecoveryExtraValue is the list of values of one
+                        extra authentication key.
+                      items:
+                        maxLength: 1024
+                        type: string
+                      maxItems: 64
+                      type: array
+                    description: |-
+                      Extra is the user's extra authentication information, exactly as the
+                      API server reports it (values in the same order).
+                    maxProperties: 32
+                    type: object
+                  groups:
+                    description: |-
+                      Groups are the user's groups, every one the API server reports
+                      (including system:authenticated).
+                    items:
+                      maxLength: 512
+                      type: string
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: set
+                  uid:
+                    description: UID is the user's uid, when the authenticator sets
+                      one.
+                    maxLength: 256
+                    type: string
+                  username:
+                    description: Username is the user's name.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                required:
+                - username
+                type: object
+              approverSignature:
+                description: |-
+                  ApproverSignature is the approver's signature (regulated profile;
+                  not verified yet).
+                properties:
+                  keyID:
+                    description: KeyID identifies the approver key (lower-case hex).
+                    pattern: ^[0-9a-f]{16,128}$
+                    type: string
+                  signature:
+                    description: |-
+                      Signature is the signature over the approval's request uid, spec
+                      digest and decision.
+                    format: byte
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                required:
+                - keyID
+                - signature
+                type: object
+              comment:
+                description: Comment explains the decision. It must not contain secrets.
+                maxLength: 512
+                type: string
+              decision:
+                description: Decision is the decision.
+                enum:
+                - approve
+                - reject
+                type: string
+              requestRef:
+                description: RequestRef names the request.
+                properties:
+                  name:
+                    description: Name is the request's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID must equal the request's metadata.uid.
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - uid
+                type: object
+              specDigest:
+                description: |-
+                  SpecDigest must equal the request's spec digest
+                  (status.specDigest), so an approval is for exactly the spec the
+                  approver read.
+                pattern: ^[0-9a-f]{64}$
+                type: string
+            required:
+            - approver
+            - decision
+            - requestRef
+            - specDigest
+            type: object
+            x-kubernetes-validations:
+            - message: spec is immutable
+              rule: self == oldSelf
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
