@@ -19,6 +19,7 @@ package clockfloor_test
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -644,4 +645,88 @@ func TestCheckReplace(t *testing.T) {
 	assert.NoError(t, clockfloor.CheckReplace(stored, clockfloor.State{Corroborated: true, Seq: 3}))
 	assert.NoError(t, clockfloor.CheckReplace(stored, clockfloor.State{Seq: 0}))
 	assert.NoError(t, clockfloor.CheckReplace(clockfloor.State{}, clockfloor.State{Corroborated: true}))
+}
+
+// TestCorroborated_MergeSeqExhausted: a catch-up whose sequence cannot be
+// raised (the stored record's at the largest value) is refused with
+// ErrSeqExhausted, never wrapped to a low sequence; the plan is aborted, so a
+// later one can begin.
+func TestCorroborated_MergeSeqExhausted(t *testing.T) {
+	c, ms := newRawClocks(), &clockfloor.MemStore{}
+	f := openCorr(t, c, ms)
+	corroborate(t, f, ms, c, 0)
+	var top clockfloor.State
+	require.NoError(t, top.UnmarshalBinary(ms.Raw()))
+	require.True(t, top.Corroborated)
+	top.Seq = math.MaxUint64
+	b, err := top.MarshalBinary()
+	require.NoError(t, err)
+
+	c.advance(time.Minute)
+	p, err := f.BeginCatchUp(f.Stamp(), c.truth)
+	require.NoError(t, err)
+	rec, err := p.Merge(b)
+	require.ErrorIs(t, err, clockfloor.ErrSeqExhausted)
+	assert.Nil(t, rec)
+	p, err = f.BeginCatchUp(f.Stamp(), c.truth)
+	require.NoError(t, err, "the refused plan was aborted")
+	p.Abort()
+
+	// One below the largest still merges, to the largest.
+	top.Seq = math.MaxUint64 - 1
+	b, err = top.MarshalBinary()
+	require.NoError(t, err)
+	p, err = f.BeginCatchUp(f.Stamp(), c.truth)
+	require.NoError(t, err)
+	rec, err = p.Merge(b)
+	require.NoError(t, err)
+	var got clockfloor.State
+	require.NoError(t, got.UnmarshalBinary(rec))
+	assert.Equal(t, uint64(math.MaxUint64), got.Seq)
+	p.Abort()
+}
+
+// staleStore refuses a save as stale while stale is set.
+type staleStore struct {
+	*clockfloor.MemStore
+	stale bool
+}
+
+func (s *staleStore) Save(ctx context.Context, st clockfloor.State) error {
+	if s.stale {
+		return clockfloor.ErrStaleSnapshot
+	}
+	return s.MemStore.Save(ctx, st)
+}
+
+// TestCorroborated_StaleSavesCounted: saves refused as stale in a row are
+// counted on the status (not an alarm), and the count clears at the next
+// save that goes through and at a committed catch-up.
+func TestCorroborated_StaleSavesCounted(t *testing.T) {
+	c, ms := newRawClocks(), &clockfloor.MemStore{}
+	ss := &staleStore{MemStore: ms}
+	f := openCorr(t, c, ss)
+	assert.Zero(t, f.Status().StaleSaves)
+
+	ss.stale = true
+	for i := 1; i <= 3; i++ {
+		c.advance(2 * time.Minute)
+		require.NoError(t, f.Flush(context.Background()), "a stale save is not a failure")
+		assert.Equal(t, i, f.Status().StaleSaves)
+	}
+	assert.Empty(t, f.Status().Alarms.Words(), "the alarm set is unchanged")
+	assert.Equal(t, clockfloor.StateOK, f.Status().State)
+
+	ss.stale = false
+	c.advance(2 * time.Minute)
+	require.NoError(t, f.Flush(context.Background()))
+	assert.Zero(t, f.Status().StaleSaves, "a save that went through clears it")
+
+	ss.stale = true
+	c.advance(2 * time.Minute)
+	require.NoError(t, f.Flush(context.Background()))
+	require.Equal(t, 1, f.Status().StaleSaves)
+	ss.stale = false
+	corroborate(t, f, ms, c, 0)
+	assert.Zero(t, f.Status().StaleSaves, "a committed catch-up clears it")
 }

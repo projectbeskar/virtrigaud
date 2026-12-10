@@ -133,6 +133,12 @@ type Status struct {
 	Corroborated bool
 	Set          bool
 	Alarms       Alarms
+	// StaleSaves is how many periodic saves in a row the store refused as
+	// taken before a committed catch-up (ErrStaleSnapshot); 0 when the last
+	// save, or the last catch-up, succeeded. It is not an alarm and is
+	// never signed. A count that keeps growing means the stored record is
+	// not following the floor.
+	StaleSaves int
 }
 
 // Floor is an agent's clock floor. It implements grantverify.Clock through
@@ -169,6 +175,8 @@ type Floor struct {
 	lastSaveRaw time.Duration
 	savedAlarms Alarms
 	catching    bool
+	// staleSaves counts the consecutive saves refused as stale.
+	staleSaves int
 }
 
 // aheadLocked reports whether the floor fl is ahead of wall beyond MaxAhead,

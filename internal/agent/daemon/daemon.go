@@ -1014,6 +1014,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	// The cause that keeps a ready host from running operations (an incomplete
 	// freeze, the clock floor's state) is logged when it appears or goes, and
 	// shown in the service status.
+	var staleSaves staleSaveWatch
 	lastCause := agent.UnattestedCause()
 	if lastCause != "" {
 		d.log.Error(nil, "the host refuses operations", "cause", lastCause)
@@ -1074,6 +1075,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 				if err := f.Observe(ctx); err != nil {
 					d.log.Error(err, "raise the clock floor")
 				}
+				staleSaves.observe(d.log, f.Status().StaleSaves)
 			}
 			if js, _ := st.Journal().State(); attested != nil && js == journal.StateLost {
 				// Quarantined while awaiting (a scrub): it can no longer be
