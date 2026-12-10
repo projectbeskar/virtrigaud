@@ -443,6 +443,30 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              generation:
+                description: |-
+                  Generation is the authority generation an action that advances it
+                  proposes, and whether the ceremony principal certified its issuer.
+                properties:
+                  certified:
+                    description: |-
+                      Certified reports that the manager verified an anchor certificate
+                      of the proposed generation's issuer.
+                    type: boolean
+                  issuerConfigMap:
+                    description: |-
+                      IssuerConfigMap names the ConfigMap, in the manager namespace, that
+                      holds (or will hold) the proposed generation's issuer certificate.
+                    maxLength: 253
+                    type: string
+                  proposed:
+                    description: Proposed is the proposed authority generation.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                required:
+                - proposed
+                type: object
               observedGeneration:
                 description: ObservedGeneration is the generation the status describes.
                 format: int64
