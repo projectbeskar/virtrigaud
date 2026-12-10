@@ -251,6 +251,13 @@ again. To clear it, make the custody hold only the generation in force: delete f
 the custody Secret the `issuer-g<g>.crt` and `issuer-g<g>.key` of every other
 generation, then restart the manager. It starts at the one generation left, and its
 first acquisition writes that generation onto the Lease.
+
+**Keep the generation in force.** It is the one the authority logs' records and the
+floor records show; delete only the others. Deleting the generation in force while
+keeping a higher, uncertified one makes the manager write that higher generation onto
+the Lease, and the Lease's generation only rises. The fencing Providers' logs and floor
+records are still at the generation in force, so the manager then fails closed and holds
+them, and only a restore ceremony recovers the install.
 The sidecar checks only the current generation's issuer against the clock when it
 loads: an earlier generation's issuer may have expired.
 

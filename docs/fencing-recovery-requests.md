@@ -423,7 +423,9 @@ issuer ConfigMap bound to the request is not such evidence (anyone in the ceremo
 group can create one): without log evidence, the request is evaluated in full on every
 run (every approval it needs, every authorisation, created after the policy in force)
 and its preconditions are checked again; the only relief is that a ConfigMap created at
-or before `notAfter` keeps the request from expiring. A request that cannot complete
+or before `notAfter` keeps the request from expiring. While it does, an approval counts
+only when it was created at or before both `notAfter` and that ConfigMap's creation, so
+a request kept alive this way collects no later approvals. A request that cannot complete
 becomes `Failed` (an issuer ConfigMap that does not verify, is bound to another request
 or does not carry the custody's key; a restored head that is no longer verified current
 when the proposal took no margin; a counter floor that would leave g's region).
