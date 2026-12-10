@@ -224,7 +224,7 @@ func (o *options) certifyIssuer(cmd *cobra.Command, co *certifyOptions) error {
 	if err != nil {
 		return fmt.Errorf("%w: --%s: %w", errCertify, flagInstallID, err)
 	}
-	cust, err := loadSecretCustody(ctx, c, ns, name, key, co.trustDomain, installID, time.Now())
+	cust, err := loadSecretCustody(ctx, c, ns, name, key, co.trustDomain, installID)
 	if err != nil {
 		return err
 	}
@@ -311,9 +311,13 @@ var _ custodySource = (*secretCustody)(nil)
 // loadSecretCustody reads the custody Secret: its anchor certificate must
 // match key, and each of its issuers must verify under that anchor with the
 // issuer profile at its own generation and name trustDomain and installID
-// (which the operator typed).
+// (which the operator typed). Every issuer it holds is of a generation
+// earlier than the one being certified, so validity periods are not checked
+// here: an expired issuer of an earlier generation (the install's first, a
+// year after the install) must not block a ceremony. The new issuer is
+// checked at the current time when it is certified.
 func loadSecretCustody(ctx context.Context, c client.Client, namespace, name string, key *ecdsa.PrivateKey, trustDomain string,
-	installID []byte, now time.Time) (*secretCustody, error) {
+	installID []byte) (*secretCustody, error) {
 	s := &corev1.Secret{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, s); err != nil {
 		return nil, fmt.Errorf("read the custody Secret %s/%s: %w", namespace, name, err)
@@ -342,7 +346,7 @@ func loadSecretCustody(ctx context.Context, c client.Client, namespace, name str
 		if err != nil {
 			return nil, fmt.Errorf("%w: the custody Secret's %s: %w", errCertify, k, err)
 		}
-		if _, err := fencing.VerifyIssuerChain(cert, []*x509.Certificate{anchor}, trustDomain, installID, gen, now); err != nil {
+		if _, err := fencing.VerifyIssuerProfile(cert, []*x509.Certificate{anchor}, trustDomain, installID, gen); err != nil {
 			return nil, fmt.Errorf("%w: the custody Secret's %s is not an issuer of generation %d of the authority you named: %w",
 				errCertify, k, gen, err)
 		}

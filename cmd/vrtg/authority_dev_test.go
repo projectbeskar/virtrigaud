@@ -187,7 +187,7 @@ func (f *certifyFixture) run() (string, error) {
 	}
 	install, err := hex.DecodeString(f.co.installID)
 	require.NoError(f.t, err)
-	cust, err := loadSecretCustody(ctx, f.c, mgrNS, custodySecret, key, f.co.trustDomain, install, f.now)
+	cust, err := loadSecretCustody(ctx, f.c, mgrNS, custodySecret, key, f.co.trustDomain, install)
 	if err != nil {
 		return "", err
 	}

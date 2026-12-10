@@ -163,7 +163,7 @@ spec:
     message: "only the VirtRigaud manager may create a fencing authority object"
   - expression: "variables.kind != 'issuer' || request.operation != 'CREATE' || (variables.isCeremony && !variables.isManager)"
     message: "only a member of the ceremony group may create an authority issuer certificate"
-  - expression: "variables.kind != 'issuer' || request.operation != 'CREATE' || (has(object.metadata.annotations) && 'fencing.virtrigaud.io/request-uid' in object.metadata.annotations && size(object.metadata.annotations['fencing.virtrigaud.io/request-uid']) > 0 && size(object.metadata.annotations['fencing.virtrigaud.io/request-uid']) <= 128 && 'fencing.virtrigaud.io/spec-digest' in object.metadata.annotations && object.metadata.annotations['fencing.virtrigaud.io/spec-digest'].matches('^[0-9a-f]{64}$'))"
+  - expression: "variables.kind != 'issuer' || request.operation != 'CREATE' || (has(object.metadata.annotations) && 'fencing.virtrigaud.io/request-uid' in object.metadata.annotations && object.metadata.annotations['fencing.virtrigaud.io/request-uid'].matches('^[!-~]{1,128}$') && 'fencing.virtrigaud.io/spec-digest' in object.metadata.annotations && object.metadata.annotations['fencing.virtrigaud.io/spec-digest'].matches('^[0-9a-f]{64}$'))"
     message: "an authority issuer certificate must name the request uid and spec digest it was certified for"
   - expression: "variables.kind == '' || request.operation != 'DELETE' || variables.terminating"
     message: "fencing authority objects are never deleted while their namespace is live"

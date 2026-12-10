@@ -137,6 +137,24 @@ func VerifyIssuerCertificate(cert *x509.Certificate, anchors []*x509.Certificate
 // roles existed (an install's first generations, in the custody Secret).
 func VerifyIssuerChain(cert *x509.Certificate, anchors []*x509.Certificate, trustDomain string, installID []byte,
 	g uint64, now time.Time) (IssuerCertificate, error) {
+	ic, err := VerifyIssuerProfile(cert, anchors, trustDomain, installID, g)
+	if err != nil {
+		return IssuerCertificate{}, err
+	}
+	if (now.Before(cert.NotBefore) || now.After(cert.NotAfter)) && !mutationOff(guardIssuerCertValidity) {
+		return IssuerCertificate{}, fmt.Errorf("%w: not valid now", errIssuerCert)
+	}
+	return ic, nil
+}
+
+// VerifyIssuerProfile is VerifyIssuerChain without the validity period: the
+// anchor signature, the issuer profile, the name and the generation. It is
+// for an issuer of an earlier generation, whose certificate may have
+// expired while its generation's history stays valid (a certification of a
+// new generation must not fail because the install's first issuer expired a
+// year after the install).
+func VerifyIssuerProfile(cert *x509.Certificate, anchors []*x509.Certificate, trustDomain string, installID []byte,
+	g uint64) (IssuerCertificate, error) {
 	if cert == nil {
 		return IssuerCertificate{}, fmt.Errorf("%w: no certificate", errIssuerCert)
 	}
@@ -162,9 +180,6 @@ func VerifyIssuerChain(cert *x509.Certificate, anchors []*x509.Certificate, trus
 	if (err != nil || string(name.InstallID) != string(installID) || name.Generation != g ||
 		name.TrustDomain != trustDomain) && !mutationOff(guardIssuerCertSAN) {
 		return IssuerCertificate{}, fmt.Errorf("%w: it does not name generation %d of this install's authority", errIssuerCert, g)
-	}
-	if (now.Before(cert.NotBefore) || now.After(cert.NotAfter)) && !mutationOff(guardIssuerCertValidity) {
-		return IssuerCertificate{}, fmt.Errorf("%w: not valid now", errIssuerCert)
 	}
 	return IssuerCertificate{Generation: g, Cert: cert, Digest: CertDigest(cert)}, nil
 }
@@ -235,7 +250,7 @@ func (v IssuerVerifier) ReadIssuerCertificate(ctx context.Context, r client.Read
 		return IssuerCertificate{}, err
 	}
 	uid, spec := cm.Annotations[IssuerRequestUIDAnnotation], cm.Annotations[IssuerSpecDigestAnnotation]
-	if _, derr := decodeDigest("spec digest", spec); (uid == "" || len(uid) > maxRequestUIDLen || derr != nil) &&
+	if _, derr := decodeDigest("spec digest", spec); (!validRequestUIDAnnotation(uid) || derr != nil) &&
 		!mutationOff(guardIssuerConfigMapBinding) {
 		return IssuerCertificate{}, fmt.Errorf("%w: ConfigMap %s names no request uid and spec digest", errIssuerCert, cm.Name)
 	}
