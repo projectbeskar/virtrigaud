@@ -49,10 +49,17 @@ const (
 	// guardAnswerStorageReasons: a not-ready storage pool's reason is one of
 	// the closed set, never a free string (which could carry a path).
 	guardAnswerStorageReasons mutationGuard = "answer-storage-reason-closed"
+	// guardAnswerClockAlarms: a fencing state's clock alarms are words of the
+	// closed set, in strictly ascending order.
+	guardAnswerClockAlarms mutationGuard = "answer-clock-alarms-closed"
+	// guardAnswerResetPurpose: a challenge answer of a host in fencing mode
+	// never names the RESET purpose.
+	guardAnswerResetPurpose mutationGuard = "answer-reset-purpose-refused"
 )
 
 // mutationGuards lists every host answer verifier mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardAnswerFencingMode, guardAnswerFencingEcho, guardAnswerCursorEcho, guardAnswerFencingReasons,
-		guardAnswerFencingStatePresence, guardAnswerStorageStrip, guardAnswerStorageReasons}
+		guardAnswerFencingStatePresence, guardAnswerStorageStrip, guardAnswerStorageReasons, guardAnswerClockAlarms,
+		guardAnswerResetPurpose}
 }

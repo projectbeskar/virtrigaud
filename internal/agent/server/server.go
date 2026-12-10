@@ -347,6 +347,24 @@ type Options struct {
 	// ChallengeClock replaces CLOCK_MONOTONIC_RAW for the validity of
 	// attestation challenges. Only tests set it.
 	ChallengeClock attest.Clock
+	// Clock is the host's clock floor under the corroborated rules, for a
+	// host in fencing mode (development builds): challenges are stamped
+	// with it, attestations and time synchronisations catch it up. Nil in
+	// fencing mode corroborates nothing: every attestation is refused
+	// CLOCK_UNCORROBORATED.
+	Clock Corroborator
+}
+
+// Corroborator is the host's clock floor under the corroborated rules
+// (clockfloor.Config.Corroborated).
+type Corroborator interface {
+	// Stamp reads the clocks for a challenge being issued.
+	Stamp() clockfloor.Stamp
+	// BeginCatchUp plans the catch-up of a corroboration
+	// (clockfloor.Floor.BeginCatchUp).
+	BeginCatchUp(at clockfloor.Stamp, issuedAt time.Time) (*clockfloor.CatchUpPlan, error)
+	// Alarms returns the raised clock alarms.
+	Alarms() clockfloor.Alarms
 }
 
 // Authority is the agent's attestation against the manager's host ledger,
@@ -370,6 +388,10 @@ type Authority interface {
 	// Inherited lists the operations the activated epoch has not adopted
 	// (opstore.Store.Inherited).
 	Inherited(ctx context.Context, after []byte) ([]opstore.InheritedOp, bool, error)
+	// TimeSync applies a verified time synchronisation
+	// (opstore.Store.TimeSync; host-scoped fencing, development builds
+	// only).
+	TimeSync(ctx context.Context, r opstore.TimeSyncRequest) (opstore.TimeSyncResult, error)
 }
 
 // Renewals is the host's certificate renewal, as the server serves it.
@@ -828,6 +850,9 @@ func (s *Server) signAnswerUnder(ctx context.Context, lim *sourceLimiter, nonce 
 	if s.opts.Authority != nil {
 		h.Attestation, h.Attested = s.opts.Authority.Attestation()
 		h.Backlog = s.opts.Authority.Backlog()
+	}
+	if s.opts.Clock != nil && answer.FencingMode(c.Identity.Record) {
+		h.ClockAlarms = s.opts.Clock.Alarms().Words()
 	}
 	if s.opts.Renewals != nil {
 		h.StagedCertificateSHA256 = s.opts.Renewals.StagedSHA256()

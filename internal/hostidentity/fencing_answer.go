@@ -18,6 +18,7 @@ package hostidentity
 
 import (
 	"bytes"
+	"slices"
 
 	"google.golang.org/protobuf/proto"
 
@@ -70,8 +71,7 @@ func checkFencingAnswer(body proto.Message, rec Record, exp AnswerExpectation) e
 		}
 		st, ctx = b.GetFencing(), b.GetContext()
 	case *providerv1.ChallengeAnswer:
-		switch b.GetPurpose() {
-		case providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET:
+		if b.GetPurpose() == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET && !mutationOff(guardAnswerResetPurpose) {
 			return refuse("the challenge answer names a purpose that is not implemented")
 		}
 		st, ctx = b.GetFencing(), b.GetContext()
@@ -99,8 +99,30 @@ func checkFencingAnswer(body proto.Message, rec Record, exp AnswerExpectation) e
 		return refuse("fencing state version %d for requested %d", st.GetVersion(), st.GetRequestedVersion())
 	case (st.GetEalPosition() == nil) != (len(st.GetEalGrant()) == 0):
 		return refuse("an authority log position without its grant, or the reverse")
+	case st.GetClockProbation() || len(st.GetAppliedCeremonyDigest()) != 0:
+		return refuse("clock probation or an applied ceremony in a fencing state; neither is implemented")
+	}
+	if err := checkClockAlarms(st.GetClockAlarms()); err != nil {
+		return err
 	}
 	return checkFencingEpoch(st.GetHw(), "the fencing state's activated epoch")
+}
+
+// checkClockAlarms refuses clock alarms that are not words of ClockAlarmWords
+// in strictly ascending order.
+func checkClockAlarms(words []string) error {
+	if mutationOff(guardAnswerClockAlarms) {
+		return nil
+	}
+	for i, w := range words {
+		if !slices.Contains(ClockAlarmWords, w) {
+			return refuse("a clock alarm outside the closed set")
+		}
+		if i > 0 && words[i-1] >= w {
+			return refuse("the clock alarms are not in strictly ascending order")
+		}
+	}
+	return nil
 }
 
 // checkFencingEpoch refuses an activated epoch that is unset, has a zero

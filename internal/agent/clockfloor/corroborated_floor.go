@@ -272,6 +272,9 @@ func (f *Floor) Stamp() Stamp {
 	return Stamp{Raw: raw, Wall: wall, OK: err == nil}
 }
 
+// Alarms returns the raised clock alarms (none under the own-clock rules).
+func (f *Floor) Alarms() Alarms { return f.Status().Alarms }
+
 // Corroboration is what a catch-up found.
 type Corroboration string
 

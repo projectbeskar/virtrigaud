@@ -108,6 +108,10 @@ const (
 	ReasonRequestConsumed = "REQUEST_CONSUMED"
 	// ReasonRequestJournalFull: the consumed request journal is full.
 	ReasonRequestJournalFull = "REQUEST_JOURNAL_FULL"
+	// ReasonClockUncorroborated: the host's clock floor was not
+	// corroborated: an attestation that would leave it unset, or a time
+	// synchronisation whose corroboration was stale or disagreed.
+	ReasonClockUncorroborated = "CLOCK_UNCORROBORATED"
 )
 
 // Errors of host-scoped fencing. None changes anything.

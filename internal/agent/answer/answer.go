@@ -301,6 +301,10 @@ type Host struct {
 	JournalSchemaVersion uint32
 	// ClockFloor is the host's clock floor; zero when it has none.
 	ClockFloor time.Time
+	// ClockAlarms are the host's raised clock alarms, wire words in
+	// ascending order (clockfloor.Alarms.Words); a host in fencing mode
+	// reports them in its fencing state.
+	ClockAlarms []string
 	// StagedCertificateSHA256 names a staged renewed certificate; nil when
 	// none is staged.
 	StagedCertificateSHA256 []byte

@@ -236,6 +236,9 @@ type FloorSources struct {
 	BootID clockfloor.BootIDSource
 	// TimeNS checks the time namespace.
 	TimeNS clockfloor.TimeNamespaceCheck
+	// Raw reads CLOCK_MONOTONIC_RAW (the corroborated rules of a host in
+	// fencing mode).
+	Raw clockfloor.RawClock
 }
 
 // Hooks are test hooks. Production code sets none.
@@ -444,6 +447,43 @@ func (a *attestation) Inherited(ctx context.Context, after []byte) ([]opstore.In
 	return a.st.Inherited(ctx, after)
 }
 
+// TimeSync implements server.Authority: opstore.Store.TimeSync.
+func (a *attestation) TimeSync(ctx context.Context, r opstore.TimeSyncRequest) (opstore.TimeSyncResult, error) {
+	return a.st.TimeSync(ctx, r)
+}
+
+// errNoCorroboratedFloor: the agent has no clock floor under the
+// corroborated rules.
+var errNoCorroboratedFloor = errors.New("the host has no clock floor under the corroborated rules")
+
+var _ server.Corroborator = (*agentState)(nil)
+
+// Stamp implements server.Corroborator: the clock floor's Stamp (the zero
+// stamp, which corroborates nothing, without a floor).
+func (a *agentState) Stamp() clockfloor.Stamp {
+	if f := a.floor.Load(); f != nil {
+		return f.Stamp()
+	}
+	return clockfloor.Stamp{}
+}
+
+// BeginCatchUp implements server.Corroborator.
+func (a *agentState) BeginCatchUp(at clockfloor.Stamp, issuedAt time.Time) (*clockfloor.CatchUpPlan, error) {
+	f := a.floor.Load()
+	if f == nil {
+		return nil, errNoCorroboratedFloor
+	}
+	return f.BeginCatchUp(at, issuedAt)
+}
+
+// Alarms implements server.Corroborator: the clock floor's alarms.
+func (a *agentState) Alarms() clockfloor.Alarms {
+	if f := a.floor.Load(); f != nil {
+		return f.Status().Alarms
+	}
+	return 0
+}
+
 var _ server.Authority = (*attestation)(nil)
 
 var _ server.Agent = (*agentState)(nil)
@@ -545,7 +585,7 @@ func (o Options) testOverrides() []string {
 	for name, on := range map[string]bool{
 		"Probe": o.Probe != nil, "UID": o.UID != nil, "SignerUID": o.SignerUID != nil, "AllowSignerSameUser": o.AllowSignerSameUser, "TrustDir": o.TrustDir != "", "JournalFS": o.JournalFS != nil,
 		"TrustFileOwner": o.TrustFileOwner != nil, "InventoryRoot": o.InventoryRoot != "", "Listener": o.Listener != nil, "Now": o.Now != nil,
-		"Floor": o.Floor.Wall != nil || o.Floor.Boot != nil || o.Floor.BootID != nil || o.Floor.TimeNS != nil, "Hooks": o.Hooks.BeforeRecover != nil || o.Hooks.Started != nil || o.Hooks.RenewalStep != nil || o.Hooks.HealConnected != nil || o.Hooks.AwaitingAttestation != nil || o.Hooks.JournalPoint != nil,
+		"Floor": o.Floor.Wall != nil || o.Floor.Boot != nil || o.Floor.BootID != nil || o.Floor.TimeNS != nil || o.Floor.Raw != nil, "Hooks": o.Hooks.BeforeRecover != nil || o.Hooks.Started != nil || o.Hooks.RenewalStep != nil || o.Hooks.HealConnected != nil || o.Hooks.AwaitingAttestation != nil || o.Hooks.JournalPoint != nil,
 		"StepDeadlines": o.StepDeadlines != nil, "CompactEvery": o.CompactEvery != 0, "MaxStoreBytes": o.MaxStoreBytes != 0,
 	} {
 		if on {
@@ -834,9 +874,14 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		closeStore()
 		return err
 	}
+	var corroborator server.Corroborator
+	if config.DevBuild {
+		corroborator = agent
+	}
 	srv, err := server.New(server.Options{Agent: agent, Credentials: d.creds, Version: d.o.Version,
 		JournalSchemaVersion: schema, Log: d.log.WithName("server"), Operations: ops, Inventory: coll, Freezes: freezes,
-		Renewals: renewals, LogProviderRefusals: config.DevBuild, Authority: authority, Storage: d.stor.source()})
+		Renewals: renewals, LogProviderRefusals: config.DevBuild, Authority: authority, Storage: d.stor.source(),
+		Clock: corroborator})
 	if err != nil {
 		closeStore()
 		return err
@@ -1211,6 +1256,12 @@ func (d *daemon) reload(ctx context.Context, st *opstore.Store) error {
 		if id.HostURI != cur.HostURI || !config.DevBuild {
 			return errEnrolmentChanged
 		}
+		if d.corroboratedFloor(id) != d.corroboratedFloor(cur) {
+			// The clock floor's rules follow the enrolment's mode and are
+			// chosen at the start: the new enrolment takes effect at the next
+			// start, which opens the floor under its rules.
+			return errFloorRulesChanged
+		}
 		// While the agent awaits its attestation the store does not commit
 		// yet; a re-enrolment, without which the new credentials could sign
 		// no answer, makes it ready first, as the start-up does.
@@ -1261,6 +1312,11 @@ var errEnrolmentChanged = errors.New("the reloaded certificate names another hos
 // errReenrolmentRefused marks a reload whose re-enrolment the store refused.
 var errReenrolmentRefused = errors.New("the store refused the new enrolment")
 
+// errFloorRulesChanged refuses a reload whose new enrolment would change the
+// clock floor's rules (an enrolment of the other mode): it takes effect at
+// the next start.
+var errFloorRulesChanged = fmt.Errorf("%w: the new enrolment changes the clock floor's rules; restart the agent", errReenrolmentRefused)
+
 // reloadRefusalReason is the one-word reason of a refused reload, for the
 // service status: never a path or a secret.
 func reloadRefusalReason(err error) string {
@@ -1274,6 +1330,14 @@ func reloadRefusalReason(err error) string {
 		return ReasonReenrolmentRefused
 	}
 	return ReasonIdentityInvalid
+}
+
+// corroboratedFloor reports whether the clock floor of a host whose
+// certificate is id follows the corroborated rules: a host enrolled in
+// fencing mode, in a development build. The rules are chosen at the start;
+// a reload that would change them is refused (errFloorRulesChanged).
+func (d *daemon) corroboratedFloor(id *trust.Identity) bool {
+	return config.DevBuild && id != nil && answer.FencingMode(id.Record)
 }
 
 // openFloor opens the clock floor (step 4): it reads the floor record of the
@@ -1294,6 +1358,7 @@ func (d *daemon) openFloor(ctx context.Context, agent *agentState) error {
 		Store: floorStore{st: agent.store}, FirstUse: firstUse, PersistInterval: FloorPersistInterval,
 		NewBootSlack: FloorPersistInterval + d.o.ObserveEvery,
 		Wall:         d.o.Floor.Wall, Boot: d.o.Floor.Boot, BootID: d.o.Floor.BootID, TimeNS: d.o.Floor.TimeNS,
+		Raw: d.o.Floor.Raw, Corroborated: d.corroboratedFloor(d.creds.Load().Identity),
 	})
 	switch {
 	case err == nil:

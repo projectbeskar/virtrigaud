@@ -34,13 +34,13 @@ import (
 // Host-scoped fencing is reserved and not implemented. The Provider relays
 // the fencing fields of the requests it routes byte for byte, as it relays
 // every field (the agent judges them), and
-// routes none of the three reserved host authority methods.
+// does not route the reserved Admin method.
 
 // reservedFencingMethods are the host authority methods reserved for
-// host-scoped fencing that the Provider does not route (it routes Activate).
+// host-scoped fencing that the Provider does not route (it routes Activate
+// and TimeSync).
 var reservedFencingMethods = map[string]bool{
-	providerv1.HostAuthority_Admin_FullMethodName:    true,
-	providerv1.HostAuthority_TimeSync_FullMethodName: true,
+	providerv1.HostAuthority_Admin_FullMethodName: true,
 }
 
 // TestFencingReserved_FieldsForwardedUnchanged: a GetHostInfo with a
@@ -78,10 +78,9 @@ func TestFencingReserved_FieldsForwardedUnchanged(t *testing.T) {
 	}
 }
 
-// TestFencingReserved_MethodsNotRouted: Admin and TimeSync are
-// answered Unimplemented by the Provider itself (not the agent's
-// HOST_AUTHORITY_UNSUPPORTED, which names an agent too old), and no agent
-// receives them.
+// TestFencingReserved_MethodsNotRouted: Admin is answered Unimplemented by
+// the Provider itself (not the agent's HOST_AUTHORITY_UNSUPPORTED, which
+// names an agent too old), and no agent receives it.
 func TestFencingReserved_MethodsNotRouted(t *testing.T) {
 	p := newPKI(t)
 	a := newAuthorityAgent(t, p, "host-a")
@@ -91,8 +90,6 @@ func TestFencingReserved_MethodsNotRouted(t *testing.T) {
 
 	_, err := ha.Admin(ctx(t), &providerv1.AdminRequest{TargetHostId: "host-a", AnswerNonce: nonce, Grant: grant})
 	assertReservedUnimplemented(t, err, "Admin")
-	_, err = ha.TimeSync(ctx(t), &providerv1.TimeSyncRequest{TargetHostId: "host-a", AnswerNonce: nonce, Grant: grant})
-	assertReservedUnimplemented(t, err, "TimeSync")
 	assert.Empty(t, a.received(), "no reserved method reaches an agent")
 	for m := range reservedFencingMethods {
 		_, routed := authorityRoutes[m]

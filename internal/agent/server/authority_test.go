@@ -34,6 +34,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/attest"
+	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
@@ -87,6 +88,10 @@ func (a *authProxy) Inherited(ctx context.Context, after []byte) ([]opstore.Inhe
 	return a.store().Inherited(ctx, after)
 }
 
+func (a *authProxy) TimeSync(ctx context.Context, r opstore.TimeSyncRequest) (opstore.TimeSyncResult, error) {
+	return a.store().TimeSync(ctx, r)
+}
+
 func (a *authProxy) Backlog() opstore.LedgerBacklog {
 	if st := a.store(); st != nil {
 		return st.Backlog()
@@ -104,6 +109,11 @@ type authEnv struct {
 	*opsEnv
 	clock *rawClock
 	ha    providerv1.HostAuthorityClient
+	// floor is the clock floor under the corroborated rules of a host in
+	// fencing mode (nil otherwise), on the challenge clock and a wall clock
+	// wallOff ahead of the real one.
+	floor   *clockfloor.Floor
+	wallOff *atomic.Int64
 }
 
 func newAuthEnv(t *testing.T) *authEnv {
