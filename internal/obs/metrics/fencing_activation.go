@@ -56,3 +56,20 @@ var fencingClockCorroborationOverdueHosts = registerer.NewGauge(prometheus.Gauge
 func SetFencingClockCorroborationOverdue(hosts int) {
 	fencingClockCorroborationOverdueHosts.Set(float64(hosts))
 }
+
+// fencingIssuerRecordAnomalies counts the authority issuer entries the last
+// certified-generation computation ignored: an issuer without an anchor
+// certificate, a certificate whose digest differs from the one the
+// authority log recorded, an issuer missing from the custody issuer record,
+// or a certified generation beyond the margin above the highest certified
+// one (IssuerRecordAnomaly).
+var fencingIssuerRecordAnomalies = registerer.NewGauge(prometheus.GaugeOpts{
+	Name: "virtrigaud_fencing_issuer_record_anomalies",
+	Help: "Authority issuer entries ignored by the last certified-generation computation (IssuerRecordAnomaly).",
+})
+
+// SetFencingIssuerRecordAnomalies records how many issuer entries the last
+// certified-generation computation ignored.
+func SetFencingIssuerRecordAnomalies(n int) {
+	fencingIssuerRecordAnomalies.Set(float64(n))
+}

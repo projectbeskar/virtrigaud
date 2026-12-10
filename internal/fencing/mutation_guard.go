@@ -359,6 +359,35 @@ const (
 	// guardRestoreCounterAbove: a new incarnation's counter floor exceeds
 	// every counter the log, the floor record and the Lease recorded.
 	guardRestoreCounterAbove mutationGuard = "fencing-restore-counter-above"
+	// guardIssuerCertAnchor: an issuer certificate is signed by the anchor.
+	guardIssuerCertAnchor mutationGuard = "fencing-issuer-cert-anchor"
+	// guardIssuerCertPathLen: an issuer certificate is a path length 0 CA.
+	guardIssuerCertPathLen mutationGuard = "fencing-issuer-cert-path-len"
+	// guardIssuerCertSAN: an issuer certificate names exactly this
+	// install's authority at the expected generation.
+	guardIssuerCertSAN mutationGuard = "fencing-issuer-cert-san"
+	// guardIssuerCertRoles: an issuer certificate carries the grant-issuer
+	// and record roles.
+	guardIssuerCertRoles mutationGuard = "fencing-issuer-cert-roles"
+	// guardIssuerCertValidity: an issuer certificate is valid when it is
+	// verified.
+	guardIssuerCertValidity mutationGuard = "fencing-issuer-cert-validity"
+	// guardIssuerLogDigest: an issuer certificate whose digest differs
+	// from the one the authority log recorded is not counted.
+	guardIssuerLogDigest mutationGuard = "fencing-issuer-log-digest"
+	// guardIssuerRecordCertifiedOnly: only certified issuers (held by the
+	// custody issuer record when there is one) count towards the highest
+	// certified generation.
+	guardIssuerRecordCertifiedOnly mutationGuard = "fencing-issuer-record-certified-only"
+	// guardIssuerRecordMargin: a certified generation more than M + 1
+	// above the highest certified one is not counted.
+	guardIssuerRecordMargin mutationGuard = "fencing-issuer-record-margin"
+	// guardProposedAboveCertified: a proposed generation exceeds every
+	// certified generation.
+	guardProposedAboveCertified mutationGuard = "fencing-proposed-above-certified"
+	// guardProposedWithinMargin: a proposed generation lies at most M + 1
+	// above the highest certified generation.
+	guardProposedWithinMargin mutationGuard = "fencing-proposed-within-margin"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -388,5 +417,7 @@ func mutationGuards() []mutationGuard {
 		guardRecordRequestFieldsOnlyConsumed, guardRecordAdvanceSignedByNew, guardLogIncarnationOpener,
 		guardRestoreCounterRegion, guardLogGenesisFirst, guardLogIncarnationAbove, guardLogGenerationOnlyAdvances,
 		guardAbsorbAdvanceReflected, guardAdvanceAboveLog, guardIssuerCertifiedOnce, guardOpenIncarnationAbove,
-		guardRestoreCounterAbove}
+		guardRestoreCounterAbove, guardIssuerCertAnchor, guardIssuerCertPathLen, guardIssuerCertSAN, guardIssuerCertRoles,
+		guardIssuerCertValidity, guardIssuerLogDigest, guardIssuerRecordCertifiedOnly, guardIssuerRecordMargin,
+		guardProposedAboveCertified, guardProposedWithinMargin}
 }
