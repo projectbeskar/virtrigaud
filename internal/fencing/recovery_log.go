@@ -281,19 +281,11 @@ func latest(ts ...time.Time) time.Time {
 	return out.UTC()
 }
 
-// appendHistory reads providerUID's recovery history (failing closed) and
-// appends the record build returns after the head, then raises the floor
-// record's applied position when the floor record was at that head. A nil
-// record appends nothing. A lost conditional create re-reads.
-func (a *Authority) appendHistory(ctx context.Context, providerUID string,
-	build func(RecoveryHistory) (*LogRecord, error)) (LogRecord, error) {
-	mu := a.lockProvider(providerUID)
-	defer mu.Unlock()
-	return a.appendHistoryLocked(ctx, providerUID, build)
-}
-
-// appendHistoryLocked is appendHistory for a caller that holds providerUID's
-// evaluation lock.
+// appendHistoryLocked reads providerUID's recovery history (failing closed)
+// and appends the record build returns after the head, then raises the floor
+// record's applied position when the floor record was at that head; the
+// caller holds providerUID's evaluation lock. A nil record appends nothing.
+// A lost conditional create re-reads.
 func (a *Authority) appendHistoryLocked(ctx context.Context, providerUID string,
 	build func(RecoveryHistory) (*LogRecord, error)) (LogRecord, error) {
 	return a.appendLogRecordLocked(ctx, providerUID, true, func(_ view, h RecoveryHistory) (*LogRecord, *LogRecord, error) {
@@ -307,7 +299,7 @@ func (a *Authority) appendHistoryLocked(ctx context.Context, providerUID string,
 // the log that makes the append unnecessary (returned as it is).
 type logBuild func(v view, h RecoveryHistory) (rec *LogRecord, existing *LogRecord, err error)
 
-// appendLogRecord is appendHistory with a build that sees the view and may
+// appendLogRecord is appendHistoryLocked, taking the evaluation lock, with a build that sees the view and may
 // name an existing record, and raiseApplied choosing whether the floor
 // record's applied position follows the append (false for a record whose
 // effect the caller applies first).

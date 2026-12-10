@@ -233,7 +233,7 @@ func (r *touchingReader) List(ctx context.Context, list client.ObjectList, opts 
 		u.SetGroupVersionKind(apiServiceGVK)
 		u.SetName(RecoveryAPIServiceName)
 		patch := fmt.Sprintf(`{"metadata":{"labels":{"virtrigaud.io/test-touch":"t%d"}}}`, r.n)
-		require.NoError(r.t, r.Client.Patch(ctx, u, client.RawPatch(types.MergePatchType, []byte(patch))))
+		require.NoError(r.t, r.Patch(ctx, u, client.RawPatch(types.MergePatchType, []byte(patch))))
 	}
 	return r.Client.List(ctx, list, opts...)
 }

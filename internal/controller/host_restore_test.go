@@ -36,10 +36,10 @@ func TestRetireRevokedEnrolments(t *testing.T) {
 	ctx := context.Background()
 	r, host, _ := revocationFixture(t)
 	host.Spec.ProviderRef = infravirtrigaudiov1beta1.LocalObjectReference{Name: "ch"}
-	require.NoError(t, r.Client.Update(ctx, host))
+	require.NoError(t, r.Update(ctx, host))
 	other := &infravirtrigaudiov1beta1.Host{ObjectMeta: metav1.ObjectMeta{Name: "o", Namespace: "ns"},
 		Spec: infravirtrigaudiov1beta1.HostSpec{ProviderRef: infravirtrigaudiov1beta1.LocalObjectReference{Name: "other"}}}
-	require.NoError(t, r.Client.Create(ctx, other))
+	require.NoError(t, r.Create(ctx, other))
 	id := "0123456789abcdef0123456789abcdef"
 	p := fencing.ProviderRef{Namespace: "ns", Name: "ch", UID: "p-uid"}
 
