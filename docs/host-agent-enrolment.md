@@ -400,6 +400,14 @@ orders manager terms, and the two are never compared. See
 [Host-scoped fencing](per-host-agent-development.md#host-scoped-fencing-development-builds)
 for what the agent does with it.
 
+The record carries no clock floor: a host enrolled in fencing mode keeps its clock floor
+under the corroborated rules, and a new enrolment's floor stays unset until its first
+attestation corroborates it. Until then the host refuses an attestation whose
+manager-signed time disagrees with its wall clock (`CLOCK_UNCORROBORATED`); see
+[Clock floor of a host in fencing mode](per-host-agent-development.md#clock-floor-of-a-host-in-fencing-mode).
+The agent chooses the floor's rules when it starts, so a re-enrolment that changes the
+mode is refused on reload and takes effect at the next start.
+
 A release build, and every older agent, refuses both the `fencing` mode and the
 `fencefloor` URI, which is the safe direction. The manager does not draw fencing-mode
 records yet: the draw, its re-check when the request is approved, and the change from

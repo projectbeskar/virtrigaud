@@ -149,6 +149,10 @@ stays quarantined until the host is enrolled again.
 
 ### The clock floor
 
+This section describes the floor of a host in identity mode. A host enrolled in
+fencing mode keeps it under other rules: see
+[Clock floor of a host in fencing mode](#clock-floor-of-a-host-in-fencing-mode).
+
 The clock floor is one record in the operation store, so it is covered by
 the store's record trailers and its live-state digest, and rolling the floor
 back is rolling the store back, which the anchor checks of step 3 detect
@@ -604,9 +608,80 @@ store lock every activation takes:
 
 A `Challenge` or `GetHostInfo` that asks for a `fencing_version` gets the host's signed
 fencing state (`HostFencingState`, version 1): the activated epoch and its grant, the
-minimum generation, the log position and its grant, and the clock floor. A request that
-asks for none gets none, and the host answer always reports the fencing mode and grant
-version 3.
+minimum generation, the log position and its grant, the clock floor and the clock
+alarms. A request that asks for none gets none, and the host answer always reports the
+fencing mode and grant version 3.
+
+### Clock floor of a host in fencing mode
+
+A host enrolled in fencing mode opens its clock floor under the corroborated rules
+instead of the rules of [The clock floor](#the-clock-floor). The floor is still one record
+in the operation store (record version 3), committed as described there.
+
+- **Own raw clock only.** The floor has one anchor per boot on `CLOCK_MONOTONIC_RAW`,
+  kept in milliseconds; between corroborations it advances by the raw time since the
+  anchor, derated by 500 ppm (about 43 seconds a day of credit withheld). The wall clock
+  never raises it, and suspended time earns nothing. The periodic tick never moves the
+  anchor, so no credit is lost to rounding; it keeps the current floor as the starting
+  floor of the next boot and commits it once a minute of raw time. A restart in the same
+  boot keeps the anchor; a new boot anchors at the committed floor and earns nothing for
+  the downtime.
+- **Verification.** Every grant certificate is verified at the later of the wall clock
+  and the floor, computed when the grant is verified. A floor ahead of the wall clock by
+  more than 5 minutes still refuses every grant (`clock_floor_ahead`).
+- **Unset until corroborated.** A new enrolment's floor is unset (grants verify at the
+  wall clock). The host refuses an attestation that would leave it unset
+  (`CLOCK_UNCORROBORATED`), so no host in fencing mode is attested without a floor. A
+  floor kept under the identity-mode rules (a store re-enrolled from identity mode)
+  opens as a set floor.
+- **Catch-up.** Only an accepted version 3 attestation or time synchronisation moves the
+  anchor, each bound to a challenge the host issued (the challenge records the raw and
+  wall clocks when it was issued). It corroborates only when it arrives within five
+  minutes of raw time after the challenge, and its `issued_at` lies between the wall
+  clock at the challenge less five minutes and that wall clock plus the raw time since
+  plus five minutes, and within five minutes of the wall clock now. Then the floor rises
+  towards the earlier of the wall clock and `issued_at` plus five minutes: an unset
+  floor is set there; a set floor rises by at most its budget, which refills one for one
+  with credited uptime while the floor is set, is capped at seven days, and never refills
+  with downtime. The catch-up is committed in the same transaction as the attestation or
+  time synchronisation; a refused grant changes nothing.
+- **Time challenges and time synchronisation.** An attested host issues challenges of
+  purpose `TIME` (`not_attested` before its first attestation). `HostAuthority/TimeSync`
+  takes a `GRANT_KIND_TIME_SYNC` grant at grant version 3 (the common fields and the
+  challenge nonce, nothing else) that must name an outstanding `TIME` challenge (an
+  attestation challenge serves only an attestation, and the reverse), its enrolment must
+  be the active one and its generation pass the minimum, and its epoch must be the
+  activated one (`STALE_EPOCH`, `EPOCH_NOT_ACTIVATED`). A fresh, agreeing corroboration
+  is `APPLIED`; a stale or disagreeing one commits nothing, keeps its alarm and is
+  refused `CLOCK_UNCORROBORATED`. A `RESET` challenge is still refused.
+- **Alarms** are a set, reported in the fencing state as lower-case words in ascending
+  order and saved with the floor: `clock_challenge_stale` and `clock_disagreement` (a
+  corroboration that did not move the floor), `clock_floor_lag` (after a catch-up the
+  floor still lags the wall clock by more than five minutes: the budget was short),
+  `clock_rate_divergence` (the wall clock moved away from the raw clock since the anchor
+  by more than 1000 ppm plus two seconds: it was stepped or slewed),
+  `clock_source_unavailable` (the raw clock could not be read; the floor fails and every
+  grant is refused) and `clock_corroboration_overdue` (no fresh, agreeing corroboration
+  for three hours of raw time in this boot, or since the boot started, raised by the
+  tick). A fresh, agreeing catch-up clears all of them but `clock_source_unavailable`.
+  Alarms change nothing the host accepts.
+- **Mode changes.** The rules are chosen when the agent starts, from the certificate's
+  mode. A reload whose new enrolment has the other mode is refused
+  (`reenrolment_refused`); the new enrolment takes effect at the next start.
+
+Mutation guards: `clock-floor-verify-at-feff`, `clock-floor-derate`,
+`clock-floor-tick-no-rebase`, `clock-floor-no-wall-raise`, `clock-catch-up-fresh`,
+`clock-catch-up-agree`, `clock-catch-up-budget`, `clock-budget-cap`,
+`clock-corroboration-overdue`, `clock-uncorroborated-first`, `clock-catch-up-committed`,
+`time-sync-epoch-fenced`, `time-sync-challenge-purpose`.
+
+Residuals of this build: the first catch-up of an enrolment is not budget-bounded, so a
+host and a manager whose clocks are wrong together at that moment set the floor wrong;
+a host and a manager wrong together later move it by at most the budget; between
+corroborations the floor lags by the derate, and after a reboot by the downtime until
+the budget catches up; a floor ahead of the wall clock has no reset (the reset ceremony
+is not implemented), so the host stays refused until the wall clock reaches it or the
+host is enrolled again.
 
 The store schema is 4 for a development agent (the fencing bucket and the accepted and
 adopted epochs of operation records). Its migration leaves the minimum reader version
@@ -626,11 +701,11 @@ state stays after the discard so that later enrolments can carry the minimum gen
 replaced starts from none: the minimum then comes back with the first activation).
 
 Not implemented yet: ceremonies (a grant or request that names a ceremony record is
-refused, so a jump beyond the bounds always needs a re-enrolment), administrative and
-time synchronisation grants, and the clock-floor reset. The manager side (attestation
-with the authority half, activation, inherited operations, version 3 grants) and the
-Cloud Hypervisor Provider's routing of `Activate` are described in
-[Fencing activation](fencing-activation.md).
+refused, so a jump beyond the bounds always needs a re-enrolment), administrative
+grants, and the clock-floor reset with its probation. The manager side (attestation
+with the authority half, activation, inherited operations, time synchronisation,
+version 3 grants) and the Cloud Hypervisor Provider's routing of `Activate` and
+`TimeSync` are described in [Fencing activation](fencing-activation.md).
 
 ## Operations
 

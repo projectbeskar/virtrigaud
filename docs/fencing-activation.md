@@ -4,7 +4,7 @@
 > `-tags virtrigaud_dev` and runs only in a manager started with
 > `--dev-fencing-authority` ([Fencing authority](fencing-authority.md)). A release
 > build mints no grant version 3, verifies no fencing field in an answer, draws no
-> fencing-mode enrolment record and routes no `Activate`.
+> fencing-mode enrolment record and routes no `Activate` or `TimeSync`.
 
 This page describes how the manager drives hosts enrolled in fencing mode: how their
 enrolment records get a fencing floor, how they are attested and activated under the
@@ -26,6 +26,7 @@ hosts; reads and heartbeats continue.
 - [Attestation with the authority half](#attestation-with-the-authority-half)
 - [Activation and inherited operations](#activation-and-inherited-operations)
 - [Operation grants](#operation-grants)
+- [Clock floor corroboration](#clock-floor-corroboration)
 - [Answers of a host in fencing mode](#answers-of-a-host-in-fencing-mode)
 - [The Provider's lease gate](#the-providers-lease-gate)
 - [Flags and Helm values](#flags-and-helm-values)
@@ -197,6 +198,41 @@ grant version 3 under the term's epoch too (a retirement only once the activatio
 complete). Otherwise nothing is sent (the VM's operation waits with
 `OperationHostAnswerUnavailable`).
 
+## Clock floor corroboration
+
+A host in fencing mode keeps its clock floor under the corroborated rules (the agent's
+side is in [Per-host agent (development)](per-host-agent-development.md#clock-floor-of-a-host-in-fencing-mode)):
+the floor rises only with the host's own raw clock, derated, and with catch-ups that a
+manager-signed grant corroborates. The manager provides those corroborations:
+
+- **At attestation.** A version 3 attestation is a corroboration: its `issued_at` is the
+  manager's clock, checked against the challenge the host issued. The host refuses an
+  attestation that would leave its floor unset (`CLOCK_UNCORROBORATED`): a first
+  attestation whose `issued_at` disagrees with the host's wall clock by more than five
+  minutes. The driver logs the refusal and challenges again later; fix the clock that is
+  wrong (the host's, or the manager's).
+- **Hourly, by time synchronisation.** For each host that has activated the term's epoch
+  and read every inherited page, the attestation driver asks for a challenge of purpose
+  `TIME` (with the fencing state), then sends a `GRANT_KIND_TIME_SYNC` grant at grant
+  version 3 under the term's epoch, naming the challenge, issued at the manager's clock,
+  and verifies the signed answer. An applied one defers the next by an hour; anything
+  else is retried after a minute. The host refuses a grant at another epoch
+  (`STALE_EPOCH`, `EPOCH_NOT_ACTIVATED`), below its minimum generation, or for a
+  challenge that is not an outstanding `TIME` challenge; it answers
+  `CLOCK_UNCORROBORATED`, and raises an alarm, when the challenge was held more than
+  five minutes or the clocks disagree. Nothing is sent while the Provider is held.
+- **`ClockCorroborationOverdue`.** A host whose floor has had no applied corroboration
+  for three hours, or whose fencing state reports the `clock_corroboration_overdue`
+  alarm, is in this condition: it is logged once per episode and counted by the gauge
+  `virtrigaud_fencing_clock_corroboration_overdue_hosts`. Grants still verify on such a
+  host; its protection against a rolled-back clock is only as good as its lagging floor.
+  Alert on the gauge.
+
+The host reports its clock alarms in every fencing state it signs (`clock_alarms`, a
+closed set of lower-case words in ascending order): `clock_challenge_stale`,
+`clock_corroboration_overdue`, `clock_disagreement`, `clock_floor_lag`,
+`clock_rate_divergence`, `clock_source_unavailable`.
+
 ## Answers of a host in fencing mode
 
 The manager verifies an answer against the enrolment mode it holds for the host:
@@ -210,7 +246,12 @@ The manager verifies an answer against the enrolment mode it holds for the host:
   version 3 attestation, echoes the request's inherited cursor, carries at most 1,024
   well-formed inherited operations and a log position only with its grant. The
   upper-case outcome reasons (`STALE_EPOCH`, `STALE_ISSUED`, `EPOCH_NOT_ACTIVATED`,
-  `JUMP_TOO_LARGE`, `EAL_BEHIND`, `HW_REGRESSED`) are accepted only from such a host.
+  `JUMP_TOO_LARGE`, `EAL_BEHIND`, `HW_REGRESSED`, `CLOCK_UNCORROBORATED`) are accepted
+  only from such a host, and so are `TIME` challenge answers and time synchronisation
+  answers (which carry no activation field). A fencing state's clock alarms must be
+  words of the closed set in strictly ascending order; a fencing state that reports
+  clock probation or an applied ceremony, and a challenge answer of purpose `RESET`,
+  are refused (neither is implemented).
 
 ## The Provider's lease gate
 
@@ -235,7 +276,8 @@ fence.
   watch (a `Forbidden` is reported as the missing grant), and records the gauge
   `virtrigaud_provider_lease_gate_armed{provider_type, reason}`: 1 for the current state,
   with `reason` one of `armed`, `no_epoch`, `lease_missing`, `forbidden`, `unread`.
-- The Provider routes `Activate` to the addressed host's agent byte for byte.
+- The Provider routes `Activate` and `TimeSync` to the addressed host's agent byte for
+  byte.
 
 RBAC, rendered by the chart only with
 `experimental.agentProviderInventoryWatch.fencingLease=true`, for each Provider listed in
@@ -271,11 +313,14 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   `inherited-marker-list-fail-closed`, `inherited-marker-identity`,
   `adoption-until-verified`, `ack-never-lowered`, `ack-current-enrolment`,
   `rekey-no-mode-downgrade`, `fencing-no-epoch-hold`, `fencing-authority-grants-v3`,
-  `activation-pacing-at-term`, `adoption-check-at-activated`, `adoption-refusal-bound`;
+  `activation-pacing-at-term`, `adoption-check-at-activated`, `adoption-refusal-bound`,
+  `time-sync-term-epoch`, `time-sync-applied-only`, `clock-overdue-host-alarm`;
 - fencing authority: `fencing-log-grace-bound`, `fencing-log-grace-applied`,
   `fencing-floor-draw-committed`, `fencing-no-acquire-in-grace`;
 - host answer verifier: `answer-fencing-mode`, `answer-fencing-echo`,
-  `answer-cursor-echo`, `answer-fencing-reasons-scope`, `answer-fencing-state-presence`;
+  `answer-cursor-echo`, `answer-fencing-reasons-scope`, `answer-fencing-state-presence`,
+  `answer-clock-alarms-closed`, `answer-reset-purpose-refused`;
+- grant verifier: `verify-time-sync-fields`, `verify-reset-challenge-refused`;
 - Provider: `lease-gate-fencing-grants-only`.
 
 ## How it is tested
@@ -307,7 +352,9 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   failed second page, the page bound, the run-completeness gate on every version 3 send,
   adoption confirmed by the host's signed listing (still listed, then adopted), one marker
   read per drive and its failure, marker identity, the pacing of an incomplete run, and
-  the reset on a new enrolment.
+  the reset on a new enrolment; and for the clock floor, the time synchronisation's
+  challenge, term epoch and pacing, the retry after a refusal, nothing sent while held,
+  and the overdue condition from the manager's record and from the host's alarm.
 
 ## Not implemented yet
 
@@ -322,5 +369,10 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   (grant version 3 has no such field), and the retire-if-unknown rules that depend on a
   recorded receipt treat the attempt as having none.
 - Asking `GetHostInfo` for the host's fencing state (only the challenge asks for it).
-- Administrative and time synchronisation grants, the clock-floor reset.
+- Administrative grants, and the clock-floor reset ceremony with its probation, time
+  proofs and pinned time sources. A host whose floor is ahead of its wall clock refuses
+  every grant until the wall clock catches up or the host is enrolled again.
+- An initial clock floor carried in the enrolment record: a new enrolment's floor is
+  set by its first corroborated attestation, which is not budget-bounded, so a host and
+  a manager whose clocks are wrong together at that moment set it wrong.
 - A per-Provider lease grant in the kustomize configuration.

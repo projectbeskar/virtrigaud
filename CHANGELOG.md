@@ -5,6 +5,52 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-10 18:00] - Clock floor of hosts in fencing mode: corroborated catch-ups and hourly time synchronisation (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/clockfloor/corroborated.go`, `corroborated_floor.go`: The corroborated rules of the clock floor (`Config.Corroborated`).
+  - One `CLOCK_MONOTONIC_RAW` anchor per boot, in milliseconds; the floor advances with the raw time since it, derated by 500 ppm, and is never raised by the wall clock.
+  - Grants verify at the later of the wall clock and the effective floor.
+  - Only a catch-up moves the anchor: one planned from a fresh, agreeing corroboration of a challenge the host stamped, committed with the grant it belongs to. The first catch-up sets the floor; later ones spend an uptime-earned budget capped at seven days.
+  - An alarm set: stale challenge, disagreement, floor lag, rate divergence, unreadable raw clock, and the three-hour corroboration overdue alarm raised by the periodic tick.
+  - Record version 3 in the operation store; a floor kept under the own-clock rules opens as a set floor.
+- `internal/agent/server/fencing.go`, `authority.go`, `internal/agent/attest/challenges.go`: For a host in fencing mode:
+  - challenges are stamped with the floor's clocks;
+  - a version 3 attestation that would leave the floor unset is refused `CLOCK_UNCORROBORATED`, and any other commits its catch-up with the attestation;
+  - `TIME` challenges are issued to an attested host;
+  - `HostAuthority/TimeSync` is served, bound to a `TIME` challenge and fenced to the activated epoch and minimum generation.
+- `internal/agent/opstore/fencing.go`, `attest.go`: `Store.TimeSync`, and the clock floor update committed in the attestation's transaction.
+- `internal/operation/grantverify/fencing.go`, `authority.go`, `internal/operation/grant_attest.go`: `GRANT_KIND_TIME_SYNC` at grant version 3 (the common fields and the challenge nonce) and `MintTimeSyncGrant`; the `TIME` challenge purpose is accepted at grant version 3, `RESET` is still refused.
+- `internal/controller/host_fencing_time.go`, `internal/transport/grpc/client_authority.go`, `internal/providers/contracts/host_authority.go`:
+  - The attestation driver corroborates each activated host's clock floor about hourly with a time synchronisation at the term's epoch, retrying after a minute.
+  - The `ClockCorroborationOverdue` condition is logged and counted by `virtrigaud_fencing_clock_corroboration_overdue_hosts`.
+- `internal/providers/cloudhypervisor/authority.go`: The clustered Provider routes `TimeSync` to the addressed agent.
+- `internal/hostidentity`: The manager accepts `TIME` challenge answers, time synchronisation answers and `CLOCK_UNCORROBORATED` from a host in fencing mode, and checks the clock alarms against the closed set in ascending order; clock probation and `RESET` stay refused.
+- Mutation guards:
+  - agent: `clock-floor-verify-at-feff`, `clock-floor-derate`, `clock-floor-tick-no-rebase`, `clock-floor-no-wall-raise`, `clock-catch-up-fresh`, `clock-catch-up-agree`, `clock-catch-up-budget`, `clock-budget-cap`, `clock-corroboration-overdue`, `clock-uncorroborated-first`, `clock-catch-up-committed`, `time-sync-epoch-fenced`, `time-sync-challenge-purpose`;
+  - grant verifier: `verify-time-sync-fields`, `verify-reset-challenge-refused`;
+  - answer verifier: `answer-clock-alarms-closed`, `answer-reset-purpose-refused`;
+  - manager: `time-sync-term-epoch`, `time-sync-applied-only`, `clock-overdue-host-alarm`.
+- Tests:
+  - the floor arithmetic (derate, no credit lost to ticks, hourly corroboration bounding the lag, held challenges, disagreement, the budget, its cap, correlated faults, reboots, the alarm set, record switches);
+  - the store's catch-up commit and time synchronisation rule;
+  - the agent's attestation refusal, catch-up commit and `TimeSync`;
+  - the answer rules on both sides, and the manager's driver and overdue condition.
+
+### Changed
+- `internal/agent/daemon/daemon.go`: The agent opens the clock floor under the corroborated rules when its certificate is in fencing mode. A reload whose new enrolment would change the rules is refused; it takes effect at the next start.
+- `docs/fencing-activation.md`, `docs/per-host-agent-development.md`, `docs/operation-grants-wire-shape.md`, `docs/host-agent-enrolment.md`: Clock floor corroboration, time synchronisation, the alarms and the residuals.
+
+### Why
+Hosts in fencing mode need a clock floor that only their own raw clock and manager-corroborated catch-ups can raise. This keeps a rolled-back or stepped wall clock from reviving an expired grant-signing key, and keeps the floor near true time over long uptimes. The reset ceremony, probation and an enrolment-time floor are not part of this change.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-09 21:24] - qcow2 images: review fixes to refusal classification, hashing, the virtual-size cap and roll-forward (development builds only)
 **Author:** @wrkode (William Rizzo)
 
