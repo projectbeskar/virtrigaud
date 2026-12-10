@@ -50,10 +50,10 @@ func (f *restoreFixture) boundConfigMap(req *infrav1alpha1.FencingRecoveryReques
 // An issuer ConfigMap bound to the request is accepted only for the
 // generation the executor proposes itself (guard
 // fencing-exec-fresh-generation): a ceremony principal who certifies
-// another generation fails the request.
+// another generation fails the request. The restored log takes the
+// request's consumed record, so the ceremony resumes from the log.
 func TestRestore_BoundGenerationMustBeFresh(t *testing.T) {
 	f := newRestoreFixture(t)
-	f.jamCh()
 	req := f.runToAwaitingIssuer(nil)
 	require.Equal(t, int64(2), req.Status.Generation.Proposed)
 	cert := f.custody.certify(5)
@@ -98,10 +98,10 @@ func TestRestore_OneCeremonyAtATime(t *testing.T) {
 }
 
 // An issuer ConfigMap created after the request's notAfter is refused
-// (guard fencing-exec-cert-before-not-after).
+// (guard fencing-exec-cert-before-not-after), also when the request's
+// consumption is recorded in its log and the request is no longer expired.
 func TestRestore_CertificateAfterNotAfter(t *testing.T) {
 	f := newRestoreFixture(t)
-	f.jamCh()
 	req := f.runToAwaitingIssuer(func(r *infrav1alpha1.FencingRecoveryRequest) {
 		r.Spec.NotAfter = metav1.NewTime(time.Now().Add(3 * time.Second))
 	})

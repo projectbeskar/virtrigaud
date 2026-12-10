@@ -326,23 +326,36 @@ func (x *RestoreExecutor) Run(ctx context.Context, r *RecoveryReconciler, fr *in
 		}
 		return rr.transient(phase, err)
 	}
+	// Only an authority log's evidence (the request's consumed record, a
+	// restore record of it, or its issuer certification) lets the ceremony
+	// resume with the relaxed evaluation. An issuer ConfigMap bound to the
+	// request is not such evidence: anyone in the ceremony group can create
+	// one. It only keeps the request from expiring when it was created by
+	// notAfter (on an install whose restored logs are all jammed, no log
+	// takes a record before the new incarnations open); the request is
+	// evaluated and its preconditions checked in full, every time.
 	consumed := w.consumedEvidence()
+	var certifiedAt time.Time
 	if !consumed {
-		// A verified issuer ConfigMap bound to the request is evidence too:
-		// on an install whose restored logs are all jammed (no consumed
-		// record) and with no other Provider, it is the only one before the
-		// new incarnations open.
 		names, err := x.issuerConfigMaps(ctx, r.APIReader)
 		if err != nil {
 			rr.st = *fr.Status.DeepCopy()
 			return rr.transient(infrav1alpha1.PhaseApproved, err)
 		}
 		for g, ic := range names.verified {
-			consumed = consumed || (names.atNow[g] && ic.RequestUID == string(fr.UID) && ic.SpecDigest == digest)
+			if !names.atNow[g] || ic.RequestUID != string(fr.UID) || ic.SpecDigest != digest {
+				continue
+			}
+			if mutationOff(guardExecResumeNeedsLogEvidence) {
+				consumed = true
+			}
+			if !ic.Created.IsZero() && (certifiedAt.IsZero() || ic.Created.Before(certifiedAt)) {
+				certifiedAt = ic.Created
+			}
 		}
 	}
 	if !consumed {
-		ev := r.evaluateWith(ctx, fr, evalSources{log: restoreLog{a: x.Authority, w: w}, lists: r.Client})
+		ev := r.evaluateWith(ctx, fr, evalSources{log: restoreLog{a: x.Authority, w: w}, lists: r.Client, certifiedAt: certifiedAt})
 		if ev.Status.Phase.Terminal() {
 			// A hold this process placed for the request (a consumption
 			// that left no record in a jammed log) ends with it.
@@ -358,7 +371,7 @@ func (x *RestoreExecutor) Run(ctx context.Context, r *RecoveryReconciler, fr *in
 			}
 			return rr.out(infrav1alpha1.PhaseApproved, metav1.ConditionFalse, ReasonPreconditionFailed, reason, restoreRequeue)
 		}
-		co, err := x.consume(ctx, r, fr, w, true, false)
+		co, err := x.consume(ctx, r, fr, w, true, false, certifiedAt)
 		switch {
 		case err != nil:
 			return rr.transient(infrav1alpha1.PhaseApproved, err)
@@ -718,7 +731,7 @@ func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan,
 		consumed = consumedFromLogs(w)
 	}
 	if consumed == nil && pending {
-		co, err := x.consume(ctx, rr.r, fr, w, false, true)
+		co, err := x.consume(ctx, rr.r, fr, w, false, true, time.Time{})
 		switch {
 		case err != nil:
 			return rr.transient(infrav1alpha1.PhaseExecuting, err), false

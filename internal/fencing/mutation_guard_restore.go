@@ -108,6 +108,11 @@ const (
 	// guardToolOwnSurveyMargin: the tool takes the margin when its own
 	// survey finds a hidden valid record, whatever the manager says.
 	guardToolOwnSurveyMargin mutationGuard = "fencing-tool-own-survey-margin"
+	// guardExecResumeNeedsLogEvidence: the relaxed evaluation of a resumed
+	// ceremony runs only when an authority log holds manager-written
+	// evidence of the request's full consumption; an issuer ConfigMap bound
+	// to the request is not such evidence.
+	guardExecResumeNeedsLogEvidence mutationGuard = "fencing-exec-resume-needs-log-evidence"
 )
 
 // restoreMutationGuards lists the guards declared in this file.
@@ -119,5 +124,5 @@ func restoreMutationGuards() []mutationGuard {
 		guardExecUnverifiedAcknowledged, guardExecCertBinding, guardExecCertKeyMatchesCustody, guardExecCertOnce,
 		guardExecCurrentAtOpen, guardAppendAtLogGeneration, guardExecFreshGeneration, guardExecOneCeremony,
 		guardExecTakenNames, guardTailAckExact, guardExecFloorNotBehind, guardExecCertBeforeNotAfter, guardToolCountsLogs,
-		guardToolOwnSurveyMargin}
+		guardToolOwnSurveyMargin, guardExecResumeNeedsLogEvidence}
 }

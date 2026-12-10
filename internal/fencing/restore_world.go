@@ -78,7 +78,7 @@ func (w *restoreWorld) isRestored(uid string) bool {
 // records an issuer certification made for it.
 func (w *restoreWorld) consumedEvidence() bool {
 	for _, p := range w.restored {
-		if w.surveys[p.UID].Consumed[w.uid] {
+		if s := w.surveys[p.UID]; s.Consumed[w.uid] || s.Restored[w.uid] {
 			return true
 		}
 	}

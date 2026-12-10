@@ -49,6 +49,12 @@ const APIServiceSettleInterval = 30 * time.Second
 // around a consumption.
 var errAPIServiceChanged = errors.New("the v1alpha1 APIService changed while the request was read")
 
+// errNoConsumptionEvidence reports a resumed consumption that no authority
+// log backs: no log holds the request's consumed record, a restore record of
+// it or its issuer certification.
+var errNoConsumptionEvidence = errors.New("no authority log records the request's consumption, restore or issuer certification; " +
+	"a resumed ceremony needs one")
+
 // apiServiceRV reads the v1alpha1 APIService uncached and returns its
 // resourceVersion; one that delegates to an aggregated server is an error.
 func apiServiceRV(ctx context.Context, r client.Reader) (string, error) {
@@ -155,7 +161,12 @@ type consumeOutcome struct {
 // With resume set the evaluation does not refuse a request already
 // consumed (its own ceremony resumes and needs the approver list again).
 func (x *RestoreExecutor) consume(ctx context.Context, r *RecoveryReconciler, fr *infrav1alpha1.FencingRecoveryRequest,
-	w *restoreWorld, appendRecords, resume bool) (consumeOutcome, error) {
+	w *restoreWorld, appendRecords, resume bool, certifiedAt time.Time) (consumeOutcome, error) {
+	if resume && !w.consumedEvidence() && !mutationOff(guardExecResumeNeedsLogEvidence) {
+		// The relaxed evaluation of a resumed ceremony needs a log's
+		// evidence of the request's full consumption.
+		return consumeOutcome{}, errNoConsumptionEvidence
+	}
 	rv, err := apiServiceRV(ctx, r.APIReader)
 	if err != nil {
 		return consumeOutcome{}, err
@@ -177,7 +188,7 @@ func (x *RestoreExecutor) consume(ctx context.Context, r *RecoveryReconciler, fr
 		return consumeOutcome{}, errors.New("the request was replaced by another of the same name")
 	}
 	ev := r.evaluateWith(ctx, fresh, evalSources{log: restoreLog{a: x.Authority, w: w, locked: true}, lists: r.APIReader,
-		resume: resume})
+		resume: resume, certifiedAt: certifiedAt})
 	if ev.Status.Phase != infrav1alpha1.PhaseApproved || ev.Transient != nil {
 		return consumeOutcome{ev: ev}, nil
 	}

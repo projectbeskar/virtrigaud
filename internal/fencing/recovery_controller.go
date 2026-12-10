@@ -324,8 +324,14 @@ type evalSources struct {
 	// lists lists requests and approvals.
 	lists client.Reader
 	// resume does not refuse a request already consumed: its own restore
-	// ceremony needs its approver list again.
+	// ceremony needs its approver list again. Only an evaluation backed by
+	// an authority log's evidence of the request's full consumption sets it.
 	resume bool
+	// certifiedAt, when set, is when an issuer ConfigMap bound to the
+	// request was created. When that is at or before the request's
+	// notAfter, the passing of notAfter does not expire the request; every
+	// other check runs in full.
+	certifiedAt time.Time
 }
 
 // evaluation is one request evaluation in progress.
@@ -401,7 +407,8 @@ func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1
 	e.digest = digest
 	e.status.SpecDigest = digest
 	created := fr.CreationTimestamp.Time
-	if !src.resume && !e.now.Before(fr.Spec.NotAfter.Time) && !mutationOff(guardRecoveryNotAfter) {
+	certifiedInTime := !src.certifiedAt.IsZero() && !src.certifiedAt.After(fr.Spec.NotAfter.Time)
+	if !src.resume && !certifiedInTime && !e.now.Before(fr.Spec.NotAfter.Time) && !mutationOff(guardRecoveryNotAfter) {
 		return e.finish(infrav1alpha1.PhaseExpired, ReasonExpired, "notAfter passed before the request was acted on")
 	}
 	if !src.resume && !requestLifetimeOK(created, fr.Spec.NotAfter.Time) && !mutationOff(guardRecoveryNotAfter) {
