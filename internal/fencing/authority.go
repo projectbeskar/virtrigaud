@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -150,8 +151,10 @@ type termEpoch struct {
 type Authority struct {
 	cfg        Config
 	obj        objects
-	generation uint64
 	installHex string
+	// curGen is the authority generation the authority runs at: the
+	// install's, until a restore ceremony moves it (setGeneration).
+	curGen atomic.Uint64
 
 	mu    sync.Mutex
 	terms map[string]termEpoch
@@ -172,6 +175,12 @@ type Authority struct {
 	// revokedSeen is, per Provider, the enrolments its last verified log
 	// read revokes (under mu).
 	revokedSeen map[string]map[string]bool
+	// ceremony holds, per Provider, the uid of the restore request whose
+	// ceremony holds it (under mu): from its consumption until the grant
+	// key moves to the new generation. Kept in this process only; a
+	// manager that restarts resumes the ceremony from the authority log
+	// and holds the Provider again.
+	ceremony map[string]string
 
 	// hook, when set (tests), is called at each hookPoint; an error stops
 	// acquisition there.
@@ -204,10 +213,9 @@ func NewAuthority(cfg Config) (*Authority, error) {
 	if gen == 0 || gen >= maxGeneration {
 		return nil, fmt.Errorf("fencing authority: generation %d is outside 1..%d", gen, maxGeneration-1)
 	}
-	return &Authority{
+	a := &Authority{
 		cfg:         cfg,
 		obj:         objects{client: cfg.Client, namespace: cfg.Lock.Namespace(), leaseName: cfg.Lock.Name()},
-		generation:  gen,
 		installHex:  hex.EncodeToString(cfg.InstallID),
 		terms:       map[string]termEpoch{},
 		last:        map[string]lastRead{},
@@ -215,7 +223,29 @@ func NewAuthority(cfg Config) (*Authority, error) {
 		unlogged:    map[string]int{},
 		hostAhead:   map[string]LogPosition{},
 		revokedSeen: map[string]map[string]bool{},
-	}, nil
+		ceremony:    map[string]string{},
+	}
+	a.curGen.Store(gen)
+	return a, nil
+}
+
+// gen is the authority generation the authority runs at.
+func (a *Authority) gen() uint64 { return a.curGen.Load() }
+
+// Generation is the authority generation the authority runs at.
+func (a *Authority) Generation() uint64 { return a.gen() }
+
+// setGeneration moves the authority (and its lock, for a Lease it creates)
+// to generation g; only the restore executor calls it, once g's issuer is
+// certified and recorded. It never lowers the generation.
+func (a *Authority) setGeneration(g uint64) {
+	for {
+		cur := a.curGen.Load()
+		if g <= cur || a.curGen.CompareAndSwap(cur, g) {
+			break
+		}
+	}
+	a.cfg.Lock.setGeneration(g)
 }
 
 // Evaluate computes whether the fencing Provider providerUID is held and,
@@ -233,7 +263,7 @@ func (a *Authority) Evaluate(ctx context.Context, providerUID string) State {
 	mu.Lock()
 	defer mu.Unlock()
 	st := a.evaluate(ctx, providerUID)
-	st.Generation = a.generation
+	st.Generation = a.gen()
 	st.LogConfigured = a.cfg.Log != nil
 	a.mu.Lock()
 	lr := a.last[providerUID]
@@ -328,6 +358,12 @@ func (a *Authority) graceRecords(providerUID string, floor floorRecord) ([]LogRe
 func (a *Authority) evaluate(ctx context.Context, providerUID string) State {
 	if a.cfg.OperatorHold {
 		return held(HeldOperator, "the manager was started with the authority hold")
+	}
+	a.mu.Lock()
+	req, inCeremony := a.ceremony[providerUID]
+	a.mu.Unlock()
+	if inCeremony && !mutationOff(guardCeremonyHold) {
+		return held(HeldAwaitingIssuer, "a restore ceremony (request "+req+") holds the Provider until its new generation's grant key")
 	}
 	nonce, ok := a.cfg.Lock.Term()
 	if !ok {
@@ -492,9 +528,9 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 		}
 		return a.addGeneration(ctx, nonce, v.lease)
 	}
-	if v.lease.generation != a.generation || v.floor.generation != a.generation {
+	if v.lease.generation != a.gen() || v.floor.generation != a.gen() {
 		return held(HeldStateMismatch, fmt.Sprintf("authority generation mismatch: manager %d, Lease %d, floor record %d",
-			a.generation, v.lease.generation, v.floor.generation)), false
+			a.gen(), v.lease.generation, v.floor.generation)), false
 	}
 	// The Lease carries the Provider's epoch annotation from before its
 	// first reservation (a placeholder of 0, written once the floor record
@@ -560,9 +596,9 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 
 	// Step 4: the next counter, inside this generation's region.
 	cur := max(v.lease.epoch, v.floor.issued)
-	limit := (a.generation + 1) << regionShift
+	limit := (a.gen() + 1) << regionShift
 	if cur >= limit-1 && !mutationOff(guardRegionGuard) {
-		return held(HeldRegionExhausted, fmt.Sprintf("the next counter would reach the region of generation %d", a.generation+1)), false
+		return held(HeldRegionExhausted, fmt.Sprintf("the next counter would reach the region of generation %d", a.gen()+1)), false
 	}
 	c := cur + 1
 
@@ -572,7 +608,7 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	}
 	reserved, err := a.cfg.Log.Append(ctx, LogRecord{
 		Kind: LogRecordReserve, InstallID: a.installHex, ProviderUID: providerUID, Position: head.Position.Next(),
-		Generation: a.generation, Counter: c, TermNonce: nonce,
+		Generation: a.gen(), Counter: c, TermNonce: nonce,
 	})
 	if err != nil {
 		if errors.Is(err, ErrLogPositionTaken) {
@@ -684,14 +720,14 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 		return State{}, false, false
 	}
 	sameInstall := head.InstallID == a.installHex || mutationOff(guardAbsorbForeign)
-	sameGeneration := head.Generation == a.generation || mutationOff(guardAbsorbForeign)
+	sameGeneration := head.Generation == a.gen() || mutationOff(guardAbsorbForeign)
 	absorbable := head.Position == applied.Next() && sameInstall &&
 		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider ||
 			head.Kind == LogRecordCheckpoint && sameGeneration && !head.Unverified ||
 			(head.Kind == LogRecordRequestConsumed || head.Kind == LogRecordRecoveryPolicy ||
 				head.Kind == LogRecordIssuerCertified) && sameGeneration ||
 			head.Kind == LogRecordGenerationAdvance && sameGeneration && head.Advance != nil &&
-				head.Advance.Generation == a.generation && generationReflected(a.generation, v) ||
+				head.Advance.Generation == a.gen() && generationReflected(a.gen(), v) ||
 			head.Kind == LogRecordRevokeHost && sameGeneration && (a.revocationEffect() != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))
 	if !absorbable && mutationOff(guardAbsorbOnlyOne) && applied.Less(head.Position) {
 		absorbable = true
@@ -780,7 +816,7 @@ func (a *Authority) initialise(ctx context.Context, providerUID, nonce string, v
 		}
 		g, err := a.cfg.Log.Append(ctx, LogRecord{
 			Kind: LogRecordGenesis, InstallID: a.installHex, ProviderUID: providerUID,
-			Position: LogPosition{Incarnation: a.generation, Seq: 1}, Generation: a.generation, TermNonce: nonce,
+			Position: LogPosition{Incarnation: a.gen(), Seq: 1}, Generation: a.gen(), TermNonce: nonce,
 		})
 		if errors.Is(err, ErrLogPositionTaken) {
 			return State{}, true
@@ -828,7 +864,7 @@ func (a *Authority) createMarker(ctx context.Context, providerUID, genesisDigest
 	cm := a.obj.authorityConfigMap(InitName(providerUID), map[string]string{
 		markerKeyProviderUID:   providerUID,
 		markerKeyInstallID:     a.installHex,
-		markerKeyCreatedGen:    strconv.FormatUint(a.generation, 10),
+		markerKeyCreatedGen:    strconv.FormatUint(a.gen(), 10),
 		markerKeyGenesisDigest: genesisDigest,
 	})
 	err := a.obj.create(ctx, cm)
@@ -854,7 +890,7 @@ func (a *Authority) createFloor(ctx context.Context, providerUID string, lease l
 	}
 	floor0 := lease.epoch + 1
 	err := a.obj.create(ctx, a.obj.authorityConfigMap(FloorName(providerUID),
-		floorData(providerUID, floor0, a.generation, at, 1)))
+		floorData(providerUID, floor0, a.gen(), at, 1)))
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return held(HeldAuthorityUnreadable, err.Error()), false
 	}
@@ -916,7 +952,7 @@ func (a *Authority) addGeneration(ctx context.Context, nonce string, lease lease
 	p.testStr("/spec/holderIdentity", a.cfg.Lock.Identity())
 	p.testStr(annotationPath(TermNonceAnnotation), nonce)
 	p.testStr("/metadata/resourceVersion", lease.rv)
-	p.str(opAdd, annotationPath(GenerationAnnotation), strconv.FormatUint(a.generation, 10))
+	p.str(opAdd, annotationPath(GenerationAnnotation), strconv.FormatUint(a.gen(), 10))
 	if err := a.patchLease(ctx, p); err != nil {
 		if isTestFailure(err) {
 			return State{}, true
@@ -1096,7 +1132,7 @@ func (a *Authority) Retire(ctx context.Context, providerUID string) error {
 	at := head.Position.Next()
 	if _, err := a.cfg.Log.Append(ctx, LogRecord{
 		Kind: LogRecordRetireProvider, InstallID: a.installHex, ProviderUID: providerUID, Position: at,
-		Generation: a.generation, TermNonce: nonce,
+		Generation: a.gen(), TermNonce: nonce,
 	}); err != nil {
 		return fmt.Errorf("retire Provider: append the retirement: %w", err)
 	}

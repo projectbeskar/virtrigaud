@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // A Provider's log is a sequence of incarnations. The first begins with the
@@ -144,14 +145,14 @@ func generationReflected(g uint64, v view) bool {
 // generation advance to this generation that the Lease and the floor
 // record already reflect.
 func (a *Authority) absorbFirst(head LogRecord, v view) bool {
-	if head.InstallID != a.installHex || head.Generation != a.generation {
+	if head.InstallID != a.installHex || head.Generation != a.gen() {
 		return false
 	}
 	switch head.Kind {
 	case LogRecordRequestConsumed, LogRecordRecoveryPolicy, LogRecordIssuerCertified:
 		return true
 	case LogRecordGenerationAdvance:
-		return head.Advance != nil && head.Advance.Generation == a.generation && generationReflected(a.generation, v)
+		return head.Advance != nil && head.Advance.Generation == a.gen() && generationReflected(a.gen(), v)
 	}
 	return false
 }
@@ -171,9 +172,9 @@ func (a *Authority) AppendGenerationAdvance(ctx context.Context, providerUID str
 	if err := checkAdvance(adv); err != nil {
 		return LogRecord{}, fmt.Errorf("append generation advance: %w", err)
 	}
-	if adv.Generation != a.generation {
+	if adv.Generation != a.gen() {
 		return LogRecord{}, fmt.Errorf("append generation advance: the authority runs at generation %d, not %d: %w",
-			a.generation, adv.Generation, ErrLogGenerationConflict)
+			a.gen(), adv.Generation, ErrLogGenerationConflict)
 	}
 	return a.appendLogRecord(ctx, providerUID, false, func(v view, h RecoveryHistory) (*LogRecord, *LogRecord, error) {
 		head := v.recs[len(v.recs)-1]
@@ -209,10 +210,18 @@ func (a *Authority) AppendGenerationAdvance(ctx context.Context, providerUID str
 // log already certified is ErrLogGenerationConflict. It fails closed as
 // ConsumeRequest does and needs a current term.
 func (a *Authority) AppendIssuerCertified(ctx context.Context, providerUID string, c IssuerCertification) (LogRecord, error) {
+	mu := a.lockProvider(providerUID)
+	defer mu.Unlock()
+	return a.appendIssuerCertifiedLocked(ctx, providerUID, c)
+}
+
+// appendIssuerCertifiedLocked is AppendIssuerCertified for a caller that
+// holds providerUID's evaluation lock.
+func (a *Authority) appendIssuerCertifiedLocked(ctx context.Context, providerUID string, c IssuerCertification) (LogRecord, error) {
 	if err := checkCertification(c); err != nil {
 		return LogRecord{}, fmt.Errorf("record issuer certification: %w", err)
 	}
-	return a.appendHistory(ctx, providerUID, func(h RecoveryHistory) (*LogRecord, error) {
+	return a.appendHistoryLocked(ctx, providerUID, func(h RecoveryHistory) (*LogRecord, error) {
 		if d, ok := h.Certified[c.Generation]; ok {
 			if d != c.CertificateDigest && !mutationOff(guardIssuerCertifiedOnce) {
 				return nil, fmt.Errorf("record issuer certification of generation %d: the log certifies another certificate: %w",
@@ -261,26 +270,63 @@ type IncarnationOpened struct {
 //
 // It fails closed as ConsumeRequest does and needs a current term.
 func (a *Authority) OpenIncarnation(ctx context.Context, providerUID string, r IncarnationRestore) (IncarnationOpened, error) {
+	return a.openIncarnation(ctx, providerUID, r, openOptions{})
+}
+
+// openOptions are what the restore executor adds to OpenIncarnation.
+type openOptions struct {
+	// survey, when it reports a jam, opens the incarnation past it while
+	// the log does not read: the restore record chains to the survey's
+	// last valid record and acknowledges its tails, and the request's
+	// consumption and the issuer's certification (which a jammed log could
+	// not take as records of their own) are carried by the restore record
+	// itself. Revocations queued in the floor record are then appended in
+	// the new incarnation afterwards.
+	survey *LogSurvey
+	// certification, when set, is recorded first, in the same critical
+	// section, unless the log already records it.
+	certification *IssuerCertification
+	// policy, when set, is recorded first, in the same critical section,
+	// unless the log's newest recovery policy names the same objects (so
+	// that the incarnation's checkpoint carries the policy in force).
+	policy *RecoveryPolicy
+	// now is the manager's observation time for a new policy record.
+	now time.Time
+}
+
+// openIncarnation is OpenIncarnation with o.
+func (a *Authority) openIncarnation(ctx context.Context, providerUID string, r IncarnationRestore, o openOptions) (IncarnationOpened, error) {
 	nonce, ok := a.cfg.Lock.Term()
 	if !ok {
 		return IncarnationOpened{}, fmt.Errorf("%w: this manager holds no current term", ErrRecoveryHistoryUnavailable)
 	}
-	g := a.generation
+	g := a.gen()
 	mu := a.lockProvider(providerUID)
 	defer mu.Unlock()
 	for attempt := 0; attempt < maxHistoryAttempts; attempt++ {
-		v, err := a.readHistory(ctx, providerUID)
+		v, jammed, err := a.readForOpen(ctx, providerUID, o.survey)
 		if err != nil {
 			return IncarnationOpened{}, err
 		}
 		if len(v.recs) == 0 {
 			return IncarnationOpened{}, fmt.Errorf("%w: the Provider's authority log was never initialised", ErrRecoveryHistoryUnavailable)
 		}
-		if len(v.floor.pending) > 0 {
+		head := v.recs[len(v.recs)-1]
+		if !jammed && head.Position.Incarnation < g {
+			// The records the incarnation's checkpoint must carry, in the
+			// same critical section as the restore record: nothing can
+			// write a checkpoint that hides them in between.
+			if again, err := a.prepareOpen(ctx, providerUID, o); err != nil || again {
+				if err != nil {
+					return IncarnationOpened{}, err
+				}
+				continue
+			}
+		}
+		if len(v.floor.pending) > 0 && !jammed {
 			return IncarnationOpened{}, fmt.Errorf("%w: queued revocations must be written to the authority log first",
 				ErrRecoveryHistoryUnavailable)
 		}
-		head := v.recs[len(v.recs)-1]
 		var out IncarnationOpened
 		switch {
 		case head.Position.Incarnation > g:
@@ -309,7 +355,7 @@ func (a *Authority) OpenIncarnation(ctx context.Context, providerUID string, r I
 					ErrLogGenerationConflict)
 			}
 		default:
-			restore, err := a.checkOpen(v, head, r)
+			restore, err := a.checkOpen(v, head, r, jammedSurvey(jammed, o.survey))
 			if err != nil {
 				return IncarnationOpened{}, err
 			}
@@ -375,11 +421,13 @@ func (a *Authority) recheckOldHead(ctx context.Context, providerUID string, oldH
 
 // checkOpen checks a new incarnation at the authority's generation against
 // the log read in v (head its last record) and returns the restore record
-// to write, naming head as the old head.
-func (a *Authority) checkOpen(v view, head LogRecord, r IncarnationRestore) (IncarnationRestore, error) {
-	g := a.generation
+// to write, naming head as the old head. With a survey of a jammed log
+// (survey not nil), the restore record acknowledges the survey's tails and
+// carries the request and the issuer certificate itself.
+func (a *Authority) checkOpen(v view, head LogRecord, r IncarnationRestore, survey *LogSurvey) (IncarnationRestore, error) {
+	g := a.gen()
 	sum := checkpointOf(v.recs)
-	if sum.ProviderRetired {
+	if sum.ProviderRetired || (survey != nil && survey.Retired) {
 		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the Provider is retired: %w", g, ErrLogGenerationConflict)
 	}
 	if sum.HighestGeneration >= g && !mutationOff(guardOpenIncarnationAbove) {
@@ -387,13 +435,28 @@ func (a *Authority) checkOpen(v view, head LogRecord, r IncarnationRestore) (Inc
 			sum.HighestGeneration, ErrLogGenerationConflict)
 	}
 	h := historyOf(v.recs)
-	if d, ok := h.Certified[g]; (!ok || d != r.IssuerCertDigest) && !mutationOff(guardRestoreIssuerCertified) {
-		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the log records no certification of that issuer certificate: %w",
-			g, ErrLogGenerationConflict)
-	}
-	if spec, ok := h.ConsumedSpec[r.Request.RequestUID]; (!ok || spec != r.Request.SpecDigest) && !mutationOff(guardRestoreRequestConsumed) {
-		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the log shows no consumed record of request %s with that "+
-			"spec digest after its newest checkpoint: %w", g, r.Request.RequestUID, ErrLogGenerationConflict)
+	if survey == nil {
+		if d, ok := h.Certified[g]; (!ok || d != r.IssuerCertDigest) && !mutationOff(guardRestoreIssuerCertified) {
+			return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the log records no certification of that issuer certificate: %w",
+				g, ErrLogGenerationConflict)
+		}
+		// The consumption must be in the log; its spec digest, when a
+		// record after the newest checkpoint still shows it, must match
+		// (a checkpoint keeps the uid only).
+		spec, haveSpec := h.ConsumedSpec[r.Request.RequestUID]
+		if (!h.Consumed[r.Request.RequestUID] || (haveSpec && spec != r.Request.SpecDigest)) && !mutationOff(guardRestoreRequestConsumed) {
+			return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the log shows no consumption of request %s with that "+
+				"spec digest: %w", g, r.Request.RequestUID, ErrLogGenerationConflict)
+		}
+	} else {
+		if (survey.MaxGeneration >= g || survey.TailIncarnation >= g) && !mutationOff(guardOpenPastJamTailsBelow) {
+			return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the jammed log names generation %d or holds an object at "+
+				"incarnation %d: %w", g, survey.MaxGeneration, survey.TailIncarnation, ErrLogGenerationConflict)
+		}
+		if h.Consumed[r.Request.RequestUID] {
+			return IncarnationRestore{}, fmt.Errorf("open incarnation %d: request %s is already consumed: %w", g, r.Request.RequestUID,
+				ErrRequestConsumed)
+		}
 	}
 	if !r.OldHead.IsZero() && r.OldHead != head.Position {
 		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the log head moved to %d/%d: %w", g,
@@ -403,6 +466,9 @@ func (a *Authority) checkOpen(v view, head LogRecord, r IncarnationRestore) (Inc
 	if v.lease.hasEpoch {
 		floor = max(floor, v.lease.epoch)
 	}
+	if survey != nil {
+		floor = max(floor, survey.MaxCounter)
+	}
 	if r.CounterFloor <= floor && !mutationOff(guardRestoreCounterAbove) {
 		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the counter floor %d is not above %d: %w", g,
 			r.CounterFloor, floor, ErrLogGenerationConflict)
@@ -411,8 +477,92 @@ func (a *Authority) checkOpen(v view, head LogRecord, r IncarnationRestore) (Inc
 	out.OldHead = head.Position
 	out.ExcludedHosts = append([]string(nil), r.ExcludedHosts...)
 	out.Request.Approvals = append([]LogApproval(nil), r.Request.Approvals...)
+	out.AcknowledgedTails = nil
+	if survey != nil {
+		out.AcknowledgedTails = cloneTails(survey.Tails)
+	}
 	if err := checkRestore(out, LogPosition{Incarnation: g, Seq: 1}); err != nil {
 		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: %w", g, err)
 	}
 	return out, nil
+}
+
+// readForOpen reads providerUID's authority objects and log for
+// openIncarnation. A log that does not read because it is jammed is taken
+// from the survey s instead, when s reports a jam (jammed is then true):
+// its verified prefix stands in for the records. Any other failure fails
+// closed.
+func (a *Authority) readForOpen(ctx context.Context, providerUID string, s *LogSurvey) (view, bool, error) {
+	v, err := a.readHistory(ctx, providerUID)
+	if err == nil || s == nil || s.Jam == nil {
+		return v, false, err
+	}
+	if _, rerr := a.cfg.Log.Records(ctx, providerUID); !errors.Is(rerr, ErrLogJammed) {
+		return view{}, false, err
+	}
+	sv, serr := a.readSurveyed(ctx, providerUID, *s)
+	return sv, serr == nil, serr
+}
+
+// readSurveyed reads providerUID's authority objects, uncached, with the
+// survey's verified prefix as the log's records.
+func (a *Authority) readSurveyed(ctx context.Context, providerUID string, s LogSurvey) (view, error) {
+	var v view
+	retired, err := a.obj.retired(ctx, providerUID)
+	if err != nil {
+		return view{}, fmt.Errorf("%w: %w", ErrRecoveryHistoryUnavailable, err)
+	}
+	if retired {
+		return view{}, fmt.Errorf("%w: the Provider has a retirement tombstone", ErrRecoveryHistoryUnavailable)
+	}
+	if v.lease, err = a.obj.readLease(ctx, providerUID); err != nil {
+		return view{}, fmt.Errorf("%w: %w", ErrRecoveryHistoryUnavailable, err)
+	}
+	if v.floor, err = a.obj.readFloor(ctx, providerUID); err != nil {
+		return view{}, fmt.Errorf("%w: %w", ErrRecoveryHistoryUnavailable, err)
+	}
+	if v.marker, err = a.obj.readMarker(ctx, providerUID); err != nil {
+		return view{}, fmt.Errorf("%w: %w", ErrRecoveryHistoryUnavailable, err)
+	}
+	if err := checkRecords(s.Records, providerUID); err != nil {
+		return view{}, fmt.Errorf("%w: the survey's prefix: %w", ErrRecoveryHistoryUnavailable, err)
+	}
+	v.recs = append([]LogRecord(nil), s.Records...)
+	return v, nil
+}
+
+// jammedSurvey is s when the log was read from it (jammed), else nil.
+func jammedSurvey(jammed bool, s *LogSurvey) *LogSurvey {
+	if jammed {
+		return s
+	}
+	return nil
+}
+
+// prepareOpen records, in the caller's critical section (providerUID's
+// evaluation lock held), what o asks to be in a readable log before its new
+// incarnation opens: the issuer certification and the recovery policy in
+// force, each unless the log already holds it. again reports that a record
+// was appended (the caller reads the log again).
+func (a *Authority) prepareOpen(ctx context.Context, providerUID string, o openOptions) (bool, error) {
+	h, err := a.recoveryHistoryLocked(ctx, providerUID)
+	if err != nil {
+		return false, err
+	}
+	again := false
+	if c := o.certification; c != nil {
+		if d, ok := h.Certified[c.Generation]; !ok || d != c.CertificateDigest {
+			if _, err := a.appendIssuerCertifiedLocked(ctx, providerUID, *c); err != nil {
+				return false, fmt.Errorf("open incarnation: record the issuer certification first: %w", err)
+			}
+			again = true
+		}
+	}
+	if p := o.policy; p != nil && (h.Policy == nil || !h.Policy.SameObjects(*p)) {
+		if _, err := a.recordRecoveryPolicyLocked(ctx, providerUID, *p, o.now); err != nil {
+			return false, fmt.Errorf("open incarnation: record the recovery policy first: %w", err)
+		}
+		again = true
+	}
+	return again, nil
 }

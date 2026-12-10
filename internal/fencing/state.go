@@ -115,3 +115,9 @@ type State struct {
 func held(reason HeldReason, msg string) State {
 	return State{Held: true, Reason: reason, Message: msg}
 }
+
+// HeldAwaitingIssuer: a restore ceremony holds the Provider, from the
+// consumption of its request until the grant key moves to the new
+// generation (the ceremony principal certifies the new generation's issuer
+// in between).
+const HeldAwaitingIssuer HeldReason = "awaiting_issuer_certification"

@@ -56,7 +56,7 @@ func (a *Authority) logUpkeep(ctx context.Context, providerUID, nonce string, v 
 	cp := checkpointOf(v.recs)
 	rec, err := a.cfg.Log.Append(ctx, LogRecord{
 		Kind: LogRecordCheckpoint, InstallID: a.installHex, ProviderUID: providerUID, Position: head.Position.Next(),
-		Generation: a.generation, TermNonce: nonce, Checkpoint: &cp,
+		Generation: a.gen(), TermNonce: nonce, Checkpoint: &cp,
 	})
 	if errors.Is(err, ErrLogPositionTaken) {
 		return State{}, true, true

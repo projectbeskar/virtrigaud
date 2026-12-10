@@ -26,9 +26,23 @@ const (
 	// guardTailAckRange: an acknowledged tail covers only its own range of
 	// sequence numbers.
 	guardTailAckRange mutationGuard = "fencing-tail-ack-range"
+	// guardCeremonyHold: a Provider a restore ceremony covers is held from
+	// the consumption of the request until the new generation's grant key.
+	guardCeremonyHold mutationGuard = "fencing-ceremony-hold"
+	// guardSurveyMaskedUnverified: a valid version of a key after a jammed
+	// log's last valid record (current or not) makes the log not
+	// consistent (the margin is taken).
+	guardSurveyMaskedUnverified mutationGuard = "fencing-survey-masked-unverified"
+	// guardSurveyNoncurrentMax: a survey's highest generation and counter
+	// count noncurrent versions too.
+	guardSurveyNoncurrentMax mutationGuard = "fencing-survey-noncurrent-max"
+	// guardOpenPastJamTailsBelow: an incarnation is opened past a jam only
+	// above every incarnation a tail key lies in.
+	guardOpenPastJamTailsBelow mutationGuard = "fencing-open-past-jam-tails-below"
 )
 
 // restoreMutationGuards lists the guards declared in this file.
 func restoreMutationGuards() []mutationGuard {
-	return []mutationGuard{guardTailRevocationsCarried, guardTailAckRange}
+	return []mutationGuard{guardTailRevocationsCarried, guardTailAckRange, guardCeremonyHold, guardSurveyMaskedUnverified,
+		guardSurveyNoncurrentMax, guardOpenPastJamTailsBelow}
 }

@@ -158,7 +158,7 @@ func (a *Authority) revokeOnce(ctx context.Context, providerUID, nonce string, r
 	}
 	rec, err := a.cfg.Log.Append(ctx, LogRecord{
 		Kind: LogRecordRevokeHost, InstallID: a.installHex, ProviderUID: providerUID, Position: head.Position.Next(),
-		Generation: a.generation, TermNonce: nonce, HostID: r.HostID, EnrolmentID: r.EnrolmentID,
+		Generation: a.gen(), TermNonce: nonce, HostID: r.HostID, EnrolmentID: r.EnrolmentID,
 	})
 	if errors.Is(err, ErrLogPositionTaken) {
 		return "", true, nil
@@ -248,7 +248,7 @@ func (a *Authority) drainOne(ctx context.Context, providerUID, nonce string, v v
 	}
 	rec, err := a.cfg.Log.Append(ctx, LogRecord{
 		Kind: LogRecordRevokeHost, InstallID: a.installHex, ProviderUID: providerUID, Position: head.Position.Next(),
-		Generation: a.generation, TermNonce: nonce, HostID: r.HostID, EnrolmentID: r.EnrolmentID,
+		Generation: a.gen(), TermNonce: nonce, HostID: r.HostID, EnrolmentID: r.EnrolmentID,
 	})
 	if errors.Is(err, ErrLogPositionTaken) {
 		return State{}, true, true

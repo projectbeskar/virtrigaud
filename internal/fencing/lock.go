@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -71,6 +72,9 @@ type LeaseLockConfig struct {
 // the Lease.
 type LeaseLock struct {
 	cfg LeaseLockConfig
+	// gen is the generation a Lease the lock creates carries (cfg's, until
+	// a restore ceremony moves it).
+	gen atomic.Uint64
 
 	mu sync.Mutex
 	// lease is the Lease as last read or written.
@@ -109,7 +113,9 @@ func NewLeaseLock(cfg LeaseLockConfig) (*LeaseLock, error) {
 	if cfg.Name == "" {
 		cfg.Name = LeaderElectionID
 	}
-	return &LeaseLock{cfg: cfg, now: bootNow}, nil
+	l := &LeaseLock{cfg: cfg, now: bootNow}
+	l.gen.Store(cfg.Generation)
+	return l, nil
 }
 
 // NewTermNonce returns a fresh 128-bit term nonce, hex encoded.
@@ -152,7 +158,7 @@ func (l *LeaseLock) Create(ctx context.Context, ler resourcelock.LeaderElectionR
 			Namespace: l.cfg.Namespace,
 			Annotations: map[string]string{
 				TermNonceAnnotation:  nonce,
-				GenerationAnnotation: strconv.FormatUint(l.cfg.Generation, 10),
+				GenerationAnnotation: strconv.FormatUint(l.gen.Load(), 10),
 			},
 		},
 		Spec: resourcelock.LeaderElectionRecordToLeaseSpec(&ler),
@@ -347,8 +353,31 @@ func (l *LeaseLock) Namespace() string { return l.cfg.Namespace }
 // Name is the Lease's name.
 func (l *LeaseLock) Name() string { return l.cfg.Name }
 
-// Generation is the install's authority generation the lock was built with.
-func (l *LeaseLock) Generation() uint64 { return l.cfg.Generation }
+// Generation is the install's authority generation: the one the lock was
+// built with, or the one a restore ceremony moved it to.
+func (l *LeaseLock) Generation() uint64 { return l.gen.Load() }
+
+// setGeneration moves the generation a Lease the lock creates carries to g
+// (never lower).
+func (l *LeaseLock) setGeneration(g uint64) {
+	for {
+		cur := l.gen.Load()
+		if g <= cur || l.gen.CompareAndSwap(cur, g) {
+			return
+		}
+	}
+}
+
+// endTerm forgets this process's term at once: the restore ceremony rotated
+// the term nonce on the Lease, so nothing may be written under the old one.
+// The next renew finds the Lease held by this identity under a nonce it does
+// not know and starts a new term (rotating the nonce again), as after a
+// lost response.
+func (l *LeaseLock) endTerm() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.termNonce, l.renewed = "", false
+}
 
 // RecordEvent records a leader-election event on the Lease.
 func (l *LeaseLock) RecordEvent(s string) {
