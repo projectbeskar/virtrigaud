@@ -679,6 +679,9 @@ func TestAuthority_OpenIncarnation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = b.OpenIncarnation(ctx, uid4, f.restore(t, 3, LogPosition{}))
 	require.ErrorIs(t, err, ErrLogGenerationConflict)
+	recs, err = f.readAll(t, uid4)
+	require.NoError(t, err, "refused before anything was written (guard fencing-open-incarnation-above)")
+	assert.Equal(t, uint64(1), recs[len(recs)-1].Position.Incarnation)
 }
 
 // strayLog appends, right after a restore record, a record into the old
