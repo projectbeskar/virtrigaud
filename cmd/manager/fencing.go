@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -285,30 +286,94 @@ func leaseGeneration(ctx context.Context, restConfig *rest.Config, namespace str
 	return g, true, nil
 }
 
-// startGeneration runs signer at the install's generation when the Lease
-// names one below the highest the custody holds (a restore ceremony is in
-// progress: nothing may be signed under the new generation before its
-// records are written). A signer that cannot move, or a custody without the
-// Lease's generation, keeps the signer's own generation (the authority then
-// holds every fencing Provider on the mismatch).
-func startGeneration(ctx context.Context, restConfig *rest.Config, namespace string, signer any, current uint64) uint64 {
-	g, ok, err := leaseGeneration(ctx, restConfig, namespace)
-	if err != nil {
-		setupLog.Error(err, "the install's authority generation cannot be read; using the signer's")
-		return current
+// heldGenerationsSource is a signer whose custody lists the generations it
+// holds (the custody signer).
+type heldGenerationsSource interface {
+	HeldGenerations(ctx context.Context) ([]uint64, error)
+}
+
+// Retries of the start-time Lease read.
+const (
+	// leaseReadAttempts bounds them.
+	leaseReadAttempts = 6
+	// leaseReadBackoff is the first wait; it doubles.
+	leaseReadBackoff = time.Second
+)
+
+// startGeneration decides the generation the manager starts at, failing
+// closed. It reads the install's generation from the fencing Lease (retried
+// with back-off; a read that keeps failing is an error, and the manager
+// exits). With a generation there, the signer runs at it (a restore ceremony
+// may be in progress: nothing may be signed under the new generation before
+// its records are written); a signer that cannot, or a custody without it,
+// is an error. Without one (no Lease yet, or none on it), a custody that
+// holds one generation is used; one that holds several is ambiguous: the
+// signer runs at the lowest and hold reports that every fencing Provider
+// must be held, never the highest picked.
+func startGeneration(ctx context.Context, restConfig *rest.Config, namespace string, signer any,
+	current uint64) (uint64, bool, error) {
+	read := func() (uint64, bool, error) { return leaseGeneration(ctx, restConfig, namespace) }
+	return decideStartGeneration(ctx, read, signer, current, leaseReadBackoff)
+}
+
+// decideStartGeneration is startGeneration with the Lease read read and the
+// first back-off wait.
+func decideStartGeneration(ctx context.Context, read func() (uint64, bool, error), signer any, current uint64,
+	wait time.Duration) (uint64, bool, error) {
+	var g uint64
+	var ok bool
+	var err error
+	for attempt := 0; attempt < leaseReadAttempts; attempt++ {
+		if g, ok, err = read(); err == nil {
+			break
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return 0, false, ctx.Err()
+		case <-t.C:
+		}
+		wait *= 2
 	}
-	gs, can := signer.(generationSigner)
-	if !ok || g == current || !can {
-		return current
+	if err != nil {
+		return 0, false, fmt.Errorf("read the install's authority generation from the fencing Lease: %w", err)
+	}
+	gs, canMove := signer.(generationSigner)
+	if !ok {
+		hs, canList := signer.(heldGenerationsSource)
+		if !canList {
+			return current, false, nil
+		}
+		held, err := hs.HeldGenerations(ctx)
+		if err != nil {
+			return 0, false, fmt.Errorf("list the custody's generations: %w", err)
+		}
+		if len(held) <= 1 {
+			return current, false, nil
+		}
+		lowest := slices.Min(held)
+		if canMove && lowest != current {
+			if err := gs.UseGeneration(ctx, lowest); err != nil {
+				return 0, false, fmt.Errorf("run the custody signer at generation %d: %w", lowest, err)
+			}
+		}
+		setupLog.Info("WARNING: the fencing Lease names no authority generation and the custody holds several; every "+
+			"fencing Provider is held", "held", held)
+		return lowest, true, nil
+	}
+	if g == current {
+		return current, false, nil
+	}
+	if !canMove {
+		return 0, false, fmt.Errorf("the fencing Lease names authority generation %d, the signer runs at %d and cannot move", g, current)
 	}
 	if err := gs.UseGeneration(ctx, g); err != nil {
-		setupLog.Error(err, "the custody cannot sign at the install's authority generation; using the signer's",
-			"leaseGeneration", g, "signerGeneration", current)
-		return current
+		return 0, false, fmt.Errorf("run the custody signer at the install's authority generation %d: %w", g, err)
 	}
 	setupLog.Info("The custody signer runs at the install's authority generation (a restore ceremony may be in progress)",
 		"generation", g, "highestHeld", current)
-	return g
+	return g, false, nil
 }
 
 // newRestoreExecutor builds the authority restore executor when the custody

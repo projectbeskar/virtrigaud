@@ -656,7 +656,13 @@ func main() {
 			setupLog.Error(err, "unable to determine the fencing namespace")
 			os.Exit(1)
 		}
-		gen := startGeneration(context.Background(), restConfig, ns, devOperationSigner, devOperationSigner.AuthorityGeneration())
+		gen, holdAll, err := startGeneration(context.Background(), restConfig, ns, devOperationSigner,
+			devOperationSigner.AuthorityGeneration())
+		if err != nil {
+			setupLog.Error(err, "unable to decide the authority generation to start at")
+			os.Exit(1)
+		}
+		devAuthorityHold = devAuthorityHold || holdAll
 		if fencingLock, err = newFencingLock(restConfig, ns, gen); err != nil {
 			setupLog.Error(err, "unable to build the fencing election lock")
 			os.Exit(1)

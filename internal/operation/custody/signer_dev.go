@@ -652,3 +652,14 @@ func (s *Signer) SignAuthorityRecord(ctx context.Context, input []byte) ([]byte,
 	}
 	return resp.Signature, resp.Issuer, nil
 }
+
+// HeldGenerations lists the generations the authority signer holds.
+func (s *Signer) HeldGenerations(ctx context.Context) ([]uint64, error) {
+	cctx, cancel := s.callContext(ctx)
+	defer cancel()
+	gens, err := s.cfg.Client.Generations(cctx)
+	if err != nil {
+		return nil, fmt.Errorf("custody signer: %w", err)
+	}
+	return gens.Generations, nil
+}
