@@ -413,11 +413,17 @@ the Host condition `AwaitingGenerationAttestation=True`. The attestation of each
 at g is the next step and is not implemented yet.
 
 Before the certification, a request whose `notAfter` passes becomes `Expired`: no
-generation was used and the restored Providers leave the ceremony's hold. After it (a
-log records the certification, or a verified issuer ConfigMap is bound to the request),
-the request is never expired: the ceremony completes, and when its approver list must
-be rebuilt (no readable log kept the consumed record) neither `notAfter` nor the
-authorisations are checked again; at least one approval must still bind the request. A request that cannot complete
+generation was used and the restored Providers leave the ceremony's hold. Once an
+authority log records the request's consumption, a restore record of it or its issuer
+certification, the request is never expired: the ceremony completes, and when its
+approver list must be rebuilt (no readable log kept the consumed record) neither
+`notAfter` nor the authorisations are checked again; at least one approval must still
+bind the request. Only the manager writes those records, after a full evaluation. An
+issuer ConfigMap bound to the request is not such evidence (anyone in the ceremony
+group can create one): without log evidence, the request is evaluated in full on every
+run (every approval it needs, every authorisation, created after the policy in force)
+and its preconditions are checked again; the only relief is that a ConfigMap created at
+or before `notAfter` keeps the request from expiring. A request that cannot complete
 becomes `Failed` (an issuer ConfigMap that does not verify, is bound to another request
 or does not carry the custody's key; a restored head that is no longer verified current
 when the proposal took no margin; a counter floor that would leave g's region).
