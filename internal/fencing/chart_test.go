@@ -133,7 +133,7 @@ func TestChart_FencingAuthority(t *testing.T) {
 		}
 	}
 	assert.ElementsMatch(t, []string{"create", "get", "update", "patch"}, leaseVerbs)
-	assert.ElementsMatch(t, []string{"get", "create", "patch"}, cmVerbs)
+	assert.ElementsMatch(t, []string{"get", "list", "create", "patch"}, cmVerbs)
 
 	// Default values: nothing of the above; the release Lease rule stays.
 	raw, err = renderChart(t)

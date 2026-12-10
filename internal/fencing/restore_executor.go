@@ -683,7 +683,7 @@ func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan,
 			o.survey = &s
 		} else {
 			c := IssuerCertification{Generation: g, CertificateDigest: cert.Digest, CauseRequestUID: w.uid, CauseSpecDigest: w.digest}
-			o.certification, o.policy = &c, policy
+			o.certification, o.policy, o.consumed = &c, policy, consumed
 		}
 		if _, err := x.Authority.openIncarnation(ctx, p.UID, restore, o); err != nil {
 			return rr.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("open incarnation %d of Provider %s/%s's log: %w", g,

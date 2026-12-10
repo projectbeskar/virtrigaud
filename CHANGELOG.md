@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cmd/vrtg/authority_dev.go`: certify-issuer checks the manager's per-Provider verdicts (one per covered Provider, about the log's last record before the ceremony's own records, a jammed log called current must be consistent), surveys jammed logs, and requires the margin when a restored head is not verified current. It no longer asks for a signer restart.
 - `internal/operation/custody/backend_dev.go`: The sidecar checks only the current generation's issuer against the clock when it loads its keys.
 - `internal/fencing/recovery_controller.go`: The status the executor derives from the log, including `status.generation`, replaces the evaluation's rebuild for `authority_restore` requests.
+- `charts/virtrigaud/templates/fencing-authority.yaml`: The fencing authority Role may also `list` ConfigMaps in the manager namespace (the executor lists the issuer ConfigMaps); default values render nothing of it.
 
 ### Fixed
 - `cmd/vrtg/authority_dev.go`: certify-issuer no longer refuses a custody Secret whose earlier generation's issuer expired.

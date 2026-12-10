@@ -286,6 +286,10 @@ type openOptions struct {
 	// certification, when set, is recorded first, in the same critical
 	// section, unless the log already records it.
 	certification *IssuerCertification
+	// consumed, when set, is recorded first, in the same critical section,
+	// unless the log already records the request as consumed (a log that
+	// was jammed when the request was consumed and reads again).
+	consumed *ConsumedRequest
 	// policy, when set, is recorded first, in the same critical section,
 	// unless the log's newest recovery policy names the same objects (so
 	// that the incarnation's checkpoint carries the policy in force).
@@ -550,6 +554,12 @@ func (a *Authority) prepareOpen(ctx context.Context, providerUID string, o openO
 		return false, err
 	}
 	again := false
+	if c := o.consumed; c != nil && !h.Consumed[c.RequestUID] {
+		if _, err := a.consumeRequestLocked(ctx, providerUID, *c); err != nil {
+			return false, fmt.Errorf("open incarnation: record the consumed request first: %w", err)
+		}
+		again = true
+	}
 	if c := o.certification; c != nil {
 		if d, ok := h.Certified[c.Generation]; !ok || d != c.CertificateDigest {
 			if _, err := a.appendIssuerCertifiedLocked(ctx, providerUID, *c); err != nil {
