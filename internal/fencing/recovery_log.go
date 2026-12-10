@@ -75,6 +75,11 @@ type RecoveryHistory struct {
 	Generation uint64
 }
 
+// SummariseHistory summarises a Provider's log records (from the newest
+// checkpoint on) as RecoveryHistory does, for a reader that reads the log
+// itself (the ceremony principal's tool).
+func SummariseHistory(recs []LogRecord) RecoveryHistory { return historyOf(recs) }
+
 // historyOf summarises recs (from the newest checkpoint on).
 func historyOf(recs []LogRecord) RecoveryHistory {
 	h := RecoveryHistory{Consumed: map[string]bool{}, Certified: map[uint64]string{}}

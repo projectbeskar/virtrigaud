@@ -343,6 +343,24 @@ func authorised(ctx context.Context, sar SubjectAccessReviewer, id infrav1alpha1
 // evaluation error is not returned: it may name internal policy).
 var ErrAuthorizationUndecided = errors.New("authorization not decided")
 
+// RecoveryApproveVerb is the verb an approver must be allowed on
+// providers/fencing of every covered Provider.
+const RecoveryApproveVerb = recoveryApproveVerb
+
+// RecoveryAuthorised asks, as the manager does, whether id (exactly as
+// sealed) may verb providers/fencing of Provider namespace/name: true when
+// allowed, false when denied, and an error when the review cannot be made
+// or the authorizer could not decide. The command-line ceremony tool runs
+// it with its user's own credentials.
+func RecoveryAuthorised(ctx context.Context, sar SubjectAccessReviewer, id infrav1alpha1.RecoveryIdentity, verb, namespace,
+	name string) (bool, error) {
+	return authorised(ctx, sar, id, verb, coveredProvider{namespace: namespace, name: name})
+}
+
+// SamePerson reports whether a and b may be the same person (the same user
+// name, or the same non-empty uid).
+func SamePerson(a, b infrav1alpha1.RecoveryIdentity) bool { return samePerson(a, b) }
+
 // systemIdentity reports whether id is a system identity (a user name
 // starting "system:", which covers ServiceAccounts and nodes).
 func systemIdentity(id infrav1alpha1.RecoveryIdentity) bool {

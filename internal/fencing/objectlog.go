@@ -76,6 +76,9 @@ type ObjectLogConfig struct {
 	// StaticCredentials reports that the store is reached with static
 	// credentials (development builds only), shown in Provider status.
 	StaticCredentials bool
+	// ReadOnly builds a log that only reads (ReadRecords): no signer is
+	// needed, and Append, Records and Qualify refuse.
+	ReadOnly bool
 }
 
 // providerCache is what the last read of one Provider's log verified.
@@ -126,11 +129,11 @@ func NewObjectLog(cfg ObjectLogConfig) (*ObjectLog, error) {
 	switch {
 	case cfg.Store == nil:
 		return nil, errors.New("authority log: no store")
-	case cfg.Signer == nil:
+	case cfg.Signer == nil && !cfg.ReadOnly:
 		return nil, errors.New("authority log: no record signer")
 	case len(cfg.InstallID) != recordIDLen:
 		return nil, fmt.Errorf("authority log: the install id is %d bytes, not %d", len(cfg.InstallID), recordIDLen)
-	case !bytes.Equal(cfg.Signer.InstallID(), cfg.InstallID):
+	case cfg.Signer != nil && !bytes.Equal(cfg.Signer.InstallID(), cfg.InstallID):
 		return nil, errors.New("authority log: the record signer names another install")
 	case len(cfg.Anchors) == 0:
 		return nil, errors.New("authority log: no authority anchor")
@@ -156,9 +159,15 @@ func (l *ObjectLog) probePrefix() string {
 	return l.cfg.Prefix + "/" + l.installHex + "/" + qualifyProbeDir
 }
 
+// errLogReadOnly refuses a write or a qualification on a read-only log.
+var errLogReadOnly = errors.New("authority log: read only")
+
 // Qualify runs the qualification (QualifyLogStore) and remembers its
 // outcome: until it passes, every read and append fails with its error.
 func (l *ObjectLog) Qualify(ctx context.Context) (LogQualification, error) {
+	if l.cfg.ReadOnly {
+		return LogQualification{}, errLogReadOnly
+	}
 	q, err := QualifyLogStore(ctx, l.cfg.Store, l.cfg.Prefix, l.probePrefix(), l.now())
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -277,8 +286,31 @@ func groupVersions(providerPrefix string, listing []LogObject) ([]keyVersions, e
 	return out, nil
 }
 
+// ReadRecords reads and verifies providerUID's log from its newest
+// checkpoint on, exactly as Records does (every version listed, every
+// record verified to the anchors, chain, gaps, incarnations and
+// retention at write checked), but without qualifying the store, extending
+// retention or keeping anything: a reader for someone who may not write
+// (the ceremony principal's tool). The newest checkpoint is returned with
+// Unverified set when the records before it expired.
+func (l *ObjectLog) ReadRecords(ctx context.Context, providerUID string) ([]LogRecord, error) {
+	pp := providerLogPrefix(l.cfg.Prefix, l.installHex, providerUID)
+	opened, err := l.readFrom(ctx, providerUID, pp, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]LogRecord, 0, len(opened))
+	for _, o := range opened {
+		out = append(out, o.rec)
+	}
+	return out, nil
+}
+
 // Records implements AuthorityLog.
 func (l *ObjectLog) Records(ctx context.Context, providerUID string) ([]LogRecord, error) {
+	if l.cfg.ReadOnly {
+		return nil, errLogReadOnly
+	}
 	if err := l.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -635,6 +667,9 @@ func (l *ObjectLog) extendRetention(ctx context.Context, providerUID string, ope
 // issuer's record role, chained to the record before it, and created at its
 // position by conditional create with COMPLIANCE retention.
 func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error) {
+	if l.cfg.ReadOnly {
+		return LogRecord{}, errLogReadOnly
+	}
 	if err := l.ready(ctx); err != nil {
 		return LogRecord{}, err
 	}
