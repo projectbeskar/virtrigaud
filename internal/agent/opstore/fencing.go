@@ -775,6 +775,114 @@ type AttestFencing struct {
 	// a counter the manager's lease had committed when the record was drawn,
 	// so no deposed term holds an epoch at or above it.
 	HWAcked Epoch
+	// ClockFloor, when set, is the clock floor catch-up the attestation
+	// carries: given the stored clock floor record (nil for none), the
+	// record to write. It is written in the same transaction as the
+	// attestation's other changes, and only when the attestation applies.
+	ClockFloor ClockFloorUpdate
+}
+
+// ClockFloorUpdate computes, inside a transaction, the clock floor record to
+// write from the one stored (nil when none is). An error aborts the
+// transaction.
+type ClockFloorUpdate func(stored []byte) ([]byte, error)
+
+// writeClockFloor writes the record next computes in tx (see
+// UpdateClockFloor for the bounds).
+func writeClockFloor(tx *journal.Tx, next ClockFloorUpdate) error {
+	stored, err := tx.Get(bucketMeta, keyClockFloor)
+	if err != nil {
+		return err
+	}
+	rec, err := next(stored)
+	if err != nil {
+		return err
+	}
+	if len(rec) == 0 || len(rec) > maxClockFloorBytes {
+		return fmt.Errorf("clock floor record of %d bytes (1 to %d)", len(rec), maxClockFloorBytes)
+	}
+	return tx.Put(bucketMeta, keyClockFloor, rec)
+}
+
+// TimeSyncRequest is what one verified time synchronisation grant asks of the
+// store.
+type TimeSyncRequest struct {
+	// EnrolmentID is the grant's enrolment.
+	EnrolmentID []byte
+	// Epoch is the grant's epoch.
+	Epoch Epoch
+	// Generation is the grant's authority generation.
+	Generation uint64
+	// ClockFloor, when set, is the catch-up the corroboration carries,
+	// written in the transaction that checks the grant against the fencing
+	// state.
+	ClockFloor ClockFloorUpdate
+}
+
+// TimeSyncResult is what a time synchronisation did.
+type TimeSyncResult struct {
+	// ClockFloorWritten reports that the catch-up was committed.
+	ClockFloorWritten bool
+}
+
+// TimeSync applies a verified time synchronisation grant under the store
+// lock: the store must be attested (else ErrAttestState); the active
+// enrolment must be the grant's and in fencing mode (else
+// ErrEnrolmentNotActive or ErrNotFencing); the grant's generation and epoch
+// must pass the rules of every non-activation grant at grant version 3 (a
+// generation below the minimum is ErrGenerationBelowMinimum; an epoch other
+// than the activated one STALE_EPOCH or EPOCH_NOT_ACTIVATED). Only then is
+// the catch-up, when r carries one, committed, in one transaction with
+// those checks. A refusal changes nothing; a lost store returns an error
+// wrapping journal.ErrLost.
+func (s *Store) TimeSync(ctx context.Context, r TimeSyncRequest) (TimeSyncResult, error) {
+	if len(r.EnrolmentID) != idLen {
+		return TimeSyncResult{}, fmt.Errorf("time sync: %w: malformed enrolment", ErrAttestState)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st, lost := s.j.State(); st == journal.StateLost {
+		return TimeSyncResult{}, fmt.Errorf("time sync: %w", &journal.LostError{Reason: lost})
+	}
+	if s.attestation.Load() == nil {
+		return TimeSyncResult{}, fmt.Errorf("time sync: %w", ErrAttestState)
+	}
+	check := func(tx *journal.Tx) error {
+		e, f, err := s.activeFencing(tx)
+		switch {
+		case err != nil:
+			return err
+		case f == nil:
+			return ErrNotFencing
+		case !bytes.Equal(e.GetEnrolmentId(), r.EnrolmentID):
+			return ErrEnrolmentNotActive
+		}
+		if err := checkGeneration(f, r.Generation); err != nil {
+			return err
+		}
+		if guard.Off(guard.TimeSyncEpochFenced) {
+			return nil
+		}
+		return checkEpochEqualsHW(f, &r.Epoch)
+	}
+	if r.ClockFloor == nil {
+		if err := s.j.View(ctx, check); err != nil {
+			return TimeSyncResult{}, fmt.Errorf("time sync: %w", err)
+		}
+		return TimeSyncResult{}, nil
+	}
+	if st, _ := s.j.State(); st != journal.StateReady {
+		return TimeSyncResult{}, fmt.Errorf("time sync: %w", ErrContinuityPending)
+	}
+	if _, err := s.j.Update(ctx, func(tx *journal.Tx) error {
+		if err := check(tx); err != nil {
+			return err
+		}
+		return writeClockFloor(tx, r.ClockFloor)
+	}); err != nil {
+		return TimeSyncResult{}, fmt.Errorf("time sync: %w", err)
+	}
+	return TimeSyncResult{ClockFloorWritten: true}, nil
 }
 
 // attestFencingVerdict judges the fencing part a of an attestation against
