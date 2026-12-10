@@ -236,6 +236,27 @@ const (
 	// verified is trusted only as one this authority applied, and never
 	// absorbed.
 	guardUnverifiedCheckpoint mutationGuard = "fencing-unverified-checkpoint"
+
+	// Recovery request history in the authority log.
+
+	// guardRecordApproverList: a consumed request record names at least
+	// two distinct people (the requester and an approver).
+	guardRecordApproverList mutationGuard = "fencing-record-approver-list"
+	// guardConsumedOnce: a request the log already records as consumed is
+	// never consumed again.
+	guardConsumedOnce mutationGuard = "fencing-consumed-once"
+	// guardConsumedFromCheckpoint: the consumed requests a checkpoint
+	// carries forward stay consumed.
+	guardConsumedFromCheckpoint mutationGuard = "fencing-consumed-from-checkpoint"
+	// guardPolicyContinuity: a recovery policy whose objects or
+	// generations differ from the newest recorded one is recorded anew.
+	guardPolicyContinuity mutationGuard = "fencing-policy-continuity"
+	// guardPolicyMonotone: a recorded recovery policy's effective time
+	// never moves back.
+	guardPolicyMonotone mutationGuard = "fencing-policy-monotone"
+	// guardHistoryCaughtUp: the recovery history is read only from a log
+	// whose head is at or after the floor record's applied position.
+	guardHistoryCaughtUp mutationGuard = "fencing-history-caught-up"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -254,5 +275,7 @@ func mutationGuards() []mutationGuard {
 		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace,
 		guardHostPositionHold, guardLogGenerationIsIncarnation, guardLogGenerationMonotone, guardLogCheckpointContent,
 		guardLogCheckpointHead, guardRevokedHeadCaughtUp, guardPositionAheadBound,
-		guardLogNoInstanceRole, guardQualifyBackoff, guardUnverifiedCheckpoint}
+		guardLogNoInstanceRole, guardQualifyBackoff, guardUnverifiedCheckpoint,
+		guardRecordApproverList, guardConsumedOnce, guardConsumedFromCheckpoint, guardPolicyContinuity,
+		guardPolicyMonotone, guardHistoryCaughtUp}
 }

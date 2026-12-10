@@ -25,7 +25,8 @@ import (
 
 // Checkpoints bound what every read of a Provider's log covers: a signed
 // summary (head, highest counter and generation, every revoked enrolment,
-// retirement) written every DefaultCheckpointEvery records or
+// retirement, every consumed recovery request and the newest recovery
+// policy) written every DefaultCheckpointEvery records or
 // DefaultCheckpointAge, whichever comes first, after which older records may
 // expire. A checkpoint is written like any record: the log first, then the
 // floor record's applied position, so a crash between them is absorbed.
@@ -105,6 +106,7 @@ func (a *Authority) checkpointDue(recs []LogRecord) bool {
 func checkpointOf(recs []LogRecord) LogCheckpoint {
 	var cp LogCheckpoint
 	revoked := map[string]bool{}
+	consumed := map[string]bool{}
 	for _, r := range recs {
 		cp.HighestGeneration = max(cp.HighestGeneration, r.Generation)
 		switch r.Kind {
@@ -116,6 +118,12 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 				for _, id := range c.RevokedEnrolments {
 					revoked[id] = true
 				}
+				for _, u := range c.ConsumedRequests {
+					consumed[u] = true
+				}
+				if c.Policy != nil {
+					cp.Policy = clonePolicy(c.Policy)
+				}
 			}
 		case LogRecordReserve:
 			cp.HighestCounter = max(cp.HighestCounter, r.Counter)
@@ -123,11 +131,28 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 			revoked[r.EnrolmentID] = true
 		case LogRecordRetireProvider:
 			cp.ProviderRetired = true
+		case LogRecordRequestConsumed:
+			if r.Consumed != nil {
+				consumed[r.Consumed.RequestUID] = true
+			}
+		case LogRecordRecoveryPolicy:
+			if r.Policy != nil {
+				cp.Policy = clonePolicy(r.Policy)
+			}
 		}
 	}
 	for id := range revoked {
 		cp.RevokedEnrolments = append(cp.RevokedEnrolments, id)
 	}
 	slices.Sort(cp.RevokedEnrolments)
+	for u := range consumed {
+		cp.ConsumedRequests = append(cp.ConsumedRequests, u)
+	}
+	slices.Sort(cp.ConsumedRequests)
 	return cp
+}
+
+// clonePolicy returns a copy of p.
+func clonePolicy(p *RecoveryPolicy) *RecoveryPolicy {
+	return &RecoveryPolicy{Objects: slices.Clone(p.Objects), EffectiveSince: p.EffectiveSince}
 }

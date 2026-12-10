@@ -473,10 +473,21 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 }
 
 // sameSummary reports whether checkpoint b carries summary a: the highest
-// counter and generation, the retirement and the revoked enrolments.
+// counter and generation, the retirement, the revoked enrolments, the
+// consumed recovery requests and the newest recovery policy.
 func sameSummary(a, b LogCheckpoint) bool {
 	return a.HighestCounter == b.HighestCounter && a.HighestGeneration == b.HighestGeneration &&
-		a.ProviderRetired == b.ProviderRetired && slices.Equal(a.RevokedEnrolments, b.RevokedEnrolments)
+		a.ProviderRetired == b.ProviderRetired && slices.Equal(a.RevokedEnrolments, b.RevokedEnrolments) &&
+		slices.Equal(a.ConsumedRequests, b.ConsumedRequests) && samePolicy(a.Policy, b.Policy)
+}
+
+// samePolicy reports whether a and b are the same recovery policy (both
+// absent, or the same objects and effective time).
+func samePolicy(a, b *RecoveryPolicy) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.SameObjects(*b) && a.EffectiveSince.Equal(b.EffectiveSince)
 }
 
 // checkVersions refuses a key with a delete marker or more than one

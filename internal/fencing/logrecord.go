@@ -25,6 +25,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,11 +52,13 @@ const (
 
 // recordKinds maps the kinds this package writes to the wire kinds.
 var recordKinds = map[LogRecordKind]providerv1.EALRecordKind{
-	LogRecordGenesis:        providerv1.EALRecordKind_EAL_RECORD_KIND_GENESIS,
-	LogRecordReserve:        providerv1.EALRecordKind_EAL_RECORD_KIND_RESERVE,
-	LogRecordCheckpoint:     providerv1.EALRecordKind_EAL_RECORD_KIND_CHECKPOINT,
-	LogRecordRevokeHost:     providerv1.EALRecordKind_EAL_RECORD_KIND_REVOKE_HOST,
-	LogRecordRetireProvider: providerv1.EALRecordKind_EAL_RECORD_KIND_RETIRE_PROVIDER,
+	LogRecordGenesis:         providerv1.EALRecordKind_EAL_RECORD_KIND_GENESIS,
+	LogRecordReserve:         providerv1.EALRecordKind_EAL_RECORD_KIND_RESERVE,
+	LogRecordCheckpoint:      providerv1.EALRecordKind_EAL_RECORD_KIND_CHECKPOINT,
+	LogRecordRevokeHost:      providerv1.EALRecordKind_EAL_RECORD_KIND_REVOKE_HOST,
+	LogRecordRetireProvider:  providerv1.EALRecordKind_EAL_RECORD_KIND_RETIRE_PROVIDER,
+	LogRecordRequestConsumed: providerv1.EALRecordKind_EAL_RECORD_KIND_REQUEST_CONSUMED,
+	LogRecordRecoveryPolicy:  providerv1.EALRecordKind_EAL_RECORD_KIND_RECOVERY_POLICY,
 }
 
 // kindOf is the LogRecordKind of a wire kind: the kinds this package writes
@@ -157,8 +160,166 @@ func encodeRecord(rec LogRecord, installID, prevDigest []byte, writtenAt time.Ti
 			return nil, err
 		}
 		m.Payload = &providerv1.EALRecord_Checkpoint{Checkpoint: cp}
+	case LogRecordRequestConsumed:
+		if rec.Consumed == nil {
+			return nil, fmt.Errorf("%w: a consumed request record has no content", errRecordInvalid)
+		}
+		if err := checkConsumed(*rec.Consumed); err != nil {
+			return nil, err
+		}
+		if err := setConsumed(m, *rec.Consumed); err != nil {
+			return nil, err
+		}
+	case LogRecordRecoveryPolicy:
+		if rec.Policy == nil {
+			return nil, fmt.Errorf("%w: a recovery policy record has no content", errRecordInvalid)
+		}
+		pm, err := policyMessage(*rec.Policy)
+		if err != nil {
+			return nil, err
+		}
+		m.Payload = &providerv1.EALRecord_RecoveryPolicy{RecoveryPolicy: pm}
 	}
 	return proto.MarshalOptions{Deterministic: true}.Marshal(m)
+}
+
+// maxRequestUIDLen bounds a recovery request or approval uid in a record (a
+// Kubernetes uid is 36 characters).
+const maxRequestUIDLen = 128
+
+// MinRecordApprovers is the fewest distinct people a consumed request
+// record names: the requester and at least one approver.
+const MinRecordApprovers = 2
+
+// decodeDigest decodes a hex SHA-256 digest.
+func decodeDigest(what, s string) ([]byte, error) {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != sha256.Size {
+		return nil, fmt.Errorf("%w: the %s is not a SHA-256 digest", errRecordInvalid, what)
+	}
+	return b, nil
+}
+
+// checkConsumed refuses a consumed request record that does not bind its
+// request and at least two distinct people: a request uid, the request's
+// spec digest, and an approver list whose first entry is the requester's
+// (the request's own uid and spec digest) and whose identity digests are
+// pairwise distinct, with at least MinRecordApprovers entries.
+func checkConsumed(c ConsumedRequest) error {
+	if c.RequestUID == "" || len(c.RequestUID) > maxRequestUIDLen {
+		return fmt.Errorf("%w: a consumed request record names no request", errRecordInvalid)
+	}
+	if _, err := decodeDigest("request spec digest", c.SpecDigest); err != nil {
+		return err
+	}
+	if len(c.Approvals) < MinRecordApprovers && !mutationOff(guardRecordApproverList) {
+		return fmt.Errorf("%w: a consumed request record names fewer than %d people", errRecordInvalid, MinRecordApprovers)
+	}
+	seen := map[string]bool{}
+	for i, ap := range c.Approvals {
+		if ap.ApprovalUID == "" || len(ap.ApprovalUID) > maxRequestUIDLen {
+			return fmt.Errorf("%w: an approval without an object uid", errRecordInvalid)
+		}
+		if _, err := decodeDigest("approval digest", ap.ApprovalDigest); err != nil {
+			return err
+		}
+		if _, err := decodeDigest("identity digest", ap.IdentityDigest); err != nil {
+			return err
+		}
+		if seen[ap.IdentityDigest] && !mutationOff(guardRecordApproverList) {
+			return fmt.Errorf("%w: a consumed request record names one person twice", errRecordInvalid)
+		}
+		seen[ap.IdentityDigest] = true
+		if i == 0 && (ap.ApprovalUID != c.RequestUID || ap.ApprovalDigest != c.SpecDigest) {
+			return fmt.Errorf("%w: the first approval of a consumed request record is not the requester's", errRecordInvalid)
+		}
+	}
+	return nil
+}
+
+// setConsumed puts c into m.
+func setConsumed(m *providerv1.EALRecord, c ConsumedRequest) error {
+	spec, err := decodeDigest("request spec digest", c.SpecDigest)
+	if err != nil {
+		return err
+	}
+	m.RequestUid, m.SpecDigest = c.RequestUID, spec
+	for _, ap := range c.Approvals {
+		ad, err := decodeDigest("approval digest", ap.ApprovalDigest)
+		if err != nil {
+			return err
+		}
+		id, err := decodeDigest("identity digest", ap.IdentityDigest)
+		if err != nil {
+			return err
+		}
+		m.Approvals = append(m.Approvals, &providerv1.EALApproval{ApprovalUid: ap.ApprovalUID, ApprovalDigest: ad, IdentityDigest: id})
+	}
+	return nil
+}
+
+// consumedOf reads the consumed request a decoded record carries.
+func consumedOf(m *providerv1.EALRecord) (*ConsumedRequest, error) {
+	c := &ConsumedRequest{RequestUID: m.GetRequestUid(), SpecDigest: hex.EncodeToString(m.GetSpecDigest())}
+	for _, ap := range m.GetApprovals() {
+		c.Approvals = append(c.Approvals, LogApproval{ApprovalUID: ap.GetApprovalUid(),
+			ApprovalDigest: hex.EncodeToString(ap.GetApprovalDigest()), IdentityDigest: hex.EncodeToString(ap.GetIdentityDigest())})
+	}
+	if err := checkConsumed(*c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// maxPolicyObjects bounds the objects of a recovery policy.
+const maxPolicyObjects = 16
+
+// checkPolicy refuses a recovery policy that names no object, an object
+// without a role, name or uid, a generation below 1, roles out of ascending
+// order, or no effective time.
+func checkPolicy(p RecoveryPolicy) error {
+	if len(p.Objects) == 0 || len(p.Objects) > maxPolicyObjects {
+		return fmt.Errorf("%w: a recovery policy names no object, or too many", errRecordInvalid)
+	}
+	for i, o := range p.Objects {
+		if o.Role == "" || o.Name == "" || o.UID == "" || o.Generation < 1 {
+			return fmt.Errorf("%w: a recovery policy object without a role, name, uid or generation", errRecordInvalid)
+		}
+		if i > 0 && p.Objects[i-1].Role >= o.Role {
+			return fmt.Errorf("%w: the recovery policy's objects are not in ascending role order", errRecordInvalid)
+		}
+	}
+	if p.EffectiveSince.IsZero() {
+		return fmt.Errorf("%w: a recovery policy without an effective time", errRecordInvalid)
+	}
+	return nil
+}
+
+// policyMessage converts a recovery policy.
+func policyMessage(p RecoveryPolicy) (*providerv1.RecoveryPolicy, error) {
+	if err := checkPolicy(p); err != nil {
+		return nil, err
+	}
+	m := &providerv1.RecoveryPolicy{EffectiveSince: timestamppb.New(p.EffectiveSince)}
+	for _, o := range p.Objects {
+		m.Objects = append(m.Objects, &providerv1.RecoveryPolicyObject{Role: o.Role, Name: o.Name, Uid: o.UID, Generation: o.Generation})
+	}
+	return m, nil
+}
+
+// policyOf converts a decoded recovery policy.
+func policyOf(m *providerv1.RecoveryPolicy) (*RecoveryPolicy, error) {
+	if m.GetEffectiveSince() == nil || m.GetEffectiveSince().CheckValid() != nil {
+		return nil, fmt.Errorf("%w: a recovery policy without a valid effective time", errRecordInvalid)
+	}
+	p := &RecoveryPolicy{EffectiveSince: m.GetEffectiveSince().AsTime()}
+	for _, o := range m.GetObjects() {
+		p.Objects = append(p.Objects, RecoveryPolicyObject{Role: o.GetRole(), Name: o.GetName(), UID: o.GetUid(), Generation: o.GetGeneration()})
+	}
+	if err := checkPolicy(*p); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // checkpointMessage converts a checkpoint.
@@ -176,13 +337,29 @@ func checkpointMessage(c LogCheckpoint) (*providerv1.EALCheckpoint, error) {
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return bytes.Compare(ids[i], ids[j]) < 0 })
-	return &providerv1.EALCheckpoint{
+	consumed := slices.Clone(c.ConsumedRequests)
+	slices.Sort(consumed)
+	for i, u := range consumed {
+		if u == "" || len(u) > maxRequestUIDLen || (i > 0 && consumed[i-1] == u) {
+			return nil, fmt.Errorf("%w: the checkpoint's consumed requests are not distinct request uids", errRecordInvalid)
+		}
+	}
+	m := &providerv1.EALCheckpoint{
 		Head:                &providerv1.EALPosition{Generation: c.Head.Incarnation, Seq: c.Head.Seq},
 		HeadDigest:          head,
 		HighestCounter:      c.HighestCounter,
 		HighestGeneration:   c.HighestGeneration,
 		RevokedEnrolmentIds: ids, ProviderRetired: c.ProviderRetired,
-	}, nil
+		ConsumedRequestUids: consumed,
+	}
+	if c.Policy != nil {
+		pm, err := policyMessage(*c.Policy)
+		if err != nil {
+			return nil, err
+		}
+		m.RecoveryPolicy = pm
+	}
+	return m, nil
 }
 
 // sealRecord signs body with signer and returns the stored object: the
@@ -300,6 +477,22 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 		return rec, fmt.Errorf("%w: a revocation names no host enrolment", errRecordInvalid)
 	case (rec.Kind == LogRecordCheckpoint) != (cp != nil):
 		return rec, fmt.Errorf("%w: a checkpoint payload on another kind, or a checkpoint without one", errRecordInvalid)
+	case (rec.Kind == LogRecordRecoveryPolicy) != (m.GetRecoveryPolicy() != nil):
+		return rec, fmt.Errorf("%w: a recovery policy payload on another kind, or a recovery policy record without one", errRecordInvalid)
+	}
+	if rec.Kind == LogRecordRequestConsumed {
+		c, err := consumedOf(m)
+		if err != nil {
+			return rec, err
+		}
+		rec.Consumed = c
+	}
+	if rec.Kind == LogRecordRecoveryPolicy {
+		p, err := policyOf(m.GetRecoveryPolicy())
+		if err != nil {
+			return rec, err
+		}
+		rec.Policy = p
 	}
 	if cp != nil {
 		if cp.GetHead() == nil || len(cp.GetHeadDigest()) != sha256.Size {
@@ -317,6 +510,20 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 			}
 			last = id
 			c.RevokedEnrolments = append(c.RevokedEnrolments, hex.EncodeToString(id))
+		}
+		uids := cp.GetConsumedRequestUids()
+		for i, u := range uids {
+			if u == "" || len(u) > maxRequestUIDLen || (i > 0 && uids[i-1] >= u) {
+				return rec, fmt.Errorf("%w: the checkpoint's consumed requests are not distinct request uids in order", errRecordInvalid)
+			}
+			c.ConsumedRequests = append(c.ConsumedRequests, u)
+		}
+		if pm := cp.GetRecoveryPolicy(); pm != nil {
+			p, err := policyOf(pm)
+			if err != nil {
+				return rec, err
+			}
+			c.Policy = p
 		}
 		if (!bytes.Equal(cp.GetHeadDigest(), m.GetPrevDigest()) || c.Head.Next() != rec.Position) && !mutationOff(guardLogCheckpointHead) {
 			return rec, fmt.Errorf("%w: the checkpoint does not summarise the record before it", errRecordInvalid)

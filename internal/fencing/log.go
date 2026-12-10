@@ -19,6 +19,7 @@ package fencing
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -70,7 +71,69 @@ const (
 	LogRecordCheckpoint LogRecordKind = "checkpoint"
 	// LogRecordRevokeHost revokes a host enrolment.
 	LogRecordRevokeHost LogRecordKind = "revoke_host"
+	// LogRecordRequestConsumed records that an approved recovery request
+	// was consumed: it is never acted on again.
+	LogRecordRequestConsumed LogRecordKind = "request_consumed"
+	// LogRecordRecoveryPolicy records the recovery request policy in force.
+	LogRecordRecoveryPolicy LogRecordKind = "recovery_policy"
 )
+
+// RecoveryPolicyObject is one admission or schema object of the recovery
+// request policy, as observed.
+type RecoveryPolicyObject struct {
+	// Role is what the object is to the policy (a RecoveryPolicyRole).
+	Role string
+	// Name is the object's name.
+	Name string
+	// UID is the object's metadata.uid.
+	UID string
+	// Generation is the object's metadata.generation.
+	Generation int64
+}
+
+// RecoveryPolicy is the recovery request policy in force from
+// EffectiveSince on: the objects that seal and shape recovery requests and
+// approvals. A request or approval created at or before EffectiveSince is
+// never acted on.
+type RecoveryPolicy struct {
+	// Objects are the policy's objects, one per role, in ascending role
+	// order.
+	Objects []RecoveryPolicyObject
+	// EffectiveSince is when the policy took force.
+	EffectiveSince time.Time
+}
+
+// SameObjects reports whether p and q name the same objects at the same
+// generations (their effective times may differ).
+func (p RecoveryPolicy) SameObjects(q RecoveryPolicy) bool {
+	return slices.Equal(p.Objects, q.Objects)
+}
+
+// LogApproval is one entry of a recovery request's approver list in a log
+// record: the requester first, then each approval. It names a person only by
+// a digest, never by a user name.
+type LogApproval struct {
+	// ApprovalUID is the metadata.uid of the approval object (of the
+	// request itself for the requester's entry).
+	ApprovalUID string
+	// ApprovalDigest is the SHA-256 digest (hex) of the approval object's
+	// spec (of the request's spec for the requester's entry).
+	ApprovalDigest string
+	// IdentityDigest is the approver's identity digest (hex,
+	// IdentityDigest).
+	IdentityDigest string
+}
+
+// ConsumedRequest is what a request_consumed record records.
+type ConsumedRequest struct {
+	// RequestUID is the request's metadata.uid.
+	RequestUID string
+	// SpecDigest is the request's spec digest (hex).
+	SpecDigest string
+	// Approvals is the approver list, the requester first: at least two
+	// entries with distinct identity digests.
+	Approvals []LogApproval
+}
 
 // LogCheckpoint is the content of a checkpoint record: a summary of the log
 // up to the record before it.
@@ -88,6 +151,12 @@ type LogCheckpoint struct {
 	RevokedEnrolments []string
 	// ProviderRetired reports that the Provider was retired.
 	ProviderRetired bool
+	// ConsumedRequests are the uids of every consumed recovery request,
+	// ascending.
+	ConsumedRequests []string
+	// Policy is the newest recovery policy recorded before the
+	// checkpoint, if any.
+	Policy *RecoveryPolicy
 }
 
 // LogRecord is one authority log record, as far as acquisition reads it.
@@ -116,6 +185,10 @@ type LogRecord struct {
 	EnrolmentID string
 	// Checkpoint is the content of a checkpoint record.
 	Checkpoint *LogCheckpoint
+	// Consumed is the content of a request_consumed record.
+	Consumed *ConsumedRequest
+	// Policy is the content of a recovery_policy record.
+	Policy *RecoveryPolicy
 	// Unverified marks a checkpoint whose content could not be verified
 	// against the records before it (they expired): it may be trusted only
 	// as one this authority already applied.

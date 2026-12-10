@@ -1,0 +1,254 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fencing
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+)
+
+// Recovery requests leave two kinds of authority history in a Provider's
+// authority log:
+//
+//   - recovery_policy: the admission and schema objects that seal and shape
+//     recovery requests and approvals, by uid and generation, and the time
+//     from which they are in force. A request or approval created at or
+//     before that time is never acted on, so a request created while the
+//     seal was missing, or under an edited and reverted policy, stays inert
+//     after the policy is put back.
+//   - request_consumed: an approved request was consumed, with its spec
+//     digest and its approver list (the requester first). A request whose
+//     uid any covered Provider's log records as consumed is never acted on
+//     again, whatever etcd says about it now.
+//
+// Both are written like every other record: the log first, then the floor
+// record's applied position (when the floor record was at the old head), so
+// a crash between the two leaves the log one record ahead, which the next
+// evaluation absorbs (neither kind has an effect to apply again). Checkpoints
+// carry every consumed request uid and the newest policy forward, so neither
+// is lost when the records before a checkpoint expire.
+
+// ErrRequestConsumed reports that a recovery request is already consumed in
+// a Provider's authority log.
+var ErrRequestConsumed = errors.New("recovery request already consumed")
+
+// ErrRecoveryHistoryUnavailable reports that a Provider's recovery history
+// cannot be read or written now (the log is unconfigured, unreadable or
+// jammed, its head is behind the floor record, the Provider was never
+// initialised, or revocations are queued ahead of it).
+var ErrRecoveryHistoryUnavailable = errors.New("recovery history unavailable")
+
+// maxHistoryAttempts bounds the re-reads of one history append.
+const maxHistoryAttempts = 8
+
+// RecoveryHistory is what a Provider's authority log says about recovery
+// requests.
+type RecoveryHistory struct {
+	// Policy is the newest recorded recovery policy, nil when none was
+	// ever recorded.
+	Policy *RecoveryPolicy
+	// Consumed holds the uid of every consumed recovery request.
+	Consumed map[string]bool
+	// Head is the log head the history was read at.
+	Head LogPosition
+}
+
+// historyOf summarises recs (from the newest checkpoint on).
+func historyOf(recs []LogRecord) RecoveryHistory {
+	h := RecoveryHistory{Consumed: map[string]bool{}}
+	for _, r := range recs {
+		switch r.Kind {
+		case LogRecordCheckpoint:
+			if c := r.Checkpoint; c != nil {
+				if !mutationOff(guardConsumedFromCheckpoint) {
+					for _, u := range c.ConsumedRequests {
+						h.Consumed[u] = true
+					}
+				}
+				if c.Policy != nil {
+					h.Policy = clonePolicy(c.Policy)
+				}
+			}
+		case LogRecordRequestConsumed:
+			if r.Consumed != nil {
+				h.Consumed[r.Consumed.RequestUID] = true
+			}
+		case LogRecordRecoveryPolicy:
+			if r.Policy != nil {
+				h.Policy = clonePolicy(r.Policy)
+			}
+		}
+		h.Head = r.Position
+	}
+	return h
+}
+
+// RecoveryHistory reads providerUID's recovery history from its authority
+// log, uncached. It fails closed (ErrRecoveryHistoryUnavailable): an
+// unconfigured, unreadable or jammed log, a checkpoint this authority cannot
+// trust, or a log head behind the floor record's applied position (a listing
+// that lags a write could miss a consumed request) is an error. It does not
+// need the Provider to be un-held: recovery requests are for held Providers.
+func (a *Authority) RecoveryHistory(ctx context.Context, providerUID string) (RecoveryHistory, error) {
+	mu := a.lockProvider(providerUID)
+	defer mu.Unlock()
+	view, err := a.readHistory(ctx, providerUID)
+	if err != nil {
+		return RecoveryHistory{}, err
+	}
+	return historyOf(view.recs), nil
+}
+
+// lockProvider takes providerUID's evaluation lock.
+func (a *Authority) lockProvider(providerUID string) *sync.Mutex {
+	v, _ := a.serial.LoadOrStore(providerUID, &sync.Mutex{})
+	mu, _ := v.(*sync.Mutex)
+	mu.Lock()
+	return mu
+}
+
+// readHistory reads the authority objects and the log for a history read or
+// append, failing closed.
+func (a *Authority) readHistory(ctx context.Context, providerUID string) (view, error) {
+	if a.cfg.Log == nil {
+		return view{}, fmt.Errorf("%w: %w", ErrRecoveryHistoryUnavailable, ErrLogUnconfigured)
+	}
+	v, hold := a.read(ctx, providerUID)
+	if hold != nil {
+		return view{}, fmt.Errorf("%w: %s: %s", ErrRecoveryHistoryUnavailable, hold.Reason, hold.Message)
+	}
+	if v.grace {
+		return view{}, fmt.Errorf("%w: the authority log cannot be read", ErrRecoveryHistoryUnavailable)
+	}
+	var head LogPosition
+	if len(v.recs) > 0 {
+		head = v.recs[len(v.recs)-1].Position
+	}
+	if v.floor.exists && head.Less(v.floor.applied) && !mutationOff(guardHistoryCaughtUp) {
+		return view{}, fmt.Errorf("%w: the authority log head %d/%d is behind the floor record's %d/%d",
+			ErrRecoveryHistoryUnavailable, head.Incarnation, head.Seq, v.floor.applied.Incarnation, v.floor.applied.Seq)
+	}
+	return v, nil
+}
+
+// ConsumeRequest appends a request_consumed record for c to providerUID's
+// authority log, after the current head, and then raises the floor record's
+// applied position to it when the floor record was at that head. It refuses
+// (ErrRequestConsumed) a request the log already records as consumed, and
+// fails closed (ErrRecoveryHistoryUnavailable) as RecoveryHistory does, and
+// while revocations are queued (they are appended before any other record).
+// It needs a current term. A Provider whose log is ahead of its floor record
+// (held) still gets the record after the head: the floor record is then left
+// to the restore ceremony.
+func (a *Authority) ConsumeRequest(ctx context.Context, providerUID string, c ConsumedRequest) (LogRecord, error) {
+	if err := checkConsumed(c); err != nil {
+		return LogRecord{}, fmt.Errorf("consume recovery request: %w", err)
+	}
+	return a.appendHistory(ctx, providerUID, func(h RecoveryHistory) (*LogRecord, error) {
+		if h.Consumed[c.RequestUID] && !mutationOff(guardConsumedOnce) {
+			return nil, fmt.Errorf("consume recovery request %s: %w", c.RequestUID, ErrRequestConsumed)
+		}
+		cc := c
+		cc.Approvals = append([]LogApproval(nil), c.Approvals...)
+		return &LogRecord{Kind: LogRecordRequestConsumed, Consumed: &cc}, nil
+	})
+}
+
+// RecordRecoveryPolicy returns the recovery policy in force for
+// providerUID: the newest one its authority log records when observed names
+// the same objects at the same generations, or else observed, appended to
+// the log first (log, then floor record, as ConsumeRequest). The appended
+// policy's effective time is never earlier than the previous record's, so a
+// clock behind the last writer's cannot reopen a window. It fails closed as
+// ConsumeRequest does and needs a current term.
+func (a *Authority) RecordRecoveryPolicy(ctx context.Context, providerUID string, observed RecoveryPolicy) (RecoveryPolicy, error) {
+	if err := checkPolicy(observed); err != nil {
+		return RecoveryPolicy{}, fmt.Errorf("record recovery policy: %w", err)
+	}
+	var kept RecoveryPolicy
+	rec, err := a.appendHistory(ctx, providerUID, func(h RecoveryHistory) (*LogRecord, error) {
+		if h.Policy != nil && h.Policy.SameObjects(observed) && !mutationOff(guardPolicyContinuity) {
+			kept = *clonePolicy(h.Policy)
+			return nil, nil
+		}
+		p := clonePolicy(&observed)
+		if h.Policy != nil && p.EffectiveSince.Before(h.Policy.EffectiveSince) && !mutationOff(guardPolicyMonotone) {
+			p.EffectiveSince = h.Policy.EffectiveSince
+		}
+		return &LogRecord{Kind: LogRecordRecoveryPolicy, Policy: p}, nil
+	})
+	if err != nil {
+		return RecoveryPolicy{}, err
+	}
+	if rec.Policy != nil {
+		return *clonePolicy(rec.Policy), nil
+	}
+	return kept, nil
+}
+
+// appendHistory reads providerUID's recovery history (failing closed) and
+// appends the record build returns after the head, then raises the floor
+// record's applied position when the floor record was at that head. A nil
+// record appends nothing. A lost conditional create re-reads.
+func (a *Authority) appendHistory(ctx context.Context, providerUID string,
+	build func(RecoveryHistory) (*LogRecord, error)) (LogRecord, error) {
+	nonce, ok := a.cfg.Lock.Term()
+	if !ok {
+		return LogRecord{}, fmt.Errorf("%w: this manager holds no current term", ErrRecoveryHistoryUnavailable)
+	}
+	mu := a.lockProvider(providerUID)
+	defer mu.Unlock()
+	for attempt := 0; attempt < maxHistoryAttempts; attempt++ {
+		v, err := a.readHistory(ctx, providerUID)
+		if err != nil {
+			return LogRecord{}, err
+		}
+		if len(v.recs) == 0 {
+			return LogRecord{}, fmt.Errorf("%w: the Provider's authority log was never initialised", ErrRecoveryHistoryUnavailable)
+		}
+		if len(v.floor.pending) > 0 {
+			return LogRecord{}, fmt.Errorf("%w: queued revocations must be written to the authority log first",
+				ErrRecoveryHistoryUnavailable)
+		}
+		rec, err := build(historyOf(v.recs))
+		if err != nil || rec == nil {
+			return LogRecord{}, err
+		}
+		head := v.recs[len(v.recs)-1]
+		rec.InstallID, rec.ProviderUID, rec.Position = a.installHex, providerUID, head.Position.Next()
+		rec.Generation, rec.TermNonce = a.generation, nonce
+		if _, ok := a.cfg.Lock.Term(); !ok {
+			return LogRecord{}, fmt.Errorf("%w: the term may have ended", ErrRecoveryHistoryUnavailable)
+		}
+		out, err := a.cfg.Log.Append(ctx, *rec)
+		if errors.Is(err, ErrLogPositionTaken) {
+			continue
+		}
+		if err != nil {
+			return LogRecord{}, fmt.Errorf("%w: append the %s record: %w", ErrRecoveryHistoryUnavailable, rec.Kind, err)
+		}
+		if v.floor.exists && v.floor.applied == head.Position {
+			// A failure here leaves the log one record ahead, which the
+			// next evaluation absorbs.
+			_, _, _ = a.patchFloor(ctx, providerUID, v.floor, v.floor.issued, out.Position)
+		}
+		return out, nil
+	}
+	return LogRecord{}, fmt.Errorf("%w: the authority log kept moving", ErrRecoveryHistoryUnavailable)
+}
