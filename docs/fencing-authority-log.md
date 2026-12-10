@@ -30,6 +30,7 @@ revocations are recorded, configuration, and what is not implemented yet.
 - [Reads](#reads)
 - [Writes and retention](#writes-and-retention)
 - [Checkpoints](#checkpoints)
+- [Incarnations and generation advances](#incarnations-and-generation-advances)
 - [Jams](#jams)
 - [Outages](#outages)
 - [Revocations](#revocations)
@@ -150,8 +151,9 @@ Each record is one object, at
 ```
 
 Zero padding makes key order position order. The incarnation is the authority
-generation the incarnation of the log began at (today always 1; later incarnations
-come from restore ceremonies, not implemented yet).
+generation the incarnation of the log began at: the first incarnation starts with the
+genesis, a later one with a restore record (see
+[Incarnations and generation advances](#incarnations-and-generation-advances)).
 
 The object's content is a `SignedBlob` (the exact bytes, never re-encoded on read)
 carrying:
@@ -183,8 +185,15 @@ answer before it uses it.
 `request_consumed` (a request's uid, spec digest and approver list, the requester
 first; a record naming fewer than two distinct people, or one person twice, does not
 verify) and `recovery_policy` (the recovery request policy's objects by uid and
-generation, and when it took force). It reads any other defined kind as history it
-cannot absorb.
+generation, and when it took force). The building blocks of the restore ceremony add
+`generation_advance`, `issuer_certified` and the restore record (kind `ceremony`) that
+opens an incarnation; nothing in a controller writes them yet. It reads any other
+defined kind as history it cannot absorb.
+
+**Strict parsing:** every kind-specific field only on its kind: a counter only on a
+reservation, a request uid, spec digest or approver list only on a consumed request
+or a restore record, and each payload (checkpoint, recovery policy, generation
+advance, issuer certification, restore) on its own kind and required there.
 
 **Verification on every read:** the `SignedBlob` has no unknown field and the record
 body type; the signer certificate is a path-length-0 CA naming this install's
@@ -209,12 +218,13 @@ Every evaluation of a fencing Provider reads its log:
   object that is not a record, or any record that does not verify jams the log
   (`eal_jammed`). Records before the newest checkpoint may expire; a gap there is not
   an anomaly;
-- generations only rise along the log: no record is of an older generation than the
-  records before it or than the newest checkpoint's highest generation, and, while the
-  installation's generation never advances (no ceremony exists yet), a record's
-  generation is its incarnation's. A retired generation's issuer key, which can still
-  sign, therefore cannot write a record the log accepts. This rule changes when
-  generation advances land;
+- generations only rise along the log, and only at two places: a `generation_advance`
+  record, which must raise the generation, and the first record of a new incarnation,
+  whose generation is its incarnation and must exceed every generation before it. No
+  record is of a generation below its incarnation, any other record carries the
+  generation in force, and a checkpoint never summarises a newer generation than it is
+  signed at. A retired generation's issuer key, which can still sign, therefore cannot
+  write a record the log accepts;
 - the newest checkpoint's content is verified once (and remembered) against the
   records before it, back to the previous checkpoint or the genesis, while they are
   still listed: its highest counter, highest generation, revoked enrolments and
@@ -256,7 +266,8 @@ A checkpoint record summarises the log up to the record before it: that record's
 position and digest, the highest counter reserved in this and every older
 incarnation, the highest authority generation, every revoked enrolment id (16 bytes
 each, ascending), whether the Provider was retired, the uid of every consumed recovery
-request (ascending) and the newest recovery policy. A consumed request therefore stays
+request (ascending), the newest recovery policy, and every issuer certification (one
+per generation, ascending). A consumed request therefore stays
 consumed, and the policy in force stays known, after the records before the checkpoint
 expire. The manager writes one
 once 1,024 records follow the newest checkpoint (or the genesis), or once a record is
@@ -265,6 +276,60 @@ manager clock moves nothing). A checkpoint is written like any record: the log f
 then the floor record's applied position, so a crash between the two is absorbed by
 the next evaluation. Reads, revocation checks and the floor record's checks all use
 the newest checkpoint's summary for everything before it.
+
+## Incarnations and generation advances
+
+These are the building blocks the restore ceremony uses. Nothing in a controller
+writes them yet; the functions exist and are tested.
+
+**A new incarnation g** (the installation's new authority generation after a restore)
+is opened by two records, both signed by generation g's issuer:
+
+- sequence 1, a restore record (kind `ceremony`, payload `AuthorityRestore`): the
+  action (`authority_restore` or `site_restore`), the new counter floor (above every
+  counter the log, the floor record and the Lease recorded, and at least g · 2^40, g's
+  counter region), the old head it chains to (`prev_digest` is the digest of the
+  previous incarnation's last record), whether that head was verified current, the
+  excluded hosts, the digest of g's issuer certificate, and the approved request (uid,
+  spec digest, approver list with the requester first);
+- sequence 2, a checkpoint that carries the whole log forward: the revoked
+  enrolments, the retirement flag, the consumed requests, the newest recovery policy,
+  the certified issuers and the highest counter and generation of every incarnation.
+
+The restore record is the commit point: a crash after it is resumed by writing the
+checkpoint. A retired Provider is never reopened.
+
+**Reads across incarnations.** The head is the last record of the newest
+incarnation. A read starts at the newest checkpoint, which after a restore is the new
+incarnation's sequence 2; that checkpoint is verified against the previous
+incarnation's newest checkpoint and every record after it, across the boundary. Before
+the checkpoint exists, a read runs back across the boundary to the previous
+incarnation's newest checkpoint. A read refuses (jams on) an incarnation opened by
+anything but a genesis or a restore record, a genesis listed after older records, an
+incarnation that does not start at sequence 1, a restore record that does not chain to
+the previous incarnation's last record (for example because a record was written into
+the old incarnation after the new one opened), a new incarnation not above the
+generation already reached, and a restore record whose counter floor lies below the new
+generation's region.
+
+**A `generation_advance` record** (payload: the new generation g, the cause, the uid
+of the cause's request, whether every restored head was verified current, and the
+digest of g's issuer certificate) moves the generation of a Provider that was not
+restored. It is signed by generation g's issuer (its record generation is g; an advance
+signed at another generation does not verify), so only an authority already holding
+g's issuer can write it, and it is appended at the head, the log first: the Lease and
+the floor record are moved to g by the caller afterwards, and only then the applied
+position. A crash between them leaves the log one record ahead; that record is
+absorbed (by an evaluation or by the next history append) only once the Lease and the
+floor record already carry generation g. Appending the same advance again returns it;
+an advance to a generation the log already reached is refused.
+
+**An `issuer_certified` record** keeps, outside etcd, the digest of an issuer
+certificate the manager verified (see
+[fencing-authority-issuer.md](fencing-authority-issuer.md)). It is effect-free:
+written log first, then the applied position, and absorbed after a crash like a
+consumed request. A generation is certified by one certificate only; a second digest
+for it is refused.
 
 ## Jams
 
@@ -479,15 +544,17 @@ run yet**: no real object-lock store has been qualified.
 
 ## Not implemented yet
 
-- The restore ceremony, the jam exit and new incarnations: a held Provider (`eal_ahead`,
-  `eal_behind`, `eal_jammed`, `eal_ahead_uninitialised`) stays held.
+- The restore ceremony and the jam exit: the records that open a new incarnation and
+  advance the generation exist, but no controller writes them, so a held Provider
+  (`eal_ahead`, `eal_behind`, `eal_jammed`, `eal_ahead_uninitialised`) stays held.
+  Opening an incarnation past a jammed log is not supported yet.
 - Judging the positions in hosts' heartbeat answers (`HostAnswer.fencing`): only
   activation and version 3 attestation answers are judged.
 - Rotating the authority anchor: records are verified against the configured anchor,
   so a new anchor would jam every log written under the old one. Anchor rotation is
   tracked with the ceremony work.
-- Generation advances, ceremony, enrolment and pin-change records. Consumed request
-  and recovery policy records are written (see
+- Clock-floor reset, key-rotation and site-restore ceremony payloads, enrolment and
+  pin-change records. Consumed request and recovery policy records are written (see
   [fencing-recovery-requests.md](fencing-recovery-requests.md)), but nothing consumes a
   request yet.
 - Google Cloud Storage and Azure Blob backends; a transparency-log notary.

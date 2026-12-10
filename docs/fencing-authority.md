@@ -256,20 +256,22 @@ $ kubectl get provider ch -o jsonpath='{.status.fencing}{"\n"}'
 `ValidatingAdmissionPolicy` `virtrigaud-authority-objects` and its binding of the
 same name (`failurePolicy: Fail`, binding `Deny`, no narrowing). It matches by name,
 never by label: the election Lease, and ConfigMaps whose names start with
-`virtrigaud-authority-floor-`, `virtrigaud-authority-init-` or
-`virtrigaud-authority-retired-`, in the manager namespace only. It applies to every
+`virtrigaud-authority-floor-`, `virtrigaud-authority-init-`,
+`virtrigaud-authority-retired-` or `virtrigaud-authority-issuer-g` (the issuer
+certificates, see [fencing-authority-issuer.md](fencing-authority-issuer.md)), in the
+manager namespace only. It applies to every
 identity, administrators included:
 
 | Operation | Rule |
 |-----------|------|
-| CREATE | only the manager's ServiceAccount (no one can squat a marker or plant a floor record before the manager) |
-| UPDATE | only the manager's ServiceAccount; and for everyone, a floor record's issued counter, generation and applied position, and every epoch and the generation on the Lease, may only rise; a marker or tombstone never changes |
+| CREATE | only the manager's ServiceAccount (no one can squat a marker or plant a floor record before the manager); an issuer certificate ConfigMap only by a member of the ceremony group (`--dev-fencing-ceremony-group`, chart value `experimental.fencing.ceremonyGroup`, default `virtrigaud-ceremony`), never by the manager |
+| UPDATE | only the manager's ServiceAccount; and for everyone, a floor record's issued counter, generation and applied position, and every epoch and the generation on the Lease, may only rise; a marker, tombstone or issuer certificate never changes |
 | DELETE | nobody, unless the namespace is being deleted (`Terminating`), so that deleting the namespace is not wedged |
 
 The manager checks the installed policy and binding on every evaluation and holds
 every fencing Provider (`authority_policy_missing`) while they are missing or differ
 from what it expects for its own identity, which it learns from a
-`SelfSubjectReview`. Anyone who can change admission policies (cluster
+`SelfSubjectReview`, and for its ceremony group. Anyone who can change admission policies (cluster
 administrators) can still remove it; the manager then holds, but cannot stop the
 removal.
 
