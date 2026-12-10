@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
@@ -200,7 +201,8 @@ func (f *Floor) statusCorroborated() Status {
 		return Status{State: StateFailed, Err: f.failed, Corroborated: true, Alarms: f.cur.Alarms}
 	}
 	fl := f.cur.effective(raw)
-	st := Status{State: StateOK, Floor: fl, Wall: wall, Corroborated: true, Set: f.cur.Set, Alarms: f.cur.Alarms}
+	st := Status{State: StateOK, Floor: fl, Wall: wall, Corroborated: true, Set: f.cur.Set, Alarms: f.cur.Alarms,
+		StaleSaves: f.staleSaves}
 	if ahead, lead := f.aheadLocked(fl, wall); ahead {
 		st.State, st.Ahead = StateClockFloorAhead, lead
 	}
@@ -254,7 +256,12 @@ func (f *Floor) observeCorroborated(ctx context.Context, force, drained bool) er
 	if errors.Is(err, ErrStaleSnapshot) && !guard.Off(guard.ClockFloorStaleSaveBenign) {
 		// A catch-up committed after this save took its snapshot: the
 		// stored record is the catch-up's, newer than the snapshot, and is
-		// kept. Nothing failed; the next save writes the current state.
+		// kept. Nothing failed; the next save writes the current state. The
+		// refusals in a row are counted (Status.StaleSaves) so that saves
+		// skipped over and over after an ambiguous commit show.
+		if f.staleSaves < math.MaxInt {
+			f.staleSaves++
+		}
 		return nil
 	}
 	if err != nil {
@@ -262,6 +269,7 @@ func (f *Floor) observeCorroborated(ctx context.Context, force, drained bool) er
 		return f.failed
 	}
 	f.saved, f.lastSaveRaw, f.savedAlarms = next.Floor, raw, next.Alarms
+	f.staleSaves = 0
 	return nil
 }
 
@@ -466,6 +474,10 @@ func (p *CatchUpPlan) Result() CatchUpResult { return p.res }
 // Corroborated reports whether the corroboration was fresh and agreeing.
 func (p *CatchUpPlan) Corroborated() bool { return p.res.Outcome == Corroborated }
 
+// ErrSeqExhausted is returned by CatchUpPlan.Merge when the catch-up
+// sequence is at its largest value and cannot be raised.
+var ErrSeqExhausted = errors.New("clock floor catch-up sequence exhausted")
+
 // Merge returns the encoded floor record the plan commits, given the record
 // stored now (nil for none), for use inside the transaction that commits the
 // grant the catch-up belongs to: the plan's floor, kept at or above the
@@ -475,7 +487,15 @@ func (p *CatchUpPlan) Corroborated() bool { return p.res.Outcome == Corroborated
 // stored record's, so a periodic save taken before this catch-up is
 // recognised as stale (CheckReplace). The plan's Result reports the floor as
 // merged.
+//
+// A sequence that cannot be raised (the plan's base or the stored record's
+// at the largest value) fails closed: the plan is aborted and an error
+// returned, never a wrapped sequence a stale save could then pass.
 func (p *CatchUpPlan) Merge(stored []byte) ([]byte, error) {
+	if p.baseSeq == math.MaxUint64 && !guard.Off(guard.ClockMergeSeqOverflow) {
+		p.Abort()
+		return nil, ErrSeqExhausted
+	}
 	p.next.Seq = p.baseSeq + 1
 	if stored != nil {
 		var old State
@@ -491,6 +511,10 @@ func (p *CatchUpPlan) Merge(stored []byte) ([]byte, error) {
 			}
 		}
 		if old.Corroborated && old.Seq >= p.next.Seq {
+			if old.Seq == math.MaxUint64 && !guard.Off(guard.ClockMergeSeqOverflow) {
+				p.Abort()
+				return nil, ErrSeqExhausted
+			}
 			p.next.Seq = old.Seq + 1
 		}
 	}
@@ -505,6 +529,7 @@ func (p *CatchUpPlan) Commit() {
 	p.end(func(f *Floor) {
 		f.cur = p.next
 		f.saved, f.lastSaveRaw, f.savedAlarms = p.next.Floor, p.raw, p.next.Alarms
+		f.staleSaves = 0
 	})
 }
 

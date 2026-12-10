@@ -631,6 +631,10 @@ in the operation store (record version 3), committed as described there.
   record. A periodic save carries the sequence of the state it was taken from, so a save
   taken before a catch-up committed is refused by the store as stale and the catch-up's
   record stays; the floor does not fail, and the next save writes the current state.
+  The refusals in a row are counted (`Status.StaleSaves`, not an alarm and not signed;
+  cleared by a save that goes through or a committed catch-up), and the daemon logs once
+  when the count reaches 3 and once when it clears. A catch-up whose sequence is at its
+  largest value is refused (`ErrSeqExhausted`) and its plan aborted, never wrapped.
 - **Verification.** Every grant certificate is verified at the later of the wall clock
   and the floor, computed when the grant is verified. A floor ahead of the wall clock by
   more than 5 minutes still refuses every grant (`clock_floor_ahead`).
@@ -685,7 +689,7 @@ Mutation guards: `clock-floor-verify-at-feff`, `clock-floor-derate`,
 `clock-corroboration-overdue`, `clock-uncorroborated-first`, `clock-catch-up-committed`,
 `time-sync-epoch-fenced`, `time-sync-refuses-attest-challenge`,
 `attest-refuses-time-challenge`, `clock-floor-stale-save-benign`,
-`clock-migrated-uncorroborated`, `clock-no-downtime-credit`, `clock-merge-never-lower`.
+`clock-migrated-uncorroborated`, `clock-no-downtime-credit`, `clock-merge-never-lower`, `clock-merge-seq-overflow`.
 
 Residuals of this build: the first catch-up of an enrolment is not budget-bounded, so a
 host and a manager whose clocks are wrong together at that moment set the floor wrong;
@@ -1852,6 +1856,14 @@ built by the agent with `--dev-host-helper=storage` from the
    fsynced as a raw image is; the publishing record holds the raw digest,
    and the entry records the raw image's own digest and size (and the
    source's size), so hits and the deep scrub check the converted bytes.
+
+One publish runs under a single deadline. Without a converter it is the
+download's total timeout (the image cap at 50 MB/s plus 10 minutes). With a
+converter it also covers the conversion and the hash of the output: the
+`maxVirtualBytes` cap at 50 MB/s (at most 24 hours) is added, so a large,
+mostly allocated image on a slow pool is not discarded on every retry for
+want of time. The deadline is bounded above (24 hours for the download and 24
+hours for the conversion, plus the 10 minutes).
 
 The entry's format (and a binding's READY image format) is the *source*
 format. The published file, and every disk cloned from it, is always raw:

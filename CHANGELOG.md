@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-11 14:00] - Review fixes: image publish deadline with a converter, visible stale clock floor saves, catch-up sequence overflow (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/storage/cache/fetch.go`, `cache_linux.go`, `options.go`: The default publish deadline of the image cache was the download's total timeout only, so with a converter the conversion and the hash of up to `maxVirtualBytes` of output ran inside it.
+  - A large, mostly allocated image on a slow pool could exceed it and be discarded on every retry.
+  - With a converter the default now adds the virtual size at 50 MB/s (at most 24 hours), consistent with the download's floor rate (`DefaultPublishDeadline`). An explicit deadline is kept.
+- `internal/agent/clockfloor/corroborated_floor.go`, `floor.go`, `internal/agent/daemon/floorstale.go`, `daemon.go`: Saves refused as stale after a catch-up were silent however often they repeated.
+  - The consecutive refusals are counted on the floor's status (`StaleSaves`; not an alarm, the signed alarm set is unchanged), and cleared by a save that goes through or a committed catch-up.
+  - The daemon logs once at warn level when the count reaches 3 and once when it clears.
+- `internal/agent/clockfloor/corroborated_floor.go`: `CatchUpPlan.Merge` incremented the catch-up sequence without an overflow check. A sequence at the largest value now fails closed: the plan is aborted and `ErrSeqExhausted` returned.
+
+### Changed
+- `internal/agent/internal/guard/guard.go`: New guard `clock-merge-seq-overflow`, killed by `TestCorroborated_MergeSeqExhausted`.
+- `docs/per-host-agent-development.md`: The publish deadline, the stale save count and the sequence refusal.
+
+### Why
+Three review notes on recently merged development-build changes: a deadline that could not be met for large converted images, a failure mode that stayed invisible, and an unchecked increment.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-11 10:00] - Clock floor of hosts in fencing mode: review fixes to saves racing catch-ups, carried-over floors and time synchronisation pacing (development builds only)
 **Author:** @wrkode (William Rizzo)
 

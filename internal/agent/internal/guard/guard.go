@@ -632,6 +632,9 @@ const (
 	// ClockMergeNeverLower: a catch-up's record never writes a floor below
 	// the stored one.
 	ClockMergeNeverLower Name = "clock-merge-never-lower"
+	// ClockMergeSeqOverflow: a catch-up whose sequence cannot be raised (it
+	// is at the largest value) is refused and its plan aborted.
+	ClockMergeSeqOverflow Name = "clock-merge-seq-overflow"
 
 	// PoolMarkerSeal: a pool marker decodes only when its seal and canonical form verify.
 	PoolMarkerSeal Name = "pool-marker-seal"
@@ -1502,7 +1505,7 @@ func All() []Name {
 		ClockFloorVerifyAtFeff, ClockFloorDerate, ClockFloorTickNoRebase, ClockFloorNoWallRaise, ClockCatchUpFresh, ClockCatchUpAgree,
 		ClockCatchUpBudget, ClockBudgetCap, ClockCorroborationOverdue, ClockUncorroboratedFirst, ClockCatchUpCommitted,
 		TimeSyncEpochFenced, TimeSyncRefusesAttestChallenge, AttestRefusesTimeChallenge, ClockFloorStaleSaveBenign,
-		ClockMigratedUncorroborated, ClockNoDowntimeCredit, ClockMergeNeverLower,
+		ClockMigratedUncorroborated, ClockNoDowntimeCredit, ClockMergeNeverLower, ClockMergeSeqOverflow,
 		PoolMarkerSeal, PoolEpochSameEpochOther, PoolEpochRenameLost, PoolEpochRepairCheck, PoolEpochJournalLost,
 		PoolEpochRolledBack, PoolAdminRootOnly, PoolRequiresEnrolment, PoolRegisterEmptyRoot, PoolRootOwner,
 		PoolMountRoot, PoolMountDevMatch, PoolFSType, PoolFSUUIDRequired, PoolUdevSingleMatch, PoolStableDevice,
