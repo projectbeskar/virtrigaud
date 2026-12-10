@@ -27,7 +27,7 @@ Three review notes on recently merged development-build changes: a deadline that
 ### Impact
 - [ ] Breaking change
 - [ ] Requires cluster rollout
-- [x] Development builds only
+- [ ] Config change only
 - [ ] Documentation only
 
 ## [2026-12-11 10:00] - Clock floor of hosts in fencing mode: review fixes to saves racing catch-ups, carried-over floors and time synchronisation pacing (development builds only)
