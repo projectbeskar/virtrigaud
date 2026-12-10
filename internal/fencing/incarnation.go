@@ -176,6 +176,17 @@ func (a *Authority) AppendGenerationAdvance(ctx context.Context, providerUID str
 		return LogRecord{}, fmt.Errorf("append generation advance: the authority runs at generation %d, not %d: %w",
 			a.gen(), adv.Generation, ErrLogGenerationConflict)
 	}
+	return a.appendAdvance(ctx, providerUID, adv)
+}
+
+// appendAdvance is AppendGenerationAdvance without requiring the authority to
+// run at adv.Generation: the restore executor keeps the authority at the old
+// generation until the Lease moves, and writes the advance (signed by the
+// new generation's issuer, which the custody prepared) explicitly.
+func (a *Authority) appendAdvance(ctx context.Context, providerUID string, adv GenerationAdvance) (LogRecord, error) {
+	if err := checkAdvance(adv); err != nil {
+		return LogRecord{}, fmt.Errorf("append generation advance: %w", err)
+	}
 	return a.appendLogRecord(ctx, providerUID, false, func(v view, h RecoveryHistory) (*LogRecord, *LogRecord, error) {
 		head := v.recs[len(v.recs)-1]
 		// A resumed call: the same advance anywhere in the current
@@ -198,7 +209,7 @@ func (a *Authority) AppendGenerationAdvance(ctx context.Context, providerUID str
 				adv.Generation, hg, ErrLogGenerationConflict)
 		}
 		cp := adv
-		return &LogRecord{Kind: LogRecordGenerationAdvance, Advance: &cp}, nil, nil
+		return &LogRecord{Kind: LogRecordGenerationAdvance, Generation: adv.Generation, Advance: &cp}, nil, nil
 	})
 }
 
@@ -296,6 +307,10 @@ type openOptions struct {
 	policy *RecoveryPolicy
 	// now is the manager's observation time for a new policy record.
 	now time.Time
+	// generation, when not 0, is the generation to open (default: the
+	// authority's); the restore executor keeps the authority at the old
+	// generation until the Lease moves.
+	generation uint64
 }
 
 // openIncarnation is OpenIncarnation with o.
@@ -305,6 +320,9 @@ func (a *Authority) openIncarnation(ctx context.Context, providerUID string, r I
 		return IncarnationOpened{}, fmt.Errorf("%w: this manager holds no current term", ErrRecoveryHistoryUnavailable)
 	}
 	g := a.gen()
+	if o.generation != 0 {
+		g = o.generation
+	}
 	mu := a.lockProvider(providerUID)
 	defer mu.Unlock()
 	for attempt := 0; attempt < maxHistoryAttempts; attempt++ {
@@ -359,14 +377,14 @@ func (a *Authority) openIncarnation(ctx context.Context, providerUID string, r I
 					ErrLogGenerationConflict)
 			}
 		default:
-			restore, err := a.checkOpen(v, head, r, jammedSurvey(jammed, o.survey))
+			restore, err := a.checkOpen(v, head, r, g, jammedSurvey(jammed, o.survey))
 			if err != nil {
 				return IncarnationOpened{}, err
 			}
 			if _, ok := a.cfg.Lock.Term(); !ok {
 				return IncarnationOpened{}, fmt.Errorf("%w: the term may have ended", ErrRecoveryHistoryUnavailable)
 			}
-			rec, err := a.cfg.Log.Append(ctx, LogRecord{Kind: LogRecordCeremony, InstallID: a.installHex, ProviderUID: providerUID,
+			rec, err := a.logAppend(ctx, v.recs, LogRecord{Kind: LogRecordCeremony, InstallID: a.installHex, ProviderUID: providerUID,
 				Position: LogPosition{Incarnation: g, Seq: 1}, Generation: g, TermNonce: nonce, Restore: &restore})
 			if errors.Is(err, ErrLogPositionTaken) {
 				continue
@@ -384,7 +402,7 @@ func (a *Authority) openIncarnation(ctx context.Context, providerUID string, r I
 		if _, ok := a.cfg.Lock.Term(); !ok {
 			return IncarnationOpened{}, fmt.Errorf("%w: the term may have ended", ErrRecoveryHistoryUnavailable)
 		}
-		rec, err := a.cfg.Log.Append(ctx, LogRecord{Kind: LogRecordCheckpoint, InstallID: a.installHex, ProviderUID: providerUID,
+		rec, err := a.logAppend(ctx, v.recs, LogRecord{Kind: LogRecordCheckpoint, InstallID: a.installHex, ProviderUID: providerUID,
 			Position: LogPosition{Incarnation: g, Seq: 2}, Generation: g, TermNonce: nonce, Checkpoint: &cp})
 		if errors.Is(err, ErrLogPositionTaken) {
 			continue
@@ -428,8 +446,7 @@ func (a *Authority) recheckOldHead(ctx context.Context, providerUID string, oldH
 // to write, naming head as the old head. With a survey of a jammed log
 // (survey not nil), the restore record acknowledges the survey's tails and
 // carries the request and the issuer certificate itself.
-func (a *Authority) checkOpen(v view, head LogRecord, r IncarnationRestore, survey *LogSurvey) (IncarnationRestore, error) {
-	g := a.gen()
+func (a *Authority) checkOpen(v view, head LogRecord, r IncarnationRestore, g uint64, survey *LogSurvey) (IncarnationRestore, error) {
 	sum := checkpointOf(v.recs)
 	if sum.ProviderRetired || (survey != nil && survey.Retired) {
 		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the Provider is retired: %w", g, ErrLogGenerationConflict)

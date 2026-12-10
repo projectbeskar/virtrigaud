@@ -77,6 +77,11 @@ type RestoreCustody interface {
 	// IssuerCertificate returns the custody's issuer certificate of
 	// generation g, loading it when the custody does not hold it yet.
 	IssuerCertificate(ctx context.Context, g uint64) (*x509.Certificate, error)
+	// PrepareRecordGeneration lets the ceremony's own records (restore
+	// records, their checkpoints, generation advances) be signed by
+	// generation g's issuer while every other record stays at the current
+	// record generation.
+	PrepareRecordGeneration(ctx context.Context, g uint64) error
 	// UseRecordGeneration makes authority log records signed by
 	// generation g's issuer.
 	UseRecordGeneration(ctx context.Context, g uint64) error
@@ -476,9 +481,14 @@ func (rr *restoreRun) advance(ctx context.Context, w *restoreWorld, consumed *Co
 		return rr.transient(infrav1alpha1.PhaseExecuting, err)
 	}
 
-	// Move the authority objects.
+	// Move the authority objects, then the authority itself and its
+	// record signing.
 	if err := x.moveAuthority(ctx, w, g); err != nil {
 		return rr.transient(infrav1alpha1.PhaseExecuting, err)
+	}
+	x.Authority.setGeneration(g)
+	if err := x.Custody.UseRecordGeneration(ctx, g); err != nil {
+		return rr.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("sign records at generation %d: %w", g, err))
 	}
 	rr.step(infrav1alpha1.StepAuthorityMoved)
 	if err := x.stop(pointAfterMarkers); err != nil {
@@ -612,21 +622,13 @@ func (rr *restoreRun) certify(ctx context.Context, w *restoreWorld, pl restorePl
 func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan, cert IssuerCertificate,
 	consumed *ConsumedRequest) (RecoveryEvaluation, bool) {
 	x, fr, g := rr.x, rr.fr, pl.g
-	// Every other log's floor record catches up with what it can absorb at
-	// the old generation (the issuer certification) before the authority
-	// moves: a generation advance is appended with the floor record left
-	// behind, which must not find the log already one record ahead.
-	for _, p := range w.others {
-		if x.Authority.gen() < g {
-			if err := x.Authority.catchUpFloor(ctx, p.UID); err != nil {
-				return rr.transient(infrav1alpha1.PhaseExecuting, err), false
-			}
-		}
+	// The authority and every ordinary record stay at the old generation
+	// until the Lease moves; only the ceremony's own records (the restore
+	// records, their checkpoints and the generation advances) are signed
+	// at g, which the custody prepares for.
+	if err := x.Custody.PrepareRecordGeneration(ctx, g); err != nil {
+		return rr.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("prepare records at generation %d: %w", g, err)), false
 	}
-	if err := x.Custody.UseRecordGeneration(ctx, g); err != nil {
-		return rr.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("sign records at generation %d: %w", g, err)), false
-	}
-	x.Authority.setGeneration(g)
 	pending := false
 	for _, p := range w.restored {
 		_, opened, err := w.openedAt(p.UID, g)
@@ -678,7 +680,7 @@ func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan,
 		}
 		restore := IncarnationRestore{Action: CauseAuthorityRestore, CounterFloor: floor, VerifiedCurrent: !pl.margin,
 			ExcludedHosts: excluded, IssuerCertDigest: cert.Digest, Request: *consumed}
-		o := openOptions{now: x.clock()}
+		o := openOptions{now: x.clock(), generation: g}
 		if s := w.surveys[p.UID]; s.Jam != nil {
 			o.survey = &s
 		} else {
@@ -699,7 +701,7 @@ func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan,
 		}
 		adv := GenerationAdvance{Generation: g, Cause: CauseAuthorityRestore, CauseRequestUID: w.uid, VerifiedCurrent: !pl.margin,
 			IssuerCertDigest: cert.Digest}
-		if _, err := x.Authority.AppendGenerationAdvance(ctx, p.UID, adv); err != nil {
+		if _, err := x.Authority.appendAdvance(ctx, p.UID, adv); err != nil {
 			return rr.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("advance Provider %s/%s's log to generation %d: %w",
 				p.Namespace, p.Name, g, err)), false
 		}

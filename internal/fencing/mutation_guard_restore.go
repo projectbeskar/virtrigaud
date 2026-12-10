@@ -84,6 +84,27 @@ const (
 	// guardExecCurrentAtOpen: a generation without the margin opens only
 	// logs whose heads are still verified current.
 	guardExecCurrentAtOpen mutationGuard = "fencing-exec-current-at-open"
+	// guardAppendAtLogGeneration: every append carries the log's current
+	// generation (only an advance or a restore record raises it).
+	guardAppendAtLogGeneration mutationGuard = "fencing-append-at-log-generation"
+	// guardExecFreshGeneration: an issuer ConfigMap bound to the request
+	// is accepted only for the generation the executor itself proposes.
+	guardExecFreshGeneration mutationGuard = "fencing-exec-fresh-generation"
+	// guardExecOneCeremony: no request is consumed while another
+	// request's ceremony is in progress.
+	guardExecOneCeremony mutationGuard = "fencing-exec-one-ceremony"
+	// guardExecTakenNames: every well-formed issuer ConfigMap name is a
+	// taken generation, whether its certificate verifies or not.
+	guardExecTakenNames mutationGuard = "fencing-exec-taken-names"
+	// guardTailAckExact: an acknowledged tail covers only the sequence
+	// numbers it lists, not the gaps between them.
+	guardTailAckExact mutationGuard = "fencing-tail-ack-exact"
+	// guardExecFloorNotBehind: the ceremony never moves a floor record's
+	// applied position back.
+	guardExecFloorNotBehind mutationGuard = "fencing-exec-floor-not-behind"
+	// guardExecCertBeforeNotAfter: an issuer ConfigMap created after the
+	// request's notAfter is refused.
+	guardExecCertBeforeNotAfter mutationGuard = "fencing-exec-cert-before-not-after"
 )
 
 // restoreMutationGuards lists the guards declared in this file.
@@ -93,5 +114,6 @@ func restoreMutationGuards() []mutationGuard {
 		guardExecGenerationAboveEvidence, guardExecReplayRevocations, guardExecFloorTests, guardExecLeaseTests,
 		guardExecAPIServiceLocal, guardExecAPIServiceSettled, guardExecAPIServiceSameRV, guardExecOthersHealthy,
 		guardExecUnverifiedAcknowledged, guardExecCertBinding, guardExecCertKeyMatchesCustody, guardExecCertOnce,
-		guardExecCurrentAtOpen}
+		guardExecCurrentAtOpen, guardAppendAtLogGeneration, guardExecFreshGeneration, guardExecOneCeremony,
+		guardExecTakenNames, guardTailAckExact, guardExecFloorNotBehind, guardExecCertBeforeNotAfter}
 }

@@ -50,32 +50,6 @@ const (
 	HostReasonExcluded = "ExcludedFromCeremony"
 )
 
-// catchUpFloor raises providerUID's floor record's applied position over a
-// record one past it whose effect needs nothing (absorbFirst), so that an
-// append that leaves the floor record for later (a generation advance) does
-// not find the log ahead. It needs a current term.
-func (a *Authority) catchUpFloor(ctx context.Context, providerUID string) error {
-	mu := a.lockProvider(providerUID)
-	defer mu.Unlock()
-	for attempt := 0; attempt < maxHistoryAttempts; attempt++ {
-		v, err := a.readHistory(ctx, providerUID)
-		if err != nil {
-			return err
-		}
-		if len(v.recs) == 0 || !v.floor.exists {
-			return nil
-		}
-		head := v.recs[len(v.recs)-1]
-		if head.Position != v.floor.applied.Next() || !a.absorbFirst(head, v) {
-			return nil
-		}
-		if st, retry, failed := a.patchFloor(ctx, providerUID, v.floor, v.floor.issued, head.Position); failed && !retry {
-			return fmt.Errorf("%w: %s", ErrRecoveryHistoryUnavailable, st.Message)
-		}
-	}
-	return fmt.Errorf("%w: the floor record kept moving", ErrRecoveryHistoryUnavailable)
-}
-
 // replayHistory retires, for every restored Provider, every revoked
 // enrolment id its log names in any version of any record, incarnation or
 // checkpoint (tail revocations included), and notes them as revoked; it

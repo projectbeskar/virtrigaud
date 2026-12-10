@@ -357,11 +357,14 @@ func (a *Authority) appendLogRecordLocked(ctx context.Context, providerUID strin
 			return LogRecord{}, nil
 		}
 		rec.InstallID, rec.ProviderUID, rec.Position = a.installHex, providerUID, head.Position.Next()
-		rec.Generation, rec.TermNonce = a.gen(), nonce
+		if rec.Generation == 0 {
+			rec.Generation = a.gen()
+		}
+		rec.TermNonce = nonce
 		if _, ok := a.cfg.Lock.Term(); !ok {
 			return LogRecord{}, fmt.Errorf("%w: the term may have ended", ErrRecoveryHistoryUnavailable)
 		}
-		out, err := a.cfg.Log.Append(ctx, *rec)
+		out, err := a.logAppend(ctx, v.recs, *rec)
 		if errors.Is(err, ErrLogPositionTaken) {
 			continue
 		}

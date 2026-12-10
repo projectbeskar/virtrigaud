@@ -606,7 +606,7 @@ func (a *Authority) attempt(ctx context.Context, providerUID, nonce string) (Sta
 	if _, ok := a.cfg.Lock.Term(); !ok {
 		return held(HeldNotLeader, "the term may have ended"), false
 	}
-	reserved, err := a.cfg.Log.Append(ctx, LogRecord{
+	reserved, err := a.logAppend(ctx, v.recs, LogRecord{
 		Kind: LogRecordReserve, InstallID: a.installHex, ProviderUID: providerUID, Position: head.Position.Next(),
 		Generation: a.gen(), Counter: c, TermNonce: nonce,
 	})
@@ -814,7 +814,7 @@ func (a *Authority) initialise(ctx context.Context, providerUID, nonce string, v
 		if _, ok := a.cfg.Lock.Term(); !ok {
 			return held(HeldNotLeader, "the term may have ended"), false
 		}
-		g, err := a.cfg.Log.Append(ctx, LogRecord{
+		g, err := a.logAppend(ctx, v.recs, LogRecord{
 			Kind: LogRecordGenesis, InstallID: a.installHex, ProviderUID: providerUID,
 			Position: LogPosition{Incarnation: a.gen(), Seq: 1}, Generation: a.gen(), TermNonce: nonce,
 		})
@@ -1130,7 +1130,7 @@ func (a *Authority) Retire(ctx context.Context, providerUID string) error {
 		return errors.New("retire Provider: queued revocations must be written to the authority log first; evaluate the Provider first")
 	}
 	at := head.Position.Next()
-	if _, err := a.cfg.Log.Append(ctx, LogRecord{
+	if _, err := a.logAppend(ctx, v.recs, LogRecord{
 		Kind: LogRecordRetireProvider, InstallID: a.installHex, ProviderUID: providerUID, Position: at,
 		Generation: a.gen(), TermNonce: nonce,
 	}); err != nil {

@@ -45,6 +45,7 @@ import (
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 )
 
@@ -58,6 +59,7 @@ type testCustody struct {
 	mu    sync.Mutex
 	held  map[uint64]bool
 	rec   uint64
+	next  uint64
 	grant uint64
 	// grantMoves counts UseGrantGeneration calls.
 	grantMoves int
@@ -86,9 +88,36 @@ func (c *testCustody) RecordGeneration() uint64 {
 	return c.rec
 }
 
-// SignAuthorityRecord signs with the record generation's issuer.
+// SignsRecordsAt reports whether the custody signs records at g: its
+// record generation, or the prepared next one.
+func (c *testCustody) SignsRecordsAt(g uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return g == c.rec || (c.next != 0 && g == c.next)
+}
+
+// SignAuthorityRecord signs with the issuer of the record's generation, when
+// the custody signs at it.
 func (c *testCustody) SignAuthorityRecord(ctx context.Context, input []byte) ([]byte, []byte, error) {
-	return c.f.genSigner(c.t, c.RecordGeneration()).SignAuthorityRecord(ctx, input)
+	m, err := operation.AuthorityRecordOfInput(input)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !c.SignsRecordsAt(m.GetAuthorityGeneration()) {
+		return nil, nil, fmt.Errorf("custody does not sign records at generation %d", m.GetAuthorityGeneration())
+	}
+	return c.f.genSigner(c.t, m.GetAuthorityGeneration()).SignAuthorityRecord(ctx, input)
+}
+
+// PrepareRecordGeneration implements RestoreCustody.
+func (c *testCustody) PrepareRecordGeneration(ctx context.Context, g uint64) error {
+	if _, err := c.IssuerCertificate(ctx, g); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.next = g
+	c.mu.Unlock()
+	return nil
 }
 
 // IssuerCertificate implements RestoreCustody.
@@ -108,7 +137,7 @@ func (c *testCustody) UseRecordGeneration(ctx context.Context, g uint64) error {
 		return err
 	}
 	c.mu.Lock()
-	c.rec = g
+	c.rec, c.next = g, 0
 	c.mu.Unlock()
 	return nil
 }
@@ -128,7 +157,7 @@ func (c *testCustody) UseGrantGeneration(ctx context.Context, g uint64) error {
 // restart is the custody of a restarted manager: it runs at generation g.
 func (c *testCustody) restart(g uint64) {
 	c.mu.Lock()
-	c.rec, c.grant = g, g
+	c.rec, c.grant, c.next = g, g, 0
 	c.mu.Unlock()
 }
 
@@ -221,7 +250,9 @@ func (f *restoreFixture) start(g uint64) {
 	becomeLeader(f.t, l)
 	f.lock = l
 	f.custody.restart(g)
-	f.auth = logAuthority(f.t, f.admin, l, f.olog, nil, nil)
+	f.auth = logAuthority(f.t, f.admin, l, f.olog, nil, func(c *Config) {
+		c.RevocationEffect = func(context.Context, string, Revocation) error { return nil }
+	})
 	ns := f.ns
 	f.x = &RestoreExecutor{Authority: f.auth, Surveyor: f.olog, Custody: f.custody,
 		Issuers: IssuerVerifier{Anchors: []*x509.Certificate{f.log.anchor.cert}, TrustDomain: testAuthorityTD, InstallID: testInstallID},

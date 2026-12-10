@@ -738,7 +738,7 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 	switch {
 	case rec.InstallID != l.installHex:
 		return LogRecord{}, errors.New("authority log: the record names another install")
-	case rec.Generation != recordGeneration(l.cfg.Signer):
+	case !signsAt(l.cfg.Signer, rec.Generation):
 		return LogRecord{}, fmt.Errorf("authority log: the record's generation %d is not the signer's %d", rec.Generation,
 			recordGeneration(l.cfg.Signer))
 	case rec.Position.Incarnation == 0 || rec.Position.Seq == 0 || rec.ProviderUID == "":
@@ -827,6 +827,22 @@ func recordGeneration(s operation.AuthorityRecordSigner) uint64 {
 		return r.RecordGeneration()
 	}
 	return s.AuthorityGeneration()
+}
+
+// preparedGenerationSource is a record signer that can also sign the
+// ceremony records of a prepared next generation (the custody signer during
+// a restore ceremony).
+type preparedGenerationSource interface {
+	// SignsRecordsAt reports whether it signs records at generation g.
+	SignsRecordsAt(g uint64) bool
+}
+
+// signsAt reports whether s signs records at generation g.
+func signsAt(s operation.AuthorityRecordSigner, g uint64) bool {
+	if p, ok := s.(preparedGenerationSource); ok {
+		return p.SignsRecordsAt(g)
+	}
+	return g == recordGeneration(s)
 }
 
 // digestAt is the digest of the record at before (the record an append
