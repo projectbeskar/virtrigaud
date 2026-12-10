@@ -1853,6 +1853,14 @@ built by the agent with `--dev-host-helper=storage` from the
    and the entry records the raw image's own digest and size (and the
    source's size), so hits and the deep scrub check the converted bytes.
 
+One publish runs under a single deadline. Without a converter it is the
+download's total timeout (the image cap at 50 MB/s plus 10 minutes). With a
+converter it also covers the conversion and the hash of the output: the
+`maxVirtualBytes` cap at 50 MB/s (at most 24 hours) is added, so a large,
+mostly allocated image on a slow pool is not discarded on every retry for
+want of time. The deadline is bounded above (24 hours for the download and 24
+hours for the conversion, plus the 10 minutes).
+
 The entry's format (and a binding's READY image format) is the *source*
 format. The published file, and every disk cloned from it, is always raw:
 a converted image's bytes are raw and guest-controlled, so any consumer must

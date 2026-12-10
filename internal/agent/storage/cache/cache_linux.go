@@ -228,9 +228,6 @@ func openWith(o Options, h hooks) (*Cache, error) {
 	if o.AbandonGrace <= 0 {
 		o.AbandonGrace = DefaultAbandonGrace
 	}
-	if o.PublishDeadline <= 0 {
-		o.PublishDeadline = DefaultTotalTimeout(o.Fetcher.MaxBytes())
-	}
 	if o.HeadroomBytes == 0 {
 		o.HeadroomBytes = DefaultHeadroomBytes
 	}
@@ -242,6 +239,9 @@ func openWith(o Options, h hooks) (*Cache, error) {
 	}
 	if o.MaxVirtualBytes == 0 {
 		o.MaxVirtualBytes = DefaultMaxVirtualBytes
+	}
+	if o.PublishDeadline <= 0 {
+		o.PublishDeadline = DefaultPublishDeadline(o.Fetcher.MaxBytes(), o.MaxVirtualBytes, o.Converter != nil)
 	}
 	if o.Now == nil {
 		o.Now = time.Now

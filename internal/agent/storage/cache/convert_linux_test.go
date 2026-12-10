@@ -522,3 +522,40 @@ func TestDup(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, bytes.Equal(got, []byte("x")))
 }
+
+// TestPublishDeadlineDefault: the default publish deadline is the download's
+// total timeout, plus, with a converter, the conversion and hash of the
+// virtual size at the floor rate, bounded at 24 hours; an explicit deadline
+// is kept.
+func TestPublishDeadlineDefault(t *testing.T) {
+	const maxImage = DefaultMaxImageBytes
+	base := DefaultTotalTimeout(maxImage)
+	conv := func(virtual uint64) time.Duration { return time.Duration(virtual/convertFloorRate) * time.Second }
+
+	assert.Equal(t, base, DefaultPublishDeadline(maxImage, DefaultMaxVirtualBytes, false), "no converter: the download only")
+	assert.Equal(t, base+conv(DefaultMaxVirtualBytes), DefaultPublishDeadline(maxImage, DefaultMaxVirtualBytes, true))
+	assert.Greater(t, DefaultPublishDeadline(maxImage, DefaultMaxVirtualBytes, true), base)
+	assert.Equal(t, base+24*time.Hour, DefaultPublishDeadline(maxImage, 1<<62, true), "bounded above")
+
+	tests := []struct {
+		name string
+		conv bool
+		set  time.Duration
+		want time.Duration
+	}{
+		{"no converter", false, 0, base},
+		{"converter", true, 0, base + conv(DefaultMaxVirtualBytes)},
+		{"explicit", true, time.Minute, time.Minute},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newCx(t)
+			if tc.conv {
+				x.o.Converter = &fakeConverter{x: x, started: make(chan struct{})}
+			}
+			x.o.PublishDeadline = tc.set
+			x.open()
+			assert.Equal(t, tc.want, x.c.o.PublishDeadline)
+		})
+	}
+}

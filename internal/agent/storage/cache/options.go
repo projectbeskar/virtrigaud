@@ -212,8 +212,9 @@ type Options struct {
 	// AbandonGrace is how long a download runs with no waiter before it is
 	// abandoned; 0 means DefaultAbandonGrace.
 	AbandonGrace time.Duration
-	// PublishDeadline bounds one publish; 0 means the fetcher's
-	// DefaultTotalTimeout for its cap.
+	// PublishDeadline bounds one publish; 0 means DefaultPublishDeadline:
+	// the fetcher's DefaultTotalTimeout for its cap, plus, with a Converter,
+	// the conversion and hash of MaxVirtualBytes.
 	PublishDeadline time.Duration
 	// HeadroomBytes is the free space a download must leave beyond its
 	// reservation; 0 means DefaultHeadroomBytes.

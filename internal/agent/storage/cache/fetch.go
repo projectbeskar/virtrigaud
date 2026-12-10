@@ -71,6 +71,28 @@ func DefaultTotalTimeout(maxBytes uint64) time.Duration {
 	return time.Duration(secs)*time.Second + fixedSlack // #nosec G115 -- bounded above
 }
 
+// convertFloorRate is the slowest rate the default publish deadline allows
+// for converting and hashing a converted image's output (the same 50 MB/s as
+// floorRate), per byte of the virtual size.
+const convertFloorRate = floorRate
+
+// DefaultPublishDeadline returns the default time one publish may take: the
+// download's DefaultTotalTimeout(maxImageBytes) and, when a converter is set
+// (converter true), the conversion and the hash of up to maxVirtualBytes of
+// output at 50 MB/s. The conversion term is bounded at 24 hours, so the
+// whole deadline never exceeds 48 hours plus the fixed slack.
+func DefaultPublishDeadline(maxImageBytes, maxVirtualBytes uint64, converter bool) time.Duration {
+	d := DefaultTotalTimeout(maxImageBytes)
+	if !converter {
+		return d
+	}
+	secs := maxVirtualBytes / convertFloorRate
+	if secs > uint64(24*time.Hour/time.Second) {
+		secs = uint64(24 * time.Hour / time.Second)
+	}
+	return d + time.Duration(secs)*time.Second // #nosec G115 -- bounded above
+}
+
 // Resolver resolves a host name. *net.Resolver satisfies it.
 type Resolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
