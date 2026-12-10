@@ -1134,11 +1134,13 @@ New methods and messages, in [`authority.proto`](../proto/provider/v1/authority.
 | `HostAuthority.Activate` | `ActivateRequest` (`target_host_id` 1, `answer_nonce` 2, `grant` 3, `authority_record` 4, `after_op_id` 5) → `AuthorityResponse`. The page cursor `after_op_id` is not covered by the grant; the signed answer echoes it in `AuthorityAnswer.after_op_id_echo`, and a verifier must refuse an answer whose echo differs, so a Provider cannot rewrite the cursor to skip inherited operations. |
 | `HostAuthority.Admin` | `AdminRequest` (1–3 as above, `authority_record` 4) → `AuthorityResponse`. |
 | `HostAuthority.TimeSync` | `TimeSyncRequest` (1–3 as above) → `AuthorityResponse`. |
-| `EALRecord` | One record of the external authority log (fields 1–16, and a `payload` oneof at 20 and 21), carried as a `SignedBlob` of body type `provider.v1.EALRecord`. |
+| `EALRecord` | One record of the external authority log (fields 1–16, and a `payload` oneof at 20, 21 and 22), carried as a `SignedBlob` of body type `provider.v1.EALRecord`. |
 | `EALRecordKind` | What a record records (values 0–15): `GENESIS`, `RESERVE`, `CHECKPOINT`, `CEREMONY`, `GENERATION_ADVANCE`, `REVOKE_HOST`, `RETIRE_PROVIDER`, `ENROL`, `REENROL`, `PIN_CHANGE`, `REQUEST_CONSUMED`, `RECOVERY_POLICY`, `GENERATION_BATCH_OPEN`, `GENERATION_BATCH_CLOSE`, `ISSUER_CERTIFIED`. |
 | `EALApproval` | One approval of the request a record executes, naming the approver only by digest (fields 1–3). |
 | `GenerationAdvance` | The payload of a generation advance (fields 1–4). |
-| `EALCheckpoint` | The payload of a checkpoint (fields 1–6): the head it summarises, the highest counter and generation, the revoked enrolments and the retired flag. |
+| `EALCheckpoint` | The payload of a checkpoint (fields 1–8): the head it summarises, the highest counter and generation, the revoked enrolments, the retired flag, the uids of every consumed recovery request (7, ascending) and the newest recovery policy (8). Fields 7 and 8 are additive; a checkpoint written without them summarises a log that held neither kind. |
+| `RecoveryPolicy` | The payload of a recovery policy record (`EALRecord.payload` field 22, and `EALCheckpoint` field 8): the policy's objects (1) and when it took force (`effective_since`, 2). See [fencing-recovery-requests.md](fencing-recovery-requests.md#the-recovery-policy-and-its-continuity). |
+| `RecoveryPolicyObject` | One object of a recovery policy (fields 1–4): `role`, `name`, `uid`, `generation`. |
 
 An authority log record is signed by the manager's authority, not by a host. Its
 signature input is framed as a host answer's (see
@@ -1155,7 +1157,8 @@ No host emits them. At `grant_version` 3, the closed set of
 `REQUEST_CONSUMED` and `HW_REGRESSED`, alongside today's lower-case values.
 
 Not reserved here: the payloads of the other record kinds (the ceremony record
-among them) and the signed time proof that ends clock probation. They are added later,
+among them; a consumed request record carries no payload: its request uid, spec
+digest and approver list are fields 13–15) and the signed time proof that ends clock probation. They are added later,
 at unused numbers (the `payload` oneof of `EALRecord`, field 4 of `TimeSyncRequest`),
 without renumbering anything above.
 

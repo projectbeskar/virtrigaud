@@ -27,6 +27,7 @@ For full documentation see the [documentation index](../docs/README.md).
 | [vmimage-prepare-on-create.yaml](vmimage-prepare-on-create.yaml) | VMImage (libvirt URL source) + VirtualMachine showing the prepare-on-create flow (ADR-0005) |
 | [vmimage-cloudhypervisor-http.yaml](vmimage-cloudhypervisor-http.yaml) | VMImage with an `http` source (`url`, `format`, SHA-256 `checksum`) for the development-only Cloud Hypervisor Provider, the only provider that acts on `source.http` (see [docs/image-preparation.md](../docs/image-preparation.md#cloud-hypervisor-sourcehttp)) |
 | [vmclone-basic.yaml](vmclone-basic.yaml) | `VMClone` of an existing VirtualMachine on the same provider |
+| [fencing-recovery-request.yaml](fencing-recovery-request.yaml) | `FencingRecoveryRequest` and `FencingRecoveryApproval` (`infra.virtrigaud.io/v1alpha1`, development builds only: installed only with the chart's development fencing values; see [docs/fencing-recovery-requests.md](../docs/fencing-recovery-requests.md)) |
 | [vmnetwork-app.yaml](vmnetwork-app.yaml) | VMNetworkAttachment configuration |
 
 ## Provider Examples
@@ -129,6 +130,7 @@ examples/
 ├── vmclone-basic.yaml
 ├── vmimage-prepare-on-create.yaml
 ├── vmimage-cloudhypervisor-http.yaml
+├── fencing-recovery-request.yaml   # v1alpha1, development builds only
 ├── provider-libvirt-clustered.yaml, hostpool-clustered.yaml, host-libvirt-clustered-first-vm.yaml
 ├── shared-provider-consumer-namespaces.yaml
 ├── disk-sizing-examples.yaml
