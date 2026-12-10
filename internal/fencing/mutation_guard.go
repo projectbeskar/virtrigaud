@@ -433,7 +433,7 @@ const (
 
 // mutationGuards lists every fencing mutation guard.
 func mutationGuards() []mutationGuard {
-	return []mutationGuard{guardLeaseRenewTests, guardFloorFirst, guardInitMarkerExclusive, guardUninitialisedHold,
+	return append([]mutationGuard{guardLeaseRenewTests, guardFloorFirst, guardInitMarkerExclusive, guardUninitialisedHold,
 		guardLogHeadCompare, guardAbsorbOnlyOne, guardRegionGuard, guardTermLocal, guardEpochTests, guardFloorTests, guardEpochPlaceholder, guardLeaseLostHold, guardFloorCoversLog,
 		guardAbsorbForeign, guardRotateUnknownTerm, guardPlaceholderRV, guardLogGraceBound, guardLogGraceApplied,
 		guardFloorDrawCommitted, guardNoAcquireInGrace, guardLogExtendOnly, guardQualifyObjectLock, guardQualifyNoGovernance,
@@ -463,5 +463,5 @@ func mutationGuards() []mutationGuard {
 		guardProposedAboveCertified, guardProposedWithinMargin, guardRecoveryCRDShape, guardSpecDigestCanonical,
 		guardRecoverySAREvaluationErrorTransient, guardLogRecordTrustDomain, guardRecordIssuerDigestIsSigner,
 		guardIssuerCertExtensions, guardAdvanceIssuerCertified, guardRestoreIssuerCertified, guardRestoreRequestConsumed,
-		guardRestoreOldHeadIsPrevious, guardLogOldIncarnationTail, guardOpenIncarnationRecheck, guardIssuerConfigMapBinding}
+		guardRestoreOldHeadIsPrevious, guardLogOldIncarnationTail, guardOpenIncarnationRecheck, guardIssuerConfigMapBinding}, restoreMutationGuards()...)
 }

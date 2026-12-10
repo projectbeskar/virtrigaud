@@ -133,8 +133,25 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 		case LogRecordReserve:
 			cp.HighestCounter = max(cp.HighestCounter, r.Counter)
 		case LogRecordCeremony:
-			if r.Restore != nil {
-				cp.HighestCounter = max(cp.HighestCounter, r.Restore.CounterFloor)
+			if rs := r.Restore; rs != nil {
+				cp.HighestCounter = max(cp.HighestCounter, rs.CounterFloor)
+				// A restore record consumes its request and names its
+				// generation's issuer certificate itself (the record a
+				// jammed log could not take as separate records), and its
+				// acknowledged tails' revocations stay effective.
+				consumed[rs.Request.RequestUID] = true
+				g := r.Position.Incarnation
+				if _, ok := certified[g]; !ok {
+					certified[g] = IssuerCertification{Generation: g, CertificateDigest: rs.IssuerCertDigest,
+						CauseRequestUID: rs.Request.RequestUID, CauseSpecDigest: rs.Request.SpecDigest}
+				}
+				if !mutationOff(guardTailRevocationsCarried) {
+					for _, t := range rs.AcknowledgedTails {
+						for _, id := range t.RevokedEnrolments {
+							revoked[id] = true
+						}
+					}
+				}
 			}
 		case LogRecordIssuerCertified:
 			if r.Certified != nil {

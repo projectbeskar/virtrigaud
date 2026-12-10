@@ -109,6 +109,14 @@ func historyOf(recs []LogRecord) RecoveryHistory {
 			if r.Certified != nil {
 				h.Certified[r.Certified.Generation] = r.Certified.CertificateDigest
 			}
+		case LogRecordCeremony:
+			if rs := r.Restore; rs != nil {
+				h.Consumed[rs.Request.RequestUID] = true
+				h.ConsumedSpec[rs.Request.RequestUID] = rs.Request.SpecDigest
+				if _, ok := h.Certified[r.Position.Incarnation]; !ok {
+					h.Certified[r.Position.Incarnation] = rs.IssuerCertDigest
+				}
+			}
 		case LogRecordRequestConsumed:
 			if r.Consumed != nil {
 				h.Consumed[r.Consumed.RequestUID] = true

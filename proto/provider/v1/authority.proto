@@ -303,6 +303,32 @@ message AuthorityRestore {
   // issuer_cert_digest is the SHA-256 digest of the DER certificate of the
   // new generation's issuer.
   bytes issuer_cert_digest = 6;
+  // acknowledged_tails are the ranges of an older incarnation's keys after
+  // a head that the ceremony found and acknowledges: records a deposed
+  // writer left after the head a newer incarnation chained to, or the
+  // objects of a jammed log after its last valid record. A read of the log
+  // no longer jams on a key in an acknowledged range; the valid revocations
+  // found there stay effective and are carried forward by the checkpoint
+  // that follows this record. At most one range per incarnation, in
+  // ascending incarnation order.
+  repeated EALAcknowledgedTail acknowledged_tails = 7;
+}
+
+// EALAcknowledgedTail is a range of keys of one older incarnation, after a
+// head, that a restore record acknowledges.
+message EALAcknowledgedTail {
+  // generation is the incarnation the range lies in, below the restore
+  // record's own.
+  uint64 generation = 1;
+  // after_seq is the sequence number the range follows: the head a newer
+  // incarnation chained to, or the last valid record of a jammed log (0
+  // when the whole incarnation is acknowledged).
+  uint64 after_seq = 2;
+  // last_seq is the last sequence number of the range, above after_seq.
+  uint64 last_seq = 3;
+  // revoked_enrolment_ids are the 16-byte enrolment identifiers of the
+  // valid revocations found in the range, in ascending order.
+  repeated bytes revoked_enrolment_ids = 4;
 }
 
 // EALCheckpoint is the payload of an EAL_RECORD_KIND_CHECKPOINT record: a

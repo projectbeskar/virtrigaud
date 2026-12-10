@@ -43,6 +43,11 @@ const (
 	maxExcludedHosts = 256
 	// maxHostNameLen bounds an excluded host name.
 	maxHostNameLen = 253
+	// maxAcknowledgedTails bounds a restore record's acknowledged tails.
+	maxAcknowledgedTails = 64
+	// maxTailRevocations bounds the revocations one acknowledged tail
+	// carries.
+	maxTailRevocations = 1 << 16
 )
 
 // advanceCauses are the causes a generation advance may name.
@@ -175,7 +180,78 @@ func checkRestore(r IncarnationRestore, pos LogPosition) error {
 	if _, err := decodeDigest("issuer certificate digest", r.IssuerCertDigest); err != nil {
 		return err
 	}
+	if err := checkAckTails(r.AcknowledgedTails, pos); err != nil {
+		return err
+	}
 	return checkConsumed(r.Request)
+}
+
+// checkAckTails refuses acknowledged tails that are not ranges of older
+// incarnations than pos's, one per incarnation in ascending order, each
+// non-empty and carrying distinct revoked enrolment ids in order.
+func checkAckTails(tails []AcknowledgedTail, pos LogPosition) error {
+	if len(tails) > maxAcknowledgedTails {
+		return fmt.Errorf("%w: a restore record acknowledges too many tails", errRecordInvalid)
+	}
+	for i, t := range tails {
+		if t.Incarnation == 0 || t.Incarnation >= pos.Incarnation || t.LastSeq <= t.AfterSeq ||
+			(i > 0 && tails[i-1].Incarnation >= t.Incarnation) {
+			return fmt.Errorf("%w: a restore record's acknowledged tails are not ranges of older incarnations in order", errRecordInvalid)
+		}
+		if len(t.RevokedEnrolments) > maxTailRevocations {
+			return fmt.Errorf("%w: an acknowledged tail carries too many revocations", errRecordInvalid)
+		}
+		for j, id := range t.RevokedEnrolments {
+			if b, err := decodeHexID("revoked enrolment id", id); err != nil || len(b) != recordIDLen ||
+				(j > 0 && t.RevokedEnrolments[j-1] >= id) {
+				return fmt.Errorf("%w: an acknowledged tail's revocations are not distinct enrolment ids in order", errRecordInvalid)
+			}
+		}
+	}
+	return nil
+}
+
+// tailMessages converts acknowledged tails.
+func tailMessages(tails []AcknowledgedTail) ([]*providerv1.EALAcknowledgedTail, error) {
+	out := make([]*providerv1.EALAcknowledgedTail, 0, len(tails))
+	for _, t := range tails {
+		m := &providerv1.EALAcknowledgedTail{Generation: t.Incarnation, AfterSeq: t.AfterSeq, LastSeq: t.LastSeq}
+		for _, id := range t.RevokedEnrolments {
+			b, err := decodeHexID("revoked enrolment id", id)
+			if err != nil {
+				return nil, err
+			}
+			m.RevokedEnrolmentIds = append(m.RevokedEnrolmentIds, b)
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// tailsOf converts decoded acknowledged tails (checked by checkRestore).
+func tailsOf(ms []*providerv1.EALAcknowledgedTail) []AcknowledgedTail {
+	var out []AcknowledgedTail
+	for _, m := range ms {
+		t := AcknowledgedTail{Incarnation: m.GetGeneration(), AfterSeq: m.GetAfterSeq(), LastSeq: m.GetLastSeq()}
+		for _, b := range m.GetRevokedEnrolmentIds() {
+			t.RevokedEnrolments = append(t.RevokedEnrolments, hex.EncodeToString(b))
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// cloneTails returns a deep copy of tails.
+func cloneTails(tails []AcknowledgedTail) []AcknowledgedTail {
+	if tails == nil {
+		return nil
+	}
+	out := make([]AcknowledgedTail, len(tails))
+	for i, t := range tails {
+		out[i] = t
+		out[i].RevokedEnrolments = slices.Clone(t.RevokedEnrolments)
+	}
+	return out
 }
 
 // restoreMessage converts a restore record's payload; the request goes into
@@ -188,10 +264,14 @@ func restoreMessage(r IncarnationRestore, pos LogPosition) (*providerv1.Authorit
 	if err != nil {
 		return nil, err
 	}
+	tails, err := tailMessages(r.AcknowledgedTails)
+	if err != nil {
+		return nil, err
+	}
 	return &providerv1.AuthorityRestore{
 		Action: r.Action, CounterFloor: r.CounterFloor, VerifiedCurrent: r.VerifiedCurrent,
 		OldHead:       &providerv1.EALPosition{Generation: r.OldHead.Incarnation, Seq: r.OldHead.Seq},
-		ExcludedHosts: slices.Clone(r.ExcludedHosts), IssuerCertDigest: d,
+		ExcludedHosts: slices.Clone(r.ExcludedHosts), IssuerCertDigest: d, AcknowledgedTails: tails,
 	}, nil
 }
 
@@ -209,7 +289,7 @@ func restoreOf(m *providerv1.EALRecord, pos LogPosition) (*IncarnationRestore, e
 		Action: p.GetAction(), CounterFloor: p.GetCounterFloor(), VerifiedCurrent: p.GetVerifiedCurrent(),
 		OldHead:       LogPosition{Incarnation: p.GetOldHead().GetGeneration(), Seq: p.GetOldHead().GetSeq()},
 		ExcludedHosts: slices.Clone(p.GetExcludedHosts()), IssuerCertDigest: hex.EncodeToString(p.GetIssuerCertDigest()),
-		Request: *c,
+		Request: *c, AcknowledgedTails: tailsOf(p.GetAcknowledgedTails()),
 	}
 	if err := checkRestore(*r, pos); err != nil {
 		return nil, err
