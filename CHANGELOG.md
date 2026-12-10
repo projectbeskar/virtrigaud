@@ -5,6 +5,50 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-11 18:00] - Fencing recovery requests: security review fixes (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/fencing/recovery_seal.go`, `charts/virtrigaud/templates/fencing-recovery.yaml`: The seal policy now matches UPDATE as well as CREATE.
+  - It refuses any change of a spec, so removing a CRD's immutability rule no longer lets a requester re-stamp an approver.
+  - The identity rules stay CREATE-only; status writes go to the status subresource, which the policy does not match.
+  - The manager's content check requires exactly CREATE and UPDATE.
+- `internal/fencing/recovery.go`, `charts/virtrigaud/templates/fencing-recovery.yaml`: The APIService `v1alpha1.infra.virtrigaud.io` is part of the recovery policy.
+  - The manager acts on no request while it delegates to an aggregated server (`spec.service` set).
+  - The API server does not count APIService generations, so a request or approval created at or before the APIService's last write is never acted on.
+  - The manager gets `get` on that APIService by name only.
+- `internal/fencing/recovery_controller.go`: The requester's authorisation is checked for every covered Provider before any authority log access.
+  - A definite denial rejects the request for good; a review that cannot be made leaves it pending, retried with back-off.
+- `internal/fencing/recovery_controller.go`, `internal/fencing/startup.go`, `cmd/manager/main.go`, `cmd/manager/fencing.go`: New flag `--dev-fencing-recovery-max-pending-per-namespace` (default 16, at most 1024).
+  - Only that many non-final requests per namespace, oldest first, reach the authority log; the others wait with reason `TooManyRequests`.
+- `internal/fencing/recovery_controller.go`: `ConsumedRecord` takes a fresh evaluation and recomputes the spec digest; nothing in it comes from the request's status.
+- `internal/fencing/recovery_seal.go`, `recovery_controller.go`: The seal policy and binding recorded in the recovery policy must be the objects whose content was checked (same uid and generation).
+- `internal/fencing/recovery_log.go`: A recovery history append first absorbs a consumed request or policy record left one ahead of the floor record by a failed floor raise. Any other record one ahead makes the append fail. It never pushes a Provider that is not held into a hold.
+- `charts/virtrigaud/templates/fencing-recovery.yaml`, `charts/virtrigaud/values.yaml`: Both recovery CRDs carry `helm.sh/resource-policy: keep`. Uninstalling leaves them and every request and approval (the audit trail, and policy continuity across a reinstall); removing them is a documented manual step.
+- `internal/fencing/recovery.go`, `proto/provider/v1/authority.proto` (comments only; regenerated, only comments changed): Identity digests length-prefix the user name and uid instead of separating them with a zero byte.
+- `internal/fencing/logrecord.go`: A request uid, spec digest or approval list on a record of any kind other than `request_consumed` is refused on read.
+- `proto/provider/v1/authority.proto` (comment only): `RecoveryPolicy.effective_since` describes how the first and later records take force.
+- `internal/fencing/recovery_controller.go`: An approval being deleted does not count.
+
+### Changed
+- `internal/fencing/mutation_guard.go`: 9 new mutation guards, each killed by its tests.
+- `docs/fencing-recovery-requests.md`: The UPDATE rule, the APIService, the evaluation order, the cap, kept CRDs and their manual removal, the fixed cluster-wide names (one release per cluster), and the effect of a delete grant on approvals.
+
+### Why
+The security review found several gaps:
+- immutability rested on the CRD rule alone;
+- an aggregated APIService could answer reads of requests and approvals;
+- an unauthorised requester caused authority log I/O;
+- consumed records trusted status;
+- the checked seal and the recorded seal could differ;
+- a failed floor raise could escalate into a hold.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only
+- [ ] Documentation only
+
 ## [2026-12-11 14:00] - Fencing recovery requests and approvals: v1alpha1 kinds, seal policy, evaluation up to Approved, consumed request and recovery policy records (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -63,9 +63,24 @@ With `experimental.fencing.enabled` the chart renders, besides the
 - the opt-in ClusterRoles `virtrigaud-fencing-requester` and
   `virtrigaud-fencing-approver`, bound to nobody.
 
-The CRDs are ordinary release resources: `helm uninstall`, or turning the value off,
-deletes them **and every request and approval**. The authority log keeps the
+The CRDs carry `helm.sh/resource-policy: keep`: `helm uninstall`, or turning the value
+off, **leaves them, and every request and approval, in place**. They are the audit
+trail of who asked and who approved, and keeping the CRDs (same uids) keeps the
+recovery policy's continuity across a reinstall: a reinstall that re-creates them
+records a new policy, and requests filed before it are never acted on. To remove them
+for good, after uninstalling:
+
+```console
+$ kubectl delete crd fencingrecoveryrequests.infra.virtrigaud.io fencingrecoveryapprovals.infra.virtrigaud.io
+```
+
+This deletes every request and approval. The authority log keeps the
 `request_consumed` and `recovery_policy` records either way.
+
+**One release per cluster.** The admission policy `virtrigaud-fencing-recovery-seal`,
+the opt-in ClusterRoles `virtrigaud-fencing-requester` and
+`virtrigaud-fencing-approver` and the two CRDs have fixed, cluster-wide names: two
+releases with the development fencing values in one cluster would collide.
 
 A manager started with `--dev-fencing-authority` evaluates requests when the CRDs are
 served; without them it logs that recovery requests are not evaluated.
@@ -136,7 +151,8 @@ An example of each is in
 ## The seal policy
 
 `ValidatingAdmissionPolicy` `virtrigaud-fencing-recovery-seal` (`failurePolicy:
-Fail`, binding `Deny`, nothing narrowed) matches the CREATE of both kinds and refuses:
+Fail`, binding `Deny`, nothing narrowed) matches the CREATE and UPDATE of both kinds
+and refuses:
 
 | Rule | Message |
 |---|---|
@@ -144,12 +160,18 @@ Fail`, binding `Deny`, nothing narrowed) matches the CREATE of both kinds and re
 | the creating user's name starts with `system:` (ServiceAccounts, nodes, control plane components) | `system identity may not file or approve` |
 | an approval by a member of `system:masters` | `system:masters may not approve` |
 | a request whose `notAfter` is not after its creation, or more than 24 hours after it | `at most 24h after it` |
+| on UPDATE, any change of the spec | `the spec of a fencing recovery request or approval is immutable` |
 
 There is no key: the API server's own authentication is the identity root, and the
-immutable spec stops anyone from re-stamping an identity later. The manager acts on no
+immutable spec stops anyone from re-stamping an identity later. The CRDs carry the same
+immutability rule, but the policy enforces it on its own, so removing a CRD's rule does
+not make a spec writable. The policy does not match the status subresource: the
+manager's status writes are unaffected, and so are metadata changes (labels,
+finalizers) that leave the spec as it was. The manager acts on no
 request while the policy or its binding is missing or differs from what it expects
 (`RecoveryPolicyMissing`), and it checks the system identity, `system:masters` and
-`notAfter` rules again itself.
+`notAfter` rules again itself. The content check names exactly CREATE and UPDATE: a
+policy matching CREATE only fails it.
 
 Anyone who can change admission policies (cluster administrators) can remove the
 seal; requests created while it was missing are never acted on (see
@@ -165,7 +187,11 @@ Provider namespace, to named people or groups.
 | `virtrigaud-fencing-requester` | `create`, `get`, `list`, `watch` on requests; read approvals; the action verbs (`authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`) on `providers/fencing` |
 | `virtrigaud-fencing-approver` | `create`, `get`, `list`, `watch` on approvals; read requests; `approve` on `providers/fencing` |
 
-Neither grants `update` or `delete`, or any write of a request's status. The verbs on
+Neither grants `update` or `delete`, or any write of a request's status. **Whoever can
+delete approvals** (granted by some other role) can remove a counted rejection before
+the manager observes it, and the request is then evaluated without it; keep `delete` on
+`fencingrecoveryapprovals` away from anyone who should not be able to undo a rejection.
+An approval that is being deleted (`deletionTimestamp` set) never counts. The verbs on
 `providers/fencing` are what the manager's authorisation checks ask for; a narrower
 role can name single Providers with `resourceNames`. Do not bind them to
 ServiceAccounts: system identities are refused anyway.
@@ -173,7 +199,8 @@ ServiceAccounts: system identities are refused anyway.
 The manager's ClusterRole `<release>-virtrigaud-fencing-recovery` grants `get`,
 `list`, `watch` on requests and approvals, `get`, `update`, `patch` on
 `fencingrecoveryrequests/status`, `create` on `subjectaccessreviews`, and `get`, by
-name, on the seal policy and its binding and on the two CRDs. With
+name, on the seal policy and its binding, on the two CRDs and on the APIService
+`v1alpha1.infra.virtrigaud.io`. With
 `experimental.fencing.recoveryImpersonationCheck` it also grants `list` on
 ClusterRoles, Roles and their bindings. It never writes a request's or approval's spec.
 
@@ -190,22 +217,30 @@ request's status. In order, failing closed:
 3. Every covered Provider (the target and each additional one) must exist, carry the
    uid the request names and be a fencing Provider; otherwise `Rejected`
    (`ProviderMismatch`).
-4. The recovery policy in force is recorded in each covered Provider's authority log;
-   a request created at or before it took force is `Rejected` (`CreatedBeforePolicy`).
-5. A request any covered Provider's log records as consumed is `Rejected`
-   (`RequestConsumed`).
-6. The requester must be allowed the action's verb on `providers/fencing` of every
+4. The requester must be allowed the action's verb on `providers/fencing` of every
    covered Provider, asked with a `SubjectAccessReview` naming the Provider, in its
    namespace, with the sealed user name, uid, groups and extra (so a group membership
-   removed since is seen); otherwise `Pending` (`RequesterNotAuthorized`).
-7. Approvals: each counts only when it names the request's uid and current spec
+   removed since is seen). A definite denial is `Rejected` (`RequesterNotAuthorized`,
+   final: file a new request once the grant exists); a review that cannot be made
+   leaves the request `Pending` and is retried with back-off. **No authority log is
+   read or written before this step.**
+5. At most `--dev-fencing-recovery-max-pending-per-namespace` (default 16, at most 1024)
+   non-final requests per namespace go further, the oldest first; the others stay
+   `Pending` (`TooManyRequests`) until older ones become final.
+6. The recovery policy is observed, and its seal policy and binding must be the very
+   objects step 2 checked (same uid and generation; otherwise `Pending`,
+   `RecoveryPolicyMissing`). It is recorded in each covered Provider's authority log; a
+   request created at or before it took force is `Rejected` (`CreatedBeforePolicy`).
+7. A request any covered Provider's log records as consumed is `Rejected`
+   (`RequestConsumed`).
+8. Approvals: each counts only when it is not being deleted, names the request's uid and current spec
    digest, was created after the recovery policy took force, comes from no system
    identity and no member of `system:masters`, comes from someone other than the
    requester and every approver already counted (the same user name, or the same
    non-empty uid, is the same person), and that person is allowed `approve` on
    `providers/fencing` of every covered Provider. Each approval is listed in the
    status with whether it counts and why not.
-8. A counted rejection: `Rejected` (`ApprovalRejected`). Enough counted approvals:
+9. A counted rejection: `Rejected` (`ApprovalRejected`). Enough counted approvals:
    `Approved`. Otherwise `Pending` (`AwaitingApprovals`).
 
 **Approval count:** one approver besides the requester in the standard profile (the
@@ -221,8 +256,9 @@ approver loses the grant).
 ## The recovery policy and its continuity
 
 The **recovery policy** is the set of objects that seal and shape requests and
-approvals: the seal policy and its binding, the authority objects policy
-(`virtrigaud-authority-objects`) and its binding, and the two recovery CRDs. The
+approvals: the APIService `v1alpha1.infra.virtrigaud.io`, the seal policy and its
+binding, the authority objects policy (`virtrigaud-authority-objects`) and its binding,
+and the two recovery CRDs. The
 manager records them, by uid and generation, in each covered Provider's authority log
 (`recovery_policy`), with the time from which the policy is in force:
 
@@ -233,6 +269,13 @@ manager records them, by uid and generation, in each covered Provider's authorit
   new uid; an object edited, even if edited back, has a higher generation) is recorded
   anew and takes force no earlier than the manager's observation of the change, never
   earlier than the previous record.
+
+The APIService must be served locally, from the CRDs (no `spec.service`): one that
+delegates to an aggregated server would let that server answer every read of requests
+and approvals, so no request is acted on while it does (`RecoveryPolicyMissing`). The
+API server does not count APIService generations (the record names generation 1), so
+every write to the APIService also takes force: a request or approval created at or
+before the APIService's last recorded write is never acted on.
 
 A request, or an approval, created at or before the policy in force took force is never
 acted on. So a request created while the seal was missing, or while it was weakened and
@@ -250,7 +293,9 @@ that first record is not seen. Doing that needs write access to admission polici
 Carrying out an approved request (not implemented yet) will start by appending a
 `request_consumed` record to the authority log of every Provider the request covers,
 before anything is issued: the request's uid, its spec digest, and its approver list,
-the requester first, each person named by an identity digest. A request whose uid any
+the requester first, each person named by an identity digest. The record is built only
+from a fresh evaluation of the request (the spec digest recomputed, the approvals that
+evaluation counted), never from the request's status. A request whose uid any
 covered Provider's log records as consumed is `Rejected`, whatever etcd says about it
 now: a request brought back by an etcd restore cannot be carried out twice.
 Checkpoints carry every consumed uid forward.
@@ -281,17 +326,21 @@ possible; the regulated profile's approver signatures close this.
 | `observedProviderUIDs` | the covered Providers, as verified |
 | `approvals` | each approval: name, approver's user name, decision, whether it counts and why not |
 | `policy` | the recovery policy in force for the target Provider and when it took force |
-| `conditions` | `Approved` (reason: `Approved`, `AwaitingApprovals`, `RecoveryPolicyMissing`, `RecoveryHistoryUnavailable`, `RequesterNotAuthorized`, `InvalidRequest`, `ProviderMismatch`, `CreatedBeforePolicy`, `RequestConsumed`, `ApprovalRejected`, `Expired`) and `FencingApproverImpersonable` |
+| `conditions` | `Approved` (reason: `Approved`, `AwaitingApprovals`, `RecoveryPolicyMissing`, `RecoveryHistoryUnavailable`, `RequesterNotAuthorized`, `TooManyRequests`, `InvalidRequest`, `ProviderMismatch`, `CreatedBeforePolicy`, `RequestConsumed`, `ApprovalRejected`, `Expired`) and `FencingApproverImpersonable` |
 
 Phase changes are also recorded as Events on the request. `RecoveryHistoryUnavailable`
 means a covered Provider's authority log cannot be read or written now (unconfigured,
-unreadable, jammed, behind its floor record, or with revocations queued ahead).
+unreadable, jammed, behind its floor record, with revocations queued ahead, or one
+record ahead of its floor record with a record the Provider's own evaluation must
+absorb first). A recovery record one ahead (a floor raise that failed after the log
+write) is absorbed before the next one is appended, so recovery history never pushes a
+Provider into a hold.
 
 ## What never leaves the manager
 
 The authority log names people only by identity digest: the SHA-256 digest of
-`virtrigaud.io/approver-identity/v1`, a zero byte, the install id, the user name, a zero
-byte and the uid. No user name, reason, ticket or comment is written to it. The digest
+`virtrigaud.io/approver-identity/v1`, a zero byte, the install id, then the user name
+and the uid, each preceded by its length in bytes as a 4-byte big-endian number. No user name, reason, ticket or comment is written to it. The digest
 is pseudonymous, not anonymous: anyone who knows a user name and the install id can
 test it. User names stay in the request and approval objects (deletable) and the API
 server's audit log. Logs name requests, actions and phases, never users or reasons.
