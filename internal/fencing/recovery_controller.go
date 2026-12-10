@@ -377,6 +377,10 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 	if err != nil && !mutationOff(guardRecoverySealCheck) {
 		return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryPolicyMissing, err.Error())
 	}
+	crds, err := CheckRecoveryCRDs(ctx, r.APIReader)
+	if err != nil {
+		return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryPolicyMissing, err.Error())
+	}
 	providers, final, err := r.coveredProviders(ctx, fr)
 	if err != nil {
 		if final {
@@ -427,6 +431,10 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 	if !seal.sameAs(observed.Policy) && !mutationOff(guardRecoverySealSameObjects) {
 		return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryPolicyMissing,
 			"the seal policy or its binding changed while it was being read")
+	}
+	if !sameCRDs(crds, observed.Policy) && !mutationOff(guardRecoveryCRDShape) {
+		return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryPolicyMissing,
+			"a recovery CRD changed while it was being read")
 	}
 	effective := observed.APIServiceWrittenAt
 	for i, p := range providers {

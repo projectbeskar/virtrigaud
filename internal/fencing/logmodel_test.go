@@ -157,7 +157,7 @@ func (m *logModel) allRecords() []LogRecord {
 			continue
 		}
 		for _, v := range m.f.srv.Versions(k) {
-			o, err := openRecord(v.Body, anchorsOf(m.f.anchor), testInstallID)
+			o, err := openRecord(v.Body, anchorsOf(m.f.anchor), testAuthorityTD, testInstallID)
 			require.NoError(m.t, err)
 			out = append(out, o.rec)
 		}

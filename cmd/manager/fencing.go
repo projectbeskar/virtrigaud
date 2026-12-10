@@ -134,9 +134,11 @@ func managerUsername(ctx context.Context, restConfig *rest.Config) (string, erro
 // and written through an uncached clientset, the admission policy checked
 // through reader (the manager's uncached API reader), on the external
 // authority log log (nil: every fencing Provider is held, eal_unconfigured),
-// with grantAnchors to verify hosts' kept log position grants.
+// with grantAnchors to verify hosts' kept log position grants, and the
+// policy naming ceremonyGroup as the issuer certificate creators.
 func newFencingAuthority(ctx context.Context, restConfig *rest.Config, lock *fencing.LeaseLock, reader client.Reader,
-	installID []byte, hold bool, logOutageGrace time.Duration, log fencing.AuthorityLog, grantAnchors []*x509.Certificate) (*fencing.Authority, error) {
+	installID []byte, hold bool, logOutageGrace time.Duration, log fencing.AuthorityLog, grantAnchors []*x509.Certificate,
+	ceremonyGroup string) (*fencing.Authority, error) {
 	cs, err := kubernetes.NewForConfig(timeoutConfig(restConfig))
 	if err != nil {
 		return nil, fmt.Errorf("build the fencing authority client: %w", err)
@@ -155,7 +157,7 @@ func newFencingAuthority(ctx context.Context, restConfig *rest.Config, lock *fen
 		Log:            log,
 		GrantAnchors:   grantAnchors,
 		PolicyCheck: func(ctx context.Context) error {
-			return fencing.CheckPolicy(ctx, reader, ns, user, leaseName)
+			return fencing.CheckPolicy(ctx, reader, ns, user, leaseName, ceremonyGroup)
 		},
 	})
 }

@@ -68,12 +68,27 @@ type RecoveryHistory struct {
 	Consumed map[string]bool
 	// Head is the log head the history was read at.
 	Head LogPosition
+	// Certified maps every generation whose issuer certification the log
+	// records to the certificate's digest (hex).
+	Certified map[uint64]string
+	// Generation is the highest authority generation the log names.
+	Generation uint64
+	// ConsumedSpec maps the uid of every consumed request whose record
+	// lies after the newest checkpoint to the spec digest it recorded
+	// (checkpoints keep uids only).
+	ConsumedSpec map[string]string
 }
+
+// SummariseHistory summarises a Provider's log records (from the newest
+// checkpoint on) as RecoveryHistory does, for a reader that reads the log
+// itself (the ceremony principal's tool).
+func SummariseHistory(recs []LogRecord) RecoveryHistory { return historyOf(recs) }
 
 // historyOf summarises recs (from the newest checkpoint on).
 func historyOf(recs []LogRecord) RecoveryHistory {
-	h := RecoveryHistory{Consumed: map[string]bool{}}
+	h := RecoveryHistory{Consumed: map[string]bool{}, Certified: map[uint64]string{}, ConsumedSpec: map[string]string{}}
 	for _, r := range recs {
+		h.Generation = max(h.Generation, r.Generation)
 		switch r.Kind {
 		case LogRecordCheckpoint:
 			if c := r.Checkpoint; c != nil {
@@ -85,10 +100,19 @@ func historyOf(recs []LogRecord) RecoveryHistory {
 				if c.Policy != nil {
 					h.Policy = clonePolicy(c.Policy)
 				}
+				for _, ic := range c.CertifiedIssuers {
+					h.Certified[ic.Generation] = ic.CertificateDigest
+				}
+				h.Generation = max(h.Generation, c.HighestGeneration)
+			}
+		case LogRecordIssuerCertified:
+			if r.Certified != nil {
+				h.Certified[r.Certified.Generation] = r.Certified.CertificateDigest
 			}
 		case LogRecordRequestConsumed:
 			if r.Consumed != nil {
 				h.Consumed[r.Consumed.RequestUID] = true
+				h.ConsumedSpec[r.Consumed.RequestUID] = r.Consumed.SpecDigest
 			}
 		case LogRecordRecoveryPolicy:
 			if r.Policy != nil {
@@ -232,6 +256,22 @@ func latest(ts ...time.Time) time.Time {
 // record appends nothing. A lost conditional create re-reads.
 func (a *Authority) appendHistory(ctx context.Context, providerUID string,
 	build func(RecoveryHistory) (*LogRecord, error)) (LogRecord, error) {
+	return a.appendLogRecord(ctx, providerUID, true, func(_ view, h RecoveryHistory) (*LogRecord, *LogRecord, error) {
+		rec, err := build(h)
+		return rec, nil, err
+	})
+}
+
+// logBuild builds the record an append writes from the view read and its
+// history: rec to append (nil: nothing), or existing, a record already in
+// the log that makes the append unnecessary (returned as it is).
+type logBuild func(v view, h RecoveryHistory) (rec *LogRecord, existing *LogRecord, err error)
+
+// appendLogRecord is appendHistory with a build that sees the view and may
+// name an existing record, and raiseApplied choosing whether the floor
+// record's applied position follows the append (false for a record whose
+// effect the caller applies first).
+func (a *Authority) appendLogRecord(ctx context.Context, providerUID string, raiseApplied bool, build logBuild) (LogRecord, error) {
 	nonce, ok := a.cfg.Lock.Term()
 	if !ok {
 		return LogRecord{}, fmt.Errorf("%w: this manager holds no current term", ErrRecoveryHistoryUnavailable)
@@ -251,24 +291,32 @@ func (a *Authority) appendHistory(ctx context.Context, providerUID string,
 				ErrRecoveryHistoryUnavailable)
 		}
 		head := v.recs[len(v.recs)-1]
-		if v.floor.exists && head.Position == v.floor.applied.Next() && !mutationOff(guardHistoryAbsorbFirst) {
+		ahead := v.floor.exists && head.Position == v.floor.applied.Next() && !mutationOff(guardHistoryAbsorbFirst)
+		if ahead && a.absorbFirst(head, v) {
 			// One record ahead of the floor record (a writer stopped before
 			// raising it): appending past it would leave the log two ahead,
-			// which holds the Provider. An effect-free record of this
-			// install and generation is absorbed first; anything else is
-			// left to the Provider's evaluation.
-			if !effectFree(head, a.installHex, a.generation) {
-				return LogRecord{}, fmt.Errorf("%w: the authority log is one %s record ahead of the floor record; "+
-					"the Provider's evaluation absorbs it first", ErrRecoveryHistoryUnavailable, head.Kind)
-			}
+			// which holds the Provider. A record of this install and
+			// generation whose effect needs nothing more is absorbed first.
 			if st, retry, failed := a.patchFloor(ctx, providerUID, v.floor, v.floor.issued, head.Position); failed && !retry {
 				return LogRecord{}, fmt.Errorf("%w: absorb the record one ahead: %s", ErrRecoveryHistoryUnavailable, st.Message)
 			}
 			continue
 		}
-		rec, err := build(historyOf(v.recs))
-		if err != nil || rec == nil {
+		rec, existing, err := build(v, historyOf(v.recs))
+		switch {
+		case err != nil:
 			return LogRecord{}, err
+		case existing != nil:
+			return *existing, nil
+		}
+		if ahead {
+			// Anything else one ahead is left to the Provider's evaluation
+			// (or to the writer that applies its effect).
+			return LogRecord{}, fmt.Errorf("%w: the authority log is one %s record ahead of the floor record; "+
+				"the Provider's evaluation absorbs it first", ErrRecoveryHistoryUnavailable, head.Kind)
+		}
+		if rec == nil {
+			return LogRecord{}, nil
 		}
 		rec.InstallID, rec.ProviderUID, rec.Position = a.installHex, providerUID, head.Position.Next()
 		rec.Generation, rec.TermNonce = a.generation, nonce
@@ -282,7 +330,7 @@ func (a *Authority) appendHistory(ctx context.Context, providerUID string,
 		if err != nil {
 			return LogRecord{}, fmt.Errorf("%w: append the %s record: %w", ErrRecoveryHistoryUnavailable, rec.Kind, err)
 		}
-		if v.floor.exists && v.floor.applied == head.Position {
+		if raiseApplied && v.floor.exists && v.floor.applied == head.Position {
 			// A failure here leaves the log one record ahead, which the
 			// next evaluation, or the next history append, absorbs.
 			if _, stop := a.stopAt(hookHistoryFloorPatch); !stop {
@@ -292,12 +340,4 @@ func (a *Authority) appendHistory(ctx context.Context, providerUID string,
 		return out, nil
 	}
 	return LogRecord{}, fmt.Errorf("%w: the authority log kept moving", ErrRecoveryHistoryUnavailable)
-}
-
-// effectFree reports whether r is a record whose absorption needs no
-// effect (a consumed request or a recovery policy) of this install and
-// generation.
-func effectFree(r LogRecord, installHex string, generation uint64) bool {
-	return (r.Kind == LogRecordRequestConsumed || r.Kind == LogRecordRecoveryPolicy) &&
-		r.InstallID == installHex && r.Generation == generation
 }

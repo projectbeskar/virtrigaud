@@ -153,6 +153,8 @@ type logFixture struct {
 	anchor *testAnchor
 	signer *testRecordSigner
 	log    *ObjectLog
+	// gens are the issuers of generations above 1 (genSigner).
+	gens map[uint64]*testRecordSigner
 }
 
 // testInstallHex is the tests' install id in hex.
@@ -175,7 +177,7 @@ func newLogFixture(t *testing.T) *logFixture {
 func (f *logFixture) newLog(t *testing.T, signer *testRecordSigner) *ObjectLog {
 	t.Helper()
 	l, err := NewObjectLog(ObjectLogConfig{
-		Store: f.store, Prefix: testLogPrefix, InstallID: testInstallID, Signer: signer,
+		Store: f.store, Prefix: testLogPrefix, TrustDomain: testAuthorityTD, InstallID: testInstallID, Signer: signer,
 		Anchors: []*x509.Certificate{f.anchor.cert}, Retention: MinLogRetention, Now: f.srv.Now,
 	})
 	require.NoError(t, err)

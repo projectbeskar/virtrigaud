@@ -254,6 +254,7 @@ func newRootCmd() *cobra.Command {
 	}
 
 	rootCmd.AddCommand(vmCmd, providerCmd, snapshotCmd, cloneCmd, conformanceCmd, diagCmd, initCmd, opts.newHostCmd())
+	rootCmd.AddCommand(opts.devCommands()...)
 
 	return rootCmd
 }

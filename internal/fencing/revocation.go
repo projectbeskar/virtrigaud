@@ -287,6 +287,9 @@ func (a *Authority) Revoked(ctx context.Context, providerUID, enrolmentID string
 		return true, nil
 	}
 	recs, err := a.cfg.Log.Records(ctx, providerUID)
+	if err != nil && slices.Contains(jamRevocations(err), enrolmentID) && !mutationOff(guardLogOldIncarnationTail) {
+		return true, nil
+	}
 	if err != nil && !mutationOff(guardRevokedFailClosed) {
 		return false, fmt.Errorf("revocation check: %w", err)
 	}
@@ -392,6 +395,25 @@ func (a *Authority) noteRevoked(providerUID string, recs []LogRecord) {
 	a.mu.Lock()
 	a.revokedSeen[providerUID] = set
 	a.mu.Unlock()
+}
+
+// noteRevokedIDs adds ids, revocations found where the log is jammed, to
+// the enrolments known revoked (they stay effective; nothing removes them
+// but a later verified read).
+func (a *Authority) noteRevokedIDs(providerUID string, ids []string) {
+	if mutationOff(guardLogOldIncarnationTail) {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	set := a.revokedSeen[providerUID]
+	if set == nil {
+		set = map[string]bool{}
+		a.revokedSeen[providerUID] = set
+	}
+	for _, id := range ids {
+		set[id] = true
+	}
 }
 
 // RevokedKnown reports whether the last verified read of providerUID's log

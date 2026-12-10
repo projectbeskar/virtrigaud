@@ -5,6 +5,63 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-11 20:00] - Fencing authority log incarnations, generation advances and issuer certification (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/fencing/incarnation.go`, `internal/fencing/logrecord_ceremony.go`, `internal/fencing/objectlog.go`: Authority log incarnations.
+  - `OpenIncarnation` writes a restore record at sequence 1 of incarnation g, chained to the previous incarnation's head, then a checkpoint at sequence 2 that carries the revoked enrolments, the retirement flag, consumed requests, the newest recovery policy, certified issuers and the highest counter and generation forward.
+  - Reads verify across incarnations from the newest checkpoint on; a new incarnation's checkpoint is verified against the previous incarnation's newest checkpoint. The head is the newest incarnation's last record.
+  - Reads refuse an incarnation opened by anything but a genesis or a restore record, a genesis after older records, a generation change without an advance, a new incarnation not above the generation reached, a restore counter floor outside the new generation's region, a restore whose old head is not the record before it, and gaps or chain breaks across the boundary.
+  - A record written into an older incarnation after the head a newer incarnation chained to jams the log: every read lists the newest boundary and every full listing checks every boundary. A revocation found there stays effective.
+  - `OpenIncarnation` requires the log to certify the issuer certificate it names and to record the request as consumed with the same spec digest. After the restore record it reads the log again and fails before the checkpoint if the old incarnation moved.
+  - Nothing in a controller calls it yet.
+- `internal/fencing/incarnation.go`, `internal/fencing/authority.go`, `internal/fencing/recovery_log.go`: `generation_advance` records, signed at the generation they announce and appended at the head log first.
+  - The issuer certificate an advance (or a restore) names must be its signer's own, and the log must certify it for that generation.
+  - One left one ahead of the floor record is absorbed only once the Lease and the floor record reflect its generation; a resumed call finds the same advance anywhere in the incarnation.
+- `internal/fencing/incarnation.go`: `issuer_certified` records keep a verified issuer certificate's digest, and the request (uid and spec digest) it was certified for, outside etcd, once per generation, absorbed like consumed requests.
+- `internal/fencing/issuer.go`: Issuer certificate verification, the issuer ConfigMap `virtrigaud-authority-issuer-g<g>`, and the certified-only generation count.
+  - A certificate counts when anchor-signed, a path length 0 CA without unhandled critical extensions or extended key usages, naming `<install>/g<g>` in the install's trust domain (never "any"), carrying the grant-issuer and record roles, and valid.
+  - The issuer ConfigMap must name the request uid and spec digest the certification was made for (annotations).
+  - An uncertified entry, a certificate the issuer record lacks, a digest other than the logged one, or a jump beyond M + 1 is an `IssuerRecordAnomaly` and is ignored.
+  - `CheckProposedGeneration` refuses a proposal not above every certified generation or more than M + 1 above the highest.
+- `internal/obs/metrics/fencing_activation.go`: Gauge `virtrigaud_fencing_issuer_record_anomalies`.
+- `internal/operation/grantverify/issuer_roles.go`, `internal/operation/custody/ceremony_dev.go`: Issuer roles (`grant-issuer`, `eal`) as non-critical certificate policies under a UUID arc; `IssueGeneration` sets both.
+- `cmd/vrtg/authority_dev.go`, `cmd/vrtg/authority_release.go`, `cmd/vrtg/main.go`: `vrtg authority certify-issuer --request <ns>/<name>` (development builds only).
+  - It shows every field the spec digest covers, the authority the issuer will name, the covered Providers, the sealed requester and approvals, the `request_consumed` records it reads itself from the log, the old heads and the proposed generation. Every untrusted value is quoted and control characters are replaced.
+  - The trust domain and install id are typed (`--trust-domain`, `--install-id`), and every issuer in the custody Secret must verify under its anchor naming exactly that authority.
+  - It re-runs the SubjectAccessReviews with the user's own credentials and fails closed, requires the phase Approved or AwaitingIssuer, and checks the proposal against the certified generations (the next generation when every head matches the expected head).
+  - On explicit confirmation (or `--yes` with `--expect-spec-digest`) it re-reads the request, the approvals and the issuer ConfigMap, then signs the issuer certificate with the anchor key file (opened without following links, owner and mode checked on the open file), writes the issuer key into the custody Secret and creates the issuer ConfigMap with the request annotations. Secret-minimum custody only.
+- `internal/fencing/objectlog.go`: A read-only `ObjectLog` (`ReadRecords`) that verifies without a signer, without qualifying or extending retention.
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `charts/virtrigaud/files/dev-crds/`: `status.generation` (`proposed`, `certified`, `issuerConfigMap`) on `FencingRecoveryRequest`.
+- `proto/provider/v1/authority.proto`: Additive payloads `IssuerCertified` (with the cause request uid and spec digest) and `AuthorityRestore`, `GenerationAdvance.issuer_cert_digest` and `EALCheckpoint.certified_issuers`; buf breaking (FILE) is clean.
+- `charts/virtrigaud/templates/fencing-authority.yaml`, `charts/virtrigaud/values.yaml`: Value `experimental.fencing.ceremonyGroup` (default `virtrigaud-ceremony`) and the opt-in `virtrigaud-ceremony` ClusterRole and Role, bound to nobody.
+- `docs/fencing-authority-issuer.md`: New page for the issuer certification step.
+
+### Changed
+- `internal/fencing/policy.go`, `charts/virtrigaud/templates/fencing-authority.yaml`, `internal/fencing/startup.go`, `cmd/manager/main.go`, `cmd/manager/fencing.go`: The `virtrigaud-authority-objects` policy matches issuer ConfigMaps.
+  - CREATE only by members of the ceremony group whose user name is not a system identity (new flag `--dev-fencing-ceremony-group`), never by the manager, and only with the request uid and spec digest annotations; no UPDATE; DELETE only while the namespace terminates.
+  - The chart validates the group as strictly as the manager does.
+  - The manager's content check refuses a policy that lacks these rules or names another group.
+- `internal/fencing/objectlog.go`, `cmd/manager/authority_log.go`, `internal/operation/signer_dev.go`, `internal/operation/custody/signer_dev.go`: Authority log records are verified against the install's trust domain as well as its install id; the log takes the trust domain from the operation signer.
+- `internal/fencing/mutation_guard.go`: 34 new mutation guards, each killed by its tests.
+- `docs/fencing-authority-log.md`, `docs/fencing-authority.md`, `docs/fencing-recovery-requests.md`, `docs/operation-grants-wire-shape.md`, `docs/README.md`: Incarnations, generation advances, issuer certification, the new evaluation checks and the wire shape.
+
+### Fixed
+- `internal/fencing/recovery_crd.go`, `internal/fencing/recovery_controller.go`: The manager acts on no recovery request unless each recovery CRD uses no conversion (None or unset), defines exactly one version, v1alpha1, served and stored, and preserves no unknown fields on its spec. The CRDs are read whole, and the ones checked must be the ones the recovery policy records.
+- `internal/fencing/recovery.go`: Request and approval digests sort the set lists (groups, hosts, excluded hosts) and the additional Providers by key first, so a reorder-only update that admission allows keeps the digest.
+- `internal/fencing/recovery.go`: A SubjectAccessReview that is not allowed but carries an evaluation error, with no explicit denial, is retried instead of being a final denial.
+- `docs/fencing-recovery-requests.md`: A reinstall under another Helm release name fails while the kept CRDs exist.
+
+### Why
+A restore moves the installation to a new authority generation. That needs a new log incarnation, generation advances in every other Provider's log, and an issuer certified by a person holding the anchor, never by the manager. This lands those building blocks and the ceremony principal's tool, with the checks that make each step fail closed. The executor that drives a restore comes next.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only
+- [ ] Documentation only
+
 ## [2026-12-11 18:00] - Fencing recovery requests: security review fixes (development builds only)
 **Author:** @wrkode (William Rizzo)
 

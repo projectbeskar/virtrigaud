@@ -44,7 +44,7 @@ func installPolicy(t *testing.T, admin kubernetes.Interface, ns string) (tenant,
 	t.Helper()
 	ctx := context.Background()
 	managerUser = "system:serviceaccount:" + ns + ":manager"
-	policy, binding := AuthorityPolicy(ns, managerUser, LeaderElectionID)
+	policy, binding := AuthorityPolicy(ns, managerUser, LeaderElectionID, DefaultCeremonyGroup)
 	policy.Name = AuthorityPolicyName + "-" + ns
 	binding.Name, binding.Spec.PolicyName = policy.Name, policy.Name
 	_, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(ctx, policy, metav1.CreateOptions{})
@@ -225,12 +225,12 @@ func TestCheckPolicy(t *testing.T) {
 	r, err := client.New(testEnv(t), client.Options{Scheme: scheme})
 	require.NoError(t, err)
 	user := "system:serviceaccount:" + ns + ":manager"
-	check := func() error { return CheckPolicy(ctx, r, ns, user, LeaderElectionID) }
+	check := func() error { return CheckPolicy(ctx, r, ns, user, LeaderElectionID, DefaultCeremonyGroup) }
 	vaps := admin.AdmissionregistrationV1().ValidatingAdmissionPolicies()
 	bindings := admin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings()
 
 	require.Error(t, check(), "missing")
-	policy, binding := AuthorityPolicy(ns, user, LeaderElectionID)
+	policy, binding := AuthorityPolicy(ns, user, LeaderElectionID, DefaultCeremonyGroup)
 	_, err = vaps.Create(ctx, policy, metav1.CreateOptions{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = vaps.Delete(ctx, AuthorityPolicyName, metav1.DeleteOptions{}) })
@@ -239,7 +239,10 @@ func TestCheckPolicy(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bindings.Delete(ctx, AuthorityPolicyName, metav1.DeleteOptions{}) })
 	require.NoError(t, check())
-	require.Error(t, CheckPolicy(ctx, r, ns, "system:serviceaccount:"+ns+":other", LeaderElectionID), "another manager")
+	require.Error(t, CheckPolicy(ctx, r, ns, "system:serviceaccount:"+ns+":other", LeaderElectionID, DefaultCeremonyGroup), "another manager")
+	require.ErrorContains(t, CheckPolicy(ctx, r, ns, user, LeaderElectionID, "other-group"), "variables",
+		"a policy naming another ceremony group")
+	require.Error(t, CheckPolicy(ctx, r, ns, user, LeaderElectionID, "a'b"), "an unquotable ceremony group")
 
 	mutateBinding := func(f func(*admissionregistrationv1.ValidatingAdmissionPolicyBinding)) {
 		b, err := bindings.Get(ctx, AuthorityPolicyName, metav1.GetOptions{})

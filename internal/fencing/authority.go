@@ -393,6 +393,9 @@ func (a *Authority) read(ctx context.Context, providerUID string) (view, *State)
 		return v, &st
 	}
 	if v.recs, err = a.cfg.Log.Records(ctx, providerUID); err != nil {
+		if ids := jamRevocations(err); len(ids) > 0 {
+			a.noteRevokedIDs(providerUID, ids)
+		}
 		st := logHold(err)
 		if errors.Is(err, ErrLogUnavailable) && v.floor.exists {
 			if recs, ok := a.graceRecords(providerUID, v.floor); ok {
@@ -448,9 +451,13 @@ func checkRecords(recs []LogRecord, providerUID string) error {
 			continue
 		}
 		prev := recs[i-1].Position
-		if !prev.Less(r.Position) || (prev.Incarnation == r.Position.Incarnation && r.Position != prev.Next()) {
+		if !prev.Less(r.Position) || (prev.Incarnation == r.Position.Incarnation && r.Position != prev.Next()) ||
+			(prev.Incarnation != r.Position.Incarnation && r.Position.Seq != 1 && !mutationOff(guardLogGap)) {
 			return fmt.Errorf("authority log records out of order or with a gap at %d/%d", r.Position.Incarnation, r.Position.Seq)
 		}
+	}
+	if err := checkGenerations(recs); err != nil {
+		return fmt.Errorf("authority log: %w", err)
 	}
 	return nil
 }
@@ -641,7 +648,8 @@ func genesisOnly(recs []LogRecord, providerUID, installHex string) bool {
 // anyReservation reports whether recs hold a reservation.
 func anyReservation(recs []LogRecord) bool {
 	for _, r := range recs {
-		if r.Kind == LogRecordReserve || (r.Kind == LogRecordCheckpoint && r.Checkpoint != nil && r.Checkpoint.HighestCounter > 0) {
+		if r.Kind == LogRecordReserve || (r.Kind == LogRecordCheckpoint && r.Checkpoint != nil && r.Checkpoint.HighestCounter > 0) ||
+			(r.Kind == LogRecordCeremony && r.Restore != nil) {
 			return true
 		}
 	}
@@ -660,6 +668,8 @@ func highestReserved(recs []LogRecord, applied LogPosition) uint64 {
 			hi = max(hi, r.Counter)
 		case r.Kind == LogRecordCheckpoint && r.Checkpoint != nil:
 			hi = max(hi, r.Checkpoint.HighestCounter)
+		case r.Kind == LogRecordCeremony && r.Restore != nil:
+			hi = max(hi, r.Restore.CounterFloor)
 		}
 	}
 	return hi
@@ -678,7 +688,10 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 	absorbable := head.Position == applied.Next() && sameInstall &&
 		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider ||
 			head.Kind == LogRecordCheckpoint && sameGeneration && !head.Unverified ||
-			(head.Kind == LogRecordRequestConsumed || head.Kind == LogRecordRecoveryPolicy) && sameGeneration ||
+			(head.Kind == LogRecordRequestConsumed || head.Kind == LogRecordRecoveryPolicy ||
+				head.Kind == LogRecordIssuerCertified) && sameGeneration ||
+			head.Kind == LogRecordGenerationAdvance && sameGeneration && head.Advance != nil &&
+				head.Advance.Generation == a.generation && generationReflected(a.generation, v) ||
 			head.Kind == LogRecordRevokeHost && sameGeneration && (a.revocationEffect() != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))
 	if !absorbable && mutationOff(guardAbsorbOnlyOne) && applied.Less(head.Position) {
 		absorbable = true

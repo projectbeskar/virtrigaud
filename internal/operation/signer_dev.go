@@ -317,6 +317,9 @@ var _ IntentAuthenticatorSource = (*DevSigner)(nil)
 // InstallID implements Signer.
 func (s *DevSigner) InstallID() []byte { return append([]byte(nil), s.installID...) }
 
+// TrustDomain returns the trust domain the signer's authority names.
+func (s *DevSigner) TrustDomain() string { return DevAuthorityTrustDomain }
+
 // AuthorityGeneration implements Signer: always 1 (a stand-in).
 func (s *DevSigner) AuthorityGeneration() uint64 { return devAuthorityGeneration }
 

@@ -325,6 +325,110 @@ const (
 	// approval list on a record of another kind than request_consumed is
 	// refused.
 	guardRecordRequestFieldsOnlyConsumed mutationGuard = "fencing-record-request-fields-only-consumed"
+	// guardRecordAdvanceSignedByNew: a generation advance is signed at the
+	// generation it announces (by the new generation's issuer).
+	guardRecordAdvanceSignedByNew mutationGuard = "fencing-record-advance-signed-by-new"
+	// guardLogIncarnationOpener: only a genesis or a restore record opens
+	// an incarnation, and a restore record only opens one, at its own
+	// generation.
+	guardLogIncarnationOpener mutationGuard = "fencing-log-incarnation-opener"
+	// guardRestoreCounterRegion: a restore record's counter floor lies in
+	// the new generation's counter region.
+	guardRestoreCounterRegion mutationGuard = "fencing-restore-counter-region"
+	// guardLogGenesisFirst: a genesis listed after older records is an
+	// incarnation anomaly.
+	guardLogGenesisFirst mutationGuard = "fencing-log-genesis-first"
+	// guardLogIncarnationAbove: a new incarnation's generation exceeds
+	// every generation before it.
+	guardLogIncarnationAbove mutationGuard = "fencing-log-incarnation-above"
+	// guardLogGenerationOnlyAdvances: inside an incarnation the generation
+	// moves only at a generation advance, which raises it.
+	guardLogGenerationOnlyAdvances mutationGuard = "fencing-log-generation-only-advances"
+	// guardAbsorbAdvanceReflected: a generation advance one record ahead is
+	// absorbed only once the Lease and the floor record reflect it.
+	guardAbsorbAdvanceReflected mutationGuard = "fencing-absorb-advance-reflected"
+	// guardAdvanceAboveLog: a generation advance is appended only above
+	// every generation the log names.
+	guardAdvanceAboveLog mutationGuard = "fencing-advance-above-log"
+	// guardIssuerCertifiedOnce: a generation's issuer is certified in the
+	// log by one certificate only.
+	guardIssuerCertifiedOnce mutationGuard = "fencing-issuer-certified-once"
+	// guardOpenIncarnationAbove: a new incarnation is opened only above
+	// every generation the log names.
+	guardOpenIncarnationAbove mutationGuard = "fencing-open-incarnation-above"
+	// guardRestoreCounterAbove: a new incarnation's counter floor exceeds
+	// every counter the log, the floor record and the Lease recorded.
+	guardRestoreCounterAbove mutationGuard = "fencing-restore-counter-above"
+	// guardIssuerCertAnchor: an issuer certificate is signed by the anchor.
+	guardIssuerCertAnchor mutationGuard = "fencing-issuer-cert-anchor"
+	// guardIssuerCertPathLen: an issuer certificate is a path length 0 CA.
+	guardIssuerCertPathLen mutationGuard = "fencing-issuer-cert-path-len"
+	// guardIssuerCertSAN: an issuer certificate names exactly this
+	// install's authority at the expected generation.
+	guardIssuerCertSAN mutationGuard = "fencing-issuer-cert-san"
+	// guardIssuerCertRoles: an issuer certificate carries the grant-issuer
+	// and record roles.
+	guardIssuerCertRoles mutationGuard = "fencing-issuer-cert-roles"
+	// guardIssuerCertValidity: an issuer certificate is valid when it is
+	// verified.
+	guardIssuerCertValidity mutationGuard = "fencing-issuer-cert-validity"
+	// guardIssuerLogDigest: an issuer certificate whose digest differs
+	// from the one the authority log recorded is not counted.
+	guardIssuerLogDigest mutationGuard = "fencing-issuer-log-digest"
+	// guardIssuerRecordCertifiedOnly: only certified issuers (held by the
+	// custody issuer record when there is one) count towards the highest
+	// certified generation.
+	guardIssuerRecordCertifiedOnly mutationGuard = "fencing-issuer-record-certified-only"
+	// guardIssuerRecordMargin: a certified generation more than M + 1
+	// above the highest certified one is not counted.
+	guardIssuerRecordMargin mutationGuard = "fencing-issuer-record-margin"
+	// guardProposedAboveCertified: a proposed generation exceeds every
+	// certified generation.
+	guardProposedAboveCertified mutationGuard = "fencing-proposed-above-certified"
+	// guardProposedWithinMargin: a proposed generation lies at most M + 1
+	// above the highest certified generation.
+	guardProposedWithinMargin mutationGuard = "fencing-proposed-within-margin"
+	// guardRecoveryCRDShape: no request is acted on while a recovery CRD
+	// converts, defines another or a second version, or preserves unknown
+	// spec fields, or changed between its check and the policy record.
+	guardRecoveryCRDShape mutationGuard = "fencing-recovery-crd-shape"
+	// guardSpecDigestCanonical: request and approval digests sort set
+	// lists and the map list first.
+	guardSpecDigestCanonical mutationGuard = "fencing-spec-digest-canonical"
+	// guardRecoverySAREvaluationErrorTransient: a SubjectAccessReview the
+	// authorizer failed to evaluate is retried, not a final denial.
+	guardRecoverySAREvaluationErrorTransient mutationGuard = "fencing-recovery-sar-evaluation-error-transient"
+	// guardLogRecordTrustDomain: a record's signer names the install's
+	// trust domain.
+	guardLogRecordTrustDomain mutationGuard = "fencing-log-record-trust-domain"
+	// guardRecordIssuerDigestIsSigner: a generation advance or restore
+	// record names its own signer's certificate as the new issuer's.
+	guardRecordIssuerDigestIsSigner mutationGuard = "fencing-record-issuer-digest-is-signer"
+	// guardIssuerCertExtensions: an issuer certificate has no unhandled
+	// critical extension and no extended key usage other than any.
+	guardIssuerCertExtensions mutationGuard = "fencing-issuer-cert-extensions"
+	// guardAdvanceIssuerCertified: a generation advance names an issuer
+	// certificate the log records as certified for its generation.
+	guardAdvanceIssuerCertified mutationGuard = "fencing-advance-issuer-certified"
+	// guardRestoreIssuerCertified: a restore names an issuer certificate the
+	// log records as certified for the new generation.
+	guardRestoreIssuerCertified mutationGuard = "fencing-restore-issuer-certified"
+	// guardRestoreRequestConsumed: a restore names a request the log
+	// records as consumed, with the same spec digest.
+	guardRestoreRequestConsumed mutationGuard = "fencing-restore-request-consumed"
+	// guardRestoreOldHeadIsPrevious: the record before a restore record is
+	// the old head it names.
+	guardRestoreOldHeadIsPrevious mutationGuard = "fencing-restore-old-head-is-previous"
+	// guardLogOldIncarnationTail: a record in an older incarnation after
+	// the head a newer incarnation chained to jams the log, and a
+	// revocation there stays effective.
+	guardLogOldIncarnationTail mutationGuard = "fencing-log-old-incarnation-tail"
+	// guardOpenIncarnationRecheck: after the restore record, the old
+	// incarnation must still end at the old head.
+	guardOpenIncarnationRecheck mutationGuard = "fencing-open-incarnation-recheck"
+	// guardIssuerConfigMapBinding: an issuer ConfigMap names the request
+	// (uid and spec digest) its certification was made for.
+	guardIssuerConfigMapBinding mutationGuard = "fencing-issuer-configmap-binding"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -351,5 +455,13 @@ func mutationGuards() []mutationGuard {
 		guardRecoveryApprovalBinding, guardRecoveryApproverDistinct, guardRecoveryApprovalCount, guardRecoveryRejectFinal,
 		guardRecoverySealUpdate, guardRecoverySealSameObjects, guardRecoveryLocalAPIService, guardRecoveryRequesterDeniedFinal,
 		guardRecoveryPendingCap, guardRecoveryApprovalNotDeleting, guardConsumedRecordFresh, guardHistoryAbsorbFirst,
-		guardRecordRequestFieldsOnlyConsumed}
+		guardRecordRequestFieldsOnlyConsumed, guardRecordAdvanceSignedByNew, guardLogIncarnationOpener,
+		guardRestoreCounterRegion, guardLogGenesisFirst, guardLogIncarnationAbove, guardLogGenerationOnlyAdvances,
+		guardAbsorbAdvanceReflected, guardAdvanceAboveLog, guardIssuerCertifiedOnce, guardOpenIncarnationAbove,
+		guardRestoreCounterAbove, guardIssuerCertAnchor, guardIssuerCertPathLen, guardIssuerCertSAN, guardIssuerCertRoles,
+		guardIssuerCertValidity, guardIssuerLogDigest, guardIssuerRecordCertifiedOnly, guardIssuerRecordMargin,
+		guardProposedAboveCertified, guardProposedWithinMargin, guardRecoveryCRDShape, guardSpecDigestCanonical,
+		guardRecoverySAREvaluationErrorTransient, guardLogRecordTrustDomain, guardRecordIssuerDigestIsSigner,
+		guardIssuerCertExtensions, guardAdvanceIssuerCertified, guardRestoreIssuerCertified, guardRestoreRequestConsumed,
+		guardRestoreOldHeadIsPrevious, guardLogOldIncarnationTail, guardOpenIncarnationRecheck, guardIssuerConfigMapBinding}
 }

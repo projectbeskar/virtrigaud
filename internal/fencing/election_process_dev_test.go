@@ -607,7 +607,7 @@ func TestElection_MultiProcess(t *testing.T) {
 	h.check()
 
 	// With the admission policy installed, deleting the Lease is refused.
-	policy, binding := AuthorityPolicy(ns, "system:serviceaccount:"+ns+":manager", LeaderElectionID)
+	policy, binding := AuthorityPolicy(ns, "system:serviceaccount:"+ns+":manager", LeaderElectionID, DefaultCeremonyGroup)
 	policy.Name = AuthorityPolicyName + "-" + ns
 	binding.Name, binding.Spec.PolicyName = policy.Name, policy.Name
 	bctx := context.Background()

@@ -90,7 +90,7 @@ func recoveryEnv(t *testing.T) *rest.Config {
 		// (policy_test.go, which runs before this file's tests) creates and
 		// deletes objects of the same names.
 		ap, ab := AuthorityPolicy("virtrigaud-recovery-tests", "system:serviceaccount:virtrigaud-recovery-tests:manager",
-			LeaderElectionID)
+			LeaderElectionID, DefaultCeremonyGroup)
 		if _, recoveryErr = cs.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(ctx, ap,
 			metav1.CreateOptions{}); recoveryErr != nil {
 			return

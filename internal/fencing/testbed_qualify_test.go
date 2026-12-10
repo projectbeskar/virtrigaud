@@ -90,7 +90,7 @@ func TestAuthorityLogTestbed(t *testing.T) {
 
 	a := newTestAnchor(t)
 	signer := newTestRecordSigner(t, a, testInstallID, 1)
-	l, err := NewObjectLog(ObjectLogConfig{Store: st, Prefix: prefix, InstallID: testInstallID, Signer: signer,
+	l, err := NewObjectLog(ObjectLogConfig{Store: st, Prefix: prefix, TrustDomain: testAuthorityTD, InstallID: testInstallID, Signer: signer,
 		Anchors: anchorsOf(a), Retention: MinLogRetention})
 	require.NoError(t, err)
 	_, err = l.Qualify(ctx)

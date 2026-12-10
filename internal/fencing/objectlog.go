@@ -62,6 +62,9 @@ type ObjectLogConfig struct {
 	Prefix string
 	// InstallID is the install's 16-byte id.
 	InstallID []byte
+	// TrustDomain is the trust domain of the install's authority: a
+	// record's signer must name it.
+	TrustDomain string
 	// Signer signs records with the generation issuer's record role.
 	Signer operation.AuthorityRecordSigner
 	// Anchors are the authority anchors a record's issuer must be signed
@@ -76,6 +79,9 @@ type ObjectLogConfig struct {
 	// StaticCredentials reports that the store is reached with static
 	// credentials (development builds only), shown in Provider status.
 	StaticCredentials bool
+	// ReadOnly builds a log that only reads (ReadRecords): no signer is
+	// needed, and Append, Records and Qualify refuse.
+	ReadOnly bool
 }
 
 // providerCache is what the last read of one Provider's log verified.
@@ -114,6 +120,9 @@ type ObjectLog struct {
 	// content was checked: true when verified against the records before
 	// them, false when those records had expired.
 	checkedCheckpoints map[string]bool
+	// restoreHeads are, by Provider uid and incarnation, the old heads the
+	// restore records that opened incarnations chained to.
+	restoreHeads map[string]map[uint64]LogPosition
 	// requalify is the current back-off after a failed qualification.
 	requalify time.Duration
 }
@@ -126,14 +135,16 @@ func NewObjectLog(cfg ObjectLogConfig) (*ObjectLog, error) {
 	switch {
 	case cfg.Store == nil:
 		return nil, errors.New("authority log: no store")
-	case cfg.Signer == nil:
+	case cfg.Signer == nil && !cfg.ReadOnly:
 		return nil, errors.New("authority log: no record signer")
 	case len(cfg.InstallID) != recordIDLen:
 		return nil, fmt.Errorf("authority log: the install id is %d bytes, not %d", len(cfg.InstallID), recordIDLen)
-	case !bytes.Equal(cfg.Signer.InstallID(), cfg.InstallID):
+	case cfg.Signer != nil && !bytes.Equal(cfg.Signer.InstallID(), cfg.InstallID):
 		return nil, errors.New("authority log: the record signer names another install")
 	case len(cfg.Anchors) == 0:
 		return nil, errors.New("authority log: no authority anchor")
+	case cfg.TrustDomain == "":
+		return nil, errors.New("authority log: no trust domain")
 	case cfg.Prefix == "" || strings.HasSuffix(cfg.Prefix, "/") || strings.HasPrefix(cfg.Prefix, "/"):
 		return nil, errors.New("authority log: the key prefix must be non-empty, without a leading or trailing slash")
 	}
@@ -148,7 +159,7 @@ func NewObjectLog(cfg ObjectLogConfig) (*ObjectLog, error) {
 		now = time.Now
 	}
 	return &ObjectLog{cfg: cfg, installHex: hex.EncodeToString(cfg.InstallID), now: now, cache: map[string]*providerCache{},
-		checkedCheckpoints: map[string]bool{}}, nil
+		checkedCheckpoints: map[string]bool{}, restoreHeads: map[string]map[uint64]LogPosition{}}, nil
 }
 
 // probePrefix is where qualification probes are written.
@@ -156,9 +167,15 @@ func (l *ObjectLog) probePrefix() string {
 	return l.cfg.Prefix + "/" + l.installHex + "/" + qualifyProbeDir
 }
 
+// errLogReadOnly refuses a write or a qualification on a read-only log.
+var errLogReadOnly = errors.New("authority log: read only")
+
 // Qualify runs the qualification (QualifyLogStore) and remembers its
 // outcome: until it passes, every read and append fails with its error.
 func (l *ObjectLog) Qualify(ctx context.Context) (LogQualification, error) {
+	if l.cfg.ReadOnly {
+		return LogQualification{}, errLogReadOnly
+	}
 	q, err := QualifyLogStore(ctx, l.cfg.Store, l.cfg.Prefix, l.probePrefix(), l.now())
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -238,6 +255,10 @@ type LogJamError struct {
 	// "jammed but consistent", and a recovery must treat the log as
 	// possibly restored.
 	MaskedValidRecord bool
+	// RevokedEnrolments are the enrolment ids of valid revocations found
+	// where the anomaly is (for example after an old incarnation's head):
+	// they are effective although the log is jammed.
+	RevokedEnrolments []string
 }
 
 // Error implements error.
@@ -277,8 +298,31 @@ func groupVersions(providerPrefix string, listing []LogObject) ([]keyVersions, e
 	return out, nil
 }
 
+// ReadRecords reads and verifies providerUID's log from its newest
+// checkpoint on, exactly as Records does (every version listed, every
+// record verified to the anchors, chain, gaps, incarnations and
+// retention at write checked), but without qualifying the store, extending
+// retention or keeping anything: a reader for someone who may not write
+// (the ceremony principal's tool). The newest checkpoint is returned with
+// Unverified set when the records before it expired.
+func (l *ObjectLog) ReadRecords(ctx context.Context, providerUID string) ([]LogRecord, error) {
+	pp := providerLogPrefix(l.cfg.Prefix, l.installHex, providerUID)
+	opened, err := l.readFrom(ctx, providerUID, pp, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]LogRecord, 0, len(opened))
+	for _, o := range opened {
+		out = append(out, o.rec)
+	}
+	return out, nil
+}
+
 // Records implements AuthorityLog.
 func (l *ObjectLog) Records(ctx context.Context, providerUID string) ([]LogRecord, error) {
+	if l.cfg.ReadOnly {
+		return nil, errLogReadOnly
+	}
 	if err := l.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -359,6 +403,11 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 		}
 		return nil, nil
 	}
+	if startAfter == "" {
+		if err := l.checkTails(ctx, providerUID, keys); err != nil {
+			return nil, err
+		}
+	}
 	var back []openedAt
 	start := -1
 	for i := len(keys) - 1; i >= 0; i-- {
@@ -382,6 +431,12 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 		}
 		return nil, &LogJamError{Position: keys[0].pos, Reason: "the log's oldest record is neither a genesis nor a checkpoint"}
 	}
+	if start > 0 && back[len(back)-1].rec.Kind == LogRecordGenesis && !mutationOff(guardLogGenesisFirst) {
+		// A genesis starts a log: a genesis listed after other records
+		// (a second log begun over the first, in a later incarnation) is
+		// an incarnation anomaly, never a fresh start.
+		return nil, &LogJamError{Position: back[len(back)-1].rec.Position, Reason: "a genesis after older records"}
+	}
 	out := make([]openedAt, 0, len(back))
 	for i := len(back) - 1; i >= 0; i-- {
 		out = append(out, back[i])
@@ -394,6 +449,9 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 		return nil, err
 	}
 	out[0].rec.Unverified = out[0].rec.Kind == LogRecordCheckpoint && !verified
+	if err := l.checkNewestBoundary(ctx, providerUID, pp, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -424,6 +482,9 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 	if err != nil {
 		return false, err
 	}
+	if err := l.checkTails(ctx, providerUID, keys); err != nil {
+		return false, err
+	}
 	idx := -1
 	for i, kv := range keys {
 		if kv.pos == cp.rec.Position {
@@ -435,7 +496,14 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 	want := cp.rec.Position
 	for i := idx - 1; i >= 0; i-- {
 		kv := keys[i]
-		if kv.pos.Next() != want {
+		// The record before want is the one at the previous sequence
+		// number, or, for the first record of an incarnation, the newest
+		// record of an older incarnation (the chain check below proves it
+		// is the one want names). The segment of a new incarnation's
+		// checkpoint thus runs back to the previous incarnation's newest
+		// checkpoint.
+		crossing := want.Seq == 1 && kv.pos.Incarnation < want.Incarnation
+		if kv.pos.Next() != want && !crossing {
 			break // an expired record: the segment is incomplete
 		}
 		if err := l.checkVersions(ctx, kv, keys[i:]); err != nil {
@@ -478,7 +546,8 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 func sameSummary(a, b LogCheckpoint) bool {
 	return a.HighestCounter == b.HighestCounter && a.HighestGeneration == b.HighestGeneration &&
 		a.ProviderRetired == b.ProviderRetired && slices.Equal(a.RevokedEnrolments, b.RevokedEnrolments) &&
-		slices.Equal(a.ConsumedRequests, b.ConsumedRequests) && samePolicy(a.Policy, b.Policy)
+		slices.Equal(a.ConsumedRequests, b.ConsumedRequests) && samePolicy(a.Policy, b.Policy) &&
+		slices.Equal(a.CertifiedIssuers, b.CertifiedIssuers)
 }
 
 // samePolicy reports whether a and b are the same recovery policy (both
@@ -527,7 +596,7 @@ func (l *ObjectLog) maskedValid(ctx context.Context, keys []keyVersions) bool {
 			if err != nil {
 				continue
 			}
-			if o, err := openRecord(blob, l.cfg.Anchors, l.cfg.InstallID); err == nil && o.rec.Position == kv.pos {
+			if o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID); err == nil && o.rec.Position == kv.pos {
 				return true
 			}
 		}
@@ -545,7 +614,7 @@ func (l *ObjectLog) openVersion(ctx context.Context, providerUID string, kv keyV
 	if err != nil {
 		return openedAt{}, err
 	}
-	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.InstallID)
+	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID)
 	if err != nil {
 		return openedAt{}, &LogJamError{Position: kv.pos, Reason: err.Error()}
 	}
@@ -569,25 +638,14 @@ func (l *ObjectLog) openVersion(ctx context.Context, providerUID string, kv keyV
 // checkChain refuses records that are not consecutive within an
 // incarnation, or whose previous digest is not the record before.
 //
-// Generations only rise along the log, and no record after a checkpoint is
-// older than the highest generation it summarises. While the installation's
-// generation never advances (no ceremony is implemented), a record's
-// generation is also its incarnation; that rule changes when generation
-// advances land (a generation_advance record moves the generation inside an
-// incarnation).
+// The generation rules (checkGenerations) come first.
 func checkChain(recs []openedAt) error {
-	var floor uint64
-	for i, r := range recs {
-		if r.rec.Generation != r.rec.Position.Incarnation && !mutationOff(guardLogGenerationIsIncarnation) {
-			return &LogJamError{Position: r.rec.Position, Reason: "a record whose generation is not its incarnation's"}
-		}
-		if r.rec.Generation < floor && !mutationOff(guardLogGenerationMonotone) {
-			return &LogJamError{Position: r.rec.Position, Reason: "a record of an older generation than the records before it"}
-		}
-		floor = max(floor, r.rec.Generation)
-		if r.rec.Kind == LogRecordCheckpoint && r.rec.Checkpoint != nil && i < len(recs)-1 {
-			floor = max(floor, r.rec.Checkpoint.HighestGeneration)
-		}
+	plain := make([]LogRecord, 0, len(recs))
+	for _, r := range recs {
+		plain = append(plain, r.rec)
+	}
+	if err := checkGenerations(plain); err != nil {
+		return err
 	}
 	for i := 1; i < len(recs); i++ {
 		prev, cur := recs[i-1], recs[i]
@@ -632,6 +690,9 @@ func (l *ObjectLog) extendRetention(ctx context.Context, providerUID string, ope
 // issuer's record role, chained to the record before it, and created at its
 // position by conditional create with COMPLIANCE retention.
 func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error) {
+	if l.cfg.ReadOnly {
+		return LogRecord{}, errLogReadOnly
+	}
 	if err := l.ready(ctx); err != nil {
 		return LogRecord{}, err
 	}
@@ -643,15 +704,27 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 			l.cfg.Signer.AuthorityGeneration())
 	case rec.Position.Incarnation == 0 || rec.Position.Seq == 0 || rec.ProviderUID == "":
 		return LogRecord{}, errors.New("authority log: the record has no position or Provider")
-	case rec.Position.Seq == 1 && rec.Kind != LogRecordGenesis:
-		return LogRecord{}, errors.New("authority log: only a genesis opens an incarnation")
-	case rec.Kind == LogRecordGenesis && rec.Position.Seq != 1:
-		return LogRecord{}, errors.New("authority log: a genesis opens an incarnation")
+	case rec.Generation < rec.Position.Incarnation:
+		return LogRecord{}, errors.New("authority log: the record's generation is below its incarnation")
+	case rec.Position.Seq == 1 && rec.Kind != LogRecordGenesis && rec.Kind != LogRecordCeremony:
+		return LogRecord{}, errors.New("authority log: only a genesis or a restore opens an incarnation")
+	case (rec.Kind == LogRecordGenesis || rec.Kind == LogRecordCeremony) && rec.Position.Seq != 1:
+		return LogRecord{}, errors.New("authority log: a genesis or a restore opens an incarnation")
+	case rec.Kind == LogRecordCeremony && (rec.Restore == nil || rec.Restore.OldHead.IsZero() ||
+		rec.Restore.OldHead.Incarnation >= rec.Position.Incarnation):
+		return LogRecord{}, errors.New("authority log: a restore names no old head in an older incarnation")
 	}
 	var prev []byte
+	if rec.Kind == LogRecordCeremony {
+		// A new incarnation chains to the previous incarnation's head.
+		var err error
+		if prev, err = l.digestAt(ctx, rec.ProviderUID, rec.Restore.OldHead); err != nil {
+			return LogRecord{}, err
+		}
+	}
 	if rec.Position.Seq > 1 {
 		var err error
-		if prev, err = l.prevDigest(ctx, rec.ProviderUID, rec.Position); err != nil {
+		if prev, err = l.digestAt(ctx, rec.ProviderUID, LogPosition{Incarnation: rec.Position.Incarnation, Seq: rec.Position.Seq - 1}); err != nil {
 			return LogRecord{}, err
 		}
 		if rec.Kind == LogRecordCheckpoint {
@@ -688,7 +761,7 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 	if err != nil {
 		return LogRecord{}, err
 	}
-	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.InstallID)
+	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID)
 	if err != nil {
 		return LogRecord{}, fmt.Errorf("authority log: the signed record does not verify: %w", err)
 	}
@@ -701,10 +774,10 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 	return o.rec, nil
 }
 
-// prevDigest is the digest of the record before pos: from the last read
-// when it holds it, else read from the store and verified.
-func (l *ObjectLog) prevDigest(ctx context.Context, providerUID string, pos LogPosition) ([]byte, error) {
-	before := LogPosition{Incarnation: pos.Incarnation, Seq: pos.Seq - 1}
+// digestAt is the digest of the record at before (the record an append
+// chains to): from the last read when it holds it, else read from the store
+// and verified.
+func (l *ObjectLog) digestAt(ctx context.Context, providerUID string, before LogPosition) ([]byte, error) {
 	l.mu.Lock()
 	if c := l.cache[providerUID]; c != nil {
 		for i := len(c.recs) - 1; i >= 0; i-- {
@@ -723,7 +796,7 @@ func (l *ObjectLog) prevDigest(ctx context.Context, providerUID string, pos LogP
 	if err != nil {
 		return nil, err
 	}
-	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.InstallID)
+	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID)
 	if err != nil || o.rec.Position != before || o.rec.ProviderUID != providerUID {
 		return nil, &LogJamError{Position: before, Reason: "the record before an append does not verify"}
 	}

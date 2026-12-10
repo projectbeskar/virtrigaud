@@ -156,7 +156,7 @@ func TestAuthority_UnqualifiedStoreHeld(t *testing.T) {
 	srv, st := newFakeLogStore(t)
 	srv.SetObjectLock(true, "GOVERNANCE")
 	a := newTestAnchor(t)
-	l, err := NewObjectLog(ObjectLogConfig{Store: st, Prefix: testLogPrefix, InstallID: testInstallID,
+	l, err := NewObjectLog(ObjectLogConfig{Store: st, Prefix: testLogPrefix, TrustDomain: testAuthorityTD, InstallID: testInstallID,
 		Signer: newTestRecordSigner(t, a, testInstallID, 1), Anchors: anchorsOf(a), Retention: MinLogRetention, Now: srv.Now})
 	require.NoError(t, err)
 	_, auth := logTerm(t, cs, ns, l, nil, nil)

@@ -76,7 +76,86 @@ const (
 	LogRecordRequestConsumed LogRecordKind = "request_consumed"
 	// LogRecordRecoveryPolicy records the recovery request policy in force.
 	LogRecordRecoveryPolicy LogRecordKind = "recovery_policy"
+	// LogRecordGenerationAdvance records that the installation's authority
+	// generation moved; it is signed by the new generation's issuer.
+	LogRecordGenerationAdvance LogRecordKind = "generation_advance"
+	// LogRecordIssuerCertified records that the manager verified the trust
+	// anchor's certificate of a generation issuer.
+	LogRecordIssuerCertified LogRecordKind = "issuer_certified"
+	// LogRecordCeremony is an approved ceremony; the only ceremony this
+	// package reads or writes opens a new incarnation after a restore.
+	LogRecordCeremony LogRecordKind = "ceremony"
 )
+
+// Generation advance causes and restore actions: the generation-advancing
+// recovery actions, as they appear in records.
+const (
+	// CauseAuthorityRestore: an authority restore.
+	CauseAuthorityRestore = "authority_restore"
+	// CauseClockFloorReset: a clock floor reset batch.
+	CauseClockFloorReset = "clock_floor_reset"
+	// CauseWKeyRotate: a signing key rotation.
+	CauseWKeyRotate = "wkey_rotate"
+	// CauseSiteRestore: a site restore.
+	CauseSiteRestore = "site_restore"
+)
+
+// GenerationAdvance is the content of a generation_advance record.
+type GenerationAdvance struct {
+	// Generation is the new authority generation (also the record's
+	// generation: the new generation's issuer signs it).
+	Generation uint64
+	// Cause is the ceremony action that moved it (a Cause constant).
+	Cause string
+	// CauseRequestUID is the metadata.uid of that ceremony's approved
+	// request.
+	CauseRequestUID string
+	// VerifiedCurrent reports that every restored log head was verified
+	// current, so hosts accept only the ordinary generation jump.
+	VerifiedCurrent bool
+	// IssuerCertDigest is the SHA-256 digest (hex) of the new generation
+	// issuer's DER certificate.
+	IssuerCertDigest string
+}
+
+// IssuerCertification is the content of an issuer_certified record: the
+// manager verified the anchor certificate of generation Generation's
+// issuer, whose DER digest is CertificateDigest.
+type IssuerCertification struct {
+	// Generation is the certified generation.
+	Generation uint64
+	// CertificateDigest is the SHA-256 digest (hex) of the issuer's DER
+	// certificate.
+	CertificateDigest string
+	// CauseRequestUID is the metadata.uid of the approved request the
+	// certification was made for.
+	CauseRequestUID string
+	// CauseSpecDigest is that request's spec digest (hex).
+	CauseSpecDigest string
+}
+
+// IncarnationRestore is the content of the ceremony record that opens a new
+// incarnation of a Provider's log (sequence 1, chained to the previous
+// incarnation's head).
+type IncarnationRestore struct {
+	// Action is the restore action (CauseAuthorityRestore or
+	// CauseSiteRestore).
+	Action string
+	// CounterFloor is the new incarnation's epoch counter floor.
+	CounterFloor uint64
+	// OldHead is the position of the previous incarnation's last record.
+	OldHead LogPosition
+	// VerifiedCurrent reports that the old head was verified current.
+	VerifiedCurrent bool
+	// ExcludedHosts are the hosts the ceremony does not wait for,
+	// ascending.
+	ExcludedHosts []string
+	// IssuerCertDigest is the SHA-256 digest (hex) of the new generation
+	// issuer's DER certificate.
+	IssuerCertDigest string
+	// Request is the approved request (uid, spec digest, approver list).
+	Request ConsumedRequest
+}
 
 // RecoveryPolicyObject is one admission or schema object of the recovery
 // request policy, as observed.
@@ -157,6 +236,9 @@ type LogCheckpoint struct {
 	// Policy is the newest recovery policy recorded before the
 	// checkpoint, if any.
 	Policy *RecoveryPolicy
+	// CertifiedIssuers are the issuer certifications recorded in this and
+	// every older incarnation, one per generation, ascending.
+	CertifiedIssuers []IssuerCertification
 }
 
 // LogRecord is one authority log record, as far as acquisition reads it.
@@ -189,6 +271,13 @@ type LogRecord struct {
 	Consumed *ConsumedRequest
 	// Policy is the content of a recovery_policy record.
 	Policy *RecoveryPolicy
+	// Advance is the content of a generation_advance record.
+	Advance *GenerationAdvance
+	// Certified is the content of an issuer_certified record.
+	Certified *IssuerCertification
+	// Restore is the content of a ceremony record that opens an
+	// incarnation.
+	Restore *IncarnationRestore
 	// Unverified marks a checkpoint whose content could not be verified
 	// against the records before it (they expired): it may be trusted only
 	// as one this authority already applied.

@@ -259,6 +259,50 @@ message GenerationAdvance {
   // verified_current is set when the log head was verified current at the
   // ceremony, so hosts accept only the ordinary generation jump.
   bool verified_current = 4;
+  // issuer_cert_digest is the SHA-256 digest of the DER certificate of the
+  // new generation's issuer, as the trust anchor certified it.
+  bytes issuer_cert_digest = 5;
+}
+
+// IssuerCertified is the payload of an EAL_RECORD_KIND_ISSUER_CERTIFIED
+// record: the manager verified the trust anchor's certificate of an
+// authority generation's issuer.
+message IssuerCertified {
+  // generation is the certified authority generation.
+  uint64 generation = 1;
+  // certificate_digest is the SHA-256 digest of the issuer's DER
+  // certificate.
+  bytes certificate_digest = 2;
+  // cause_request_uid is the metadata.uid of the approved request the
+  // certification was made for.
+  string cause_request_uid = 3;
+  // cause_spec_digest is the SHA-256 digest of that request's spec.
+  bytes cause_spec_digest = 4;
+}
+
+// AuthorityRestore is the payload of an EAL_RECORD_KIND_CEREMONY record that
+// opens a new incarnation of a Provider's log (sequence 1, chained to the
+// previous incarnation's last record) after an approved restore. The
+// record's request_uid, spec_digest and approvals name the request.
+message AuthorityRestore {
+  // action is the ceremony action, from a closed set of lower-case words
+  // joined by underscores ("authority_restore" or "site_restore").
+  string action = 1;
+  // counter_floor is the epoch counter floor of the new incarnation: above
+  // every counter the log and the cluster recorded, and at least the new
+  // generation's counter region.
+  uint64 counter_floor = 2;
+  // old_head is the position of the previous incarnation's last record,
+  // the record prev_digest names.
+  EALPosition old_head = 3;
+  // verified_current is set when that head was verified current.
+  bool verified_current = 4;
+  // excluded_hosts are the hosts the ceremony does not wait for, in
+  // ascending byte order.
+  repeated string excluded_hosts = 5;
+  // issuer_cert_digest is the SHA-256 digest of the DER certificate of the
+  // new generation's issuer.
+  bytes issuer_cert_digest = 6;
 }
 
 // EALCheckpoint is the payload of an EAL_RECORD_KIND_CHECKPOINT record: a
@@ -286,6 +330,10 @@ message EALCheckpoint {
   // recovery_policy is the payload of the newest
   // EAL_RECORD_KIND_RECOVERY_POLICY record before the checkpoint, if any.
   RecoveryPolicy recovery_policy = 8;
+  // certified_issuers are the payloads of every
+  // EAL_RECORD_KIND_ISSUER_CERTIFIED record in this and every older
+  // incarnation, one per generation, in ascending generation order.
+  repeated IssuerCertified certified_issuers = 9;
 }
 
 // RecoveryPolicyObject is one admission or schema object of the recovery
@@ -371,5 +419,10 @@ message EALRecord {
     EALCheckpoint checkpoint = 21;
     // recovery_policy is the payload of a recovery policy record.
     RecoveryPolicy recovery_policy = 22;
+    // authority_restore is the payload of a ceremony record that opens a
+    // new incarnation.
+    AuthorityRestore authority_restore = 23;
+    // issuer_certified is the payload of an issuer certification record.
+    IssuerCertified issuer_certified = 24;
   }
 }

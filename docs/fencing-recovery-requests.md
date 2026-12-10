@@ -80,7 +80,14 @@ This deletes every request and approval. The authority log keeps the
 **One release per cluster.** The admission policy `virtrigaud-fencing-recovery-seal`,
 the opt-in ClusterRoles `virtrigaud-fencing-requester` and
 `virtrigaud-fencing-approver` and the two CRDs have fixed, cluster-wide names: two
-releases with the development fencing values in one cluster would collide.
+releases with the development fencing values in one cluster would collide. The
+ClusterRole `virtrigaud-ceremony` (for `vrtg authority certify-issuer`, see
+[fencing-authority-issuer.md](fencing-authority-issuer.md)) is a fixed cluster-wide name
+too.
+Reinstalling under a different Helm release name fails while the kept CRDs exist:
+Helm will not adopt objects another release name owns. Reinstall under the same
+release name, or delete the CRDs by hand first (which deletes every request and
+approval).
 
 A manager started with `--dev-fencing-authority` evaluates requests when the CRDs are
 served; without them it logs that recovery requests are not evaluated.
@@ -141,7 +148,11 @@ spec:
 
 The `specDigest` binds an approval to exactly the spec the approver read: the SHA-256
 digest of the bytes `virtrigaud.io/fencing-recovery-spec/v1`, a zero byte and the
-spec's JSON encoding as the manager marshals it. The manager publishes it in the
+spec's JSON encoding as the manager marshals it, with the requester's groups,
+`hosts` and `excludedHosts` sorted and `additionalProviders` sorted by namespace and
+name first (the API server treats a reorder of those lists as no change, so a
+reorder-only update does not change the digest; approval digests sort the approver's
+groups the same way). The manager publishes it in the
 request's `status.specDigest`. `approverSignature` is reserved for the regulated
 profile and not verified yet.
 
@@ -212,8 +223,10 @@ request's status. In order, failing closed:
 
 1. `notAfter` passed: `Expired`. `notAfter` not within 24 hours after the creation, or a
    system identity as requester: `Rejected` (`InvalidRequest`).
-2. The seal policy or its binding is not as expected: `Pending`
-   (`RecoveryPolicyMissing`).
+2. The seal policy or its binding is not as expected, or a recovery CRD is not: it
+   must use no conversion (strategy `None` or unset), define exactly one version,
+   `v1alpha1`, served and stored, and not preserve unknown fields on its spec (both
+   CRDs are read whole). `Pending` (`RecoveryPolicyMissing`).
 3. Every covered Provider (the target and each additional one) must exist, carry the
    uid the request names and be a fencing Provider; otherwise `Rejected`
    (`ProviderMismatch`).
@@ -221,14 +234,16 @@ request's status. In order, failing closed:
    covered Provider, asked with a `SubjectAccessReview` naming the Provider, in its
    namespace, with the sealed user name, uid, groups and extra (so a group membership
    removed since is seen). A definite denial is `Rejected` (`RequesterNotAuthorized`,
-   final: file a new request once the grant exists); a review that cannot be made
-   leaves the request `Pending` and is retried with back-off. **No authority log is
+   final: file a new request once the grant exists); a review that cannot be made, or
+   one the authorizer failed to evaluate (not allowed, with an evaluation error, not
+   explicitly denied), leaves the request `Pending` and is retried with back-off. The
+   same holds for each approver's review in step 8. **No authority log is
    read or written before this step.**
 5. At most `--dev-fencing-recovery-max-pending-per-namespace` (default 16, at most 1024)
    non-final requests per namespace go further, the oldest first; the others stay
    `Pending` (`TooManyRequests`) until older ones become final.
-6. The recovery policy is observed, and its seal policy and binding must be the very
-   objects step 2 checked (same uid and generation; otherwise `Pending`,
+6. The recovery policy is observed, and its seal policy, binding and CRDs must be the
+   very objects step 2 checked (same uid and generation; otherwise `Pending`,
    `RecoveryPolicyMissing`). It is recorded in each covered Provider's authority log; a
    request created at or before it took force is `Rejected` (`CreatedBeforePolicy`).
 7. A request any covered Provider's log records as consumed is `Rejected`
@@ -372,11 +387,14 @@ Against envtest's API server (`internal/fencing`):
 
 ## Not implemented yet
 
-- Carrying out an approved request: the restore ceremony and its new authority
-  generation, the jam exit, `generation_advance` records, the issuer certification
-  step (`vrtg authority certify-issuer` and the issuer ConfigMaps), per-host
-  re-attestation, and the host actions (`fence`, `quarantine`, `reenrol`,
-  `jump_approval`). Nothing writes a `request_consumed` record outside tests.
+- Carrying out an approved request: proposing the new authority generation
+  (`status.generation.proposed`, which nothing sets yet), the restore ceremony itself
+  (the authority log's new incarnation and `generation_advance` records exist as
+  building blocks, see [fencing-authority-log.md](fencing-authority-log.md), but no
+  controller writes them), the jam exit, per-host re-attestation, and the host actions
+  (`fence`, `quarantine`, `reenrol`, `jump_approval`). Nothing writes a
+  `request_consumed` record outside tests. The issuer certification step exists:
+  [fencing-authority-issuer.md](fencing-authority-issuer.md).
 - The clock-floor reset and issuer key rotation ceremonies.
 - The regulated profile's anchor-signed approver list and approver signatures.
 - A command-line tool that files a request from `kubectl auth whoami` and computes the

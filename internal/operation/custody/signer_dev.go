@@ -184,6 +184,9 @@ func (s *Signer) names(name grantverify.AuthorityName) bool {
 // InstallID implements operation.Signer.
 func (s *Signer) InstallID() []byte { return append([]byte(nil), s.installID...) }
 
+// TrustDomain returns the trust domain the custody's issuers name.
+func (s *Signer) TrustDomain() string { return s.trustDomain }
+
 // AuthorityGeneration implements operation.Signer: the generation whose
 // issuer certifies the grant keys.
 func (s *Signer) AuthorityGeneration() uint64 { return s.generation }

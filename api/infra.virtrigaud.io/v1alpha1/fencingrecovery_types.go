@@ -347,6 +347,26 @@ type RecoveryPolicyStatus struct {
 	Objects []RecoveryPolicyObjectStatus `json:"objects,omitempty"`
 }
 
+// RecoveryGenerationStatus is the authority generation a request that
+// advances it proposes. The ceremony principal certifies the proposed
+// generation's issuer (vrtg authority certify-issuer) into the issuer
+// ConfigMap named here; the manager verifies the certificate itself and
+// never trusts this status.
+type RecoveryGenerationStatus struct {
+	// Proposed is the proposed authority generation.
+	// +kubebuilder:validation:Minimum=1
+	Proposed int64 `json:"proposed"`
+	// Certified reports that the manager verified an anchor certificate
+	// of the proposed generation's issuer.
+	// +optional
+	Certified bool `json:"certified,omitempty"`
+	// IssuerConfigMap names the ConfigMap, in the manager namespace, that
+	// holds (or will hold) the proposed generation's issuer certificate.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	IssuerConfigMap string `json:"issuerConfigMap,omitempty"`
+}
+
 // FencingRecoveryRequestStatus is the manager's evaluation of a request.
 // Only the manager writes it, and it is informational: the manager derives
 // every decision again from the spec, the approvals, authorisation checks
@@ -372,6 +392,10 @@ type FencingRecoveryRequestStatus struct {
 	// Policy is the recovery policy in force.
 	// +optional
 	Policy *RecoveryPolicyStatus `json:"policy,omitempty"`
+	// Generation is the authority generation an action that advances it
+	// proposes, and whether the ceremony principal certified its issuer.
+	// +optional
+	Generation *RecoveryGenerationStatus `json:"generation,omitempty"`
 	// Conditions are the request's conditions.
 	// +listType=map
 	// +listMapKey=type

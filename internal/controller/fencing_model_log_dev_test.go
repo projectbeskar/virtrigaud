@@ -185,7 +185,7 @@ func newFMLog(t interface{ Fatalf(string, ...any) }, seed uint64) *fmLog {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	ol, err := fencing.NewObjectLog(fencing.ObjectLogConfig{Store: store, Prefix: "model", InstallID: fmInstall, Signer: signer,
+	ol, err := fencing.NewObjectLog(fencing.ObjectLogConfig{Store: store, Prefix: "model", TrustDomain: operation.DevAuthorityTrustDomain, InstallID: fmInstall, Signer: signer,
 		Anchors: []*x509.Certificate{signer.Anchor()}, Retention: fencing.MinLogRetention, Now: srv.Now})
 	if err != nil {
 		t.Fatalf("object log: %v", err)

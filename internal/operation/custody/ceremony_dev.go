@@ -87,8 +87,10 @@ func NewAnchor(now time.Time) (*Anchor, error) {
 
 // IssueGeneration draws generation g's issuer key and certifies it under the
 // anchor (cert, key) for [notBefore, notAfter], naming g, installID and
-// trustDomain. It returns the PEM certificate and the PEM PKCS#8 key, for
-// the files IssuerCertFile(g) and IssuerKeyFile(g).
+// trustDomain, with the grant-issuer and record (eal) roles as certificate
+// policies (grantverify.IssuerRolePolicies). It returns the PEM certificate
+// and the PEM PKCS#8 key, for the files IssuerCertFile(g) and
+// IssuerKeyFile(g).
 func IssueGeneration(anchorCert *x509.Certificate, anchorKey crypto.Signer, trustDomain string, installID []byte, g uint64,
 	notBefore, notAfter time.Time) (certPEM, keyPEM []byte, err error) {
 	if anchorCert == nil || anchorKey == nil {
@@ -109,7 +111,12 @@ func IssueGeneration(anchorCert *x509.Certificate, anchorKey crypto.Signer, trus
 	if err != nil {
 		return nil, nil, err
 	}
+	roles, err := grantverify.IssuerRolePolicies(grantverify.IssuerRoleGrantIssuer, grantverify.IssuerRoleEAL)
+	if err != nil {
+		return nil, nil, fmt.Errorf("issue a generation: %w", err)
+	}
 	tmpl := &x509.Certificate{
+		Policies:              roles,
 		SerialNumber:          serial,
 		Subject:               pkix.Name{Organization: []string{"VirtRigaud operation grants"}, CommonName: "virtrigaud-authority-g" + strconv.FormatUint(g, 10)},
 		NotBefore:             notBefore,
