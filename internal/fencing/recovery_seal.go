@@ -240,7 +240,9 @@ func CheckRecoverySealPolicy(ctx context.Context, r client.Reader) (SealObservat
 		problems = append(problems, "the binding narrows what the policy matches")
 	}
 	if len(problems) > 0 {
-		return SealObservation{}, fmt.Errorf("the fencing recovery seal policy is not as expected: %s", strings.Join(problems, "; "))
+		// The objects read are named even on a refusal (callers must not
+		// act on them).
+		return seen, fmt.Errorf("the fencing recovery seal policy is not as expected: %s", strings.Join(problems, "; "))
 	}
 	return seen, nil
 }
