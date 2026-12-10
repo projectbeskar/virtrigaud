@@ -5,6 +5,44 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-12 09:00] - Authority restore executor, jam exit and the custody's move to a new generation (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/fencing/restore_executor.go`, `internal/fencing/restore_world.go`, `internal/fencing/restore_objects.go`: The authority restore executor carries out an approved `authority_restore` request install-wide, up to `Completed`.
+  - It surveys every fencing Provider's log, decides per restored Provider whether its head is verified current, and refuses while another fencing Provider is held for an authority log reason without being covered, or a head is not verified current without `acknowledgeUnverifiedHead`.
+  - It proposes the new generation above every generation known (the Lease, every version of every log object, host-proved positions, the regions of acknowledged counters, a supplied record, the highest certified generation), with the margin of 256 unless every restored head is verified current, and waits in `AwaitingIssuer`. A generation already certified for the request is reused, never allocated twice.
+  - It verifies the issuer ConfigMap (anchor, profile, the request it is bound to, the custody's key for the generation, no other certification in any log) and records `issuer_certified` in every log that reads.
+  - It opens the new incarnation of every restored log (past a jam when the log is jammed but consistent) and appends a generation advance to every other log, with counter floors above every counter known, then retires every enrolment the restored logs revoke in any version, moves the floor records, the Lease (with a fresh term nonce) and the missing initialised markers, and moves the grant key.
+  - Every step is idempotent and lands in the log or the authority objects before the status, so a manager that stops anywhere resumes from the log.
+  - On completion every host of every fencing Provider is listed in `status.hosts` and carries the Host condition `AwaitingGenerationAttestation`; a `GenerationAttestation` hook receives the ceremony outcome for the per-host attestation that follows.
+- `internal/fencing/restore_consume.go`: The consumption reads the request and its approvals uncached between two reads of the `v1alpha1` APIService (local, same resourceVersion, seen by the manager at least 30 seconds earlier), runs the full evaluation under every covered Provider's evaluation lock and appends `request_consumed` from that evaluation in the same critical section. The covered Providers are held (`awaiting_issuer_certification`) from consumption until the grant key moves.
+- `internal/fencing/objectlog_survey.go`: A version-aware survey of a Provider's log over every object version: highest generation and counter, revocations, consumed requests and certifications of any valid version, and, for a jammed log, the verified prefix, the tails and whether it is jammed but consistent.
+- `proto/provider/v1/authority.proto`, `internal/fencing/logrecord_ceremony.go`, `internal/fencing/objectlog_tails.go`: Restore records acknowledge tails (`EALAcknowledgedTail`): reads skip an acknowledged range, the next checkpoint carries its revocations, and anything written outside it jams again. buf breaking (FILE) is clean.
+- `internal/fencing/incarnation.go`: Opening an incarnation past a jammed log from its survey; the issuer certification and the recovery policy in force are recorded in the same critical section as the restore record when the log lacks them.
+- `internal/operation/custody/server_dev.go`, `internal/operation/custody/client_dev.go`, `internal/operation/custody/signer_dev.go`: The authority signer reloads its keys on request (same anchor, trust domain and install, no generation lost); the manager's signer loads a new generation's issuer, signs records at it and moves its grant key to it, dropping the old key first. The generation just before the highest signs only the highest generation's issuer certification record.
+- `cmd/manager/fencing.go`, `cmd/manager/main.go`: The manager runs the executor with the custody signer and an authority log, and starts the custody signer at the Lease's generation.
+- `internal/controller/host_restore.go`: The host ledgers' highest acknowledged counter, the retirement of revoked enrolments on a restored Provider's Hosts, and no retirement as unknown of an operation marker older than the last ceremony.
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `charts/virtrigaud/files/dev-crds/`: Additive `status.generation` fields (`base`, `margin`, `issuerCertificateDigest`, `providers`), `status.execution`, `status.hosts` and `status.hostsOmitted`.
+
+### Changed
+- `cmd/vrtg/authority_dev.go`: certify-issuer checks the manager's per-Provider verdicts (one per covered Provider, about the log's last record before the ceremony's own records, a jammed log called current must be consistent), surveys jammed logs, and requires the margin when a restored head is not verified current. It no longer asks for a signer restart.
+- `internal/operation/custody/backend_dev.go`: The sidecar checks only the current generation's issuer against the clock when it loads its keys.
+- `internal/fencing/recovery_controller.go`: The status the executor derives from the log, including `status.generation`, replaces the evaluation's rebuild for `authority_restore` requests.
+
+### Fixed
+- `cmd/vrtg/authority_dev.go`: certify-issuer no longer refuses a custody Secret whose earlier generation's issuer expired.
+- `internal/fencing/policy.go`, `charts/virtrigaud/templates/fencing-authority.yaml`: The issuer ConfigMap's request uid annotation must be 1 to 128 printable ASCII characters in the admission policy and in the manager alike, and the ceremony group is counted in characters on both sides.
+
+### Why
+Approved restore requests had no executor, so a held Provider stayed held for good. The executor carries the restore out from the log, resumable after any crash, and the custody can now move to the new generation without a restart.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-11 20:00] - Fencing authority log incarnations, generation advances and issuer certification (development builds only)
 **Author:** @wrkode (William Rizzo)
 
