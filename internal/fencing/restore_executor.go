@@ -627,10 +627,18 @@ func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan,
 		return rr.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("sign records at generation %d: %w", g, err)), false
 	}
 	x.Authority.setGeneration(g)
-	if consumed == nil {
+	pending := false
+	for _, p := range w.restored {
+		_, opened, err := w.openedAt(p.UID, g)
+		if err != nil {
+			return rr.fail(err), false
+		}
+		pending = pending || !opened
+	}
+	if consumed == nil && pending {
 		consumed = consumedFromLogs(w)
 	}
-	if consumed == nil {
+	if consumed == nil && pending {
 		co, err := x.consume(ctx, rr.r, fr, w, false, true)
 		switch {
 		case err != nil:

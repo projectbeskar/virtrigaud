@@ -18,6 +18,7 @@ package fencing
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -578,8 +579,30 @@ func (l restoreLog) RecordRecoveryPolicy(ctx context.Context, providerUID string
 	if h.Policy != nil && h.Policy.SameObjects(observed) {
 		return *clonePolicy(h.Policy), nil
 	}
-	return RecoveryPolicy{}, fmt.Errorf("%w: the jammed log's newest recovery policy is not the one in force, and a jammed log "+
-		"takes no record", ErrRecoveryHistoryUnavailable)
+	// A jammed log takes no record. The policy objects are the install's:
+	// another log that reads and records the same objects says since when
+	// they are in force.
+	var found *RecoveryPolicy
+	for _, q := range l.w.all() {
+		qs := l.w.surveys[q.UID]
+		if q.UID == providerUID || qs.Jam != nil {
+			continue
+		}
+		if qp := historyOf(qs.Records).Policy; qp != nil && qp.SameObjects(observed) &&
+			(found == nil || qp.EffectiveSince.After(found.EffectiveSince)) {
+			found = clonePolicy(qp)
+		}
+	}
+	switch {
+	case found != nil:
+		return *found, nil
+	case h.Policy == nil:
+		// No policy was ever recorded in this log: it would record the
+		// observed policy as its first, in force since its objects' times.
+		return *clonePolicy(&observed), nil
+	}
+	return RecoveryPolicy{}, fmt.Errorf("%w: the jammed log's newest recovery policy is not the one in force, no log that reads "+
+		"records the one in force, and a jammed log takes no record", ErrRecoveryHistoryUnavailable)
 }
 
 // verdictStatus is the status of the verdicts the plan rests on.
@@ -615,7 +638,7 @@ var errRestoreFinal = errors.New("authority restore refused")
 
 // certKeyEqual reports whether a and b carry the same public key.
 func certKeyEqual(a, b *x509.Certificate) bool {
-	type equaler interface{ Equal(x any) bool }
+	type equaler interface{ Equal(x crypto.PublicKey) bool }
 	ka, ok := a.PublicKey.(equaler)
 	return ok && ka.Equal(b.PublicKey)
 }
