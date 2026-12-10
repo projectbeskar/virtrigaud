@@ -60,5 +60,5 @@ func TestObjectLog_ReadOnly(t *testing.T) {
 		Anchors: anchorsOf(f.anchor), ReadOnly: true})
 	require.NoError(t, err)
 	_, err = fresh.ReadRecords(ctx, uid)
-	requireJam(t, err, "does not chain")
+	_ = requireJam(t, err, "does not chain")
 }

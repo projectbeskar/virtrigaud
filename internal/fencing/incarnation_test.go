@@ -230,7 +230,7 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 			head := f.appendRec(t, uid, LogRecordReserve, pos(2), 2)
 			tc.forge(t, f, uid, head)
 			_, err := f.readAll(t, uid)
-			requireJam(t, err, tc.want)
+			_ = requireJam(t, err, tc.want)
 		})
 	}
 
@@ -248,7 +248,7 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 		_ = head
 		f.forgeMsg(t, uid, advanceAt(t, 4, 2, 2, digestOf(t, a)))
 		_, err = f.readAll(t, uid)
-		requireJam(t, err, "does not raise the generation")
+		_ = requireJam(t, err, "does not raise the generation")
 	})
 
 	// guard fencing-log-incarnation-above: a new incarnation must lie above
@@ -264,7 +264,7 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 		require.NoError(t, err)
 		f.forgeMsg(t, uid, restoreAt(t, 3, 1, 3, digestOf(t, a), a.Position, 3<<regionShift))
 		_, err = f.readAll(t, uid)
-		requireJam(t, err, "not above every generation")
+		_ = requireJam(t, err, "not above every generation")
 	})
 
 	// A record written into the old incarnation after the new one opened
@@ -275,7 +275,7 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 		openTwoIncarnations(t, f, uid, false)
 		f.appendRec(t, uid, LogRecordReserve, pos(3), 3)
 		_, err := f.readAll(t, uid)
-		requireJam(t, err, "does not chain")
+		_ = requireJam(t, err, "does not chain")
 	})
 }
 
@@ -310,7 +310,7 @@ func TestObjectLog_GenerationAdvance(t *testing.T) {
 	f.forgeMsg(t, uid, &providerv1.EALRecord{Incarnation: 1, Seq: 5, PrevDigest: digestOf(t, recs[3]), AuthorityGeneration: 1,
 		Kind: providerv1.EALRecordKind_EAL_RECORD_KIND_RESERVE, Counter: 4})
 	_, err = f.readAll(t, uid)
-	requireJam(t, err, "older generation")
+	_ = requireJam(t, err, "older generation")
 }
 
 // Strict parsing: payloads only on their kind, and the restore and advance
