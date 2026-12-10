@@ -357,8 +357,14 @@ func (a *Authority) appendLogRecordLocked(ctx context.Context, providerUID strin
 			return LogRecord{}, nil
 		}
 		rec.InstallID, rec.ProviderUID, rec.Position = a.installHex, providerUID, head.Position.Next()
-		if rec.Generation == 0 {
+		switch {
+		case rec.Generation == 0:
 			rec.Generation = a.gen()
+		case rec.Kind != LogRecordGenerationAdvance && rec.Kind != LogRecordCeremony:
+			// Only a generation advance or a restore record names its own
+			// generation; every other record is the authority's.
+			return LogRecord{}, fmt.Errorf("%w: a %s record names generation %d; only a generation advance or a restore "+
+				"record names its own", ErrRecoveryHistoryUnavailable, rec.Kind, rec.Generation)
 		}
 		rec.TermNonce = nonce
 		if _, ok := a.cfg.Lock.Term(); !ok {

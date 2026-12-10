@@ -160,3 +160,17 @@ func certifiedIn(t *testing.T, f *restoreFixture, uid, requestUID string) (uint6
 	}
 	return 0, false
 }
+
+// Only a generation advance or a restore record names its own generation
+// in an authority append; any other record carries the authority's.
+func TestAppendLogRecord_OnlyAdvanceNamesItsGeneration(t *testing.T) {
+	f := newRestoreFixture(t)
+	_, err := f.auth.appendLogRecord(context.Background(), string(f.other.UID), true,
+		func(view, RecoveryHistory) (*LogRecord, *LogRecord, error) {
+			return &LogRecord{Kind: LogRecordIssuerCertified, Generation: 5,
+				Certified: &IssuerCertification{Generation: 5, CertificateDigest: hexDigest("c"), CauseRequestUID: "r",
+					CauseSpecDigest: hexDigest("r")}}, nil, nil
+		})
+	require.ErrorIs(t, err, ErrRecoveryHistoryUnavailable)
+	assert.ErrorContains(t, err, "names generation 5")
+}
