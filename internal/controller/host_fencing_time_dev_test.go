@@ -103,7 +103,9 @@ func (f *activationFixture) timeSyncer(t *testing.T) *fakeTimeSyncer {
 }
 
 func (f *activationFixture) timeSync(s *fakeTimeSyncer) error {
-	return f.h.timeSync(context.Background(), f.provider, s, trusttest.HostName, f.tr, f.rec.StoreID)
+	err := f.h.timeSync(context.Background(), f.provider, s, trusttest.HostName, f.tr, f.rec.StoreID)
+	f.h.afterTimeSync(f.provider, trusttest.HostName, f.p.Record.EnrolmentID, err)
+	return err
 }
 
 func (f *activationFixture) due() bool {
@@ -179,4 +181,59 @@ func TestFencingManager_ClockOverdue(t *testing.T) {
 	s.alarms, s.outcome, s.reason = nil, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, ""
 	require.NoError(t, f.timeSync(s))
 	assert.Equal(t, 0, f.overdue())
+}
+
+// TestFencingManager_TimeSyncBackoff: after attempts that do not apply the
+// wait doubles from a minute up to fifteen minutes (well below the overdue
+// mark), and an applied one resets it; time synchronisations draw on their
+// own token bucket, so an exhausted activation bucket does not stop them.
+func TestFencingManager_TimeSyncBackoff(t *testing.T) {
+	f := newActivationFixture(t)
+	s := f.timeSyncer(t)
+	s.outcome, s.reason = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, opstore.ReasonClockUncorroborated
+	for _, wait := range []time.Duration{1, 2, 4, 8, 15, 15} {
+		require.True(t, f.due())
+		require.Error(t, f.timeSync(s))
+		f.now = f.now.Add(wait*time.Minute - time.Second)
+		assert.False(t, f.due(), "before %s", wait*time.Minute)
+		f.now = f.now.Add(time.Second)
+	}
+	assert.Less(t, timeSyncMaxBackoff, clockCorroborationOverdueAfter/4)
+	s.outcome, s.reason = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, ""
+	require.True(t, f.due())
+	require.NoError(t, f.timeSync(s))
+	s.outcome, s.reason = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, opstore.ReasonClockUncorroborated
+	f.now = f.now.Add(timeSyncInterval)
+	require.True(t, f.due())
+	require.Error(t, f.timeSync(s))
+	f.now = f.now.Add(timeSyncRetry)
+	assert.True(t, f.due(), "an applied one reset the wait")
+
+	drained := 0
+	for f.h.buckets.allow(trafficActivation, f.now) {
+		drained++
+	}
+	require.Positive(t, drained)
+	s.outcome, s.reason = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, ""
+	n := len(s.orders)
+	require.NoError(t, f.timeSync(s), "the activation bucket is not the time synchronisation's")
+	assert.Len(t, s.orders, n+1)
+}
+
+// TestFencingManager_ClockGaugeWhileHeld: the overdue gauge is recomputed from
+// the driver's steps, at most every 30 seconds, even while no host is
+// corroborated (a held Provider).
+func TestFencingManager_ClockGaugeWhileHeld(t *testing.T) {
+	f := newActivationFixture(t)
+	require.True(t, f.due())
+	f.h.Fencing = &fakeFencingAuthority{}
+	f.now = f.now.Add(clockCorroborationOverdueAfter + time.Minute)
+	f.h.maybeRecordClockMetrics(context.Background())
+	assert.True(t, f.h.fencingOf(f.provider, trusttest.HostName).overdueLogged, "recomputed and logged while held")
+	f.h.updateFencing(f.provider, trusttest.HostName, func(st *hostFencingState) { st.corroboratedAt = f.now })
+	f.h.maybeRecordClockMetrics(context.Background())
+	assert.True(t, f.h.fencingOf(f.provider, trusttest.HostName).overdueLogged, "not again within 30 seconds")
+	f.now = f.now.Add(clockMetricsEvery)
+	f.h.maybeRecordClockMetrics(context.Background())
+	assert.False(t, f.h.fencingOf(f.provider, trusttest.HostName).overdueLogged)
 }

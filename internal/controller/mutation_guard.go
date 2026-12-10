@@ -76,6 +76,12 @@ const (
 	// guardTimeSyncAppliedOnly: only an applied time synchronisation counts
 	// as a corroboration.
 	guardTimeSyncAppliedOnly mutationGuard = "time-sync-applied-only"
+	// guardTimeSyncOwnBucket: time synchronisations draw on their own token
+	// bucket, never on the activation bucket.
+	guardTimeSyncOwnBucket mutationGuard = "time-sync-own-bucket"
+	// guardTimeSyncBackoff: the wait after a time synchronisation that did
+	// not apply doubles up to its cap.
+	guardTimeSyncBackoff mutationGuard = "time-sync-backoff"
 	// guardMarkerListFailClosed: an inherited page whose attempt markers
 	// cannot be read is not classified (the run fails and is retried).
 	guardMarkerListFailClosed mutationGuard = "inherited-marker-list-fail-closed"
@@ -178,5 +184,5 @@ func mutationGuards() []mutationGuard {
 		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo,
 		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk, guardStorageDefaultPoolReady,
 		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale,
-		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly}
+		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
 }

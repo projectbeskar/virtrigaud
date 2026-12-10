@@ -54,9 +54,16 @@ const (
 	// timeSyncInterval is the time between two applied time
 	// synchronisations of a host.
 	timeSyncInterval = time.Hour
-	// timeSyncRetry is the time before another attempt after one that did
-	// not apply.
+	// timeSyncRetry is the first wait before another attempt after one that
+	// did not apply; each further one doubles it up to timeSyncMaxBackoff.
 	timeSyncRetry = time.Minute
+	// timeSyncMaxBackoff caps the wait between attempts, well below
+	// clockCorroborationOverdueAfter, so a host whose clock is fixed is
+	// corroborated again long before it would be overdue.
+	timeSyncMaxBackoff = 15 * time.Minute
+	// clockMetricsEvery bounds how often the driver recomputes the overdue
+	// gauge.
+	clockMetricsEvery = 30 * time.Second
 	// clockCorroborationOverdueAfter is how long a host may go without an
 	// applied corroboration before it is in the ClockCorroborationOverdue
 	// condition (the host raises its own alarm after the same time).
@@ -69,9 +76,9 @@ const (
 const ConditionClockCorroborationOverdue = "ClockCorroborationOverdue"
 
 // timeSyncDue reports whether the host's next time synchronisation is due
-// under enrolment, and if so defers the one after by timeSyncRetry (an
-// applied one defers it by timeSyncInterval). The first call for the
-// enrolment starts the overdue clock.
+// under enrolment, and if so defers the one after by timeSyncRetry until
+// afterTimeSync sets it from the outcome. The first call for the enrolment
+// starts the overdue clock.
 func (h *HostAnswers) timeSyncDue(provider *infravirtrigaudiov1beta1.Provider, hostID string, enrolment []byte) bool {
 	now := h.now()
 	due := false
@@ -104,7 +111,11 @@ func (h *HostAnswers) timeSync(ctx context.Context, provider *infravirtrigaudiov
 	if mutationOff(guardTimeSyncTermEpoch) {
 		e = t.Enrolment.Epoch
 	}
-	if !h.buckets.allow(trafficActivation, h.now()) {
+	class := trafficTimeSync
+	if mutationOff(guardTimeSyncOwnBucket) {
+		class = trafficActivation
+	}
+	if !h.buckets.allow(class, h.now()) {
 		return errLedgerBucket
 	}
 	enrol := t.Enrolment.EnrolmentID
@@ -147,7 +158,7 @@ func (h *HostAnswers) timeSync(ctx context.Context, provider *infravirtrigaudiov
 		now := h.now()
 		h.updateFencing(provider, hostID, func(st *hostFencingState) {
 			st.scopeTo(enrol)
-			st.corroboratedAt, st.hostOverdue, st.nextTimeSync = now, false, now.Add(timeSyncInterval)
+			st.corroboratedAt, st.hostOverdue = now, false
 		})
 		return nil
 	case a.GetOutcome() == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED:
@@ -158,6 +169,46 @@ func (h *HostAnswers) timeSync(ctx context.Context, provider *infravirtrigaudiov
 			"its clock floor was not corroborated")
 	}
 	return fmt.Errorf("the host refused the time synchronisation (%s, %s)", a.GetOutcome(), a.GetOutcomeReason())
+}
+
+// afterTimeSync sets when the host's next time synchronisation under
+// enrolment is due from the outcome err of the last: an hour after one that
+// applied (the back-off reset); after a refusal or an error, a wait that
+// doubles from timeSyncRetry up to timeSyncMaxBackoff; after an empty token
+// bucket, timeSyncRetry without growing the wait.
+func (h *HostAnswers) afterTimeSync(provider *infravirtrigaudiov1beta1.Provider, hostID string, enrolment []byte, err error) {
+	now := h.now()
+	h.updateFencing(provider, hostID, func(st *hostFencingState) {
+		st.scopeTo(enrolment)
+		switch {
+		case err == nil:
+			st.timeSyncWait, st.nextTimeSync = 0, now.Add(timeSyncInterval)
+		case errors.Is(err, errLedgerBucket):
+			st.nextTimeSync = now.Add(timeSyncRetry)
+		default:
+			wait := min(max(2*st.timeSyncWait, timeSyncRetry), timeSyncMaxBackoff)
+			if mutationOff(guardTimeSyncBackoff) {
+				wait = timeSyncRetry
+			}
+			st.timeSyncWait, st.nextTimeSync = wait, now.Add(wait)
+		}
+	})
+}
+
+// maybeRecordClockMetrics recomputes the overdue gauge at most every
+// clockMetricsEvery, from the driver's step of any host, so that it keeps
+// moving while no host is corroborated (a held Provider).
+func (h *HostAnswers) maybeRecordClockMetrics(ctx context.Context) {
+	now := h.now()
+	h.fmu.Lock()
+	due := now.Sub(h.clockMetricsAt) >= clockMetricsEvery
+	if due {
+		h.clockMetricsAt = now
+	}
+	h.fmu.Unlock()
+	if due {
+		h.recordClockMetrics(ctx)
+	}
 }
 
 // noteClockAlarms records whether the host's verified fencing state under
