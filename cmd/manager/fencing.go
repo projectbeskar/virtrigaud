@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/kubernetes"
+	coordinationv1client "k8s.io/client-go/kubernetes/typed/coordination/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -84,7 +85,11 @@ func timeoutConfig(restConfig *rest.Config) *rest.Config {
 // newFencingLock builds the fencing election lock on the manager's Lease in
 // namespace, at the install's authority generation, with a client whose
 // requests time out within the renew deadline (as client-go's own lock).
-func newFencingLock(restConfig *rest.Config, namespace string, generation uint64) (*fencing.LeaseLock, error) {
+//
+// holdAll creates the Lease without a generation: a manager that holds every
+// fencing Provider because it could not tell the install's generation leaves
+// the next start unable to tell either, so the hold survives a restart.
+func newFencingLock(restConfig *rest.Config, namespace string, generation uint64, holdAll bool) (*fencing.LeaseLock, error) {
 	cfg := rest.CopyConfig(restConfig)
 	cfg.Timeout = fencing.RenewDeadline / 2
 	cs, err := kubernetes.NewForConfig(rest.AddUserAgent(cfg, "leader-election"))
@@ -97,7 +102,8 @@ func newFencingLock(restConfig *rest.Config, namespace string, generation uint64
 	}
 	return fencing.NewLeaseLock(fencing.LeaseLockConfig{
 		Client: cs.CoordinationV1(), Namespace: namespace, Name: fencing.LeaderElectionID,
-		Identity: host + "_" + string(uuid.NewUUID()), Generation: generation, LeaseDuration: fencing.LeaseDuration,
+		Identity: host + "_" + string(uuid.NewUUID()), Generation: generation, OmitGeneration: holdAll,
+		LeaseDuration: fencing.LeaseDuration,
 	})
 }
 
@@ -268,7 +274,14 @@ func leaseGeneration(ctx context.Context, restConfig *rest.Config, namespace str
 	if err != nil {
 		return 0, false, fmt.Errorf("build the Lease client: %w", err)
 	}
-	lease, err := cs.CoordinationV1().Leases(namespace).Get(ctx, fencing.LeaderElectionID, metav1.GetOptions{})
+	return leaseGenerationFrom(ctx, cs.CoordinationV1(), namespace)
+}
+
+// leaseGenerationFrom reads the install's authority generation from the
+// fencing Lease through leases; ok false when there is no Lease or no
+// generation on it.
+func leaseGenerationFrom(ctx context.Context, leases coordinationv1client.LeasesGetter, namespace string) (uint64, bool, error) {
+	lease, err := leases.Leases(namespace).Get(ctx, fencing.LeaderElectionID, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return 0, false, nil
 	}

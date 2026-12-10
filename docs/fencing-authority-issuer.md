@@ -243,6 +243,12 @@ At start the manager runs its signer at the Lease's generation, failing closed: 
 it cannot read is retried and then stops the manager; a Lease generation the custody
 cannot sign at stops it; with no generation on the Lease and several in the custody,
 every fencing Provider is held and the signer runs at the lowest, never the highest.
+That hold survives a restart: a held manager that creates the Lease writes no
+generation on it, so the next start cannot tell the generation either and holds
+again. To clear it, make the custody hold only the generation in force: delete from
+the custody Secret the `issuer-g<g>.crt` and `issuer-g<g>.key` of every other
+generation, then restart the manager. It starts at the one generation left, and its
+first acquisition writes that generation onto the Lease.
 The sidecar checks only the current generation's issuer against the clock when it
 loads: an earlier generation's issuer may have expired.
 

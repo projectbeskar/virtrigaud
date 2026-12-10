@@ -663,7 +663,7 @@ func main() {
 			os.Exit(1)
 		}
 		devAuthorityHold = devAuthorityHold || holdAll
-		if fencingLock, err = newFencingLock(restConfig, ns, gen); err != nil {
+		if fencingLock, err = newFencingLock(restConfig, ns, gen, holdAll); err != nil {
 			setupLog.Error(err, "unable to build the fencing election lock")
 			os.Exit(1)
 		}

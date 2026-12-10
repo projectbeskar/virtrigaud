@@ -55,6 +55,12 @@ type LeaseLockConfig struct {
 	// Generation is the install's authority generation, written into a
 	// Lease the lock creates.
 	Generation uint64
+	// OmitGeneration creates the Lease without the generation annotation.
+	// A manager that holds every fencing Provider because it could not tell
+	// the install's generation sets it, so that the next start cannot tell
+	// either and holds again, instead of taking the generation it ran at
+	// from the Lease.
+	OmitGeneration bool
 	// LeaseDuration is the election's lease duration (the term-local guard
 	// counts it from the last successful renew).
 	LeaseDuration time.Duration
@@ -156,10 +162,7 @@ func (l *LeaseLock) Create(ctx context.Context, ler resourcelock.LeaderElectionR
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      l.cfg.Name,
 			Namespace: l.cfg.Namespace,
-			Annotations: map[string]string{
-				TermNonceAnnotation:  nonce,
-				GenerationAnnotation: strconv.FormatUint(l.gen.Load(), 10),
-			},
+			Annotations: l.createAnnotations(nonce),
 		},
 		Spec: resourcelock.LeaderElectionRecordToLeaseSpec(&ler),
 	}, metav1.CreateOptions{})
@@ -171,6 +174,16 @@ func (l *LeaseLock) Create(ctx context.Context, ler resourcelock.LeaderElectionR
 	l.store(lease)
 	l.recordWrite(ler.HolderIdentity, nonce, before, clockOK)
 	return nil
+}
+
+// createAnnotations are the annotations of a Lease the lock creates: the
+// term nonce, and the generation unless the config omits it.
+func (l *LeaseLock) createAnnotations(nonce string) map[string]string {
+	a := map[string]string{TermNonceAnnotation: nonce}
+	if !l.cfg.OmitGeneration {
+		a[GenerationAnnotation] = strconv.FormatUint(l.gen.Load(), 10)
+	}
+	return a
 }
 
 // Update writes ler as a JSON Patch: tests on the holder, the term nonce,
