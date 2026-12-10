@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -52,8 +53,14 @@ const (
 // SpecDigest is the SHA-256 digest (lower-case hex) of a recovery request's
 // spec: the domain separator and the spec's JSON encoding as the manager
 // marshals it (struct fields in declaration order, map keys sorted, empty
-// optional fields omitted). Approvals must name it.
+// optional fields omitted). Approvals must name it. The set lists (the
+// requester's groups, hosts, excluded hosts) are sorted and the map list
+// (additional Providers) is sorted by its key (namespace, name) first: the
+// API server treats a reorder of them as no change, so the digest does too.
 func SpecDigest(spec infrav1alpha1.FencingRecoveryRequestSpec) (string, error) {
+	if !mutationOff(guardSpecDigestCanonical) {
+		spec = canonicalSpec(spec)
+	}
 	b, err := json.Marshal(spec)
 	if err != nil {
 		return "", fmt.Errorf("encode the recovery request spec: %w", err)
@@ -61,9 +68,29 @@ func SpecDigest(spec infrav1alpha1.FencingRecoveryRequestSpec) (string, error) {
 	return domainDigest(specDigestDomain, b), nil
 }
 
+// canonicalSpec returns a copy of spec with its set lists sorted and its map
+// list sorted by key; the input is not changed.
+func canonicalSpec(spec infrav1alpha1.FencingRecoveryRequestSpec) infrav1alpha1.FencingRecoveryRequestSpec {
+	out := *spec.DeepCopy()
+	slices.Sort(out.Requester.Groups)
+	slices.Sort(out.Hosts)
+	slices.Sort(out.ExcludedHosts)
+	slices.SortFunc(out.AdditionalProviders, func(a, b infrav1alpha1.RecoveryAdditionalProvider) int {
+		if c := strings.Compare(a.Namespace, b.Namespace); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
 // ApprovalDigest is the SHA-256 digest (lower-case hex) of an approval's
 // spec, encoded as SpecDigest encodes a request's.
 func ApprovalDigest(spec infrav1alpha1.FencingRecoveryApprovalSpec) (string, error) {
+	if !mutationOff(guardSpecDigestCanonical) {
+		spec = *spec.DeepCopy()
+		slices.Sort(spec.Approver.Groups)
+	}
 	b, err := json.Marshal(spec)
 	if err != nil {
 		return "", fmt.Errorf("encode the recovery approval spec: %w", err)
@@ -297,8 +324,24 @@ func authorised(ctx context.Context, sar SubjectAccessReviewer, id infrav1alpha1
 	if err != nil {
 		return false, fmt.Errorf("subject access review: %w", err)
 	}
-	return out.Status.Allowed && !out.Status.Denied, nil
+	switch {
+	case out.Status.Allowed && !out.Status.Denied:
+		return true, nil
+	case out.Status.Denied:
+		return false, nil
+	case out.Status.EvaluationError != "" && !mutationOff(guardRecoverySAREvaluationErrorTransient):
+		// The authorizer could not decide (a webhook timed out, a policy
+		// failed to evaluate): not a denial, so the caller retries rather
+		// than rejecting the request for good.
+		return false, fmt.Errorf("%w: the authorizer could not decide", ErrAuthorizationUndecided)
+	}
+	return false, nil
 }
+
+// ErrAuthorizationUndecided reports a SubjectAccessReview that neither
+// allowed nor denied because the authorizer failed to evaluate (its
+// evaluation error is not returned: it may name internal policy).
+var ErrAuthorizationUndecided = errors.New("authorization not decided")
 
 // systemIdentity reports whether id is a system identity (a user name
 // starting "system:", which covers ServiceAccounts and nodes).

@@ -388,6 +388,16 @@ const (
 	// guardProposedWithinMargin: a proposed generation lies at most M + 1
 	// above the highest certified generation.
 	guardProposedWithinMargin mutationGuard = "fencing-proposed-within-margin"
+	// guardRecoveryCRDShape: no request is acted on while a recovery CRD
+	// converts, defines another or a second version, or preserves unknown
+	// spec fields, or changed between its check and the policy record.
+	guardRecoveryCRDShape mutationGuard = "fencing-recovery-crd-shape"
+	// guardSpecDigestCanonical: request and approval digests sort set
+	// lists and the map list first.
+	guardSpecDigestCanonical mutationGuard = "fencing-spec-digest-canonical"
+	// guardRecoverySAREvaluationErrorTransient: a SubjectAccessReview the
+	// authorizer failed to evaluate is retried, not a final denial.
+	guardRecoverySAREvaluationErrorTransient mutationGuard = "fencing-recovery-sar-evaluation-error-transient"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -419,5 +429,6 @@ func mutationGuards() []mutationGuard {
 		guardAbsorbAdvanceReflected, guardAdvanceAboveLog, guardIssuerCertifiedOnce, guardOpenIncarnationAbove,
 		guardRestoreCounterAbove, guardIssuerCertAnchor, guardIssuerCertPathLen, guardIssuerCertSAN, guardIssuerCertRoles,
 		guardIssuerCertValidity, guardIssuerLogDigest, guardIssuerRecordCertifiedOnly, guardIssuerRecordMargin,
-		guardProposedAboveCertified, guardProposedWithinMargin}
+		guardProposedAboveCertified, guardProposedWithinMargin, guardRecoveryCRDShape, guardSpecDigestCanonical,
+		guardRecoverySAREvaluationErrorTransient}
 }
