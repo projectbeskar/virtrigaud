@@ -22,10 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -208,12 +211,134 @@ func fencingRevocationsOf(a *fencing.Authority) controller.FencingRevocations {
 	return a
 }
 
+// restoreHooks are what the host controllers contribute to the restore
+// executor, bound once they exist (they are built after the recovery
+// request reconciler). Without host enrolment there is no enrolment to
+// retire and no acknowledged counter.
+type restoreHooks struct {
+	mu       sync.Mutex
+	retire   func(ctx context.Context, p fencing.ProviderRef, ids []string) error
+	evidence fencing.HostEvidence
+}
+
+// bind sets the host enrolment controller's retirement and the host
+// ledger's evidence (either may be nil).
+func (h *restoreHooks) bind(retire func(ctx context.Context, p fencing.ProviderRef, ids []string) error, evidence fencing.HostEvidence) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.retire, h.evidence = retire, evidence
+}
+
+// RetireEnrolments retires ids on p's Hosts through the host enrolment
+// controller (nothing to retire without one).
+func (h *restoreHooks) RetireEnrolments(ctx context.Context, p fencing.ProviderRef, ids []string) error {
+	h.mu.Lock()
+	f := h.retire
+	h.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	return f(ctx, p, ids)
+}
+
+// HighestAckedCounter implements fencing.HostEvidence through the host
+// ledger (0 without one).
+func (h *restoreHooks) HighestAckedCounter(ctx context.Context, providerUID string) (uint64, error) {
+	h.mu.Lock()
+	e := h.evidence
+	h.mu.Unlock()
+	if e == nil {
+		return 0, nil
+	}
+	return e.HighestAckedCounter(ctx, providerUID)
+}
+
+// generationSigner is a signer that can run at an older generation than the
+// highest its custody holds (the custody signer).
+type generationSigner interface {
+	UseGeneration(ctx context.Context, g uint64) error
+}
+
+// leaseGeneration reads the install's authority generation from the fencing
+// Lease in namespace (ok false when there is no Lease or no generation on
+// it).
+func leaseGeneration(ctx context.Context, restConfig *rest.Config, namespace string) (uint64, bool, error) {
+	cs, err := kubernetes.NewForConfig(timeoutConfig(restConfig))
+	if err != nil {
+		return 0, false, fmt.Errorf("build the Lease client: %w", err)
+	}
+	lease, err := cs.CoordinationV1().Leases(namespace).Get(ctx, fencing.LeaderElectionID, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read the fencing Lease: %w", err)
+	}
+	raw, ok := lease.Annotations[fencing.GenerationAnnotation]
+	if !ok {
+		return 0, false, nil
+	}
+	g, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("the fencing Lease's generation %q is not a number", raw)
+	}
+	return g, true, nil
+}
+
+// startGeneration runs signer at the install's generation when the Lease
+// names one below the highest the custody holds (a restore ceremony is in
+// progress: nothing may be signed under the new generation before its
+// records are written). A signer that cannot move, or a custody without the
+// Lease's generation, keeps the signer's own generation (the authority then
+// holds every fencing Provider on the mismatch).
+func startGeneration(ctx context.Context, restConfig *rest.Config, namespace string, signer any, current uint64) uint64 {
+	g, ok, err := leaseGeneration(ctx, restConfig, namespace)
+	if err != nil {
+		setupLog.Error(err, "the install's authority generation cannot be read; using the signer's")
+		return current
+	}
+	gs, can := signer.(generationSigner)
+	if !ok || g == current || !can {
+		return current
+	}
+	if err := gs.UseGeneration(ctx, g); err != nil {
+		setupLog.Error(err, "the custody cannot sign at the install's authority generation; using the signer's",
+			"leaseGeneration", g, "signerGeneration", current)
+		return current
+	}
+	setupLog.Info("The custody signer runs at the install's authority generation (a restore ceremony may be in progress)",
+		"generation", g, "highestHeld", current)
+	return g
+}
+
+// newRestoreExecutor builds the authority restore executor when the custody
+// can move to a new generation and an authority log is configured; nil
+// otherwise (approved restore requests then stay Approved).
+func newRestoreExecutor(authority *fencing.Authority, log *fencing.ObjectLog, signer any, installID []byte,
+	hooks *restoreHooks) *fencing.RestoreExecutor {
+	custody, ok := signer.(fencing.RestoreCustody)
+	anchors, okA := signer.(anchorSource)
+	td, okT := signer.(trustDomainSource)
+	if !ok || !okA || !okT || log == nil || anchors.Anchor() == nil {
+		setupLog.Info("Approved authority restore requests are not carried out: the executor needs the custody signer and an " +
+			"external authority log")
+		return nil
+	}
+	return &fencing.RestoreExecutor{
+		Authority: authority, Surveyor: log, Custody: custody,
+		Issuers:          fencing.IssuerVerifier{Anchors: []*x509.Certificate{anchors.Anchor()}, TrustDomain: td.TrustDomain(), InstallID: installID},
+		HostEvidence:     hooks,
+		RetireEnrolments: hooks.RetireEnrolments,
+	}
+}
+
 // setupRecoveryRequests registers the fencing recovery request reconciler
 // (development builds with the fencing authority) when the recovery request
-// CRDs are served. Without them it logs and registers nothing: no request
-// can exist, so none is acted on.
+// CRDs are served, with the restore executor when there is one. Without
+// the CRDs it logs and registers nothing: no request can exist, so none is
+// acted on.
 func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte,
-	maxPending int) error {
+	maxPending int, executor *fencing.RestoreExecutor) error {
 	gk := schema.GroupKind{Group: infrav1alpha1.GroupVersion.Group, Kind: "FencingRecoveryRequest"}
 	if _, err := mgr.GetRESTMapper().RESTMapping(gk, infrav1alpha1.GroupVersion.Version); err != nil {
 		if meta.IsNoMatchError(err) {
@@ -234,6 +359,7 @@ func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority 
 		InstallID: installID,
 		Profile:   fencing.RecoveryProfileStandard,
 		Recorder:  mgr.GetEventRecorderFor("fencing-recovery-controller"),
+		Restore:   executor,
 
 		MaxPendingPerNamespace: maxPending,
 	}).SetupWithManager(mgr)
