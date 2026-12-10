@@ -28,6 +28,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/attest"
+	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
@@ -72,8 +73,10 @@ func (a *authorityService) Challenge(ctx context.Context, req *providerv1.Challe
 		return nil, err
 	}
 	purpose := req.GetPurpose()
-	if purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST && purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST {
-		return nil, status.Error(codes.InvalidArgument, "purpose must be ATTEST or REATTEST")
+	timeChallenge := purpose == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME && s.fencingMode()
+	if purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST && purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST &&
+		!timeChallenge {
+		return nil, status.Error(codes.InvalidArgument, "purpose must be ATTEST or REATTEST, or TIME for a host in fencing mode")
 	}
 	_, attested := s.opts.Authority.Attestation()
 	state, _ := s.opts.Agent.TrustState()
@@ -83,7 +86,8 @@ func (a *authorityService) Challenge(ctx context.Context, req *providerv1.Challe
 		notIssued = answer.NotIssuedQuarantined
 	case purpose == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST && attested:
 		notIssued = answer.NotIssuedAlreadyAttested
-	case purpose == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST && !attested:
+	case (purpose == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST || timeChallenge) && !attested:
+		// A time challenge corroborates an attested host only.
 		notIssued = answer.NotIssuedNotAttested
 	}
 	var nonce []byte
@@ -103,9 +107,10 @@ func (a *authorityService) Challenge(ctx context.Context, req *providerv1.Challe
 		return answer.ChallengeAnswer(answer.Challenge{Host: h, Purpose: purpose, Nonce: nonce, NotIssued: notIssued})
 	})
 	// Only a challenge the manager can see is held: an unsigned answer
-	// issues nothing.
+	// issues nothing. A host in fencing mode stamps it with its clocks, for
+	// the catch-up of the grant that names it.
 	if blob != nil && nonce != nil {
-		s.challenges.Issue(purpose, nonce)
+		s.challenges.IssueStamped(purpose, nonce, s.clockStamp())
 	}
 	return &providerv1.ChallengeResponse{HostAnswer: blob}, nil
 }
@@ -199,6 +204,11 @@ func (s *Server) attestDecide(ctx context.Context, req *providerv1.AttestRequest
 	case attest.Expired:
 		return refused, answer.ReasonChallengeExpired, opstore.AttestResult{}
 	}
+	if purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST && purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST &&
+		!guard.Off(guard.AttestRefusesTimeChallenge) {
+		// A time challenge serves only a time synchronisation.
+		return refused, answer.ReasonChallengeUnknown, opstore.AttestResult{}
+	}
 	_, attested := s.opts.Authority.Attestation()
 	reattest := purpose == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST
 	if !guard.Off(guard.ChallengePurpose) {
@@ -211,7 +221,8 @@ func (s *Server) attestDecide(ctx context.Context, req *providerv1.AttestRequest
 	} else {
 		reattest = attested
 	}
-	if !s.challenges.Consume(purpose, nonce) {
+	stamp, ok := s.challenges.Take(purpose, nonce)
+	if !ok {
 		return refused, answer.ReasonChallengeUnknown, opstore.AttestResult{}
 	}
 	l, cp := got.Body.GetLedger(), got.Body.GetLedgerCheckpoint()
@@ -220,14 +231,34 @@ func (s *Server) attestDecide(ctx context.Context, req *providerv1.AttestRequest
 		p := position(cp)
 		r.Checkpoint = &p
 	}
+	var plan *clockfloor.CatchUpPlan
 	if s.fencingMode() {
 		g, err := authorityGrant(got.Body, req.GetGrant())
 		if err != nil {
 			return refused, answer.ReasonGrantInvalid, opstore.AttestResult{}
 		}
 		r.Fencing = &opstore.AttestFencing{Grant: g, IssuedFloor: got.Body.GetIssuedFloor(), HWAcked: epochOf(got.Body.GetLedgerHwAcked())}
+		// The clock floor's catch-up, decided before anything changes: an
+		// attestation that would leave the floor unset, or never
+		// corroborated (a floor carried over from the own-clock rules), is
+		// refused; any other carries its catch-up into the attestation's
+		// commit.
+		if plan = s.beginCatchUp(stamp, got.Body.GetIssuedAt().AsTime()); plan == nil {
+			return refused, opstore.ReasonClockUncorroborated, opstore.AttestResult{}
+		}
+		defer plan.Abort()
+		if res := plan.Result(); (!res.Set || res.Uncorroborated) && !guard.Off(guard.ClockUncorroboratedFirst) {
+			s.opts.Log.Info("an attestation was refused: it would leave the clock floor uncorroborated",
+				"corroboration", string(plan.Result().Outcome))
+			return refused, opstore.ReasonClockUncorroborated, opstore.AttestResult{}
+		}
+		r.Fencing.ClockFloor = plan.Merge
 	}
 	res, err := s.opts.Authority.Attest(ctx, r)
+	if (err == nil && res.Quarantined == "" && res.ClockFloorWritten) || guard.Off(guard.ClockCatchUpCommitted) {
+		// Committed with the attestation: the catch-up takes effect.
+		plan.Commit()
+	}
 	if o, reason, ok := fencingOutcome(err); ok {
 		return o, reason, opstore.AttestResult{}
 	}

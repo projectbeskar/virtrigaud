@@ -652,6 +652,9 @@ type HostAnswers struct {
 	// (host_fencing.go).
 	fmu          sync.Mutex
 	fencingHosts map[string]*hostFencingState
+	// clockMetricsAt is when the clock corroboration gauge was last
+	// recomputed (host_fencing_time.go); guarded by fmu.
+	clockMetricsAt time.Time
 }
 
 // hostWriter serialises the store-state writes of one host and paces them

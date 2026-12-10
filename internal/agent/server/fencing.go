@@ -20,12 +20,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
+	"github.com/projectbeskar/virtrigaud/internal/agent/attest"
+	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -88,6 +92,159 @@ func fencingOutcome(err error) (providerv1.AuthorityOutcome, string, bool) {
 		return refused, answer.ReasonGrantInvalid, true
 	}
 	return 0, "", false
+}
+
+// clockStamp is the clock stamp of a challenge being issued: the clock
+// floor's reading for a host in fencing mode, the zero stamp otherwise.
+func (s *Server) clockStamp() attest.Stamp {
+	if s.opts.Clock == nil || !s.fencingMode() {
+		return attest.Stamp{}
+	}
+	st := s.opts.Clock.Stamp()
+	return attest.Stamp{Raw: st.Raw, Wall: st.Wall, OK: st.OK}
+}
+
+// beginCatchUp plans the clock floor's catch-up of a corroboration bound to
+// a challenge stamped at, for a grant issued at issuedAt; nil when the host
+// has no corroborated floor or it cannot plan (a failed floor): such a
+// corroboration corroborates nothing.
+func (s *Server) beginCatchUp(at attest.Stamp, issuedAt time.Time) *clockfloor.CatchUpPlan {
+	if s.opts.Clock == nil {
+		return nil
+	}
+	plan, err := s.opts.Clock.BeginCatchUp(clockfloor.Stamp{Raw: at.Raw, Wall: at.Wall, OK: at.OK}, issuedAt)
+	if err != nil {
+		s.opts.Log.Info("the clock floor cannot be caught up", "error", err.Error())
+		return nil
+	}
+	return plan
+}
+
+// TimeSync applies a time synchronisation grant (host-scoped fencing,
+// development builds, a host in fencing mode; Unimplemented otherwise), in
+// this order:
+//
+//  1. the request rules (strict path at grant version 3, this host, a
+//     16-byte answer_nonce);
+//  2. the grant verifies at grant version 3 as a time synchronisation grant
+//     for this host, Provider, installation and the certificate's
+//     enrolment, at the clock floor (else REFUSED grant_invalid);
+//  3. a quarantined store is QUARANTINED, unchanged; an agent that is not
+//     attested is REFUSED not_attested;
+//  4. the grant's challenge nonce names an outstanding TIME challenge (else
+//     REFUSED challenge_unknown or challenge_expired); only then is it
+//     consumed;
+//  5. the clock floor plans the catch-up against the challenge's stamp and
+//     the grant's issued_at;
+//  6. the store checks the grant against the fencing state under its lock
+//     (opstore.Store.TimeSync: the grant's enrolment, the minimum
+//     generation, the activated epoch, else REFUSED with the fencing
+//     reason) and commits a fresh, agreeing catch-up in the same
+//     transaction: APPLIED. A stale or disagreeing corroboration commits
+//     nothing, keeps the alarm it raised, and is REFUSED
+//     CLOCK_UNCORROBORATED.
+//
+// The answer carries no fencing state; the host's clock floor and alarms
+// are in its next host or challenge answer.
+func (a *authorityService) TimeSync(ctx context.Context, req *providerv1.TimeSyncRequest) (*providerv1.AuthorityResponse, error) {
+	s := a.s
+	if !s.fencingMode() {
+		return nil, status.Error(codes.Unimplemented, "this host is not enrolled in fencing mode")
+	}
+	if err := s.checkAuthorityRequest(req, req.GetTargetHostId(), req.GetAnswerNonce()); err != nil {
+		return nil, err
+	}
+	s.attestMu.Lock()
+	defer s.attestMu.Unlock()
+	outcome, reason := s.timeSync(ctx, req)
+	digest := decodedGrantDigest(req.GetGrant())
+	blob := s.signAnswer(ctx, req.GetAnswerNonce(), 0, func(h answer.Host) (proto.Message, error) {
+		view, err := s.opts.Agent.HostView(ctx, 0)
+		if err != nil {
+			return nil, err
+		}
+		h.View = view
+		return answer.AuthorityAnswer(answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_TIME_SYNC,
+			GrantDigest: digest, Outcome: outcome, Reason: reason})
+	})
+	s.opts.Log.V(1).Info("time synchronisation", "outcome", outcome.String(), "reason", reason)
+	return &providerv1.AuthorityResponse{HostAnswer: blob}, nil
+}
+
+// timeSync decides on one time synchronisation grant (TimeSync steps 2 to
+// 6).
+func (s *Server) timeSync(ctx context.Context, req *providerv1.TimeSyncRequest) (providerv1.AuthorityOutcome, string) {
+	refused := providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED
+	v, err := s.verifier()
+	if err != nil {
+		return refused, answer.ReasonGrantInvalid
+	}
+	clock, _ := s.grantClock()
+	got, err := v.VerifyAuthority(providerv1.HostAuthority_TimeSync_FullMethodName, req, clock)
+	if err != nil {
+		if r, ok := grantverify.AsRefusal(err); ok {
+			s.opts.Log.Info("time synchronisation grant refused", "rule", string(r.Rule))
+		}
+		return refused, answer.ReasonGrantInvalid
+	}
+	if state, _ := s.opts.Agent.TrustState(); state == providerv1.AgentState_AGENT_STATE_QUARANTINED {
+		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""
+	}
+	if _, ok := s.opts.Authority.Attestation(); !ok {
+		return refused, answer.ReasonNotAttested
+	}
+	b := got.Body
+	nonce := b.GetSingleUseNonce()
+	purpose, found := s.challenges.Find(nonce)
+	switch {
+	case found == attest.Unknown:
+		return refused, answer.ReasonChallengeUnknown
+	case found == attest.Expired:
+		return refused, answer.ReasonChallengeExpired
+	case purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME && !guard.Off(guard.TimeSyncRefusesAttestChallenge):
+		return refused, answer.ReasonChallengeUnknown
+	}
+	stamp, ok := s.challenges.Take(purpose, nonce)
+	if !ok {
+		return refused, answer.ReasonChallengeUnknown
+	}
+	plan := s.beginCatchUp(stamp, b.GetIssuedAt().AsTime())
+	if plan == nil {
+		return refused, opstore.ReasonClockUncorroborated
+	}
+	defer plan.Abort()
+	r := opstore.TimeSyncRequest{EnrolmentID: bytes.Clone(b.GetEnrolmentId()), Epoch: epochOf(b.GetEpoch()),
+		Generation: b.GetAuthorityGeneration()}
+	if plan.Corroborated() {
+		r.ClockFloor = plan.Merge
+	}
+	res, err := s.opts.Authority.TimeSync(ctx, r)
+	if o, reason, ok := fencingOutcome(err); ok {
+		return o, reason
+	}
+	switch {
+	case errors.Is(err, journal.ErrLost):
+		return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""
+	case errors.Is(err, opstore.ErrAttestState):
+		return refused, answer.ReasonNotAttested
+	case errors.Is(err, opstore.ErrEnrolmentNotActive), errors.Is(err, opstore.ErrNotFencing):
+		return refused, answer.ReasonEnrolmentNotActive
+	case err != nil:
+		s.logNoAnswer(err, "the time synchronisation could not be decided")
+		return refused, answer.ReasonStoreBusy
+	}
+	if !plan.Corroborated() {
+		// A verified grant at the activated epoch whose corroboration was
+		// stale or disagreed: its alarm stays, nothing else changes.
+		plan.NoteAlarms()
+		s.opts.Log.Info("a time synchronisation did not corroborate the clock floor",
+			"corroboration", string(plan.Result().Outcome))
+		return refused, opstore.ReasonClockUncorroborated
+	}
+	if res.ClockFloorWritten || guard.Off(guard.ClockCatchUpCommitted) {
+		plan.Commit()
+	}
+	return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, ""
 }
 
 // activation is what the agent decided on one activation grant.

@@ -80,6 +80,9 @@ type AttestResult struct {
 	Fencing *FencingState
 	// Raised is true when the attestation raised the activated epoch.
 	Raised bool
+	// ClockFloorWritten is true when the attestation's clock floor catch-up
+	// (AttestFencing.ClockFloor) was committed with it.
+	ClockFloorWritten bool
 }
 
 // ErrAttestState is returned for a first attestation while the store is
@@ -222,21 +225,35 @@ func (s *Store) Attest(ctx context.Context, r AttestRequest) (AttestResult, erro
 	if guard.Off(guard.HWDurableBeforeAck) {
 		next = nil
 	}
+	var floor ClockFloorUpdate
+	if f != nil {
+		floor = r.Fencing.ClockFloor
+	}
 	recorded := false
 	if !rec.EverAttested && !guard.Off(guard.AttestRecordFirst) {
 		var err error
-		if recorded, verdict, detail, err = s.recordFirstAttestationLocked(ctx, r, next); err != nil {
+		if recorded, verdict, detail, err = s.recordFirstAttestationLocked(ctx, r, next, floor); err != nil {
 			return AttestResult{}, fmt.Errorf("attest: %w", err)
 		}
 		if verdict != "" {
 			s.j.Quarantine(verdict, detail)
 			return AttestResult{Quarantined: verdict}, nil
 		}
-	} else if next != nil {
+	} else if next != nil || floor != nil {
 		if st, _ := s.j.State(); st != journal.StateReady {
 			return AttestResult{}, fmt.Errorf("attest: %w", ErrContinuityPending)
 		}
-		if _, err := s.j.Update(ctx, func(tx *journal.Tx) error { return commitFencing(tx, next) }); err != nil {
+		if _, err := s.j.Update(ctx, func(tx *journal.Tx) error {
+			if next != nil {
+				if err := commitFencing(tx, next); err != nil {
+					return err
+				}
+			}
+			if floor != nil {
+				return writeClockFloor(tx, floor)
+			}
+			return nil
+		}); err != nil {
 			return AttestResult{}, fmt.Errorf("attest: commit the fencing state: %w", err)
 		}
 	}
@@ -257,7 +274,7 @@ func (s *Store) Attest(ctx context.Context, r AttestRequest) (AttestResult, erro
 	}
 	s.wakeParked()
 	res := AttestResult{First: cur == nil, Attestation: Attestation{Session: bytes.Clone(nextAtt.Session), Mark: nextAtt.Mark},
-		Recorded: recorded, Raised: raise}
+		Recorded: recorded, Raised: raise, ClockFloorWritten: floor != nil}
 	if f != nil {
 		after := f
 		if fencingNext != nil {
@@ -276,9 +293,11 @@ func (s *Store) Attest(ctx context.Context, r AttestRequest) (AttestResult, erro
 // A journal that has not established continuity returns
 // ErrContinuityPending. The caller holds s.mu.
 //
-// fencing, when not nil, is the fencing state the attestation sets, committed
-// in the same transaction.
-func (s *Store) recordFirstAttestationLocked(ctx context.Context, r AttestRequest, fencing *pb.FencingState) (recorded bool, verdict journal.LostReason, detail string, err error) {
+// fencing, when not nil, is the fencing state the attestation sets, and
+// floor the clock floor catch-up it carries, both committed in the same
+// transaction.
+func (s *Store) recordFirstAttestationLocked(ctx context.Context, r AttestRequest, fencing *pb.FencingState,
+	floor ClockFloorUpdate) (recorded bool, verdict journal.LostReason, detail string, err error) {
 	if st, _ := s.j.State(); st != journal.StateReady {
 		return false, "", "", ErrContinuityPending
 	}
@@ -302,7 +321,12 @@ func (s *Store) recordFirstAttestationLocked(ctx context.Context, r AttestReques
 			return err
 		}
 		if fencing != nil {
-			return commitFencing(tx, fencing)
+			if err := commitFencing(tx, fencing); err != nil {
+				return err
+			}
+		}
+		if floor != nil {
+			return writeClockFloor(tx, floor)
 		}
 		return nil
 	})

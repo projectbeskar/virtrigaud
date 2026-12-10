@@ -20,10 +20,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
@@ -76,7 +78,23 @@ func fencingState(h Host) *providerv1.HostFencingState {
 	if !h.ClockFloor.IsZero() {
 		st.ClockFloor = timestamppb.New(h.ClockFloor)
 	}
+	st.ClockAlarms = slices.Clone(h.ClockAlarms)
 	return st
+}
+
+// checkClockAlarms refuses clock alarms that are not words of the closed set
+// (clockfloor.AlarmWords) in strictly ascending order.
+func checkClockAlarms(words []string) error {
+	known := clockfloor.AlarmWords()
+	for i, w := range words {
+		if !slices.Contains(known, w) {
+			return fmt.Errorf("%w: clock alarm %q is not in the closed set", errFencingField, w)
+		}
+		if i > 0 && words[i-1] >= w {
+			return fmt.Errorf("%w: clock alarms are not in strictly ascending order", errFencingField)
+		}
+	}
+	return nil
 }
 
 // fencingEpoch is the wire form of an epoch.
@@ -131,8 +149,9 @@ var errFencingField = errors.New("fencing field")
 // fencing mode; a host or challenge answer carries the fencing state exactly
 // when the context echoes a fencing version, with that version as its
 // requested version, a version from 1 to FencingStateVersion, and an
-// authority log grant exactly with a position; no challenge names the TIME
-// or RESET purpose; an operation or VM answer echoes no fencing version.
+// authority log grant exactly with a position, clock alarms of the closed
+// set in ascending order and no clock probation; no challenge names the
+// RESET purpose; an operation or VM answer echoes no fencing version.
 func checkFencingFields(body proto.Message) error {
 	var st *providerv1.HostFencingState
 	var ctx *providerv1.AnswerContext
@@ -143,8 +162,7 @@ func checkFencingFields(body proto.Message) error {
 		}
 		st, ctx = b.GetFencing(), b.GetContext()
 	case *providerv1.ChallengeAnswer:
-		switch b.GetPurpose() {
-		case providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET:
+		if b.GetPurpose() == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET {
 			return fmt.Errorf("%w: a challenge answer names a purpose this agent does not implement", errFencingField)
 		}
 		st, ctx = b.GetFencing(), b.GetContext()
@@ -170,6 +188,8 @@ func checkFencingFields(body proto.Message) error {
 		return fmt.Errorf("%w: an authority log position without its grant, or the reverse", errFencingField)
 	case st.GetHw() == nil || len(st.GetHw().GetHolder()) != idLen:
 		return fmt.Errorf("%w: a fencing state without an activated epoch", errFencingField)
+	case st.GetClockProbation() || len(st.GetAppliedCeremonyDigest()) != 0:
+		return fmt.Errorf("%w: clock probation or a ceremony in the fencing state of an agent that implements neither", errFencingField)
 	}
-	return nil
+	return checkClockAlarms(st.GetClockAlarms())
 }

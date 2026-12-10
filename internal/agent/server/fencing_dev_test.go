@@ -20,6 +20,7 @@ package server_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,8 +32,11 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
+	"github.com/projectbeskar/virtrigaud/internal/agent/attest"
+	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -46,12 +50,46 @@ import (
 const serverFloor = 50
 
 // newFencingEnv is an attestation environment whose host is enrolled in
-// fencing mode at fencing floor serverFloor.
-func newFencingEnv(t *testing.T) *authEnv {
+// fencing mode at fencing floor serverFloor, with a clock floor under the
+// corroborated rules on the challenge clock.
+func newFencingEnv(t *testing.T, mods ...withOptions) *authEnv {
+	t.Helper()
+	return newFencingEnvFloor(t, &clockfloor.MemStore{}, mods...)
+}
+
+// newFencingEnvFloor is newFencingEnv with the clock floor kept in fs.
+func newFencingEnvFloor(t *testing.T, fs clockfloor.Store, mods ...withOptions) *authEnv {
 	t.Helper()
 	p := trusttest.NewWithRecord(t, func(r *hostidentity.Record) { r.Mode, r.FenceFloor = hostidentity.ModeFencing, serverFloor })
-	return newAuthEnvPKI(t, p, func(o *opstore.Options) { o.Fencing = true })
+	off := &atomic.Int64{}
+	var floor *clockfloor.Floor
+	withFloor := func(o *server.Options) {
+		var err error
+		floor, err = clockfloor.Open(context.Background(), clockfloor.Config{Store: fs, FirstUse: true,
+			Corroborated: true, Raw: rawOf{o.ChallengeClock}, BootID: fixedBoot{}, TimeNS: noTimeNS{},
+			Wall: grantverify.ClockFunc(func() time.Time { return time.Now().Add(time.Duration(off.Load())) })})
+		require.NoError(t, err)
+		o.Clock = floor
+	}
+	e := newAuthEnvPKI(t, p, func(o *opstore.Options) { o.Fencing = true }, append([]withOptions{withFloor}, mods...)...)
+	e.floor, e.wallOff = floor, off
+	return e
 }
+
+// rawOf reads the raw clock from a challenge clock.
+type rawOf struct{ c attest.Clock }
+
+func (r rawOf) RawTime() (time.Duration, error) { return r.c.Now(), nil }
+
+// fixedBoot is a boot_id that never changes.
+type fixedBoot struct{}
+
+func (fixedBoot) BootID() (string, error) { return "boot-test", nil }
+
+// noTimeNS accepts the process's time namespace.
+type noTimeNS struct{}
+
+func (noTimeNS) CheckTimeNamespace() error { return nil }
 
 // termEpoch is the epoch of the manager term that drew the record: the
 // fencing floor with a term's holder.

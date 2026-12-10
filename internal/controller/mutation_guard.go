@@ -67,6 +67,21 @@ const (
 	// guardFencingStateScope: a host's activation, orphans and adoptions
 	// are reset when its enrolment changes.
 	guardFencingStateScope mutationGuard = "fencing-state-enrolment-scope"
+	// guardTimeSyncTermEpoch: a time synchronisation grant carries the
+	// manager term's epoch, never the enrolment's.
+	guardTimeSyncTermEpoch mutationGuard = "time-sync-term-epoch"
+	// guardClockOverdueHostAlarm: a host that reports the overdue clock alarm
+	// counts as overdue, whatever the manager's own record says.
+	guardClockOverdueHostAlarm mutationGuard = "clock-overdue-host-alarm"
+	// guardTimeSyncAppliedOnly: only an applied time synchronisation counts
+	// as a corroboration.
+	guardTimeSyncAppliedOnly mutationGuard = "time-sync-applied-only"
+	// guardTimeSyncOwnBucket: time synchronisations draw on their own token
+	// bucket, never on the activation bucket.
+	guardTimeSyncOwnBucket mutationGuard = "time-sync-own-bucket"
+	// guardTimeSyncBackoff: the wait after a time synchronisation that did
+	// not apply doubles up to its cap.
+	guardTimeSyncBackoff mutationGuard = "time-sync-backoff"
 	// guardMarkerListFailClosed: an inherited page whose attempt markers
 	// cannot be read is not classified (the run fails and is retried).
 	guardMarkerListFailClosed mutationGuard = "inherited-marker-list-fail-closed"
@@ -168,5 +183,6 @@ func mutationGuards() []mutationGuard {
 		guardUnloggedRevocationKept, guardRevocationRecordedOnly,
 		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo,
 		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk, guardStorageDefaultPoolReady,
-		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale}
+		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale,
+		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
 }

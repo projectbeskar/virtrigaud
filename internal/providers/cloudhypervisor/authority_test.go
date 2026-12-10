@@ -50,6 +50,7 @@ func authorityMethods(host string) map[string]proto.Message {
 		providerv1.HostAuthority_RetireIfUnknown_FullMethodName: &providerv1.RetireIfUnknownRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
 		// Routed by a development build (host-scoped fencing).
 		providerv1.HostAuthority_Activate_FullMethodName: &providerv1.ActivateRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
+		providerv1.HostAuthority_TimeSync_FullMethodName: &providerv1.TimeSyncRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
 	}
 }
 
@@ -338,21 +339,37 @@ func TestHostAuthority_UnreachableHostIsolated(t *testing.T) {
 // TestHostAuthority_ConnectionLostMidCall: a host authority call that was
 // sent and got no answer may have changed the agent's state: it is
 // OUTCOME_UNKNOWN_RETRY, never HOST_UNAVAILABLE.
+//
+// Each call drops the connection after the agent received it, so before the
+// next method the Provider must hold a working connection again: a call
+// started before the client has seen the previous connection end goes out
+// on the closing transport and fails before its request is written, which
+// is correctly "not performed" (HOST_UNAVAILABLE) and is not what this test
+// checks. Every call is shown to have reached the agent.
 func TestHostAuthority_ConnectionLostMidCall(t *testing.T) {
 	p := newPKI(t)
 	a := newAuthorityAgent(t, p, "host-a")
 	cc := served(t, newProvider(t, p, Options{}, a))
-	_, err := providerv1.NewProviderClient(cc).Describe(ctx(t), &providerv1.DescribeRequest{TargetHostId: "host-a"})
-	require.NoError(t, err)
-	a.setRespond(func(string, []byte) (proto.Message, error) {
-		a.lis.dropAll()
-		return &emptypb.Empty{}, nil
-	})
+	reconnected := func() bool {
+		_, err := providerv1.NewProviderClient(cc).Describe(ctx(t), &providerv1.DescribeRequest{TargetHostId: "host-a"})
+		return err == nil
+	}
+	require.True(t, reconnected())
 	for method, req := range authorityMethods("host-a") {
+		a.setRespond(nil)
+		require.Eventually(t, reconnected, 10*time.Second, 10*time.Millisecond, "%s: a working connection before the call", method)
+		a.setRespond(func(string, []byte) (proto.Message, error) {
+			a.lis.dropAll()
+			return &emptypb.Empty{}, nil
+		})
 		raw, err := proto.Marshal(req)
 		require.NoError(t, err)
+		before := len(a.received())
 		_, err = invokeRaw(t, cc, method, raw)
 		require.Error(t, err, method)
+		got := a.received()
+		require.Greater(t, len(got), before, "%s: the call reached the agent", method)
+		assert.Equal(t, method, got[len(got)-1].method)
 		_, ok := errorInfo(err, contracts.OutcomeUnknownRetryReason)
 		assert.True(t, ok, "%s: a sent call without an answer has an unknown outcome: %v", method, err)
 		_, ok = errorInfo(err, contracts.HostUnavailableReason)

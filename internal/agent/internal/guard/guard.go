@@ -579,6 +579,60 @@ const (
 	// only to a request that asked for it.
 	FencingStateOnlyWhenAsked Name = "fencing-state-only-when-asked"
 
+	// ClockFloorVerifyAtFeff: under the corroborated clock rules every grant
+	// is verified at max(wall clock, effective floor), not at the wall clock.
+	ClockFloorVerifyAtFeff Name = "clock-floor-verify-at-feff"
+	// ClockFloorDerate: the effective floor advances by raw time less 500
+	// ppm, never by the full raw time.
+	ClockFloorDerate Name = "clock-floor-derate"
+	// ClockFloorTickNoRebase: the periodic tick never moves the raw-clock
+	// anchor, so no credit is lost to rounding.
+	ClockFloorTickNoRebase Name = "clock-floor-tick-no-rebase"
+	// ClockFloorNoWallRaise: under the corroborated rules the wall clock
+	// never raises the floor.
+	ClockFloorNoWallRaise Name = "clock-floor-no-wall-raise"
+	// ClockCatchUpFresh: a corroboration more than the agreement bound of raw
+	// time after its challenge never moves the floor.
+	ClockCatchUpFresh Name = "clock-catch-up-fresh"
+	// ClockCatchUpAgree: a corroboration whose issued_at disagrees with the
+	// wall clock or the challenge's window never moves the floor.
+	ClockCatchUpAgree Name = "clock-catch-up-agree"
+	// ClockCatchUpBudget: a catch-up of a set floor rises by at most the
+	// uptime-earned budget.
+	ClockCatchUpBudget Name = "clock-catch-up-budget"
+	// ClockBudgetCap: the catch-up budget is capped.
+	ClockBudgetCap Name = "clock-budget-cap"
+	// ClockCorroborationOverdue: the tick raises the overdue alarm after
+	// three hours of raw time without a corroboration.
+	ClockCorroborationOverdue Name = "clock-corroboration-overdue"
+	// ClockUncorroboratedFirst: an attestation that would leave the
+	// corroborated floor unset is refused CLOCK_UNCORROBORATED.
+	ClockUncorroboratedFirst Name = "clock-uncorroborated-first"
+	// ClockCatchUpCommitted: a catch-up is applied only with the commit of
+	// the attestation or time synchronisation it belongs to.
+	ClockCatchUpCommitted Name = "clock-catch-up-committed"
+	// TimeSyncEpochFenced: a time synchronisation grant is accepted only at
+	// the activated epoch.
+	TimeSyncEpochFenced Name = "time-sync-epoch-fenced"
+	// TimeSyncRefusesAttestChallenge: a time synchronisation grant that names
+	// an ATTEST or REATTEST challenge is refused.
+	TimeSyncRefusesAttestChallenge Name = "time-sync-refuses-attest-challenge"
+	// AttestRefusesTimeChallenge: an attestation grant that names a TIME
+	// challenge is refused.
+	AttestRefusesTimeChallenge Name = "attest-refuses-time-challenge"
+	// ClockFloorStaleSaveBenign: a periodic save refused as taken before a
+	// committed catch-up does not fail the clock floor.
+	ClockFloorStaleSaveBenign Name = "clock-floor-stale-save-benign"
+	// ClockMigratedUncorroborated: a floor carried over from the own-clock
+	// rules opens marked never corroborated.
+	ClockMigratedUncorroborated Name = "clock-migrated-uncorroborated"
+	// ClockNoDowntimeCredit: a new boot anchors the floor and the budget at
+	// the raw clock when the floor opens.
+	ClockNoDowntimeCredit Name = "clock-no-downtime-credit"
+	// ClockMergeNeverLower: a catch-up's record never writes a floor below
+	// the stored one.
+	ClockMergeNeverLower Name = "clock-merge-never-lower"
+
 	// PoolMarkerSeal: a pool marker decodes only when its seal and canonical form verify.
 	PoolMarkerSeal Name = "pool-marker-seal"
 	// PoolEpochSameEpochOther: at start, a marker at the store's epoch written by another operation is MARKER_INVALID.
@@ -1445,6 +1499,10 @@ func All() []Name {
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
+		ClockFloorVerifyAtFeff, ClockFloorDerate, ClockFloorTickNoRebase, ClockFloorNoWallRaise, ClockCatchUpFresh, ClockCatchUpAgree,
+		ClockCatchUpBudget, ClockBudgetCap, ClockCorroborationOverdue, ClockUncorroboratedFirst, ClockCatchUpCommitted,
+		TimeSyncEpochFenced, TimeSyncRefusesAttestChallenge, AttestRefusesTimeChallenge, ClockFloorStaleSaveBenign,
+		ClockMigratedUncorroborated, ClockNoDowntimeCredit, ClockMergeNeverLower,
 		PoolMarkerSeal, PoolEpochSameEpochOther, PoolEpochRenameLost, PoolEpochRepairCheck, PoolEpochJournalLost,
 		PoolEpochRolledBack, PoolAdminRootOnly, PoolRequiresEnrolment, PoolRegisterEmptyRoot, PoolRootOwner,
 		PoolMountRoot, PoolMountDevMatch, PoolFSType, PoolFSUUIDRequired, PoolUdevSingleMatch, PoolStableDevice,

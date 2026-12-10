@@ -52,12 +52,20 @@ func (m *MemStore) Load(context.Context) (State, error) {
 	return s, nil
 }
 
-// Save encodes and stores s.
+// Save encodes and stores s, refusing a stale snapshot (CheckReplace).
 func (m *MemStore) Save(_ context.Context, s State) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.SaveErr != nil {
 		return m.SaveErr
+	}
+	if m.data != nil {
+		var old State
+		if err := old.UnmarshalBinary(m.data); err == nil {
+			if err := CheckReplace(old, s); err != nil {
+				return err
+			}
+		}
 	}
 	b, err := s.MarshalBinary()
 	if err != nil {

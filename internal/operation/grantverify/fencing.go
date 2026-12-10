@@ -39,11 +39,12 @@ func authorityVersion(version uint32) bool {
 // CheckStrictRequestAt is CheckStrictRequest for a host whose grant verifier
 // is at grant_version version. At FencingGrantVersion (a development build,
 // a host enrolled in fencing mode) a ChallengeRequest may carry a
-// fencing_version and an ActivateRequest is a request this host serves (an
-// after_op_id, when set, is one op_id); a TIME or RESET challenge, an
-// authority_record on any request (ceremonies are not yet implemented), and
-// any AdminRequest or TimeSyncRequest are still refused. At every other
-// version it is CheckStrictRequest. The error is a *Refusal.
+// fencing_version and name the TIME purpose, and ActivateRequest and
+// TimeSyncRequest are requests this host serves (an after_op_id, when set,
+// is one op_id); a RESET challenge, an authority_record on any request
+// (ceremonies are not yet implemented), and any AdminRequest are still
+// refused. At every other version it is CheckStrictRequest. The error is a
+// *Refusal.
 func CheckStrictRequestAt(m proto.Message, version uint32) error {
 	if version != FencingGrantVersion || !FencingCompiled {
 		return CheckStrictRequest(m)
@@ -73,11 +74,10 @@ func checkRequestShape(m proto.Message, version uint32) *Refusal {
 // checkFencingRequest is the request shape rule of a host enrolled in
 // fencing mode (see CheckStrictRequestAt).
 func checkFencingRequest(m proto.Message) *Refusal {
-	const notYet = "; ceremonies, administrative grants and time synchronisation are not yet implemented"
+	const notYet = "; ceremonies and administrative grants are not yet implemented"
 	switch r := m.(type) {
 	case *providerv1.ChallengeRequest:
-		switch r.GetPurpose() {
-		case providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET:
+		if r.GetPurpose() == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET && !mutationOff(guardResetChallengeRefused) {
 			return mismatch(RuleFencingReserved, "ChallengeRequest names the reserved purpose %s"+notYet, r.GetPurpose())
 		}
 	case *providerv1.AttestRequest:
@@ -91,7 +91,7 @@ func checkFencingRequest(m proto.Message) *Refusal {
 		if n := len(r.GetAfterOpId()); n != 0 && n != MaxInheritedCursorLen {
 			return mismatch(RuleMalformedField, "after_op_id is %d bytes, not 0 or %d", n, MaxInheritedCursorLen)
 		}
-	case *providerv1.AdminRequest, *providerv1.TimeSyncRequest:
+	case *providerv1.AdminRequest:
 		return mismatch(RuleFencingReserved, "%s is reserved"+notYet, m.ProtoReflect().Descriptor().Name())
 	}
 	return nil
@@ -194,6 +194,47 @@ func CheckActivateBody(b *providerv1.GrantBody) *Refusal {
 		if len(b.GetAttestationId()) != AttestationIDLen {
 			return mismatch(RuleMalformedField, "attestation_id is %d bytes, not %d", len(b.GetAttestationId()), AttestationIDLen)
 		}
+	}
+	return nil
+}
+
+// CheckTimeSyncBody applies every rule that a GRANT_KIND_TIME_SYNC body at
+// FencingGrantVersion must satisfy on its own: the common fields (1 to 8, 30
+// and 31) set, counters at least 1 and lengths exact, an epoch holder that is
+// not all zero; single_use_nonce (24), the time challenge nonce, of
+// ChallengeNonceLen bytes; and every other field unset: the operation and
+// administrative fields, eal_seq, reset_floor, the ledger fields 32 and 33,
+// attestation_id, issued_floor and ledger_hw_acked. A ceremony_record_digest
+// is refused. A release build refuses every body (FencingGrantVersion is not
+// implemented there).
+func CheckTimeSyncBody(b *providerv1.GrantBody) *Refusal {
+	if r := walkMessage(b.ProtoReflect(), "GrantBody"); r != nil {
+		return r
+	}
+	if !FencingCompiled || b.GetGrantVersion() != FencingGrantVersion {
+		return versionNotImplemented(b.GetGrantVersion())
+	}
+	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_TIME_SYNC {
+		return mismatch(RuleGrantKind, "grant_kind %s is not a time synchronisation grant", b.GetGrantKind())
+	}
+	if r := checkAuthorityCommonV3(b, "a time synchronisation grant"); r != nil {
+		return r
+	}
+	if mutationOff(guardTimeSyncFields) {
+		return nil
+	}
+	if len(b.GetSingleUseNonce()) != ChallengeNonceLen {
+		return mismatch(RuleMalformedField, "single_use_nonce is %d bytes, not %d", len(b.GetSingleUseNonce()), ChallengeNonceLen)
+	}
+	switch {
+	case b.GetEalSeq() != 0:
+		return mismatch(RuleFieldNotForKind, "eal_seq is set in a time synchronisation grant")
+	case b.GetLedger() != nil || b.GetLedgerCheckpoint() != nil:
+		return mismatch(RuleFieldNotForKind, "ledger or ledger_checkpoint is set in a time synchronisation grant")
+	case len(b.GetAttestationId()) != 0:
+		return mismatch(RuleFieldNotForKind, "attestation_id is set in a time synchronisation grant")
+	case b.GetIssuedFloor() != 0 || b.GetLedgerHwAcked() != nil:
+		return mismatch(RuleFieldNotForKind, "issued_floor or ledger_hw_acked is set in a time synchronisation grant")
 	}
 	return nil
 }

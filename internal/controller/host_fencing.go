@@ -274,6 +274,18 @@ type hostFencingState struct {
 	// naming it; nothing is sent to it at grant version 3 under this
 	// enrolment.
 	positionQuarantined bool
+	// nextTimeSync is when the host's next time synchronisation is due, and
+	// timeSyncWait the current back-off after attempts that did not apply;
+	// corroboratedAt is when the manager last had its clock floor
+	// corroborated by an applied one (before any, when the host was first
+	// found ready at the term's epoch); hostOverdue reports that its last
+	// verified fencing state carried the overdue clock alarm, and
+	// overdueLogged that the overdue condition was logged.
+	nextTimeSync   time.Time
+	timeSyncWait   time.Duration
+	corroboratedAt time.Time
+	hostOverdue    bool
+	overdueLogged  bool
 }
 
 // fencingOf returns a copy of the fencing state of a host.
@@ -288,7 +300,8 @@ func (h *HostAnswers) fencingOf(provider *infravirtrigaudiov1beta1.Provider, hos
 		cursor: bytes.Clone(st.cursor), orphans: maps.Clone(st.orphans), adopt: maps.Clone(st.adopt), sent: maps.Clone(st.sent),
 		incompleteSince: st.incompleteSince, incompleteLoggedAt: st.incompleteLoggedAt, retryAt: st.retryAt, backoff: st.backoff,
 		providerUID: st.providerUID, refusals: maps.Clone(st.refusals), adoptRetryAt: maps.Clone(st.adoptRetryAt),
-		positionQuarantined: st.positionQuarantined}
+		positionQuarantined: st.positionQuarantined, nextTimeSync: st.nextTimeSync, timeSyncWait: st.timeSyncWait, corroboratedAt: st.corroboratedAt,
+		hostOverdue: st.hostOverdue, overdueLogged: st.overdueLogged}
 }
 
 // updateFencing applies f to the fencing state of a host.

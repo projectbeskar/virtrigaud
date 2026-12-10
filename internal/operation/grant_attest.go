@@ -390,3 +390,62 @@ func MintActivateGrant(ctx context.Context, s Signer, r ActivateMintRequest) (*p
 	}
 	return signGrantBody(ctx, s, body, what)
 }
+
+// TimeSyncMintRequest is the input of MintTimeSyncGrant.
+type TimeSyncMintRequest struct {
+	// ProviderUID is the Provider's metadata.uid.
+	ProviderUID string
+	// HostID is the Host the grant is for.
+	HostID string
+	// EnrolmentID is the host's 16-byte active enrolment.
+	EnrolmentID []byte
+	// Epoch is the manager term's epoch for the Provider, the epoch the
+	// host has activated (a non-zero holder).
+	Epoch Epoch
+	// ChallengeNonce is the 16-byte nonce of the host's time challenge
+	// (from its signed ChallengeAnswer).
+	ChallengeNonce []byte
+	// IssuedAt is the manager's clock at signing: the time the host's clock
+	// floor is corroborated against.
+	IssuedAt time.Time
+	// Lifetime is the grant's validity from IssuedAt; 0 means
+	// DefaultGrantLifetime. It may not exceed MaxGrantLifetime.
+	Lifetime time.Duration
+}
+
+// MintTimeSyncGrant builds a GRANT_KIND_TIME_SYNC GrantBody at
+// FencingGrantVersion for r (fields 1-8, 24, 30 and 31; every other field
+// unset), checks it with grantverify.CheckTimeSyncBody, serialises it once
+// and has s sign those exact bytes. A release build refuses it (host-scoped
+// fencing is development-only); a nil signer is refused with ErrNoSigner.
+func MintTimeSyncGrant(ctx context.Context, s Signer, r TimeSyncMintRequest) (*providerv1.OperationGrant, error) {
+	const what = "mint time synchronisation grant"
+	if isNilSigner(s) {
+		return nil, fmt.Errorf("%s: %w", what, ErrNoSigner)
+	}
+	version, err := authorityGrantVersion(FencingGrantVersion, what)
+	if err != nil {
+		return nil, err
+	}
+	lifetime, err := grantLifetime(r.Lifetime, r.IssuedAt, what)
+	if err != nil {
+		return nil, err
+	}
+	body := &providerv1.GrantBody{
+		GrantVersion:        version,
+		GrantKind:           providerv1.GrantKind_GRANT_KIND_TIME_SYNC,
+		InstallId:           append([]byte(nil), s.InstallID()...),
+		ProviderUid:         r.ProviderUID,
+		HostId:              r.HostID,
+		EnrolmentId:         append([]byte(nil), r.EnrolmentID...),
+		AuthorityGeneration: s.AuthorityGeneration(),
+		Epoch:               r.Epoch.toProto(),
+		SingleUseNonce:      append([]byte(nil), r.ChallengeNonce...),
+		IssuedAt:            timestamppb.New(r.IssuedAt),
+		NotAfter:            timestamppb.New(r.IssuedAt.Add(lifetime)),
+	}
+	if refusal := grantverify.CheckTimeSyncBody(body); refusal != nil {
+		return nil, fmt.Errorf("%s: %w", what, refusal)
+	}
+	return signGrantBody(ctx, s, body, what)
+}

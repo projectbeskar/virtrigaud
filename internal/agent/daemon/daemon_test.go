@@ -468,6 +468,44 @@ func TestClockFloorStoreNeverGoesDown(t *testing.T) {
 	}
 }
 
+// TestClockFloorStoreKeepsANewerCatchUp: under the corroborated rules the
+// store refuses a save taken before a committed catch-up (a lower catch-up
+// sequence) as stale, keeping the stored record, even when its floor is not
+// lower.
+func TestClockFloorStoreKeepsANewerCatchUp(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := opstore.Open(ctx, opstore.Options{Journal: journal.Options{Dir: dir}, Executor: none.Executor{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.EstablishContinuity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs := daemon.NewFloorStore(st)
+	t0 := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	rec := func(seq uint64, f time.Time) clockfloor.State {
+		return clockfloor.State{Corroborated: true, Set: true, Floor: f, AnchorFloor: t0, AnchorWall: t0, BootID: "b", Seq: seq}
+	}
+	if err := fs.Save(ctx, rec(2, t0.Add(time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Save(ctx, rec(1, t0.Add(time.Hour))); !errors.Is(err, clockfloor.ErrStaleSnapshot) {
+		t.Fatalf("a stale save: %v", err)
+	}
+	got, err := fs.Load(ctx)
+	if err != nil || got.Seq != 2 || !got.Floor.Equal(t0.Add(time.Second)) {
+		t.Fatalf("stored = %+v, %v", got, err)
+	}
+	if err := fs.Save(ctx, rec(2, t0.Add(2*time.Second))); err != nil {
+		t.Fatalf("a save at the stored sequence: %v", err)
+	}
+}
+
 // TestEnrolsFromTheCertificateWithoutTheDevelopmentFile: with no development
 // enrolment file a development build enrols a fresh store from the host
 // certificate alone (epoch 1), and reads carry a signed answer naming that

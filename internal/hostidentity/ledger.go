@@ -97,7 +97,21 @@ var AuthorityReasons = []string{"grant_invalid", AuthorityReasonStaleAttestation
 // in fencing mode (development builds); they equal the set such an agent
 // signs.
 var FencingAuthorityReasons = []string{"STALE_EPOCH", "STALE_ISSUED", "EPOCH_NOT_ACTIVATED", "JUMP_TOO_LARGE", "EAL_BEHIND",
-	"HW_REGRESSED"}
+	"HW_REGRESSED", AuthorityReasonClockUncorroborated}
+
+// AuthorityReasonClockUncorroborated is the fencing reason of an attestation
+// that would leave the host's clock floor uncorroborated, or of a time
+// synchronisation whose corroboration was stale or disagreed.
+const AuthorityReasonClockUncorroborated = "CLOCK_UNCORROBORATED"
+
+// ClockAlarmWords is the closed set of a fencing state's clock alarms, in
+// ascending order; it equals the set a host in fencing mode reports.
+var ClockAlarmWords = []string{"clock_challenge_stale", "clock_corroboration_overdue", "clock_disagreement", "clock_floor_lag",
+	"clock_rate_divergence", "clock_source_unavailable"}
+
+// ClockAlarmCorroborationOverdue is the clock alarm of a host that has had no
+// fresh, agreeing corroboration of its clock floor for three hours.
+const ClockAlarmCorroborationOverdue = "clock_corroboration_overdue"
 
 // authorityGrantKinds is the closed set of AuthorityAnswer.grant_kind.
 var authorityGrantKinds = []providerv1.GrantKind{providerv1.GrantKind_GRANT_KIND_ATTEST,
@@ -258,7 +272,8 @@ func checkChallengeAnswer(a *providerv1.ChallengeAnswer, exp AnswerExpectation, 
 func checkAuthorityAnswer(a *providerv1.AuthorityAnswer, exp AnswerExpectation, pos ChainPosition, rec Record) error {
 	kind := providerv1.GrantKind(a.GetGrantKind())
 	fencing := fencingRecord(rec)
-	knownKind := slices.Contains(authorityGrantKinds, kind) || (fencing && kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE)
+	knownKind := slices.Contains(authorityGrantKinds, kind) ||
+		(fencing && (kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE || kind == providerv1.GrantKind_GRANT_KIND_TIME_SYNC))
 	knownReason := slices.Contains(AuthorityReasons, a.GetOutcomeReason()) ||
 		((fencing || mutationOff(guardAnswerFencingReasons)) && slices.Contains(FencingAuthorityReasons, a.GetOutcomeReason()))
 	switch {

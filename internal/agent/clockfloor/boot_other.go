@@ -27,3 +27,10 @@ type SystemBootClock struct{}
 
 // BootTime returns ErrUnsupported.
 func (SystemBootClock) BootTime() (time.Duration, error) { return 0, ErrUnsupported }
+
+// SystemRawClock is not available off Linux: RawTime always fails with
+// ErrUnsupported, so a floor under the corroborated rules cannot be opened.
+type SystemRawClock struct{}
+
+// RawTime returns ErrUnsupported.
+func (SystemRawClock) RawTime() (time.Duration, error) { return 0, ErrUnsupported }

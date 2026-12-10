@@ -1012,18 +1012,21 @@ present, even empty, wherever it is not implemented.
   enrols again, or the host quarantines its store with `hw_regressed`, because a new
   enrolment's activated epoch starts at its fencing floor with an all-zero holder); an `ACTIVATE` grant,
   on `HostAuthority/Activate`, carries `eal_seq` and the attestation session, and
-  nothing else beyond the common fields; `LEDGER_MARK` and `RETIRE_IF_UNKNOWN` keep their
+  nothing else beyond the common fields; a `TIME_SYNC` grant, on `HostAuthority/TimeSync`,
+  carries the 16-byte time challenge nonce (24) and nothing else beyond the common fields
+  (rule `verify-time-sync-fields`); `LEDGER_MARK` and `RETIRE_IF_UNKNOWN` keep their
   version 2 fields. A grant whose epoch has an all-zero holder is refused
   (`malformed_field`): that holder marks only the epoch a host initialises at enrolment,
   which no manager term holds (`ledger_hw_acked` may carry it). A grant that names a
   ceremony record (29), and a request that carries an `authority_record`, are refused
   (`fencing_reserved`): ceremonies are not implemented. A verifier at grant version 2 (a host in identity mode) still refuses
   every fencing shape, in every build. The strict host authority request check of a host
-  in fencing mode accepts a `ChallengeRequest` with a `fencing_version` and an
-  `ActivateRequest` (an `after_op_id` of 0 or 16 bytes), and still refuses a `TIME` or
-  `RESET` challenge, `AdminRequest` and `TimeSyncRequest`. A development build's
-  minter issues version 3 `OPERATION` (with the session), `ATTEST` (with the authority
-  half), `ACTIVATE`, `LEDGER_MARK` and `RETIRE_IF_UNKNOWN` grants, each checked against
+  in fencing mode accepts a `ChallengeRequest` with a `fencing_version` or the `TIME`
+  purpose, an `ActivateRequest` (an `after_op_id` of 0 or 16 bytes) and a
+  `TimeSyncRequest`, and still refuses a `RESET` challenge and `AdminRequest`. A
+  development build's minter issues version 3 `OPERATION` (with the session), `ATTEST`
+  (with the authority half), `ACTIVATE`, `TIME_SYNC`, `LEDGER_MARK` and
+  `RETIRE_IF_UNKNOWN` grants, each checked against
   these rules before it is signed; a release build's minter issues none
   ([Fencing activation](fencing-activation.md)).
 - **Host answer verifier** (`internal/hostidentity`, the manager): for a host the
@@ -1039,25 +1042,29 @@ present, even empty, wherever it is not implemented.
 - **Agent** (development builds): a host whose certificate carries a fencing-mode
   enrolment record (`mode/fencing` and `fencefloor/<n>`, see
   [the enrolment record](host-agent-enrolment.md#host-scoped-fencing-records-development-builds))
-  implements host-scoped fencing: it serves `Activate`, runs the authority half of an
+  implements host-scoped fencing: it serves `Activate` and `TimeSync` and issues `TIME`
+  challenges (see
+  [Clock floor of a host in fencing mode](per-host-agent-development.md#clock-floor-of-a-host-in-fencing-mode)),
+  runs the authority half of an
   attestation at grant version 3, accepts operations, ledger marks and retirements only
   under the epoch it has activated, puts its signed `HostFencingState` in the host and
   challenge answers of a request that asks for a `fencing_version` (and echoes it), and
   fills `AuthorityAnswer` 9 to 16 in its activation and attestation answers (see
   [Host-scoped fencing](per-host-agent-development.md#host-scoped-fencing-development-builds)).
   It never signs `AuthorityAnswer.inherited` beyond 1024 entries, a fencing state to a
-  request that did not ask for one, or a `TIME` or `RESET` purpose. A host in identity
+  request that did not ask for one, a `RESET` purpose, clock probation, or a clock alarm
+  outside the closed set. A host in identity
   mode, and every release build, behaves as before: its signer never signs an answer
   that uses one of these shapes (mutation guard `fencing-fields-never-signed`), it
   answers a `GetHostInfo` with a `fencing_version` exactly as one without it, refuses a
   `Challenge` with a `fencing_version` or a `TIME` or `RESET` purpose and an `Attest`
   with an `authority_record` (`InvalidArgument`), and answers `Activate`, `Admin` and
-  `TimeSync` `Unimplemented`. Every host answers `Admin` and `TimeSync` `Unimplemented`.
+  `TimeSync` `Unimplemented`. Every host answers `Admin` `Unimplemented`.
 - **Cloud Hypervisor Provider** (development builds): forwards a `fencing_version` and
-  an `authority_record` byte for byte on the methods it routes, and routes none of
-  `Activate`, `Admin` and `TimeSync`: it answers them `Unimplemented` itself, without the
-  `HOST_AUTHORITY_UNSUPPORTED` reason, and no agent receives them through it. No other
-  bundled provider registers `HostAuthority`.
+  an `authority_record` byte for byte on the methods it routes, routes `Activate` and
+  `TimeSync` to the addressed agent, and does not route `Admin`: it answers it
+  `Unimplemented` itself, without the `HOST_AUTHORITY_UNSUPPORTED` reason, and no agent
+  receives it through it. No other bundled provider registers `HostAuthority`.
 - **Manager**: never draws a fencing-mode enrolment record, never sends a
   `fencing_version`, never calls the reserved methods, and never mints a grant at
   version 3 or with field 35 or 36.

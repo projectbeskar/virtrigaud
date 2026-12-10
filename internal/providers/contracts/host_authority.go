@@ -112,6 +112,30 @@ type HostActivator interface {
 	Activate(ctx context.Context, o ActivateOrder) (AuthorityRead, error)
 }
 
+// TimeSyncOrder is what a time synchronisation grant names.
+type TimeSyncOrder struct {
+	// HostID, ProviderUID and EnrolmentID name the host and its active
+	// enrolment.
+	HostID      string
+	ProviderUID string
+	EnrolmentID []byte
+	// Epoch is the term's epoch, which the host has activated.
+	Epoch OperationEpoch
+	// ChallengeNonce is the nonce of the host's time challenge, from its
+	// verified challenge answer.
+	ChallengeNonce []byte
+}
+
+// HostTimeSyncer is an optional capability of a Provider client: the time
+// synchronisation call of host-scoped fencing (development builds), which
+// corroborates a host's clock floor against the manager's clock. A release
+// build, or a client with no signer, refuses and sends nothing.
+type HostTimeSyncer interface {
+	// TimeSync delivers a time synchronisation grant minted over exactly
+	// what o names, issued at the manager's clock now.
+	TimeSync(ctx context.Context, o TimeSyncOrder) (AuthorityRead, error)
+}
+
 // LedgerMarkOrder is what a ledger mark grant names. The caller builds it
 // only from the host ledger record its own successful write returned.
 type LedgerMarkOrder struct {

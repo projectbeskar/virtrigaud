@@ -80,10 +80,23 @@ const (
 	Outstanding
 )
 
+// Stamp is what the agent's clock floor read when a challenge was issued
+// (host-scoped fencing): a corroboration bound to the challenge is checked
+// against it. The zero Stamp never corroborates.
+type Stamp struct {
+	// Raw is CLOCK_MONOTONIC_RAW at the issue.
+	Raw time.Duration
+	// Wall is the wall clock at the issue.
+	Wall time.Time
+	// OK is false when the raw clock could not be read.
+	OK bool
+}
+
 // entry is one outstanding challenge.
 type entry struct {
 	nonce  []byte
 	issued time.Duration
+	stamp  Stamp
 }
 
 // Challenges is the set of outstanding challenges. It is safe for concurrent
@@ -106,6 +119,12 @@ func New(clock Clock) *Challenges {
 // oldest challenge of that purpose beyond MaxOutstanding and every expired
 // one.
 func (c *Challenges) Issue(purpose providerv1.ChallengePurpose, nonce []byte) {
+	c.IssueStamped(purpose, nonce, Stamp{})
+}
+
+// IssueStamped is Issue for a challenge whose clock stamp is stamp; Take
+// returns it.
+func (c *Challenges) IssueStamped(purpose providerv1.ChallengePurpose, nonce []byte, stamp Stamp) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.clock.Now()
@@ -115,7 +134,7 @@ func (c *Challenges) Issue(purpose providerv1.ChallengePurpose, nonce []byte) {
 			kept = append(kept, e)
 		}
 	}
-	kept = append(kept, entry{nonce: bytes.Clone(nonce), issued: now})
+	kept = append(kept, entry{nonce: bytes.Clone(nonce), issued: now, stamp: stamp})
 	if len(kept) > MaxOutstanding {
 		kept = kept[len(kept)-MaxOutstanding:]
 	}
@@ -146,6 +165,13 @@ func (c *Challenges) Find(nonce []byte) (providerv1.ChallengePurpose, Lookup) {
 // reports whether it was there and valid. Only the first call for a nonce
 // returns true: a challenge is single-use.
 func (c *Challenges) Consume(purpose providerv1.ChallengePurpose, nonce []byte) bool {
+	_, ok := c.Take(purpose, nonce)
+	return ok
+}
+
+// Take is Consume that also returns the challenge's clock stamp (the zero
+// Stamp when it reports false).
+func (c *Challenges) Take(purpose providerv1.ChallengePurpose, nonce []byte) (Stamp, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.clock.Now()
@@ -157,9 +183,12 @@ func (c *Challenges) Consume(purpose providerv1.ChallengePurpose, nonce []byte) 
 		if !guard.Off(guard.ChallengeSingleUse) {
 			c.set[purpose] = append(es[:i:i], es[i+1:]...)
 		}
-		return !c.expired(e, now)
+		if c.expired(e, now) {
+			return Stamp{}, false
+		}
+		return e.stamp, true
 	}
-	return false
+	return Stamp{}, false
 }
 
 // Outstanding returns the number of valid challenges of purpose.

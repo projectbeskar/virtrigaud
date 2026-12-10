@@ -103,7 +103,7 @@ var outcomeReasons = []string{ReasonGrantInvalid, ReasonChallengeUnknown, Reason
 // grant version 3 (host-scoped fencing), signed only by a host in fencing
 // mode.
 var fencingOutcomeReasons = []string{opstore.ReasonStaleEpoch, opstore.ReasonStaleIssued, opstore.ReasonEpochNotActivated,
-	opstore.ReasonJumpTooLarge, opstore.ReasonEALBehind, opstore.ReasonHWRegressed}
+	opstore.ReasonJumpTooLarge, opstore.ReasonEALBehind, opstore.ReasonHWRegressed, opstore.ReasonClockUncorroborated}
 
 // ledgerAware reports whether h answers a request of the host ledger
 // protocol: one that asked for a ledger version, or a host authority
@@ -196,7 +196,8 @@ func ChallengeAnswer(c Challenge) (*providerv1.ChallengeAnswer, error) {
 		return nil, err
 	}
 	switch {
-	case c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST && c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST:
+	case c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST && c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST &&
+		(c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME || !FencingMode(h.Record)):
 		return nil, fmt.Errorf("%w: challenge purpose %v", ErrSign, c.Purpose)
 	case (len(c.Nonce) == 0) == (c.NotIssued == ""):
 		return nil, fmt.Errorf("%w: a challenge answer carries a nonce or a reason, exactly one", ErrSign)
@@ -276,7 +277,8 @@ func AuthorityAnswer(a Authority) (*providerv1.AuthorityAnswer, error) {
 		return nil, err
 	}
 	switch {
-	case !slices.Contains(authorityKinds, a.GrantKind):
+	case !slices.Contains(authorityKinds, a.GrantKind) &&
+		(a.GrantKind != providerv1.GrantKind_GRANT_KIND_TIME_SYNC || !FencingMode(h.Record)):
 		return nil, fmt.Errorf("%w: grant kind %v is not an authority grant", ErrSign, a.GrantKind)
 	case a.Outcome == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_UNSPECIFIED || providerv1.AuthorityOutcome_name[int32(a.Outcome)] == "":
 		return nil, fmt.Errorf("%w: authority outcome %v", ErrSign, a.Outcome)

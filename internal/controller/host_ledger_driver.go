@@ -100,6 +100,11 @@ const (
 	// adoption checks), apart from attestations.
 	activationBucketRate  = 20
 	activationBucketBurst = 40
+	// timeSyncBucketRate and timeSyncBucketBurst bound the time
+	// synchronisations of hosts in fencing mode (each a time challenge and a
+	// grant), apart from activations and attestations.
+	timeSyncBucketRate  = 10
+	timeSyncBucketBurst = 20
 )
 
 // LedgerReasonAgentQuarantined is the hold reason while the host's agent reports its store
@@ -159,6 +164,8 @@ const (
 	// trafficActivation: activation grants of hosts in fencing mode (each
 	// inherited page and each adoption check is one).
 	trafficActivation
+	// trafficTimeSync: time synchronisations of hosts in fencing mode.
+	trafficTimeSync
 )
 
 // ledgerBuckets are the split token buckets of the host ledger.
@@ -169,6 +176,7 @@ type ledgerBuckets struct {
 	mark       tokenBucket
 	operation  tokenBucket
 	activation tokenBucket
+	timeSync   tokenBucket
 }
 
 // allow takes a token of traffic t at now.
@@ -179,8 +187,11 @@ func (b *ledgerBuckets) allow(t ledgerTraffic, now time.Time) bool {
 		b.mark.rate, b.mark.burst = heartbeatMarkBucketRate, heartbeatMarkBurst
 		b.operation.rate, b.operation.burst = operationBucketRate, operationBucketBurst
 		b.activation.rate, b.activation.burst = activationBucketRate, activationBucketBurst
+		b.timeSync.rate, b.timeSync.burst = timeSyncBucketRate, timeSyncBucketBurst
 	})
 	switch t {
+	case trafficTimeSync:
+		return b.timeSync.allow(now)
 	case trafficActivation:
 		return b.activation.allow(now)
 	case trafficOperation:
@@ -293,6 +304,7 @@ func (h *HostAnswers) driveLedger(ctx context.Context, provider *infravirtrigaud
 	hostID string, hr hostRead, v hostidentity.VerifiedAnswer) {
 	logger := log.FromContext(ctx).WithValues("host", hostID)
 	l := h.Ledger
+	h.maybeRecordClockMetrics(ctx)
 	h.updateLedger(provider, hostID, func(st *hostLedgerState) { st.ready = false })
 	ev, err := v.LedgerEvidence()
 	if err != nil {
@@ -386,6 +398,15 @@ func (h *HostAnswers) inSession(ctx context.Context, provider *infravirtrigaudio
 			logger.Info("The host's adoptions were not checked", "error", err.Error())
 		}
 	}
+	if t.FencingMode && auth != nil && h.readyAtTerm(provider, hostID, t.Enrolment.EnrolmentID) &&
+		h.timeSyncDue(provider, hostID, t.Enrolment.EnrolmentID) {
+		// The hourly corroboration of the host's clock floor.
+		err := h.timeSync(ctx, provider, auth, hostID, t, rec.StoreID)
+		h.afterTimeSync(provider, hostID, t.Enrolment.EnrolmentID, err)
+		if err != nil {
+			logger.Info("The host's clock floor was not corroborated", "error", err.Error())
+		}
+	}
 	h.markReady(ctx, provider, hostID, rec.StoreID, v)
 }
 
@@ -445,6 +466,9 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 		l.Observe(provider, hostID, ev)
 	}
 	ch := vc.Challenge
+	if t.FencingMode {
+		h.noteClockAlarms(provider, hostID, t.Enrolment.EnrolmentID, ch.GetFencing().GetClockAlarms())
+	}
 	switch ch.GetNotIssuedReason() {
 	case "":
 	case hostidentity.ChallengeNotIssuedQuarantined:

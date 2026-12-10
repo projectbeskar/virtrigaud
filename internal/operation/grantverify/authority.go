@@ -57,8 +57,16 @@ var authorityKinds = map[string]providerv1.GrantKind{
 	providerv1.HostAuthority_Attest_FullMethodName:          providerv1.GrantKind_GRANT_KIND_ATTEST,
 	providerv1.HostAuthority_LedgerMark_FullMethodName:      providerv1.GrantKind_GRANT_KIND_LEDGER_MARK,
 	providerv1.HostAuthority_RetireIfUnknown_FullMethodName: providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN,
-	// Only a verifier at FencingGrantVersion accepts an activation.
+	// Only a verifier at FencingGrantVersion accepts an activation or a time
+	// synchronisation.
 	providerv1.HostAuthority_Activate_FullMethodName: providerv1.GrantKind_GRANT_KIND_ACTIVATE,
+	providerv1.HostAuthority_TimeSync_FullMethodName: providerv1.GrantKind_GRANT_KIND_TIME_SYNC,
+}
+
+// fencingOnlyKind reports whether kind is a grant kind only a verifier at
+// FencingGrantVersion accepts.
+func fencingOnlyKind(kind providerv1.GrantKind) bool {
+	return kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE || kind == providerv1.GrantKind_GRANT_KIND_TIME_SYNC
 }
 
 // GrantDigest is SHA-256(be32(len(body)) || body || signature) over g: the
@@ -148,7 +156,8 @@ func CheckNoFencingRequest(m proto.Message) *Refusal {
 //     is the one fullMethod carries, checked before any other field (else
 //     GRANT_MISMATCH);
 //  5. the kind's field rules at that version (CheckAttestBodyAt,
-//     CheckLedgerMarkBodyAt, CheckRetireBodyAt, CheckActivateBody);
+//     CheckLedgerMarkBodyAt, CheckRetireBodyAt, CheckActivateBody,
+//     CheckTimeSyncBody);
 //  6. authority_generation, validity, and the installation, Provider, host
 //     and enrolment are the verifier's.
 //
@@ -165,7 +174,7 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 		return nil, mismatch(RuleGrantVersion, "this verifier implements no authority grant")
 	}
 	want, ok := authorityKinds[fullMethod]
-	if !ok || (want == providerv1.GrantKind_GRANT_KIND_ACTIVATE && v.version != FencingGrantVersion) {
+	if !ok || (fencingOnlyKind(want) && v.version != FencingGrantVersion) {
 		return nil, mismatch(RuleWrongRPC, "%s carries no authority grant", fullMethod)
 	}
 	grant, refusal := authorityGrantOf(fullMethod, req)
@@ -224,6 +233,10 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 		if refusal := CheckActivateBody(body); refusal != nil {
 			return nil, refusal
 		}
+	case providerv1.GrantKind_GRANT_KIND_TIME_SYNC:
+		if refusal := CheckTimeSyncBody(body); refusal != nil {
+			return nil, refusal
+		}
 	default:
 		return nil, mismatch(RuleGrantKind, "grant_kind %s is not implemented", want)
 	}
@@ -265,6 +278,10 @@ func authorityGrantOf(fullMethod string, req proto.Message) (*providerv1.Operati
 		}
 	case *providerv1.ActivateRequest:
 		if fullMethod == providerv1.HostAuthority_Activate_FullMethodName {
+			return r.GetGrant(), nil
+		}
+	case *providerv1.TimeSyncRequest:
+		if fullMethod == providerv1.HostAuthority_TimeSync_FullMethodName {
 			return r.GetGrant(), nil
 		}
 	}
