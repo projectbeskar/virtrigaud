@@ -36,3 +36,15 @@ func (SystemBootClock) BootTime() (time.Duration, error) {
 	}
 	return time.Duration(ts.Nano()), nil
 }
+
+// SystemRawClock is the Linux CLOCK_MONOTONIC_RAW clock.
+type SystemRawClock struct{}
+
+// RawTime returns CLOCK_MONOTONIC_RAW.
+func (SystemRawClock) RawTime() (time.Duration, error) {
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC_RAW, &ts); err != nil {
+		return 0, fmt.Errorf("read CLOCK_MONOTONIC_RAW: %w", err)
+	}
+	return time.Duration(ts.Nano()), nil
+}

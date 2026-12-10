@@ -75,17 +75,50 @@ func inRange(t time.Time) bool { return !t.Before(minFloor) && !t.After(maxFloor
 
 // State is the persisted floor: the highest time known and the boot-time
 // reading it was anchored at.
+//
+// A record of the corroborated rules (Corroborated set; see Config.
+// Corroborated) carries the fields after Drained instead of BootTime, which
+// it leaves zero.
 type State struct {
-	// Floor is the persisted lower bound of time, in UTC.
+	// Floor is the persisted lower bound of time, in UTC. Under the
+	// corroborated rules it is the effective floor when the record was saved
+	// (the starting floor of the next boot), and zero while the floor is not
+	// set.
 	Floor time.Time
 	// BootID is the boot_id of the boot Floor was anchored in.
 	BootID string
-	// BootTime is the CLOCK_BOOTTIME reading taken when Floor was anchored.
+	// BootTime is the CLOCK_BOOTTIME reading taken when Floor was anchored
+	// (the record of the own-clock rules only).
 	BootTime time.Duration
 	// Drained is set by the save at a clean drain (Floor.Drain): the floor
 	// saved is the last one the process held, so a later open in another boot
 	// has no unsaved advance to make up for.
 	Drained bool
+
+	// Corroborated marks a record of the corroborated rules (record version
+	// 3).
+	Corroborated bool
+	// Set reports that a corroborated catch-up has set the floor.
+	Set bool
+	// AnchorFloor is the floor at the boot's anchor, with millisecond
+	// precision; zero while the floor is not set.
+	AnchorFloor time.Time
+	// AnchorRaw is the CLOCK_MONOTONIC_RAW reading of the anchor, in
+	// BootID's boot.
+	AnchorRaw time.Duration
+	// AnchorWall is the wall clock at the anchor (the reference of the rate
+	// divergence alarm).
+	AnchorWall time.Time
+	// Budget is the catch-up budget at RefillRaw.
+	Budget time.Duration
+	// RefillRaw is the CLOCK_MONOTONIC_RAW reading the budget was last
+	// refilled at, in BootID's boot.
+	RefillRaw time.Duration
+	// CorrRaw is the CLOCK_MONOTONIC_RAW reading of the last fresh, agreeing
+	// corroboration in BootID's boot; zero when there was none in it.
+	CorrRaw time.Duration
+	// Alarms are the raised clock alarms.
+	Alarms Alarms
 }
 
 // Store persists the floor. Implementations must be safe for use by one
@@ -121,8 +154,19 @@ const (
 	// version, floor, boot time, flags, boot_id length and checksum.
 	stateFixed = len(stateMagic) + 1 + 8 + 8 + 1 + 1 + 4
 
+	// stateVersionCorroborated is the record version of the corroborated
+	// rules.
+	stateVersionCorroborated = 3
+	// stateFixedCorroborated is its encoded size without the boot_id bytes:
+	// magic, version, seven 8-byte values (floor, anchor floor, anchor raw,
+	// anchor wall, budget, refill raw, corroboration raw), the alarm set,
+	// flags, the boot_id length and the checksum.
+	stateFixedCorroborated = len(stateMagic) + 1 + 7*8 + 2 + 1 + 1 + 4
+
 	// flagDrained is the flags bit of State.Drained.
 	flagDrained = 1
+	// flagSet is the flags bit of State.Set (record version 3 only).
+	flagSet = 2
 )
 
 // MarshalBinary encodes s as a self-checking record for a Store to write:
@@ -131,6 +175,9 @@ const (
 func (s State) MarshalBinary() ([]byte, error) {
 	if err := s.validate(); err != nil {
 		return nil, fmt.Errorf("encode clock floor: %w", err)
+	}
+	if s.Corroborated {
+		return s.marshalCorroborated(), nil
 	}
 	buf := make([]byte, 0, stateFixed+len(s.BootID))
 	buf = append(buf, stateMagic...)
@@ -154,6 +201,9 @@ func (s State) MarshalBinary() ([]byte, error) {
 func (s *State) UnmarshalBinary(b []byte) error {
 	if len(b) < stateFixed || string(b[:len(stateMagic)]) != stateMagic {
 		return fmt.Errorf("%w: bad header", ErrCorrupt)
+	}
+	if b[len(stateMagic)] == stateVersionCorroborated {
+		return s.unmarshalCorroborated(b)
 	}
 	if b[len(stateMagic)] != stateVersion {
 		return fmt.Errorf("%w: unknown version %d", ErrCorrupt, b[len(stateMagic)])
@@ -189,6 +239,13 @@ func (s *State) UnmarshalBinary(b []byte) error {
 
 // validate checks the values a State may hold.
 func (s State) validate() error {
+	if s.Corroborated {
+		return s.validateCorroborated()
+	}
+	if s.Set || !s.AnchorFloor.IsZero() || s.AnchorRaw != 0 || !s.AnchorWall.IsZero() || s.Budget != 0 || s.RefillRaw != 0 ||
+		s.CorrRaw != 0 || s.Alarms != 0 {
+		return errors.New("a field of the corroborated rules in a record of the own-clock rules")
+	}
 	if !inRange(s.Floor) {
 		return fmt.Errorf("floor is outside (epoch, year %d]", MaxFloorYear)
 	}

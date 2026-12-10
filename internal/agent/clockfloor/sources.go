@@ -32,6 +32,15 @@ type BootClock interface {
 	BootTime() (time.Duration, error)
 }
 
+// RawClock reads CLOCK_MONOTONIC_RAW: monotonic time since boot that neither a
+// wall-clock change nor NTP slewing moves, and that does not count while the
+// system is suspended. The corroborated rules (Config.Corroborated) anchor
+// the floor on it.
+type RawClock interface {
+	// RawTime returns CLOCK_MONOTONIC_RAW.
+	RawTime() (time.Duration, error)
+}
+
 // BootIDSource reads the kernel's boot_id, a value that differs on every
 // boot.
 type BootIDSource interface {

@@ -124,6 +124,52 @@ limitations under the License.
 // is never lost below what was saved. Floor.Now does no I/O and never blocks
 // on a Save.
 //
+// # Corroborated rules
+//
+// A host enrolled in host-scoped fencing (development builds) opens its
+// Floor with Config.Corroborated, which replaces the rules above:
+//
+//   - The floor advances only from the agent's own raw clock: one
+//     CLOCK_MONOTONIC_RAW anchor per boot, kept in milliseconds, and
+//     F_eff = anchor + raw time since it, derated by 500 ppm (rounded to
+//     less credit). The wall clock never raises it, and no timestamp of a
+//     grant does by itself. Suspend earns nothing.
+//   - Every grant is verified at max(wall clock, F_eff), computed at
+//     verification time (Now). A floor ahead of the wall clock beyond
+//     MaxAhead still refuses every grant.
+//   - Only a corroboration moves the anchor: an accepted attestation or a
+//     time synchronisation, each bound to a fresh challenge of the agent's
+//     (BeginCatchUp with the challenge's Stamp). A challenge older than
+//     CorroborationEpsilon of raw time, or an issued_at outside the
+//     challenge's window or more than CorroborationEpsilon from the wall
+//     clock, moves nothing and raises an alarm. Otherwise the floor rises
+//     towards min(wall clock, issued_at + ε): the first catch-up sets it,
+//     unbounded; later ones spend a budget that refills one for one with
+//     credited uptime while the floor is set, capped at MaxCatchUpBudget,
+//     and never with downtime. The catch-up is committed in the same
+//     transaction as the grant it belongs to (Merge, then Commit); a
+//     refused or uncommitted grant changes nothing.
+//   - The floor is unset until the first catch-up: grants are verified at
+//     the wall clock, and the agent refuses an attestation that would leave
+//     it unset.
+//   - The periodic tick (Observe) refills the budget, keeps F_eff as the
+//     next boot's starting floor and saves it every PersistInterval of raw
+//     time; it never moves the anchor. A new boot anchors at the saved floor
+//     with no credit for the downtime; a restart in the same boot keeps the
+//     anchor.
+//   - Alarms are a set (Alarms): a stale or disagreeing corroboration, a
+//     floor still lagging the wall clock after a catch-up, a wall clock
+//     drifting from the raw clock by more than 1000 ppm plus two seconds,
+//     an unreadable raw clock, and no fresh, agreeing corroboration for
+//     CorroborationOverdueAfter of raw time in this boot (raised by the
+//     tick). A fresh, agreeing catch-up clears every alarm but the
+//     unreadable raw clock. Alarms are informational.
+//
+// The record of the corroborated rules is record version 3. A floor kept
+// under the own-clock rules opens as a set floor under the corroborated
+// ones, and the reverse keeps the saved floor; neither carries credit across
+// the switch.
+//
 // This package must not import controller-runtime, the API types or
 // Kubernetes client packages (importboundary_test.go).
 package clockfloor

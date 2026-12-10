@@ -79,6 +79,15 @@ type Config struct {
 	// TimeNS checks that the process is not in a time namespace with a clock
 	// offset; nil means ProcTimeNS with the default path.
 	TimeNS TimeNamespaceCheck
+	// Raw reads CLOCK_MONOTONIC_RAW; nil means SystemRawClock. Only the
+	// corroborated rules read it.
+	Raw RawClock
+	// Corroborated selects the corroborated rules (host-scoped fencing; see
+	// the package documentation) instead of the own-clock rules: the floor
+	// advances only with derated raw time and corroborated catch-ups, never
+	// with the wall clock, and is unset until the first catch-up.
+	// NewBootSlack does not apply.
+	Corroborated bool
 	// FirstUse permits Open to create the floor when none is stored. Only
 	// the code that has just created an enrolment sets it; every later start
 	// leaves it false, so a deleted floor is refused (ErrFloorMissing) and is
@@ -118,6 +127,12 @@ type Status struct {
 	Ahead time.Duration
 	// Err is the failure that made State StateFailed.
 	Err error
+	// Corroborated reports that the Floor follows the corroborated rules;
+	// Set, that its floor is set (Floor is zero while it is not) and Alarms
+	// its raised clock alarms (always none under the own-clock rules).
+	Corroborated bool
+	Set          bool
+	Alarms       Alarms
 }
 
 // Floor is an agent's clock floor. It implements grantverify.Clock through
@@ -145,13 +160,22 @@ type Floor struct {
 	// AheadHysteresis).
 	aheadLatched bool
 	failed       error
+
+	// The state of the corroborated rules (cfg.Corroborated): cur is the
+	// state a save writes; lastSaveRaw and savedAlarms are the raw clock and
+	// the alarm set of the last save; catching is set while a catch-up plan
+	// is open.
+	cur         State
+	lastSaveRaw time.Duration
+	savedAlarms Alarms
+	catching    bool
 }
 
-// aheadLocked reports whether the floor is ahead of wall beyond MaxAhead,
+// aheadLocked reports whether the floor fl is ahead of wall beyond MaxAhead,
 // with hysteresis: once ahead, the lead must fall AheadHysteresis below
 // MaxAhead to leave. f.mu is held.
-func (f *Floor) aheadLocked(wall time.Time) (bool, time.Duration) {
-	lead := f.floor.Sub(wall)
+func (f *Floor) aheadLocked(fl, wall time.Time) (bool, time.Duration) {
+	lead := fl.Sub(wall)
 	limit := f.cfg.MaxAhead
 	if f.aheadLatched {
 		if limit -= AheadHysteresis; limit < 0 {
@@ -196,6 +220,9 @@ func Open(ctx context.Context, cfg Config) (*Floor, error) {
 	if cfg.TimeNS == nil {
 		cfg.TimeNS = ProcTimeNS{}
 	}
+	if cfg.Raw == nil {
+		cfg.Raw = SystemRawClock{}
+	}
 	if err := cfg.TimeNS.CheckTimeNamespace(); err != nil {
 		return nil, fmt.Errorf("open clock floor: %w", err)
 	}
@@ -206,15 +233,18 @@ func Open(ctx context.Context, cfg Config) (*Floor, error) {
 	if bootID == "" || len(bootID) > maxBootIDLen {
 		return nil, errors.New("open clock floor: boot_id is empty or too long")
 	}
-	boot, err := cfg.Boot.BootTime()
-	if err != nil {
-		return nil, fmt.Errorf("open clock floor: %w", err)
-	}
 	wall := cfg.Wall.Now().UTC()
 	if wall.After(maxFloor) {
 		// Never raise the floor to a reading beyond the bound; a stepped
 		// clock is a source failure, and the persisted floor is untouched.
 		return nil, fmt.Errorf("open clock floor: wall clock: %w", ErrClockOutOfRange)
+	}
+	if cfg.Corroborated {
+		return openCorroborated(ctx, cfg, bootID, wall)
+	}
+	boot, err := cfg.Boot.BootTime()
+	if err != nil {
+		return nil, fmt.Errorf("open clock floor: %w", err)
 	}
 
 	persisted, err := cfg.Store.Load(ctx)
@@ -231,7 +261,11 @@ func Open(ctx context.Context, cfg Config) (*Floor, error) {
 			return nil, fmt.Errorf("open clock floor: %w: %w", ErrCorrupt, verr)
 		}
 		floor, saved = persisted.Floor, persisted.Floor
-		if persisted.BootID == bootID {
+		if persisted.Corroborated {
+			// A floor kept under the corroborated rules: its saved floor (none
+			// while it was not set) with no credit, its raw-clock anchor being
+			// on another clock; the wall clock raises it below.
+		} else if persisted.BootID == bootID {
 			// Same boot (the agent restarted): credit the boot time that
 			// passed since the floor was anchored. Another boot_id earns no
 			// credit, so a boot-time reading is never replayed across boots.
@@ -334,6 +368,9 @@ func (f *Floor) observeLocked() (wall time.Time, boot time.Duration, ok bool) {
 // or is ahead of the wall clock by more than MaxAhead. Now reads memory and
 // two clocks; it does no I/O (Observe persists).
 func (f *Floor) Now() time.Time {
+	if f.cfg.Corroborated {
+		return f.nowCorroborated()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failed != nil {
@@ -343,7 +380,7 @@ func (f *Floor) Now() time.Time {
 	if !ok {
 		return time.Time{}
 	}
-	if ahead, _ := f.aheadLocked(wall); ahead {
+	if ahead, _ := f.aheadLocked(f.floor, wall); ahead {
 		return time.Time{}
 	}
 	return f.floor
@@ -380,6 +417,9 @@ func (f *Floor) Drain(ctx context.Context) error {
 // observe raises the floor and, while persisting, saves it when force is set
 // or it advanced PersistInterval beyond the saved one. f.saveMu is held.
 func (f *Floor) observe(ctx context.Context, force, drained bool) error {
+	if f.cfg.Corroborated {
+		return f.observeCorroborated(ctx, force, drained)
+	}
 	f.mu.Lock()
 	if f.failed != nil {
 		err := f.failed
@@ -423,6 +463,9 @@ func (f *Floor) observe(ctx context.Context, force, drained bool) error {
 // Status returns the floor's health after raising it from the clocks. A host
 // reports StateClockFloorAhead as its ClockFloorAhead state reason.
 func (f *Floor) Status() Status {
+	if f.cfg.Corroborated {
+		return f.statusCorroborated()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failed != nil {
@@ -433,7 +476,7 @@ func (f *Floor) Status() Status {
 		return Status{State: StateFailed, Err: f.failed}
 	}
 	st := Status{State: StateOK, Floor: f.floor, Wall: wall}
-	if ahead, lead := f.aheadLocked(wall); ahead {
+	if ahead, lead := f.aheadLocked(f.floor, wall); ahead {
 		st.State, st.Ahead = StateClockFloorAhead, lead
 	}
 	return st
