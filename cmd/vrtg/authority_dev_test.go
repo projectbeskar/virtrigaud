@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,6 +113,7 @@ type certifyFixture struct {
 	digest  string
 	co      certifyOptions
 	in      string
+	input   io.Reader
 	now     time.Time
 }
 
@@ -170,6 +172,7 @@ func newCertifyFixture(t *testing.T, proposed int64) *certifyFixture {
 		digest: digest, in: "certify 2\n", now: now,
 		co: certifyOptions{request: tenantNS + "/restore", managerNamespace: mgrNS, custodySecret: mgrNS + "/" + custodySecret,
 			anchorKeyFile: keyFile, validity: 24 * time.Hour, profile: string(fencing.RecoveryProfileStandard),
+			trustDomain: testTD, installID: hex.EncodeToString(install),
 			log: fencing.LogFlags{Bucket: "b", Prefix: fencing.DefaultLogPrefix}}}
 }
 
@@ -182,12 +185,18 @@ func (f *certifyFixture) run() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cust, err := loadSecretCustody(ctx, f.c, mgrNS, custodySecret, key)
+	install, err := hex.DecodeString(f.co.installID)
+	require.NoError(f.t, err)
+	cust, err := loadSecretCustody(ctx, f.c, mgrNS, custodySecret, key, f.co.trustDomain, install, f.now)
 	if err != nil {
 		return "", err
 	}
 	var out bytes.Buffer
-	env := certifyEnv{c: f.c, sar: f.sar, custody: cust, now: func() time.Time { return f.now }, in: strings.NewReader(f.in), out: &out,
+	var in io.Reader = strings.NewReader(f.in)
+	if f.input != nil {
+		in = f.input
+	}
+	env := certifyEnv{c: f.c, sar: f.sar, custody: cust, now: func() time.Time { return f.now }, in: in, out: &out,
 		logs: func(string, []byte, *x509.Certificate) (recordReader, error) { return f.logs, nil }}
 	err = runCertifyIssuer(ctx, env, f.co)
 	return out.String(), err
@@ -219,7 +228,7 @@ func TestCertifyIssuer_Certifies(t *testing.T) {
 	f := newCertifyFixture(t, 2)
 	out, err := f.run()
 	require.NoError(t, err, out)
-	for _, want := range []string{testReqUID, f.digest, "authority_restore", "alice", "bob-ok by bob", "counted",
+	for _, want := range []string{testReqUID, f.digest, "authority_restore", "alice", `"bob-ok" by "bob"`, "counted",
 		"request_consumed at 1/3", "old head 1/3", "Proposed g is the next generation", "Certified generation 2"} {
 		assert.Contains(t, out, want)
 	}

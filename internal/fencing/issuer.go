@@ -120,6 +120,23 @@ func CertDigest(c *x509.Certificate) string {
 // grant-issuer and record roles; and valid at now.
 func VerifyIssuerCertificate(cert *x509.Certificate, anchors []*x509.Certificate, trustDomain string, installID []byte,
 	g uint64, now time.Time) (IssuerCertificate, error) {
+	ic, err := VerifyIssuerChain(cert, anchors, trustDomain, installID, g, now)
+	if err != nil {
+		return IssuerCertificate{}, err
+	}
+	roles := grantverify.IssuerRoles(cert)
+	if (!slices.Contains(roles, grantverify.IssuerRoleGrantIssuer) || !slices.Contains(roles, grantverify.IssuerRoleEAL)) &&
+		!mutationOff(guardIssuerCertRoles) {
+		return IssuerCertificate{}, fmt.Errorf("%w: it lacks the grant-issuer or record role", errIssuerCert)
+	}
+	return ic, nil
+}
+
+// VerifyIssuerChain is VerifyIssuerCertificate without the role check: the
+// issuer profile, chain, name and validity. It accepts issuers issued before
+// roles existed (an install's first generations, in the custody Secret).
+func VerifyIssuerChain(cert *x509.Certificate, anchors []*x509.Certificate, trustDomain string, installID []byte,
+	g uint64, now time.Time) (IssuerCertificate, error) {
 	if cert == nil {
 		return IssuerCertificate{}, fmt.Errorf("%w: no certificate", errIssuerCert)
 	}
@@ -145,11 +162,6 @@ func VerifyIssuerCertificate(cert *x509.Certificate, anchors []*x509.Certificate
 	if (err != nil || string(name.InstallID) != string(installID) || name.Generation != g ||
 		name.TrustDomain != trustDomain) && !mutationOff(guardIssuerCertSAN) {
 		return IssuerCertificate{}, fmt.Errorf("%w: it does not name generation %d of this install's authority", errIssuerCert, g)
-	}
-	roles := grantverify.IssuerRoles(cert)
-	if (!slices.Contains(roles, grantverify.IssuerRoleGrantIssuer) || !slices.Contains(roles, grantverify.IssuerRoleEAL)) &&
-		!mutationOff(guardIssuerCertRoles) {
-		return IssuerCertificate{}, fmt.Errorf("%w: it lacks the grant-issuer or record role", errIssuerCert)
 	}
 	if (now.Before(cert.NotBefore) || now.After(cert.NotAfter)) && !mutationOff(guardIssuerCertValidity) {
 		return IssuerCertificate{}, fmt.Errorf("%w: not valid now", errIssuerCert)

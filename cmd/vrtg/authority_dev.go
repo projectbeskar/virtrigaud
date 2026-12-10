@@ -22,19 +22,21 @@ import (
 	"bufio"
 	"context"
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -43,7 +45,6 @@ import (
 	"github.com/projectbeskar/virtrigaud/cmd/internal/cliclient"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/operation/custody"
-	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 )
 
 // vrtg authority certify-issuer (development builds only) is the ceremony
@@ -64,6 +65,8 @@ const (
 	flagExpectSpecDigest = "expect-spec-digest"
 	flagIssuerValidity   = "issuer-validity"
 	flagProfile          = "profile"
+	flagTrustDomain      = "trust-domain"
+	flagInstallID        = "install-id"
 	flagLogBucket        = "log-s3-bucket"
 	flagLogEndpoint      = "log-s3-endpoint"
 	flagLogRegion        = "log-s3-region"
@@ -91,6 +94,8 @@ type certifyOptions struct {
 	expectSpecDigest string
 	validity         time.Duration
 	profile          string
+	trustDomain      string
+	installID        string
 	log              fencing.LogFlags
 }
 
@@ -166,6 +171,8 @@ func (o *options) newAuthorityCmd() *cobra.Command {
 	f.BoolVar(&co.yes, flagYes, false, "Do not ask for confirmation; needs --"+flagExpectSpecDigest)
 	f.StringVar(&co.expectSpecDigest, flagExpectSpecDigest, "", "The spec digest the request must have")
 	f.DurationVar(&co.validity, flagIssuerValidity, defaultIssuerValidity, "How long the certified issuer is valid")
+	f.StringVar(&co.trustDomain, flagTrustDomain, "", "The trust domain of the install's authority (typed by you; it must match the custody)")
+	f.StringVar(&co.installID, flagInstallID, "", "The install id, 32 lowercase hexadecimal characters (typed by you; it must match the custody)")
 	f.StringVar(&co.profile, flagProfile, string(fencing.RecoveryProfileStandard), "The recovery profile (standard or regulated)")
 	f.StringVar(&co.log.Bucket, flagLogBucket, "", "Bucket of the external authority log")
 	f.StringVar(&co.log.Endpoint, flagLogEndpoint, "", "S3 endpoint URL of the external authority log (empty: AWS)")
@@ -213,7 +220,11 @@ func (o *options) certifyIssuer(cmd *cobra.Command, co *certifyOptions) error {
 	if err != nil {
 		return err
 	}
-	cust, err := loadSecretCustody(ctx, c, ns, name, key)
+	installID, err := hex.DecodeString(co.installID)
+	if err != nil {
+		return fmt.Errorf("%w: --%s: %w", errCertify, flagInstallID, err)
+	}
+	cust, err := loadSecretCustody(ctx, c, ns, name, key, co.trustDomain, installID, time.Now())
 	if err != nil {
 		return err
 	}
@@ -233,6 +244,9 @@ func (co certifyOptions) check() error {
 	case co.request == "" || co.managerNamespace == "" || co.custodySecret == "" || co.anchorKeyFile == "":
 		return fmt.Errorf("%w: --%s, --%s, --%s and --%s are required", errCertify, flagRequest, flagManagerNamespace,
 			flagCustodySecret, flagAnchorKeyFile)
+	case co.trustDomain == "" || !validInstallHex(co.installID):
+		return fmt.Errorf("%w: --%s and --%s (32 lowercase hexadecimal characters) are required", errCertify, flagTrustDomain,
+			flagInstallID)
 	case co.log.Bucket == "":
 		return fmt.Errorf("%w: --%s is required: the tool reads the authority log itself", errCertify, flagLogBucket)
 	case co.yes && co.expectSpecDigest == "":
@@ -243,6 +257,12 @@ func (co certifyOptions) check() error {
 		return fmt.Errorf("%w: --%s must be standard or regulated", errCertify, flagProfile)
 	}
 	return nil
+}
+
+// validInstallHex reports whether s is 16 bytes in lowercase hex.
+func validInstallHex(s string) bool {
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == 16 && strings.ToLower(s) == s
 }
 
 // splitRef splits <namespace>/<name>.
@@ -272,29 +292,6 @@ func newLogReader(f fencing.LogFlags, trustDomain string, installID []byte, anch
 		Anchors: []*x509.Certificate{anchor}, ReadOnly: true})
 }
 
-// readAnchorKey reads the anchor's key file, which must give nobody but its
-// owner any access. The key never appears in an error or the output.
-func readAnchorKey(path string) (*ecdsa.PrivateKey, error) {
-	if runtime.GOOS != "windows" {
-		fi, err := os.Stat(path)
-		if err != nil {
-			return nil, fmt.Errorf("stat the anchor key file: %w", err)
-		}
-		if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-			return nil, fmt.Errorf("%w: the anchor key file has mode %#o; use 0600 or stricter", errCertify, perm)
-		}
-	}
-	raw, err := os.ReadFile(path) // #nosec G304 -- the operator-chosen anchor key file
-	if err != nil {
-		return nil, fmt.Errorf("read the anchor key file: %w", err)
-	}
-	key, err := custody.DecodeKey(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%w: the anchor key file: %w", errCertify, err)
-	}
-	return key, nil
-}
-
 // secretCustody is the Secret-minimum custody: the anchor key (held by the
 // person running the tool) and the custody Secret, which holds the anchor
 // certificate and every generation's issuer certificate and key and is
@@ -312,8 +309,11 @@ type secretCustody struct {
 var _ custodySource = (*secretCustody)(nil)
 
 // loadSecretCustody reads the custody Secret: its anchor certificate must
-// match key, and its issuers must name one trust domain and install.
-func loadSecretCustody(ctx context.Context, c client.Client, namespace, name string, key *ecdsa.PrivateKey) (*secretCustody, error) {
+// match key, and each of its issuers must verify under that anchor with the
+// issuer profile at its own generation and name trustDomain and installID
+// (which the operator typed).
+func loadSecretCustody(ctx context.Context, c client.Client, namespace, name string, key *ecdsa.PrivateKey, trustDomain string,
+	installID []byte, now time.Time) (*secretCustody, error) {
 	s := &corev1.Secret{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, s); err != nil {
 		return nil, fmt.Errorf("read the custody Secret %s/%s: %w", namespace, name, err)
@@ -326,26 +326,29 @@ func loadSecretCustody(ctx context.Context, c client.Client, namespace, name str
 	if !ok || !pub.Equal(&key.PublicKey) {
 		return nil, fmt.Errorf("%w: the anchor key does not match the custody Secret's anchor certificate", errCertify)
 	}
-	sc := &secretCustody{c: c, namespace: namespace, name: name, anchorCert: anchor, anchorKey: key}
+	sc := &secretCustody{c: c, namespace: namespace, name: name, anchorCert: anchor, anchorKey: key, trustDomain: trustDomain,
+		installID: installID}
+	issuers := 0
 	for k, v := range s.Data {
-		if !strings.HasPrefix(k, "issuer-g") || !strings.HasSuffix(k, ".crt") {
+		rest, ok := strings.CutPrefix(k, "issuer-g")
+		if !ok || !strings.HasSuffix(rest, ".crt") {
 			continue
+		}
+		gen, err := strconv.ParseUint(strings.TrimSuffix(rest, ".crt"), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%w: the custody Secret's %s names no generation", errCertify, k)
 		}
 		cert, err := fencing.ParseIssuerCertPEM(v)
 		if err != nil {
 			return nil, fmt.Errorf("%w: the custody Secret's %s: %w", errCertify, k, err)
 		}
-		n, err := grantverify.CertAuthorityName(cert, "")
-		if err != nil {
-			return nil, fmt.Errorf("%w: the custody Secret's %s names no authority", errCertify, k)
+		if _, err := fencing.VerifyIssuerChain(cert, []*x509.Certificate{anchor}, trustDomain, installID, gen, now); err != nil {
+			return nil, fmt.Errorf("%w: the custody Secret's %s is not an issuer of generation %d of the authority you named: %w",
+				errCertify, k, gen, err)
 		}
-		if sc.installID == nil {
-			sc.trustDomain, sc.installID = n.TrustDomain, n.InstallID
-		} else if n.TrustDomain != sc.trustDomain || string(n.InstallID) != string(sc.installID) {
-			return nil, fmt.Errorf("%w: the custody Secret's issuers name more than one authority", errCertify)
-		}
+		issuers++
 	}
-	if sc.installID == nil {
+	if issuers == 0 {
 		return nil, fmt.Errorf("%w: the custody Secret holds no issuer (the install's first generation is issued offline)", errCertify)
 	}
 	return sc, nil
@@ -433,13 +436,14 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 	if err != nil {
 		return err
 	}
-	w.printf("Request:          %s/%s (uid %s)\n", ns, name, req.UID)
-	w.printf("Action:           %s\n", req.Spec.Action)
-	w.printf("Spec digest:      %s\n", digest)
-	w.printf("Reason:           %s\n", req.Spec.Reason)
-	w.printf("Ticket:           %s\n", req.Spec.Ticket)
-	w.printf("Not after:        %s\n", req.Spec.NotAfter.UTC().Format(time.RFC3339))
-	w.printf("Phase (status):   %s\n", req.Status.Phase)
+	td, installID := env.custody.Authority()
+	w.printf("Authority:        trust domain %q, install id %s\n", td, hex.EncodeToString(installID))
+	w.printf("Request:          %q/%q (uid %q)\n", ns, name, string(req.UID))
+	showSpec(w, req, digest)
+	w.printf("Phase (status):   %q\n", string(req.Status.Phase))
+	if !slices.Contains(allowedPhases, req.Status.Phase) {
+		return fmt.Errorf("%w: the request's phase is %q, not Approved or AwaitingIssuer", errCertify, string(req.Status.Phase))
+	}
 	if co.expectSpecDigest != "" && co.expectSpecDigest != digest {
 		return fmt.Errorf("%w: the request's spec digest is %s, not the expected %s", errCertify, digest, co.expectSpecDigest)
 	}
@@ -464,19 +468,18 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 		return err
 	}
 	for _, p := range providers {
-		w.printf("Covered Provider: %s/%s (uid %s)\n", p.namespace, p.name, p.uid)
+		w.printf("Covered Provider: %q/%q (uid %q)\n", p.namespace, p.name, p.uid)
 	}
 	if err := checkPeople(ctx, env, w, req, digest, providers, fencing.RecoveryProfile(co.profile)); err != nil {
 		return err
 	}
 
-	td, installID := env.custody.Authority()
 	anchor := env.custody.Anchor()
 	logs, err := env.logs(td, installID, anchor)
 	if err != nil {
 		return err
 	}
-	base, logged, err := checkLogs(ctx, w, logs, req, digest, providers)
+	base, logged, allCurrent, err := checkLogs(ctx, w, logs, req, digest, providers)
 	if err != nil {
 		return err
 	}
@@ -492,8 +495,12 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 	if err := fencing.CheckProposedGeneration(g, res); err != nil {
 		return fmt.Errorf("%w: %w", errCertify, err)
 	}
+	if allCurrent && g != res.MaxCertified+1 {
+		return fmt.Errorf("%w: every covered head matches the request's expected head, so the proposal must be the next "+
+			"generation %d, not %d", errCertify, res.MaxCertified+1, g)
+	}
 	if g == res.MaxCertified+1 {
-		w.printf("Proposed g is the next generation: every restored head was verified current.\n")
+		w.printf("Proposed g is the next generation (no margin): the manager found every restored head verified current.\n")
 	} else {
 		w.printf("Proposed g takes the margin (%d above the highest certified): a restored head was NOT verified current.\n",
 			g-res.MaxCertified)
@@ -513,6 +520,10 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 		if err := confirm(env, w, g); err != nil {
 			return err
 		}
+	}
+	// Nothing read before the confirmation is trusted after it.
+	if err := recheck(ctx, env, req, digest, g, co.managerNamespace); err != nil {
+		return err
 	}
 	now := env.now()
 	certPEM := existing
@@ -537,6 +548,97 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 		cm.Name)
 	w.printf("Restart the authority signer so that it loads the new issuer; the manager verifies the certificate itself.\n")
 	return w.err
+}
+
+// allowedPhases are the request phases a certification may follow.
+var allowedPhases = []infrav1alpha1.FencingRecoveryPhase{infrav1alpha1.PhaseApproved, infrav1alpha1.PhaseAwaitingIssuer}
+
+// showSpec shows every field the spec digest covers, untrusted strings
+// quoted.
+func showSpec(w *errWriter, req *infrav1alpha1.FencingRecoveryRequest, digest string) {
+	sp := req.Spec
+	w.printf("Action:           %q\n", string(sp.Action))
+	w.printf("Spec digest:      %s\n", digest)
+	w.printf("Requester:        %q (uid %q, groups %q, extra keys %d)\n", sp.Requester.Username, sp.Requester.UID,
+		sp.Requester.Groups, len(sp.Requester.Extra))
+	w.printf("Provider:         %q (uid %q)\n", sp.ProviderRef.Name, sp.ProviderUID)
+	for _, ap := range sp.AdditionalProviders {
+		w.printf("Additional:       %q/%q (uid %q)\n", ap.Namespace, ap.Name, ap.UID)
+	}
+	w.printf("Hosts:            %q\n", sp.Hosts)
+	w.printf("Excluded hosts:   %q\n", sp.ExcludedHosts)
+	w.printf("Reason:           %q\n", sp.Reason)
+	w.printf("Ticket:           %q\n", sp.Ticket)
+	w.printf("Not after:        %s\n", sp.NotAfter.UTC().Format(time.RFC3339))
+	p := sp.Parameters
+	if p == nil {
+		w.printf("Parameters:       none\n")
+		return
+	}
+	if ar := p.AuthorityRestore; ar != nil {
+		w.printf("Parameters:       authorityRestore: acknowledgeUnverifiedHead %t\n", ar.AcknowledgeUnverifiedHead)
+		if len(ar.SuppliedRecord) > 0 {
+			d := sha256.Sum256(ar.SuppliedRecord)
+			w.printf("                  supplied record: %d bytes, SHA-256 %s\n", len(ar.SuppliedRecord), hex.EncodeToString(d[:]))
+		}
+		if eh := ar.ExpectedHead; eh != nil {
+			w.printf("                  expected head %d/%d, digest %q\n", eh.Incarnation, eh.Seq, eh.Digest)
+		}
+	}
+	if c := p.ClockFloorReset; c != nil {
+		w.printf("Parameters:       clockFloorReset: host %q, observed floor %s\n", c.Host, c.ObservedFloor.UTC().Format(time.RFC3339))
+	}
+	if k := p.WKeyRotate; k != nil {
+		since := "unset"
+		if k.SuspectedSince != nil {
+			since = k.SuspectedSince.UTC().Format(time.RFC3339)
+		}
+		w.printf("Parameters:       wkeyRotate: suspected since %s\n", since)
+	}
+	if j := p.JumpApproval; j != nil {
+		w.printf("Parameters:       jumpApproval: host %q, target counter %d\n", j.Host, j.TargetCounter)
+	}
+}
+
+// recheck reads the request again after the confirmation: the same uid and
+// spec digest, still before notAfter, still proposing g, no rejection filed
+// since, and no issuer ConfigMap for g yet.
+func recheck(ctx context.Context, env certifyEnv, req *infrav1alpha1.FencingRecoveryRequest, digest string, g uint64,
+	managerNamespace string) error {
+	cur := &infrav1alpha1.FencingRecoveryRequest{}
+	if err := env.c.Get(ctx, client.ObjectKeyFromObject(req), cur); err != nil {
+		return fmt.Errorf("read the request again: %w", err)
+	}
+	d, err := fencing.SpecDigest(cur.Spec)
+	if err != nil {
+		return err
+	}
+	switch {
+	case cur.UID != req.UID || d != digest:
+		return fmt.Errorf("%w: the request changed (uid or spec) after the confirmation", errCertify)
+	case !env.now().Before(cur.Spec.NotAfter.Time):
+		return fmt.Errorf("%w: the request expired", errCertify)
+	case cur.Status.Generation == nil || cur.Status.Generation.Proposed < 1 || uint64(cur.Status.Generation.Proposed) != g:
+		return fmt.Errorf("%w: the request no longer proposes generation %d", errCertify, g)
+	}
+	list := &infrav1alpha1.FencingRecoveryApprovalList{}
+	if err := env.c.List(ctx, list, client.InNamespace(req.Namespace)); err != nil {
+		return fmt.Errorf("list approvals again: %w", err)
+	}
+	for _, a := range list.Items {
+		if a.Spec.RequestRef.UID == string(req.UID) && a.Spec.Decision == infrav1alpha1.DecisionReject {
+			return fmt.Errorf("%w: approval %q rejects the request", errCertify, a.Name)
+		}
+	}
+	cm := &corev1.ConfigMap{}
+	err = env.c.Get(ctx, client.ObjectKey{Namespace: managerNamespace, Name: fencing.IssuerConfigMapName(g)}, cm)
+	switch {
+	case err == nil:
+		return fmt.Errorf("%w: generation %d was certified meanwhile", errCertify, g)
+	case !apierrors.IsNotFound(err):
+		return fmt.Errorf("read the issuer ConfigMap: %w", err)
+	}
+	return nil
 }
 
 // certifyProviders resolves every Provider the request covers and checks
@@ -566,8 +668,6 @@ func certifyProviders(ctx context.Context, env certifyEnv, req *infrav1alpha1.Fe
 // rejection, or too few distinct authorised approvers refuses.
 func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1alpha1.FencingRecoveryRequest, digest string,
 	providers []coveredProvider, profile fencing.RecoveryProfile) error {
-	w.printf("Requester:        %s (uid %q, groups %s)\n", req.Spec.Requester.Username, req.Spec.Requester.UID,
-		strings.Join(req.Spec.Requester.Groups, ","))
 	for _, p := range providers {
 		ok, err := fencing.RecoveryAuthorised(ctx, env.sar, req.Spec.Requester, string(req.Spec.Action), p.namespace, p.name)
 		if err != nil {
@@ -598,7 +698,7 @@ func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1
 		case slices.Contains(a.Spec.Approver.Groups, fencing.SystemMastersGroup):
 			reason = "a member of system:masters"
 		case a.Spec.Decision == infrav1alpha1.DecisionReject:
-			return fmt.Errorf("%w: approval %s rejects the request", errCertify, a.Name)
+			return fmt.Errorf("%w: approval %q rejects the request", errCertify, a.Name)
 		}
 		if reason == "" {
 			for _, c := range counted {
@@ -621,12 +721,13 @@ func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1
 			}
 		}
 		if reason != "" {
-			w.printf("Approval:         %s by %s, %s: NOT COUNTED (%s)\n", a.Name, a.Spec.Approver.Username, a.Spec.Decision, reason)
+			w.printf("Approval:         %q by %q, %q: NOT COUNTED (%s)\n", a.Name, a.Spec.Approver.Username, string(a.Spec.Decision),
+				reason)
 			continue
 		}
 		counted = append(counted, a.Spec.Approver)
-		w.printf("Approval:         %s by %s (uid %q), %s, created %s: counted\n", a.Name, a.Spec.Approver.Username,
-			a.Spec.Approver.UID, a.Spec.Decision, a.CreationTimestamp.UTC().Format(time.RFC3339))
+		w.printf("Approval:         %q by %q (uid %q, groups %q), %q, created %s: counted\n", a.Name, a.Spec.Approver.Username,
+			a.Spec.Approver.UID, a.Spec.Approver.Groups, string(a.Spec.Decision), a.CreationTimestamp.UTC().Format(time.RFC3339))
 	}
 	need := fencing.RequiredApprovers(profile, req.Spec.Action)
 	if profile == fencing.RecoveryProfileRegulated {
@@ -641,13 +742,16 @@ func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1
 // checkLogs reads every covered Provider's authority log itself, shows the
 // consumed request records, the old heads and whether each matches the
 // request's expected head, and returns the generation in force (the highest
-// any log names) and the issuer certifications the logs record. It refuses
+// any log names), the issuer certifications the logs record, and whether
+// every covered head matches the request's expected head (the verified
+// current case). It refuses
 // a log that does not record the request as consumed, a consumed record for
 // another spec digest, and logs that disagree on a certification.
 func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav1alpha1.FencingRecoveryRequest, digest string,
-	providers []coveredProvider) (uint64, map[uint64]string, error) {
+	providers []coveredProvider) (uint64, map[uint64]string, bool, error) {
 	var base uint64
 	logged := map[uint64]string{}
+	allCurrent := true
 	var expected *infrav1alpha1.RecoveryLogPosition
 	if p := req.Spec.Parameters; p != nil && p.AuthorityRestore != nil {
 		expected = p.AuthorityRestore.ExpectedHead
@@ -655,15 +759,15 @@ func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav
 	for _, p := range providers {
 		recs, err := logs.ReadRecords(ctx, p.uid)
 		if err != nil {
-			return 0, nil, fmt.Errorf("%w: read Provider %s/%s's authority log: %w", errCertify, p.namespace, p.name, err)
+			return 0, nil, false, fmt.Errorf("%w: read Provider %s/%s's authority log: %w", errCertify, p.namespace, p.name, err)
 		}
 		if len(recs) == 0 {
-			return 0, nil, fmt.Errorf("%w: Provider %s/%s's authority log is empty", errCertify, p.namespace, p.name)
+			return 0, nil, false, fmt.Errorf("%w: Provider %s/%s's authority log is empty", errCertify, p.namespace, p.name)
 		}
 		h := fencing.SummariseHistory(recs)
 		base = max(base, h.Generation)
 		if !h.Consumed[string(req.UID)] {
-			return 0, nil, fmt.Errorf("%w: Provider %s/%s's authority log does not record the request as consumed", errCertify,
+			return 0, nil, false, fmt.Errorf("%w: Provider %s/%s's authority log does not record the request as consumed", errCertify,
 				p.namespace, p.name)
 		}
 		shown := false
@@ -672,42 +776,45 @@ func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav
 				continue
 			}
 			if r.Consumed.SpecDigest != digest {
-				return 0, nil, fmt.Errorf("%w: Provider %s/%s's log consumed the request with spec digest %s", errCertify,
+				return 0, nil, false, fmt.Errorf("%w: Provider %s/%s's log consumed the request with spec digest %s", errCertify,
 					p.namespace, p.name, r.Consumed.SpecDigest)
 			}
 			ids := make([]string, 0, len(r.Consumed.Approvals))
 			for _, a := range r.Consumed.Approvals {
 				ids = append(ids, a.IdentityDigest[:16])
 			}
-			w.printf("  %s/%s request_consumed at %d/%d, approver identity digests %s\n", p.namespace, p.name,
+			w.printf("  %q/%q request_consumed at %d/%d, approver identity digests %s\n", p.namespace, p.name,
 				r.Position.Incarnation, r.Position.Seq, strings.Join(ids, ","))
 			shown = true
 		}
 		if !shown {
-			w.printf("  %s/%s: the request is consumed (kept by a checkpoint)\n", p.namespace, p.name)
+			w.printf("  %q/%q: the request is consumed (kept by a checkpoint)\n", p.namespace, p.name)
 		}
 		head := recs[len(recs)-1]
 		match := "no expected head given"
+		current := false
 		if expected != nil {
 			match = "DIFFERS from the request's expected head"
 			if uint64(expected.Incarnation) == head.Position.Incarnation && uint64(expected.Seq) == head.Position.Seq &&
 				expected.Digest == head.Digest {
 				match = "matches the request's expected head"
+				current = true
 			}
 		}
-		w.printf("  %s/%s old head %d/%d (%s, digest %s): %s\n", p.namespace, p.name, head.Position.Incarnation, head.Position.Seq,
+		w.printf("  %q/%q old head %d/%d (%s, digest %s): %s\n", p.namespace, p.name, head.Position.Incarnation, head.Position.Seq,
 			head.Kind, head.Digest, match)
+		allCurrent = allCurrent && current
 		if recs[0].Unverified {
-			w.printf("  %s/%s: the newest checkpoint cannot be verified (the records before it expired)\n", p.namespace, p.name)
+			w.printf("  %q/%q: the newest checkpoint cannot be verified (the records before it expired)\n", p.namespace, p.name)
 		}
 		for gen, d := range h.Certified {
 			if prev, ok := logged[gen]; ok && prev != d {
-				return 0, nil, fmt.Errorf("%w: the authority logs record two certificates for generation %d", errCertify, gen)
+				return 0, nil, false, fmt.Errorf("%w: the authority logs record two certificates for generation %d", errCertify, gen)
 			}
 			logged[gen] = d
 		}
 	}
-	return base, logged, nil
+	return base, logged, allCurrent, nil
 }
 
 // certifiedIssuers lists the issuer ConfigMaps in the manager namespace and
@@ -742,7 +849,7 @@ func certifiedIssuers(ctx context.Context, env certifyEnv, w *errWriter, namespa
 				continue
 			}
 		}
-		w.printf("  issuer ConfigMap %s does not verify and is not counted: %v\n", cm.Name, err)
+		w.printf("  issuer ConfigMap %q does not verify and is not counted: %v\n", cm.Name, err)
 	}
 	return out, nil
 }
@@ -770,9 +877,30 @@ type errWriter struct {
 	err error
 }
 
-// printf writes unless an earlier write failed.
+// printf writes unless an earlier write failed. Whatever the format, the
+// formatted text other than the format's own line ends carries no control
+// character: values from the cluster or the log cannot move the cursor,
+// recolour, or start a line that looks like the tool's own output.
 func (e *errWriter) printf(format string, args ...any) {
-	if e.err == nil {
-		_, e.err = fmt.Fprintf(e.w, format, args...)
+	if e.err != nil {
+		return
 	}
+	text := fmt.Sprintf(strings.TrimSuffix(format, "\n"), args...)
+	if strings.HasSuffix(format, "\n") {
+		text = stripControls(text) + "\n"
+	} else {
+		text = stripControls(text)
+	}
+	_, e.err = io.WriteString(e.w, text)
+}
+
+// stripControls replaces every C0 and C1 control character, DEL and any
+// invalid UTF-8 in s with U+FFFD.
+func stripControls(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == utf8.RuneError {
+			return utf8.RuneError
+		}
+		return r
+	}, strings.ToValidUTF8(s, string(utf8.RuneError)))
 }
