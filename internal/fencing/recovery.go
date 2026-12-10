@@ -19,6 +19,7 @@ package fencing
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -71,16 +73,21 @@ func ApprovalDigest(spec infrav1alpha1.FencingRecoveryApprovalSpec) (string, err
 
 // IdentityDigest is the SHA-256 digest (lower-case hex) that names a person
 // in an authority log record: the domain separator, the 16-byte install id,
-// the user name, a zero byte and the user's uid. User names are never
-// written to the log. The digest is pseudonymous, not anonymous: anyone who
-// knows a user name and the install id can test it.
+// then the user name and the user's uid, each preceded by its length in
+// bytes as a 4-byte big-endian number (so no choice of name and uid can be
+// read as another). User names are never written to the log. The digest is
+// pseudonymous, not anonymous: anyone who knows a user name and the install
+// id can test it.
 func IdentityDigest(installID []byte, username, uid string) string {
 	h := sha256.New()
 	h.Write([]byte(identityDigestDomain))
 	h.Write(installID)
-	h.Write([]byte(username))
-	h.Write([]byte{0})
-	h.Write([]byte(uid))
+	for _, s := range []string{username, uid} {
+		var n [4]byte
+		binary.BigEndian.PutUint32(n[:], uint32(len(s))) // #nosec G115 -- bounded by the CRD schema (512 and 256 bytes)
+		h.Write(n[:])
+		h.Write([]byte(s))
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -119,6 +126,9 @@ func RequiredApprovers(profile RecoveryProfile, action infrav1alpha1.FencingReco
 // Recovery policy roles: what each observed object is to the policy. The
 // policy record lists them in this (ascending) order.
 const (
+	// PolicyRoleAPIService: the APIService of the recovery kinds' group
+	// version (served locally from the CRDs).
+	PolicyRoleAPIService = "api_service"
 	// PolicyRoleApprovalCRD: the recovery approval CRD.
 	PolicyRoleApprovalCRD = "approval_crd"
 	// PolicyRoleAuthorityBinding: the authority objects policy's binding.
@@ -146,6 +156,7 @@ func recoveryPolicyObjects() []policyObjectRef {
 	vap := schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingAdmissionPolicy"}
 	vapb := schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingAdmissionPolicyBinding"}
 	return []policyObjectRef{
+		{PolicyRoleAPIService, apiServiceGVK, RecoveryAPIServiceName},
 		{PolicyRoleApprovalCRD, crd, RecoveryApprovalCRDName},
 		{PolicyRoleAuthorityBinding, vapb, AuthorityPolicyName},
 		{PolicyRoleAuthorityPolicy, vap, AuthorityPolicyName},
@@ -155,34 +166,91 @@ func recoveryPolicyObjects() []policyObjectRef {
 	}
 }
 
-// ObserveRecoveryPolicy reads the recovery policy's objects (the seal policy
-// and binding, the authority objects policy and binding, and the two recovery
-// CRDs; metadata only) and returns them by uid and generation, with
-// EffectiveSince the newest of their creation times and the times their
-// managed fields record. r must read from the API server (not a cache). A
-// missing object is an error: no request is acted on without the whole
-// policy.
-func ObserveRecoveryPolicy(ctx context.Context, r client.Reader) (RecoveryPolicy, error) {
-	var p RecoveryPolicy
+// apiServiceGVK is the APIService kind (read unstructured: the aggregator's
+// types are not in the manager's scheme).
+var apiServiceGVK = schema.GroupVersionKind{Group: "apiregistration.k8s.io", Version: "v1", Kind: "APIService"}
+
+// RecoveryAPIServiceName names the APIService of the recovery kinds' group
+// version. It must be local (no spec.service): an APIService that delegates
+// to an aggregated server would let that server answer every read of
+// requests and approvals.
+const RecoveryAPIServiceName = "v1alpha1.infra.virtrigaud.io"
+
+// ObservedRecoveryPolicy is one observation of the recovery policy's
+// objects.
+type ObservedRecoveryPolicy struct {
+	// Policy names the objects by uid and generation, with EffectiveSince
+	// the newest of their creation times and managed-field times.
+	Policy RecoveryPolicy
+	// APIServiceWrittenAt is the newest time the APIService's managed
+	// fields record. The API server does not count APIService generations
+	// (the policy records generation 1 for it), so a request or approval
+	// written at or before the APIService's last write is never acted on:
+	// a delegation to an aggregated server and back, made between two
+	// evaluations, still invalidates what was filed before it.
+	APIServiceWrittenAt time.Time
+}
+
+// ObserveRecoveryPolicy reads the recovery policy's objects (the v1alpha1
+// APIService, the seal policy and binding, the authority objects policy and
+// binding, and the two recovery CRDs; metadata only, and the APIService's
+// spec.service). r must read from the API server (not a cache). A missing
+// object, or an APIService that delegates to an aggregated server, is an
+// error: no request is acted on without the whole policy.
+func ObserveRecoveryPolicy(ctx context.Context, r client.Reader) (ObservedRecoveryPolicy, error) {
+	var o ObservedRecoveryPolicy
+	p := &o.Policy
 	for _, ref := range recoveryPolicyObjects() {
-		m := &metav1.PartialObjectMetadata{}
-		m.SetGroupVersionKind(ref.gvk)
-		if err := r.Get(ctx, client.ObjectKey{Name: ref.name}, m); err != nil {
-			return RecoveryPolicy{}, fmt.Errorf("read %s %s: %w", ref.gvk.Kind, ref.name, err)
+		m, err := readPolicyObject(ctx, r, ref)
+		if err != nil {
+			return ObservedRecoveryPolicy{}, err
 		}
-		p.Objects = append(p.Objects, RecoveryPolicyObject{Role: ref.role, Name: ref.name, UID: string(m.UID),
-			Generation: m.Generation})
-		p.EffectiveSince = latest(p.EffectiveSince, m.CreationTimestamp.Time)
+		gen := m.Generation
+		if ref.gvk == apiServiceGVK {
+			gen = max(gen, 1)
+		}
+		p.Objects = append(p.Objects, RecoveryPolicyObject{Role: ref.role, Name: ref.name, UID: string(m.UID), Generation: gen})
+		written := m.CreationTimestamp.Time
 		for _, mf := range m.ManagedFields {
 			if mf.Time != nil {
-				p.EffectiveSince = latest(p.EffectiveSince, mf.Time.Time)
+				written = latest(written, mf.Time.Time)
 			}
 		}
+		p.EffectiveSince = latest(p.EffectiveSince, written)
+		if ref.gvk == apiServiceGVK {
+			o.APIServiceWrittenAt = latest(written)
+		}
 	}
-	if err := checkPolicy(p); err != nil {
-		return RecoveryPolicy{}, fmt.Errorf("the recovery policy's objects: %w", err)
+	if err := checkPolicy(*p); err != nil {
+		return ObservedRecoveryPolicy{}, fmt.Errorf("the recovery policy's objects: %w", err)
 	}
-	return p, nil
+	return o, nil
+}
+
+// readPolicyObject reads one policy object's metadata. The APIService is
+// read whole, and refused unless it is served locally (no spec.service).
+func readPolicyObject(ctx context.Context, r client.Reader, ref policyObjectRef) (metav1.ObjectMeta, error) {
+	if ref.gvk == apiServiceGVK {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(ref.gvk)
+		if err := r.Get(ctx, client.ObjectKey{Name: ref.name}, u); err != nil {
+			return metav1.ObjectMeta{}, fmt.Errorf("read %s %s: %w", ref.gvk.Kind, ref.name, err)
+		}
+		svc, found, err := unstructured.NestedFieldNoCopy(u.Object, "spec", "service")
+		if (err != nil || (found && svc != nil)) && !mutationOff(guardRecoveryLocalAPIService) {
+			return metav1.ObjectMeta{}, fmt.Errorf("APIService %s delegates to an aggregated server; recovery requests are "+
+				"read only from the API server's own storage", ref.name)
+		}
+		m := metav1.ObjectMeta{UID: u.GetUID(), Generation: u.GetGeneration(), CreationTimestamp: u.GetCreationTimestamp(),
+			ManagedFields: u.GetManagedFields()}
+		return m, nil
+	}
+	m := &metav1.PartialObjectMetadata{}
+	m.SetGroupVersionKind(ref.gvk)
+	if err := r.Get(ctx, client.ObjectKey{Name: ref.name}, m); err != nil {
+		return metav1.ObjectMeta{}, fmt.Errorf("read %s %s: %w", ref.gvk.Kind, ref.name, err)
+	}
+	return m.ObjectMeta, nil
 }
 
 // SubjectAccessReviewer creates SubjectAccessReviews (the typed client's

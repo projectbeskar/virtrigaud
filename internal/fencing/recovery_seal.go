@@ -81,12 +81,66 @@ const (
 //   - a request's notAfter must lie after its creation and at most 24 hours
 //     after it.
 //
-// The specs are immutable (a CEL rule on each CRD), so nobody can re-stamp
-// an identity on UPDATE. The binding Denies and narrows nothing.
+// On UPDATE (of the objects themselves; status updates of a request go to
+// its status subresource, which the policy does not match), the spec must
+// not change. The CRDs carry the same rule, but the policy keeps it even if
+// a CRD's rule is removed, so nobody can re-stamp an identity. The binding
+// Denies and narrows nothing.
 func RecoverySealPolicy() (*admissionregistrationv1.ValidatingAdmissionPolicy,
 	*admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
 	fail := admissionregistrationv1.Fail
 	group := infrav1alpha1.GroupVersion.Group
+	ops := []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update}
+	onCreate := func(expr string) string { return "request.operation != 'CREATE' || (" + expr + ")" }
+	validations := []admissionregistrationv1.Validation{
+		{
+			Expression: onCreate("variables.identity.username == request.userInfo.username"),
+			Message:    "the requester or approver must be the creating user (user name)",
+		},
+		{
+			Expression: onCreate("(has(variables.identity.uid) ? variables.identity.uid : '') == " +
+				"(has(request.userInfo.uid) ? request.userInfo.uid : '')"),
+			Message: "the requester or approver must be the creating user (uid)",
+		},
+		{
+			Expression: onCreate("size(variables.specGroups) == size(variables.userGroups) && " +
+				"variables.specGroups.all(g, g in variables.userGroups) && " +
+				"variables.userGroups.all(g, g in variables.specGroups)"),
+			Message: "the requester or approver must be the creating user (groups)",
+		},
+		{
+			Expression: onCreate("size(variables.specExtra) == size(variables.userExtra) && " +
+				"variables.specExtra.all(k, k in variables.userExtra && " +
+				"size(variables.specExtra[k]) == size(variables.userExtra[k]) && " +
+				"variables.specExtra[k].all(v, v in variables.userExtra[k]) && " +
+				"variables.userExtra[k].all(v, v in variables.specExtra[k]))"),
+			Message: "the requester or approver must be the creating user (extra)",
+		},
+		{
+			Expression: onCreate("!request.userInfo.username.startsWith(" + celString(SystemUserPrefix) + ")"),
+			Message:    "a ServiceAccount or other system identity may not file or approve a fencing recovery request",
+		},
+		{
+			Expression: onCreate("!variables.isApproval || !(" + celString(SystemMastersGroup) + " in variables.userGroups)"),
+			Message:    "a member of system:masters may not approve a fencing recovery request",
+		},
+		{
+			Expression: onCreate("variables.isApproval || " +
+				"(timestamp(string(object.spec.notAfter)) > timestamp(string(object.metadata.creationTimestamp)) && " +
+				"timestamp(string(object.spec.notAfter)) <= timestamp(string(object.metadata.creationTimestamp)) + " +
+				"duration(" + celString(MaxRecoveryRequestLifetime) + "))"),
+			Message: "a fencing recovery request's notAfter must lie after its creation and at most 24h after it",
+		},
+		{
+			Expression: "request.operation != 'UPDATE' || object.spec == oldObject.spec",
+			Message:    "the spec of a fencing recovery request or approval is immutable",
+		},
+	}
+	if mutationOff(guardRecoverySealUpdate) {
+		// The mutant seals CREATE only and leaves immutability to the CRDs.
+		ops = ops[:1]
+		validations = validations[:len(validations)-1]
+	}
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: RecoverySealPolicyName},
 		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
@@ -94,7 +148,7 @@ func RecoverySealPolicy() (*admissionregistrationv1.ValidatingAdmissionPolicy,
 			MatchConstraints: &admissionregistrationv1.MatchResources{
 				ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{
 					RuleWithOperations: admissionregistrationv1.RuleWithOperations{
-						Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+						Operations: ops,
 						Rule: admissionregistrationv1.Rule{
 							APIGroups:   []string{group},
 							APIVersions: []string{infrav1alpha1.GroupVersion.Version},
@@ -111,46 +165,7 @@ func RecoverySealPolicy() (*admissionregistrationv1.ValidatingAdmissionPolicy,
 				{Name: "specExtra", Expression: "has(variables.identity.extra) ? variables.identity.extra : {}"},
 				{Name: "userExtra", Expression: "has(request.userInfo.extra) ? request.userInfo.extra : {}"},
 			},
-			Validations: []admissionregistrationv1.Validation{
-				{
-					Expression: "variables.identity.username == request.userInfo.username",
-					Message:    "the requester or approver must be the creating user (user name)",
-				},
-				{
-					Expression: "(has(variables.identity.uid) ? variables.identity.uid : '') == " +
-						"(has(request.userInfo.uid) ? request.userInfo.uid : '')",
-					Message: "the requester or approver must be the creating user (uid)",
-				},
-				{
-					Expression: "size(variables.specGroups) == size(variables.userGroups) && " +
-						"variables.specGroups.all(g, g in variables.userGroups) && " +
-						"variables.userGroups.all(g, g in variables.specGroups)",
-					Message: "the requester or approver must be the creating user (groups)",
-				},
-				{
-					Expression: "size(variables.specExtra) == size(variables.userExtra) && " +
-						"variables.specExtra.all(k, k in variables.userExtra && " +
-						"size(variables.specExtra[k]) == size(variables.userExtra[k]) && " +
-						"variables.specExtra[k].all(v, v in variables.userExtra[k]) && " +
-						"variables.userExtra[k].all(v, v in variables.specExtra[k]))",
-					Message: "the requester or approver must be the creating user (extra)",
-				},
-				{
-					Expression: "!request.userInfo.username.startsWith(" + celString(SystemUserPrefix) + ")",
-					Message:    "a ServiceAccount or other system identity may not file or approve a fencing recovery request",
-				},
-				{
-					Expression: "!variables.isApproval || !(" + celString(SystemMastersGroup) + " in variables.userGroups)",
-					Message:    "a member of system:masters may not approve a fencing recovery request",
-				},
-				{
-					Expression: "variables.isApproval || " +
-						"(timestamp(string(object.spec.notAfter)) > timestamp(string(object.metadata.creationTimestamp)) && " +
-						"timestamp(string(object.spec.notAfter)) <= timestamp(string(object.metadata.creationTimestamp)) + " +
-						"duration(" + celString(MaxRecoveryRequestLifetime) + "))",
-					Message: "a fencing recovery request's notAfter must lie after its creation and at most 24h after it",
-				},
-			},
+			Validations: validations,
 		},
 	}
 	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
@@ -167,17 +182,24 @@ func RecoverySealPolicy() (*admissionregistrationv1.ValidatingAdmissionPolicy,
 // installed as RecoverySealPolicy builds them: failure policy Fail, the same
 // match constraints, variables and validations, no match conditions or
 // parameters, and a binding that Denies, names the policy and narrows
-// nothing. The manager processes no recovery request while it fails. r must
-// read from the API server (not a cache).
-func CheckRecoverySealPolicy(ctx context.Context, r client.Reader) error {
+// nothing; the match rules must name exactly CREATE and UPDATE. The manager
+// processes no recovery request while it fails. r must read from the API
+// server (not a cache). It returns the uid and generation of the policy and
+// binding it checked, so that the caller can require that the objects it
+// records in the recovery policy are the ones checked.
+func CheckRecoverySealPolicy(ctx context.Context, r client.Reader) (SealObservation, error) {
 	want, wantBinding := RecoverySealPolicy()
 	got := &admissionregistrationv1.ValidatingAdmissionPolicy{}
 	if err := r.Get(ctx, client.ObjectKey{Name: RecoverySealPolicyName}, got); err != nil {
-		return fmt.Errorf("read ValidatingAdmissionPolicy %s: %w", RecoverySealPolicyName, err)
+		return SealObservation{}, fmt.Errorf("read ValidatingAdmissionPolicy %s: %w", RecoverySealPolicyName, err)
 	}
 	gotBinding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
 	if err := r.Get(ctx, client.ObjectKey{Name: RecoverySealPolicyName}, gotBinding); err != nil {
-		return fmt.Errorf("read ValidatingAdmissionPolicyBinding %s: %w", RecoverySealPolicyName, err)
+		return SealObservation{}, fmt.Errorf("read ValidatingAdmissionPolicyBinding %s: %w", RecoverySealPolicyName, err)
+	}
+	seen := SealObservation{
+		Policy:  RecoveryPolicyObject{Role: PolicyRoleSealPolicy, Name: got.Name, UID: string(got.UID), Generation: got.Generation},
+		Binding: RecoveryPolicyObject{Role: PolicyRoleSealBinding, Name: gotBinding.Name, UID: string(gotBinding.UID), Generation: gotBinding.Generation},
 	}
 	var problems []string
 	if got.Spec.FailurePolicy == nil || *got.Spec.FailurePolicy != admissionregistrationv1.Fail {
@@ -218,9 +240,38 @@ func CheckRecoverySealPolicy(ctx context.Context, r client.Reader) error {
 		problems = append(problems, "the binding narrows what the policy matches")
 	}
 	if len(problems) > 0 {
-		return fmt.Errorf("the fencing recovery seal policy is not as expected: %s", strings.Join(problems, "; "))
+		return SealObservation{}, fmt.Errorf("the fencing recovery seal policy is not as expected: %s", strings.Join(problems, "; "))
 	}
-	return nil
+	return seen, nil
+}
+
+// SealObservation names the seal policy and binding a content check read.
+type SealObservation struct {
+	// Policy is the seal policy as checked.
+	Policy RecoveryPolicyObject
+	// Binding is its binding as checked.
+	Binding RecoveryPolicyObject
+}
+
+// sameAs reports whether the recovery policy p records exactly the seal
+// policy and binding s checked (uid and generation).
+func (s SealObservation) sameAs(p RecoveryPolicy) bool {
+	found := 0
+	for _, o := range p.Objects {
+		switch o.Role {
+		case PolicyRoleSealPolicy:
+			if o != s.Policy {
+				return false
+			}
+			found++
+		case PolicyRoleSealBinding:
+			if o != s.Binding {
+				return false
+			}
+			found++
+		}
+	}
+	return found == 2
 }
 
 // emptySelector reports whether s selects everything (nil or empty).

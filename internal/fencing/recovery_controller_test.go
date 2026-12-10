@@ -132,7 +132,7 @@ func (f *recFixture) approve(u testUser, req *infrav1alpha1.FencingRecoveryReque
 // eval evaluates req (re-read) and returns its status.
 func (f *recFixture) eval(req *infrav1alpha1.FencingRecoveryRequest) infrav1alpha1.FencingRecoveryRequestStatus {
 	f.t.Helper()
-	st, _ := f.r.Evaluate(context.Background(), f.get(req))
+	st := f.r.Evaluate(context.Background(), f.get(req)).Status
 	return st
 }
 
@@ -162,7 +162,16 @@ func TestRecovery_ApproveAndConsume(t *testing.T) {
 	assert.Equal(t, digest, st.SpecDigest)
 	assert.Equal(t, []string{string(f.provider.UID)}, st.ObservedProviderUIDs)
 	require.NotNil(t, st.Policy, "the recovery policy in force")
-	assert.Len(t, st.Policy.Objects, 6)
+	assert.Len(t, st.Policy.Objects, 7)
+	assert.Equal(t, PolicyRoleAPIService, st.Policy.Objects[0].Role)
+
+	// Status claims nothing: a forged Approved status gives no consumed
+	// record without a fresh evaluation that approves.
+	forged := f.get(req)
+	forged.Status = infrav1alpha1.FencingRecoveryRequestStatus{Phase: infrav1alpha1.PhaseApproved, SpecDigest: digest,
+		Approvals: []infrav1alpha1.RecoveryApprovalStatus{{Approval: "x", Counted: true, Decision: infrav1alpha1.DecisionApprove}}}
+	_, err = ConsumedRecord(testInstallID, forged, f.r.Evaluate(ctx, forged))
+	require.Error(t, err, "pending in a fresh evaluation")
 
 	f.approve(bob, req, infrav1alpha1.DecisionApprove, nil)
 	_, err = f.r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: f.ns, Name: req.Name}})
@@ -173,9 +182,18 @@ func TestRecovery_ApproveAndConsume(t *testing.T) {
 	assert.True(t, req.Status.Approvals[0].Counted)
 	assert.Equal(t, "bob", req.Status.Approvals[0].Username)
 
-	list := &infrav1alpha1.FencingRecoveryApprovalList{}
-	require.NoError(t, f.cl.List(ctx, list, client.InNamespace(f.ns)))
-	c, err := ConsumedRecord(testInstallID, req, list.Items)
+	ev := f.r.Evaluate(ctx, req)
+	require.Equal(t, infrav1alpha1.PhaseApproved, ev.Status.Phase)
+	// An evaluation of one spec does not consume another (guard
+	// fencing-consumed-record-fresh): the status digest is forged to match.
+	other := req.DeepCopy()
+	other.Spec.Reason = "something else"
+	other.Status.SpecDigest, err = SpecDigest(other.Spec)
+	require.NoError(t, err)
+	_, err = ConsumedRecord(testInstallID, other, ev)
+	require.Error(t, err, "the evaluation is of another spec")
+
+	c, err := ConsumedRecord(testInstallID, req, ev)
 	require.NoError(t, err)
 	require.Len(t, c.Approvals, 2, "the requester and the approver")
 	assert.Equal(t, IdentityDigest(testInstallID, "alice", "uid-alice"), c.Approvals[0].IdentityDigest)
@@ -286,10 +304,11 @@ func TestRecovery_EveryCoveredProvider(t *testing.T) {
 	wide := func(r *infrav1alpha1.FencingRecoveryRequest) {
 		r.Spec.AdditionalProviders = []infrav1alpha1.RecoveryAdditionalProvider{{Namespace: ns2, Name: p2.Name, UID: string(p2.UID)}}
 	}
-	req := f.file(alice, "wide", wide)
-	requirePhase(t, f.eval(req), infrav1alpha1.PhasePending, ReasonRequesterNotAuthorized)
+	denied := f.file(alice, "wide-denied", wide)
+	requirePhase(t, f.eval(denied), infrav1alpha1.PhaseRejected, ReasonRequesterNotAuthorized)
 
 	grantRecovery(t, f.admin, ns2, alice.name)
+	req := f.file(alice, "wide", wide)
 	requirePhase(t, f.eval(req), infrav1alpha1.PhasePending, ReasonAwaitingApprovals)
 	f.approve(bob, req, infrav1alpha1.DecisionApprove, nil)
 	st := f.eval(req)
@@ -369,7 +388,7 @@ func TestRecovery_ApprovalBeforePolicy(t *testing.T) {
 	a.UID = "approval-uid"
 	r := cloneReconciler(f.r)
 	r.Client = fakeReader(t, a)
-	st, _ := r.Evaluate(context.Background(), req)
+	st := r.Evaluate(context.Background(), req).Status
 	requirePhase(t, st, infrav1alpha1.PhasePending, ReasonAwaitingApprovals)
 	require.Len(t, st.Approvals, 1)
 	assert.Contains(t, st.Approvals[0].Reason, "before the recovery policy")
@@ -385,17 +404,17 @@ func TestRecovery_ManagerRechecks(t *testing.T) {
 
 	sys := req.DeepCopy()
 	sys.Spec.Requester = infrav1alpha1.RecoveryIdentity{Username: "system:serviceaccount:" + f.ns + ":robot"}
-	st, _ := f.r.Evaluate(ctx, sys)
+	st := f.r.Evaluate(ctx, sys).Status
 	requirePhase(t, st, infrav1alpha1.PhaseRejected, ReasonInvalidRequest)
 
 	long := req.DeepCopy()
 	long.Spec.NotAfter = metav1.NewTime(long.CreationTimestamp.Add(48 * time.Hour))
-	st, _ = f.r.Evaluate(ctx, long)
+	st = f.r.Evaluate(ctx, long).Status
 	requirePhase(t, st, infrav1alpha1.PhaseRejected, ReasonInvalidRequest)
 
 	later := cloneReconciler(f.r)
 	later.Now = func() time.Time { return req.Spec.NotAfter.Add(time.Second) }
-	st, _ = later.Evaluate(ctx, req)
+	st = later.Evaluate(ctx, req).Status
 	requirePhase(t, st, infrav1alpha1.PhaseExpired, ReasonExpired)
 
 	// A system:masters approver and a system identity approver, as stored
@@ -412,7 +431,7 @@ func TestRecovery_ManagerRechecks(t *testing.T) {
 	robot.CreationTimestamp, robot.UID = metav1.NewTime(time.Now()), "robot-uid"
 	r := cloneReconciler(f.r)
 	r.Client = fakeReader(t, root, robot)
-	st, _ = r.Evaluate(ctx, req)
+	st = r.Evaluate(ctx, req).Status
 	requirePhase(t, st, infrav1alpha1.PhasePending, ReasonAwaitingApprovals)
 	for _, a := range st.Approvals {
 		assert.False(t, a.Counted, a.Approval)
@@ -465,7 +484,7 @@ func TestRecovery_ImpersonationReach(t *testing.T) {
 	f := newRecFixture(t)
 	req := f.file(alice, "restore", nil)
 	cond := func(r *RecoveryReconciler) *metav1.Condition {
-		st, _ := r.Evaluate(ctx, f.get(req))
+		st := r.Evaluate(ctx, f.get(req)).Status
 		return meta.FindStatusCondition(st.Conditions, RecoveryConditionApproverImpersonable)
 	}
 	c := cond(f.r)

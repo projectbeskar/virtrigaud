@@ -250,11 +250,26 @@ func (a *Authority) appendHistory(ctx context.Context, providerUID string,
 			return LogRecord{}, fmt.Errorf("%w: queued revocations must be written to the authority log first",
 				ErrRecoveryHistoryUnavailable)
 		}
+		head := v.recs[len(v.recs)-1]
+		if v.floor.exists && head.Position == v.floor.applied.Next() && !mutationOff(guardHistoryAbsorbFirst) {
+			// One record ahead of the floor record (a writer stopped before
+			// raising it): appending past it would leave the log two ahead,
+			// which holds the Provider. An effect-free record of this
+			// install and generation is absorbed first; anything else is
+			// left to the Provider's evaluation.
+			if !effectFree(head, a.installHex, a.generation) {
+				return LogRecord{}, fmt.Errorf("%w: the authority log is one %s record ahead of the floor record; "+
+					"the Provider's evaluation absorbs it first", ErrRecoveryHistoryUnavailable, head.Kind)
+			}
+			if st, retry, failed := a.patchFloor(ctx, providerUID, v.floor, v.floor.issued, head.Position); failed && !retry {
+				return LogRecord{}, fmt.Errorf("%w: absorb the record one ahead: %s", ErrRecoveryHistoryUnavailable, st.Message)
+			}
+			continue
+		}
 		rec, err := build(historyOf(v.recs))
 		if err != nil || rec == nil {
 			return LogRecord{}, err
 		}
-		head := v.recs[len(v.recs)-1]
 		rec.InstallID, rec.ProviderUID, rec.Position = a.installHex, providerUID, head.Position.Next()
 		rec.Generation, rec.TermNonce = a.generation, nonce
 		if _, ok := a.cfg.Lock.Term(); !ok {
@@ -269,10 +284,20 @@ func (a *Authority) appendHistory(ctx context.Context, providerUID string,
 		}
 		if v.floor.exists && v.floor.applied == head.Position {
 			// A failure here leaves the log one record ahead, which the
-			// next evaluation absorbs.
-			_, _, _ = a.patchFloor(ctx, providerUID, v.floor, v.floor.issued, out.Position)
+			// next evaluation, or the next history append, absorbs.
+			if _, stop := a.stopAt(hookHistoryFloorPatch); !stop {
+				_, _, _ = a.patchFloor(ctx, providerUID, v.floor, v.floor.issued, out.Position)
+			}
 		}
 		return out, nil
 	}
 	return LogRecord{}, fmt.Errorf("%w: the authority log kept moving", ErrRecoveryHistoryUnavailable)
+}
+
+// effectFree reports whether r is a record whose absorption needs no
+// effect (a consumed request or a recovery policy) of this install and
+// generation.
+func effectFree(r LogRecord, installHex string, generation uint64) bool {
+	return (r.Kind == LogRecordRequestConsumed || r.Kind == LogRecordRecoveryPolicy) &&
+		r.InstallID == installHex && r.Generation == generation
 }

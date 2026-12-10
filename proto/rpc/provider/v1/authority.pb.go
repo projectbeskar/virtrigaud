@@ -789,8 +789,8 @@ type EALApproval struct {
 	ApprovalDigest []byte `protobuf:"bytes,2,opt,name=approval_digest,json=approvalDigest,proto3" json:"approval_digest,omitempty"`
 	// identity_digest is the SHA-256 digest of the 34 ASCII bytes
 	// "virtrigaud.io/approver-identity/v1" and one zero byte, the 16-byte
-	// install_id, the approver's user name, one zero byte and the approver's
-	// user uid.
+	// install_id, then the approver's user name and user uid, each preceded
+	// by its length in bytes as a 4-byte big-endian number.
 	IdentityDigest []byte `protobuf:"bytes,3,opt,name=identity_digest,json=identityDigest,proto3" json:"identity_digest,omitempty"`
 }
 
@@ -1134,10 +1134,13 @@ type RecoveryPolicy struct {
 	// objects are the policy's objects, one per role, in ascending role
 	// order.
 	Objects []*RecoveryPolicyObject `protobuf:"bytes,1,rep,name=objects,proto3" json:"objects,omitempty"`
-	// effective_since is when the policy took force: no earlier than the
-	// newest creation or change of any of its objects as the cluster recorded
-	// them, nor than the manager's observation. A recovery request or
-	// approval created at or before it is never acted on.
+	// effective_since is when the policy took force. The first policy a
+	// Provider's log records takes force at the newest creation or change of
+	// its objects as the cluster recorded them. A later policy that differs
+	// from the recorded one takes force no earlier than that, than the
+	// manager's observation of the change, or than the previous record's
+	// effective_since. A recovery request or approval created at or before it
+	// is never acted on.
 	EffectiveSince *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=effective_since,json=effectiveSince,proto3" json:"effective_since,omitempty"`
 }
 

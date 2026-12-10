@@ -479,6 +479,9 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 		return rec, fmt.Errorf("%w: a checkpoint payload on another kind, or a checkpoint without one", errRecordInvalid)
 	case (rec.Kind == LogRecordRecoveryPolicy) != (m.GetRecoveryPolicy() != nil):
 		return rec, fmt.Errorf("%w: a recovery policy payload on another kind, or a recovery policy record without one", errRecordInvalid)
+	case rec.Kind != LogRecordRequestConsumed && (m.GetRequestUid() != "" || len(m.GetSpecDigest()) != 0 || len(m.GetApprovals()) != 0) &&
+		!mutationOff(guardRecordRequestFieldsOnlyConsumed):
+		return rec, fmt.Errorf("%w: a request uid, spec digest or approval list on a record that consumes no request", errRecordInvalid)
 	}
 	if rec.Kind == LogRecordRequestConsumed {
 		c, err := consumedOf(m)

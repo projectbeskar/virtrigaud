@@ -296,6 +296,35 @@ const (
 	guardRecoveryApprovalCount mutationGuard = "fencing-recovery-approval-count"
 	// guardRecoveryRejectFinal: an authorised rejection rejects the request.
 	guardRecoveryRejectFinal mutationGuard = "fencing-recovery-reject-final"
+	// guardRecoverySealUpdate: the seal policy matches UPDATE and refuses
+	// any change of a spec, whatever the CRDs' own rules say.
+	guardRecoverySealUpdate mutationGuard = "fencing-recovery-seal-update"
+	// guardRecoverySealSameObjects: the seal policy and binding recorded in
+	// the recovery policy are the ones whose content was checked.
+	guardRecoverySealSameObjects mutationGuard = "fencing-recovery-seal-same-objects"
+	// guardRecoveryLocalAPIService: no request is acted on while the
+	// v1alpha1 APIService delegates to an aggregated server.
+	guardRecoveryLocalAPIService mutationGuard = "fencing-recovery-local-api-service"
+	// guardRecoveryRequesterDeniedFinal: a requester the authorizer denies
+	// is rejected for good, before any authority log access.
+	guardRecoveryRequesterDeniedFinal mutationGuard = "fencing-recovery-requester-denied-final"
+	// guardRecoveryPendingCap: at most the configured number of non-final
+	// requests per namespace reach the authority log.
+	guardRecoveryPendingCap mutationGuard = "fencing-recovery-pending-cap"
+	// guardRecoveryApprovalNotDeleting: an approval being deleted does not
+	// count.
+	guardRecoveryApprovalNotDeleting mutationGuard = "fencing-recovery-approval-not-deleting"
+	// guardConsumedRecordFresh: a consumed record is built only from a
+	// fresh evaluation, never from a request's status.
+	guardConsumedRecordFresh mutationGuard = "fencing-consumed-record-fresh"
+	// guardHistoryAbsorbFirst: a recovery history append absorbs a
+	// one-ahead record first and never appends past an unabsorbed head of
+	// a Provider that is not held.
+	guardHistoryAbsorbFirst mutationGuard = "fencing-history-absorb-first"
+	// guardRecordRequestFieldsOnlyConsumed: a request uid, spec digest or
+	// approval list on a record of another kind than request_consumed is
+	// refused.
+	guardRecordRequestFieldsOnlyConsumed mutationGuard = "fencing-record-request-fields-only-consumed"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -319,5 +348,8 @@ func mutationGuards() []mutationGuard {
 		guardPolicyMonotone, guardHistoryCaughtUp,
 		guardRecoverySealCheck, guardRecoveryNoSystemIdentity, guardRecoveryNotAfter, guardRecoveryProviderUID,
 		guardRecoveryCreatedAfterPolicy, guardRecoveryConsumedCheck, guardRecoverySARVerb, guardRecoverySAREveryProvider,
-		guardRecoveryApprovalBinding, guardRecoveryApproverDistinct, guardRecoveryApprovalCount, guardRecoveryRejectFinal}
+		guardRecoveryApprovalBinding, guardRecoveryApproverDistinct, guardRecoveryApprovalCount, guardRecoveryRejectFinal,
+		guardRecoverySealUpdate, guardRecoverySealSameObjects, guardRecoveryLocalAPIService, guardRecoveryRequesterDeniedFinal,
+		guardRecoveryPendingCap, guardRecoveryApprovalNotDeleting, guardConsumedRecordFresh, guardHistoryAbsorbFirst,
+		guardRecordRequestFieldsOnlyConsumed}
 }

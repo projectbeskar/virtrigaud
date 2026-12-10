@@ -404,8 +404,10 @@ experimental:
     # files/dev-crds/, never from crds/), the admission policy that seals
     # them to their creators, the manager's grants to evaluate them, and the
     # opt-in ClusterRoles virtrigaud-fencing-requester and
-    # virtrigaud-fencing-approver (bound to nobody). Uninstalling, or
-    # turning fencing off, deletes the CRDs and every request and approval.
+    # virtrigaud-fencing-approver (bound to nobody). The CRDs are kept
+    # (helm.sh/resource-policy: keep) when uninstalling or turning fencing
+    # off, with every request and approval: delete them by hand to remove
+    # them. These names are cluster-wide: one such release per cluster.
     # recoveryImpersonationCheck additionally grants the manager list on
     # RBAC roles and bindings, so that it warns on each request when anyone
     # besides system:masters can impersonate users. See

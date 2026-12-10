@@ -66,8 +66,12 @@ const (
 	// cannot be read or written now.
 	ReasonRecoveryHistoryUnavailable = "RecoveryHistoryUnavailable"
 	// ReasonRequesterNotAuthorized: the requester may not ask for the
-	// action on every covered Provider.
+	// action on every covered Provider (final), or the authorisation could
+	// not be checked (pending, retried with back-off).
 	ReasonRequesterNotAuthorized = "RequesterNotAuthorized"
+	// ReasonTooManyRequests: the namespace has more non-final requests
+	// than the manager evaluates at once; this one waits.
+	ReasonTooManyRequests = "TooManyRequests"
 	// ReasonInvalidRequest: the request can never be acted on.
 	ReasonInvalidRequest = "InvalidRequest"
 	// ReasonProviderMismatch: a covered Provider is missing, has another
@@ -142,8 +146,28 @@ type RecoveryReconciler struct {
 	Recorder eventrecord.EventRecorder
 	// Now reads the clock (tests replace it; default time.Now).
 	Now func() time.Time
+	// MaxPendingPerNamespace caps the non-final requests of one namespace
+	// that are evaluated past the requester's authorisation (and so reach
+	// the authority log); the oldest are evaluated, the others wait with
+	// reason TooManyRequests (default DefaultMaxPendingRecoveryRequests).
+	MaxPendingPerNamespace int
 
 	impersonation impersonationCache
+}
+
+// DefaultMaxPendingRecoveryRequests is the default per-namespace cap on
+// non-final recovery requests evaluated past authorisation.
+const DefaultMaxPendingRecoveryRequests = 16
+
+// MaxMaxPendingRecoveryRequests bounds MaxPendingPerNamespace.
+const MaxMaxPendingRecoveryRequests = 1024
+
+// maxPending is the effective per-namespace cap.
+func (r *RecoveryReconciler) maxPending() int {
+	if r.MaxPendingPerNamespace <= 0 {
+		return DefaultMaxPendingRecoveryRequests
+	}
+	return r.MaxPendingPerNamespace
 }
 
 // impersonationCache keeps the last impersonation reach result.
@@ -163,6 +187,10 @@ func (r *RecoveryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.Profile != RecoveryProfileStandard && r.Profile != RecoveryProfileRegulated {
 		return fmt.Errorf("unknown recovery profile %q", r.Profile)
+	}
+	if r.MaxPendingPerNamespace < 0 || r.MaxPendingPerNamespace > MaxMaxPendingRecoveryRequests {
+		return fmt.Errorf("recovery reconciler: the per-namespace cap %d is outside 1..%d", r.MaxPendingPerNamespace,
+			MaxMaxPendingRecoveryRequests)
 	}
 	if len(r.InstallID) != recordIDLen || r.Log == nil || r.SAR == nil || r.APIReader == nil {
 		return errors.New("recovery reconciler: an install id, a recovery log, a SubjectAccessReview client and an API reader are required")
@@ -191,7 +219,10 @@ func (r *RecoveryReconciler) now() time.Time {
 	return time.Now()
 }
 
-// Reconcile evaluates one request and writes its status when it changed.
+// Reconcile evaluates one request and writes its status when it changed. A
+// transient failure (an authorisation check that could not be made) is
+// returned as an error after the status is written, so that the request is
+// retried with back-off.
 func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	fr := &infrav1alpha1.FencingRecoveryRequest{}
@@ -201,7 +232,8 @@ func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if fr.Status.Phase.Terminal() {
 		return ctrl.Result{}, nil
 	}
-	status, requeue := r.Evaluate(ctx, fr)
+	ev := r.Evaluate(ctx, fr)
+	status := ev.Status
 	if !sameRecoveryStatus(fr.Status, status) {
 		old := fr.Status.Phase
 		fr.Status = status
@@ -224,7 +256,10 @@ func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			}
 		}
 	}
-	return ctrl.Result{RequeueAfter: requeue}, nil
+	if ev.Transient != nil {
+		return ctrl.Result{}, fmt.Errorf("evaluate FencingRecoveryRequest %s: %w", req.NamespacedName, ev.Transient)
+	}
+	return ctrl.Result{RequeueAfter: ev.RequeueAfter}, nil
 }
 
 // sameRecoveryStatus compares two statuses, ignoring when approvals and
@@ -243,34 +278,62 @@ func sameRecoveryStatus(a, b infrav1alpha1.FencingRecoveryRequestStatus) bool {
 	return equality.Semantic.DeepEqual(strip(a), strip(b))
 }
 
-// evaluation is one request evaluation in progress.
-type evaluation struct {
-	r      *RecoveryReconciler
-	fr     *infrav1alpha1.FencingRecoveryRequest
-	now    time.Time
-	status infrav1alpha1.FencingRecoveryRequestStatus
+// RecoveryEvaluation is the outcome of one evaluation of a request, derived
+// afresh from the request's spec, its approvals, authorisation checks and
+// the authority log, never from its status.
+type RecoveryEvaluation struct {
+	// Status is the request's status as evaluated.
+	Status infrav1alpha1.FencingRecoveryRequestStatus
+	// RequeueAfter is when to evaluate again (0: never, the phase is
+	// final, or Transient is set).
+	RequeueAfter time.Duration
+	// Transient is set when a check could not be made; the caller retries
+	// with back-off.
+	Transient error
+	// SpecDigest is the digest of the evaluated spec.
+	SpecDigest string
+	// Counted are the approvals (decision approve) counted towards the
+	// request, in evaluation order.
+	Counted []infrav1alpha1.FencingRecoveryApproval
 }
 
-// finish sets the phase and the Approved condition and returns the status
-// and when to evaluate again.
-func (e *evaluation) finish(phase infrav1alpha1.FencingRecoveryPhase, reason, msg string) (infrav1alpha1.FencingRecoveryRequestStatus, time.Duration) {
+// evaluation is one request evaluation in progress.
+type evaluation struct {
+	r         *RecoveryReconciler
+	fr        *infrav1alpha1.FencingRecoveryRequest
+	now       time.Time
+	status    infrav1alpha1.FencingRecoveryRequestStatus
+	digest    string
+	counted   []infrav1alpha1.FencingRecoveryApproval
+	transient error
+}
+
+// finish sets the phase and the Approved condition and returns the
+// evaluation and when to evaluate again.
+func (e *evaluation) finish(phase infrav1alpha1.FencingRecoveryPhase, reason, msg string) RecoveryEvaluation {
 	e.status.Phase = phase
 	st := metav1.ConditionFalse
 	if phase == infrav1alpha1.PhaseApproved {
 		st = metav1.ConditionTrue
 	}
 	e.setCondition(RecoveryConditionApproved, st, reason, msg)
-	if phase.Terminal() {
-		return e.status, 0
+	out := RecoveryEvaluation{Status: e.status, SpecDigest: e.digest, Transient: e.transient}
+	if phase == infrav1alpha1.PhaseApproved {
+		out.Counted = e.counted
+	}
+	if phase.Terminal() || e.transient != nil {
+		return out
 	}
 	until := e.fr.Spec.NotAfter.Sub(e.now)
 	if until <= 0 {
 		until = time.Second
 	}
 	if phase == infrav1alpha1.PhaseApproved {
-		return e.status, until
+		out.RequeueAfter = until
+	} else {
+		out.RequeueAfter = min(recoveryPendingRequeue, until)
 	}
-	return e.status, min(recoveryPendingRequeue, until)
+	return out
 }
 
 // setCondition sets a condition, keeping its transition time when only the
@@ -280,11 +343,12 @@ func (e *evaluation) setCondition(t string, st metav1.ConditionStatus, reason, m
 		ObservedGeneration: e.fr.Generation, LastTransitionTime: metav1.NewTime(e.now)})
 }
 
-// Evaluate derives a request's status. It returns the status and when to
-// evaluate again (0: never, the phase is terminal). It writes nothing to the
-// API server; it may append a recovery policy record to a covered
-// Provider's authority log.
-func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.FencingRecoveryRequest) (infrav1alpha1.FencingRecoveryRequestStatus, time.Duration) {
+// Evaluate derives a request's status. It writes nothing to the API server;
+// past the requester's authorisation and the per-namespace cap it may append
+// a recovery policy record to a covered Provider's authority log. The checks
+// run cheapest first, and none reads or writes an authority log before the
+// requester is authorised for every covered Provider.
+func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.FencingRecoveryRequest) RecoveryEvaluation {
 	e := &evaluation{r: r, fr: fr, now: r.now()}
 	e.status = infrav1alpha1.FencingRecoveryRequestStatus{ObservedGeneration: fr.Generation,
 		Conditions: slices.Clone(fr.Status.Conditions)}
@@ -297,6 +361,7 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 	if err != nil {
 		return e.finish(infrav1alpha1.PhaseRejected, ReasonInvalidRequest, err.Error())
 	}
+	e.digest = digest
 	e.status.SpecDigest = digest
 	created := fr.CreationTimestamp.Time
 	if !e.now.Before(fr.Spec.NotAfter.Time) && !mutationOff(guardRecoveryNotAfter) {
@@ -308,7 +373,8 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 	if systemIdentity(fr.Spec.Requester) && !mutationOff(guardRecoveryNoSystemIdentity) {
 		return e.finish(infrav1alpha1.PhaseRejected, ReasonInvalidRequest, "a system identity may not file a fencing recovery request")
 	}
-	if err := CheckRecoverySealPolicy(ctx, r.APIReader); err != nil && !mutationOff(guardRecoverySealCheck) {
+	seal, err := CheckRecoverySealPolicy(ctx, r.APIReader)
+	if err != nil && !mutationOff(guardRecoverySealCheck) {
 		return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryPolicyMissing, err.Error())
 	}
 	providers, final, err := r.coveredProviders(ctx, fr)
@@ -322,15 +388,49 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 		e.status.ObservedProviderUIDs = append(e.status.ObservedProviderUIDs, p.uid)
 	}
 
+	// The requester first: no authority log is read or written for a
+	// request its requester may not file.
+	for _, p := range providers {
+		ok, err := authorised(ctx, r.SAR, fr.Spec.Requester, string(fr.Spec.Action), p)
+		if err != nil {
+			e.transient = err
+			return e.finish(infrav1alpha1.PhasePending, ReasonRequesterNotAuthorized,
+				"the requester's authorisation could not be checked; retrying")
+		}
+		if !ok {
+			phase := infrav1alpha1.PhaseRejected
+			if mutationOff(guardRecoveryRequesterDeniedFinal) {
+				phase = infrav1alpha1.PhasePending
+			}
+			return e.finish(phase, ReasonRequesterNotAuthorized,
+				fmt.Sprintf("the requester may not %s Provider %s/%s", fr.Spec.Action, p.namespace, p.name))
+		}
+		if mutationOff(guardRecoverySAREveryProvider) {
+			break
+		}
+	}
+	if over, err := r.overCap(ctx, fr); err != nil {
+		e.transient = err
+		return e.finish(infrav1alpha1.PhasePending, ReasonTooManyRequests, "the namespace's requests could not be listed; retrying")
+	} else if over && !mutationOff(guardRecoveryPendingCap) {
+		return e.finish(infrav1alpha1.PhasePending, ReasonTooManyRequests,
+			fmt.Sprintf("more than %d non-final requests in this namespace; older ones are evaluated first", r.maxPending()))
+	}
+
 	// Policy continuity: the policy in force for every covered Provider,
 	// recorded in its authority log; the request must be newer than each.
+	// The seal policy and binding recorded must be the ones checked above.
 	observed, err := ObserveRecoveryPolicy(ctx, r.APIReader)
 	if err != nil {
 		return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryPolicyMissing, err.Error())
 	}
-	var effective time.Time
+	if !seal.sameAs(observed.Policy) && !mutationOff(guardRecoverySealSameObjects) {
+		return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryPolicyMissing,
+			"the seal policy or its binding changed while it was being read")
+	}
+	effective := observed.APIServiceWrittenAt
 	for i, p := range providers {
-		pol, err := r.Log.RecordRecoveryPolicy(ctx, p.uid, observed, e.now)
+		pol, err := r.Log.RecordRecoveryPolicy(ctx, p.uid, observed.Policy, e.now)
 		if err != nil {
 			return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryHistoryUnavailable, err.Error())
 		}
@@ -352,23 +452,11 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 			return e.finish(infrav1alpha1.PhaseRejected, ReasonRequestConsumed, "the authority log records this request as consumed")
 		}
 	}
-	for _, p := range providers {
-		ok, err := authorised(ctx, r.SAR, fr.Spec.Requester, string(fr.Spec.Action), p)
-		if err != nil {
-			return e.finish(infrav1alpha1.PhasePending, ReasonRequesterNotAuthorized, err.Error())
-		}
-		if !ok {
-			return e.finish(infrav1alpha1.PhasePending, ReasonRequesterNotAuthorized,
-				fmt.Sprintf("the requester may not %s Provider %s/%s", fr.Spec.Action, p.namespace, p.name))
-		}
-		if mutationOff(guardRecoverySAREveryProvider) {
-			break
-		}
-	}
 
 	approved, rejected, err := r.approvals(ctx, e, digest, effective, providers)
 	if err != nil {
-		return e.finish(infrav1alpha1.PhasePending, ReasonAwaitingApprovals, err.Error())
+		e.transient = err
+		return e.finish(infrav1alpha1.PhasePending, ReasonAwaitingApprovals, "the approvals could not be evaluated; retrying")
 	}
 	if rejected != "" && !mutationOff(guardRecoveryRejectFinal) {
 		return e.finish(infrav1alpha1.PhaseRejected, ReasonApprovalRejected, "rejected by approval "+rejected)
@@ -378,6 +466,32 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 		return e.finish(infrav1alpha1.PhaseApproved, ReasonApproved, fmt.Sprintf("%d of %d approvals", approved, need))
 	}
 	return e.finish(infrav1alpha1.PhasePending, ReasonAwaitingApprovals, fmt.Sprintf("%d of %d approvals", approved, need))
+}
+
+// overCap reports whether fr is beyond the per-namespace cap: among the
+// namespace's non-final requests (as their status says; a status that
+// lies only delays requests, it never approves one), ordered by creation,
+// fr is not among the first MaxPendingPerNamespace.
+func (r *RecoveryReconciler) overCap(ctx context.Context, fr *infrav1alpha1.FencingRecoveryRequest) (bool, error) {
+	list := &infrav1alpha1.FencingRecoveryRequestList{}
+	if err := r.Client.List(ctx, list, client.InNamespace(fr.Namespace)); err != nil {
+		return false, fmt.Errorf("list requests: %w", err)
+	}
+	open := slices.DeleteFunc(list.Items, func(o infrav1alpha1.FencingRecoveryRequest) bool {
+		return o.Status.Phase.Terminal() && o.UID != fr.UID
+	})
+	sort.Slice(open, func(i, j int) bool {
+		if !open[i].CreationTimestamp.Equal(&open[j].CreationTimestamp) {
+			return open[i].CreationTimestamp.Before(&open[j].CreationTimestamp)
+		}
+		return open[i].Name < open[j].Name
+	})
+	for i, o := range open {
+		if o.UID == fr.UID {
+			return i >= r.maxPending(), nil
+		}
+	}
+	return false, nil
 }
 
 // policyStatus converts a recovery policy for the status.
@@ -462,6 +576,7 @@ func (r *RecoveryReconciler) approvals(ctx context.Context, e *evaluation, diges
 			}
 			continue
 		}
+		e.counted = append(e.counted, *a.DeepCopy())
 		approved++
 	}
 	return approved, rejected, nil
@@ -471,6 +586,8 @@ func (r *RecoveryReconciler) approvals(ctx context.Context, e *evaluation, diges
 func (r *RecoveryReconciler) approvalProblem(ctx context.Context, e *evaluation, a *infrav1alpha1.FencingRecoveryApproval,
 	digest string, effective time.Time, providers []coveredProvider, counted []infrav1alpha1.RecoveryIdentity) (string, error) {
 	switch {
+	case a.DeletionTimestamp != nil && !mutationOff(guardRecoveryApprovalNotDeleting):
+		return "the approval is being deleted", nil
 	case a.Spec.RequestRef.UID != string(e.fr.UID) && !mutationOff(guardRecoveryApprovalBinding):
 		return "the approval names another request uid", nil
 	case a.Spec.SpecDigest != digest && !mutationOff(guardRecoveryApprovalBinding):
@@ -507,29 +624,32 @@ func (r *RecoveryReconciler) approvalProblem(ctx context.Context, e *evaluation,
 }
 
 // ConsumedRecord builds the request_consumed record of an approved request
-// from its evaluated status: the request uid and spec digest, and the
-// approver list with the requester first, each named by an identity digest
-// (never a user name). Only counted approvals are listed. It refuses a
-// request that is not Approved.
-func ConsumedRecord(installID []byte, fr *infrav1alpha1.FencingRecoveryRequest,
-	approvals []infrav1alpha1.FencingRecoveryApproval) (ConsumedRequest, error) {
-	if fr.Status.Phase != infrav1alpha1.PhaseApproved || fr.Status.SpecDigest == "" {
-		return ConsumedRequest{}, errors.New("only an approved request is consumed")
+// from ev, a fresh evaluation of fr (never from fr's status): the request
+// uid, the spec digest recomputed from fr's spec (it must equal the one ev
+// evaluated), and the approver list with the requester first and then the
+// approvals ev counted, each named by an identity digest (never a user
+// name). It refuses an evaluation that is not Approved.
+func ConsumedRecord(installID []byte, fr *infrav1alpha1.FencingRecoveryRequest, ev RecoveryEvaluation) (ConsumedRequest, error) {
+	phase, digest, counted := ev.Status.Phase, ev.SpecDigest, ev.Counted
+	if mutationOff(guardConsumedRecordFresh) {
+		// The mutant trusts what the request's status claims.
+		phase, digest = fr.Status.Phase, fr.Status.SpecDigest
 	}
-	c := ConsumedRequest{RequestUID: string(fr.UID), SpecDigest: fr.Status.SpecDigest, Approvals: []LogApproval{{
-		ApprovalUID: string(fr.UID), ApprovalDigest: fr.Status.SpecDigest,
+	if phase != infrav1alpha1.PhaseApproved || len(counted) == 0 && !mutationOff(guardConsumedRecordFresh) {
+		return ConsumedRequest{}, errors.New("only a request a fresh evaluation approved is consumed")
+	}
+	recomputed, err := SpecDigest(fr.Spec)
+	if err != nil {
+		return ConsumedRequest{}, err
+	}
+	if recomputed != digest && !mutationOff(guardConsumedRecordFresh) {
+		return ConsumedRequest{}, errors.New("the evaluation is of another spec")
+	}
+	c := ConsumedRequest{RequestUID: string(fr.UID), SpecDigest: recomputed, Approvals: []LogApproval{{
+		ApprovalUID: string(fr.UID), ApprovalDigest: recomputed,
 		IdentityDigest: IdentityDigest(installID, fr.Spec.Requester.Username, fr.Spec.Requester.UID),
 	}}}
-	countedNames := map[string]bool{}
-	for _, s := range fr.Status.Approvals {
-		if s.Counted && s.Decision == infrav1alpha1.DecisionApprove {
-			countedNames[s.Approval] = true
-		}
-	}
-	for _, a := range approvals {
-		if !countedNames[a.Name] {
-			continue
-		}
+	for _, a := range counted {
 		d, err := ApprovalDigest(a.Spec)
 		if err != nil {
 			return ConsumedRequest{}, err

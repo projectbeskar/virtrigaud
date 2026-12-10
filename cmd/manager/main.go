@@ -274,6 +274,11 @@ func main() {
 	flag.StringVar(&devFencingNamespace, fencing.DevFencingNamespaceFlagName, "",
 		devOnly+"Namespace of the leader-election Lease and the fencing authority objects (empty: the pod's namespace). "+
 			"Needs --"+fencing.DevFencingAuthorityFlagName+".")
+	var devRecoveryMaxPending int
+	flag.IntVar(&devRecoveryMaxPending, fencing.DevRecoveryMaxPendingFlagName, 0,
+		devOnly+"How many non-final fencing recovery requests per namespace are evaluated past the requester's authorisation "+
+			"(the oldest first; the others wait with reason TooManyRequests). 0: the default, 16; at most 1024. Needs --"+
+			fencing.DevFencingAuthorityFlagName+".")
 	var authorityLogFlags fencing.LogFlags
 	authorityLogFlags.Register(flag.CommandLine, devOnly)
 	var hostLedgerKeyDir, hostLedgerKeySecret string
@@ -457,6 +462,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := fencing.CheckLogOutageGrace(devFencingAuthority, devAuthorityLogOutageGrace); err != nil {
+		setupLog.Error(err, "invalid fencing authority flags")
+		os.Exit(1)
+	}
+	if err := fencing.CheckRecoveryMaxPending(devFencingAuthority, devRecoveryMaxPending); err != nil {
 		setupLog.Error(err, "invalid fencing authority flags")
 		os.Exit(1)
 	}
@@ -770,7 +779,8 @@ func main() {
 		}
 		// Recovery requests are evaluated (never carried out yet) when their
 		// CRDs are installed (the chart's fencing values install them).
-		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID()); err != nil {
+		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
+			devRecoveryMaxPending); err != nil {
 			setupLog.Error(err, "unable to set up fencing recovery requests")
 			os.Exit(1)
 		}

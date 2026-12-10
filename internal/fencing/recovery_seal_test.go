@@ -194,7 +194,8 @@ func TestCheckRecoverySealPolicy(t *testing.T) {
 	cl, err := client.New(cfg, client.Options{Scheme: recoveryScheme(t)})
 	require.NoError(t, err)
 	ctx := context.Background()
-	require.NoError(t, CheckRecoverySealPolicy(ctx, cl))
+	_, err = CheckRecoverySealPolicy(ctx, cl)
+	require.NoError(t, err)
 
 	policy, binding := RecoverySealPolicy()
 	weaker := policy.DeepCopy()
@@ -210,9 +211,11 @@ func TestCheckRecoverySealPolicy(t *testing.T) {
 		"a narrowed binding": {policy, narrowed},
 	} {
 		r := fakeReader(t, objs...)
-		assert.Error(t, CheckRecoverySealPolicy(ctx, r), name)
+		_, err := CheckRecoverySealPolicy(ctx, r)
+		assert.Error(t, err, name)
 	}
-	assert.Error(t, CheckRecoverySealPolicy(ctx, fakeReader(t)), "missing")
+	_, err = CheckRecoverySealPolicy(ctx, fakeReader(t))
+	assert.Error(t, err, "missing")
 }
 
 // The example in examples/fencing-recovery-request.yaml decodes strictly and

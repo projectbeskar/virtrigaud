@@ -54,6 +54,13 @@ func TestChart_FencingRecovery(t *testing.T) {
 		require.Len(t, crd.Spec.Versions, 1)
 		assert.Equal(t, "v1alpha1", crd.Spec.Versions[0].Name)
 		assert.Equal(t, apiextensionsv1.NamespaceScoped, crd.Spec.Scope)
+		assert.Equal(t, "keep", crd.Annotations["helm.sh/resource-policy"], "kept on uninstall: the audit trail")
+		// The rendered CRD is the generated one.
+		raw, err := os.ReadFile(filepath.Join(devCRDDir, "infra.virtrigaud.io_"+crd.Spec.Names.Plural+".yaml"))
+		require.NoError(t, err)
+		var gen apiextensionsv1.CustomResourceDefinition
+		require.NoError(t, yaml.Unmarshal(raw, &gen))
+		assert.Equal(t, gen.Spec, crd.Spec, crd.Name)
 	}
 	assert.ElementsMatch(t, []string{RecoveryRequestCRDName, RecoveryApprovalCRDName}, crdNames)
 
@@ -92,6 +99,10 @@ func TestChart_FencingRecovery(t *testing.T) {
 		assert.NotContains(t, r.Resources, "secrets")
 		if slices.Contains(r.Resources, "validatingadmissionpolicies") {
 			assert.Equal(t, []string{RecoverySealPolicyName}, r.ResourceNames)
+		}
+		if slices.Contains(r.Resources, "apiservices") {
+			assert.Equal(t, []string{RecoveryAPIServiceName}, r.ResourceNames)
+			assert.Equal(t, []string{"get"}, r.Verbs)
 		}
 		if slices.Contains(r.Resources, "customresourcedefinitions") {
 			assert.ElementsMatch(t, []string{RecoveryRequestCRDName, RecoveryApprovalCRDName}, r.ResourceNames)

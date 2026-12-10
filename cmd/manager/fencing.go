@@ -199,11 +199,19 @@ func grantAnchorsOf(signer any) []*x509.Certificate {
 
 // fencingRevocationsOf returns a as the Host controllers' revocation
 // recorder, or an untyped nil without one.
+func fencingRevocationsOf(a *fencing.Authority) controller.FencingRevocations {
+	if a == nil {
+		return nil
+	}
+	return a
+}
+
 // setupRecoveryRequests registers the fencing recovery request reconciler
 // (development builds with the fencing authority) when the recovery request
 // CRDs are served. Without them it logs and registers nothing: no request
 // can exist, so none is acted on.
-func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte) error {
+func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte,
+	maxPending int) error {
 	gk := schema.GroupKind{Group: infrav1alpha1.GroupVersion.Group, Kind: "FencingRecoveryRequest"}
 	if _, err := mgr.GetRESTMapper().RESTMapping(gk, infrav1alpha1.GroupVersion.Version); err != nil {
 		if meta.IsNoMatchError(err) {
@@ -224,12 +232,7 @@ func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority 
 		InstallID: installID,
 		Profile:   fencing.RecoveryProfileStandard,
 		Recorder:  mgr.GetEventRecorderFor("fencing-recovery-controller"),
-	}).SetupWithManager(mgr)
-}
 
-func fencingRevocationsOf(a *fencing.Authority) controller.FencingRevocations {
-	if a == nil {
-		return nil
-	}
-	return a
+		MaxPendingPerNamespace: maxPending,
+	}).SetupWithManager(mgr)
 }

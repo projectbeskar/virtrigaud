@@ -65,6 +65,7 @@ const (
 	hookAfterRevokeRecord
 	hookAfterRevokeEffect
 	hookAfterFailSafeEffect
+	hookHistoryFloorPatch
 )
 
 // errHookAbort is returned by a test hook to stop acquisition at a point, as
