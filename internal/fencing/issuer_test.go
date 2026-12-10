@@ -130,6 +130,19 @@ func TestVerifyIssuerCertificate(t *testing.T) {
 	}
 }
 
+// VerifyIssuerChain checks everything but the roles: an issuer from before
+// roles existed passes it, and fails VerifyIssuerCertificate.
+func TestVerifyIssuerChain(t *testing.T) {
+	a := newTestAnchor(t)
+	noRoles := issuerCert(t, a, testInstallID, 2, func(c *x509.Certificate) { c.Policies = nil })
+	_, err := VerifyIssuerChain(noRoles, anchorsOf(a), testAuthorityTD, testInstallID, 2, time.Now())
+	require.NoError(t, err)
+	_, err = VerifyIssuerCertificate(noRoles, anchorsOf(a), testAuthorityTD, testInstallID, 2, time.Now())
+	require.ErrorIs(t, err, errIssuerCert)
+	_, err = VerifyIssuerChain(noRoles, anchorsOf(newTestAnchor(t)), testAuthorityTD, testInstallID, 2, time.Now())
+	require.ErrorIs(t, err, errIssuerCert)
+}
+
 // The issuer ConfigMap is read by name and must hold exactly one PEM
 // certificate under its key.
 func TestReadIssuerCertificate(t *testing.T) {

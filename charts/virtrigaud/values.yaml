@@ -418,8 +418,11 @@ experimental:
     # release namespace (vrtg authority certify-issuer); nobody may change or
     # delete them. Start the manager with the same
     # --dev-fencing-ceremony-group, or it holds every fencing Provider (the
-    # admission policy it checks would differ). Must not contain a quote or a
-    # backslash, nor start with "system:". See
+    # admission policy it checks would differ). 1 to 256 printable
+    # characters, no quote or backslash, not starting with "system:". The
+    # ceremony Role this renders can create any ConfigMap in the release
+    # namespace (RBAC cannot limit create by name); bind it only to the
+    # ceremony principal. See
     # docs/fencing-authority-issuer.md.
     ceremonyGroup: virtrigaud-ceremony
     # External authority log (development builds only): an S3 bucket with

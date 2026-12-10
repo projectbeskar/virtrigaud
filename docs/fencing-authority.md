@@ -264,7 +264,7 @@ identity, administrators included:
 
 | Operation | Rule |
 |-----------|------|
-| CREATE | only the manager's ServiceAccount (no one can squat a marker or plant a floor record before the manager); an issuer certificate ConfigMap only by a member of the ceremony group (`--dev-fencing-ceremony-group`, chart value `experimental.fencing.ceremonyGroup`, default `virtrigaud-ceremony`), never by the manager |
+| CREATE | only the manager's ServiceAccount (no one can squat a marker or plant a floor record before the manager); an issuer certificate ConfigMap only by a member of the ceremony group (`--dev-fencing-ceremony-group`, chart value `experimental.fencing.ceremonyGroup`, default `virtrigaud-ceremony`) whose user name is not a system identity, never by the manager, and only with the `fencing.virtrigaud.io/request-uid` and `fencing.virtrigaud.io/spec-digest` annotations |
 | UPDATE | only the manager's ServiceAccount; and for everyone, a floor record's issued counter, generation and applied position, and every epoch and the generation on the Lease, may only rise; a marker, tombstone or issuer certificate never changes |
 | DELETE | nobody, unless the namespace is being deleted (`Terminating`), so that deleting the namespace is not wedged |
 

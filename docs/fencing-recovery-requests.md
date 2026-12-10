@@ -81,8 +81,9 @@ This deletes every request and approval. The authority log keeps the
 the opt-in ClusterRoles `virtrigaud-fencing-requester` and
 `virtrigaud-fencing-approver` and the two CRDs have fixed, cluster-wide names: two
 releases with the development fencing values in one cluster would collide. The
-ClusterRole and Role `virtrigaud-ceremony` (for `vrtg authority certify-issuer`, see
-[fencing-authority-issuer.md](fencing-authority-issuer.md)) are cluster-wide too.
+ClusterRole `virtrigaud-ceremony` (for `vrtg authority certify-issuer`, see
+[fencing-authority-issuer.md](fencing-authority-issuer.md)) is a fixed cluster-wide name
+too.
 Reinstalling under a different Helm release name fails while the kept CRDs exist:
 Helm will not adopt objects another release name owns. Reinstall under the same
 release name, or delete the CRDs by hand first (which deletes every request and

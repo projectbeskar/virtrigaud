@@ -197,7 +197,8 @@ advance, issuer certification, restore) on its own kind and required there.
 
 **Verification on every read:** the `SignedBlob` has no unknown field and the record
 body type; the signer certificate is a path-length-0 CA naming this install's
-authority and is signed by the authority anchor; the signature verifies; the body
+authority (its trust domain and install id) and is signed by the authority anchor;
+the signature verifies; the body
 decodes strictly (no unknown field) as a record of this install whose authority
 generation is the signer's; the record sits at its own position, names this
 Provider, and chains to the record before it. Validity periods are not checked: a
@@ -297,10 +298,25 @@ is opened by two records, both signed by generation g's issuer:
   the certified issuers and the highest counter and generation of every incarnation.
 
 The restore record is the commit point: a crash after it is resumed by writing the
-checkpoint. A retired Provider is never reopened.
+checkpoint. A retired Provider is never reopened. Before it writes anything, the log
+must already record g's issuer certification with the digest the restore names, and the
+request as consumed with its spec digest (after the newest checkpoint). After the restore
+record it reads the log again; if a record was written into the old incarnation after
+the old head meanwhile, it fails before the checkpoint. The counter floor must lie inside
+g's counter region (at least g · 2^40 and below the end of the region); the caller must
+also raise it above every verified host-reported high-water counter and every counter in
+noncurrent versions of the log's objects.
 
 **Reads across incarnations.** The head is the last record of the newest
-incarnation. A read starts at the newest checkpoint, which after a restore is the new
+incarnation. Because keys sort by incarnation, a record written into an old incarnation
+after a newer one opened lands before the newer incarnation's records, where a read from
+the newest checkpoint does not look. So every read also reads the newest incarnation's
+restore record (once) and lists the old incarnation after the old head it names, and
+every full listing checks every boundary it shows: any record there jams the log
+(`eal_jammed`). A revocation found there is still effective: the jam carries its
+enrolment id, and the authority treats it as revoked. Once the newest incarnation's
+restore record has expired (it lies before the newest checkpoint, so its retention is no
+longer extended), only full listings check that boundary. A read starts at the newest checkpoint, which after a restore is the new
 incarnation's sequence 2; that checkpoint is verified against the previous
 incarnation's newest checkpoint and every record after it, across the boundary. Before
 the checkpoint exists, a read runs back across the boundary to the previous
@@ -316,8 +332,9 @@ generation's region.
 of the cause's request, whether every restored head was verified current, and the
 digest of g's issuer certificate) moves the generation of a Provider that was not
 restored. It is signed by generation g's issuer (its record generation is g; an advance
-signed at another generation does not verify), so only an authority already holding
-g's issuer can write it, and it is appended at the head, the log first: the Lease and
+signed at another generation, or naming another certificate than its signer's, does not
+verify), so only an authority already holding g's issuer can write it; the log must
+already certify that certificate for g, and it is appended at the head, the log first: the Lease and
 the floor record are moved to g by the caller afterwards, and only then the applied
 position. A crash between them leaves the log one record ahead; that record is
 absorbed (by an evaluation or by the next history append) only once the Lease and the
@@ -325,7 +342,8 @@ floor record already carry generation g. Appending the same advance again return
 an advance to a generation the log already reached is refused.
 
 **An `issuer_certified` record** keeps, outside etcd, the digest of an issuer
-certificate the manager verified (see
+certificate the manager verified and the request (uid and spec digest) the
+certification was made for (see
 [fencing-authority-issuer.md](fencing-authority-issuer.md)). It is effect-free:
 written log first, then the applied position, and absorbed after a crash like a
 consumed request. A generation is certified by one certificate only; a second digest
