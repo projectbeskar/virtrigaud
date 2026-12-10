@@ -88,6 +88,8 @@ type fakeLogs struct {
 	recs    map[string][]fencing.LogRecord
 	err     error
 	surveys map[string]fencing.LogSurvey
+	// maxGen is the highest generation a readable log's survey reports.
+	maxGen uint64
 }
 
 // ReadRecords returns the Provider's records.
@@ -102,7 +104,7 @@ func (f fakeLogs) ReadRecords(_ context.Context, uid string) ([]fencing.LogRecor
 func (f fakeLogs) Survey(_ context.Context, uid string) (fencing.LogSurvey, error) {
 	s, ok := f.surveys[uid]
 	if !ok {
-		return fencing.LogSurvey{Records: f.recs[uid]}, f.err
+		return fencing.LogSurvey{Records: f.recs[uid], MaxGeneration: f.maxGen}, f.err
 	}
 	return s, nil
 }

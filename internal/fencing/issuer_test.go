@@ -229,3 +229,19 @@ func TestCheckProposedGeneration(t *testing.T) {
 	assert.ErrorIs(t, CheckProposedGeneration(4+GenerationMargin+2, res), ErrProposedGeneration)
 	assert.ErrorIs(t, CheckProposedGeneration(maxGeneration, IssuerRecordResult{MaxCertified: maxGeneration - 2}), ErrProposedGeneration)
 }
+
+// The ceremony principal's tool computes the proposal itself (guards
+// fencing-tool-counts-logs, fencing-tool-own-survey-margin): above the
+// certified generations, the logs and the taken names; the margin when its
+// own survey finds a hidden record or the manager says a head is not
+// current; the manager's verdict never removes the margin.
+func TestCheckRecomputedProposal(t *testing.T) {
+	require.NoError(t, CheckRecomputedProposal(2, RecomputedProposal{MaxCertified: 1}))
+	require.ErrorIs(t, CheckRecomputedProposal(2, RecomputedProposal{MaxCertified: 1, Logged: 3}), ErrProposedGeneration)
+	require.NoError(t, CheckRecomputedProposal(4, RecomputedProposal{MaxCertified: 1, Logged: 3}))
+	require.NoError(t, CheckRecomputedProposal(6, RecomputedProposal{MaxCertified: 1, Taken: 5}))
+	require.ErrorIs(t, CheckRecomputedProposal(2, RecomputedProposal{MaxCertified: 1, HiddenRecord: true}), ErrProposedGeneration)
+	require.NoError(t, CheckRecomputedProposal(1+GenerationMargin+1, RecomputedProposal{MaxCertified: 1, HiddenRecord: true}))
+	require.NoError(t, CheckRecomputedProposal(1+GenerationMargin+1, RecomputedProposal{MaxCertified: 1, ManagerUnverified: true}))
+	require.ErrorIs(t, CheckRecomputedProposal(1+GenerationMargin+1, RecomputedProposal{MaxCertified: 1}), ErrProposedGeneration)
+}

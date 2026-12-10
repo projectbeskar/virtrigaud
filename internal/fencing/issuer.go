@@ -417,3 +417,52 @@ func CheckProposedGeneration(g uint64, res IssuerRecordResult) error {
 	}
 	return nil
 }
+
+// RecomputedProposal is what the ceremony principal's tool read itself, to
+// compute the proposed generation independently of the request's status
+// (which the seal does not cover).
+type RecomputedProposal struct {
+	// MaxCertified is the highest certified generation (issuer ConfigMaps
+	// that verify and the logs' certifications).
+	MaxCertified uint64
+	// Logged is the highest generation (or tail incarnation) any version
+	// of any covered log's objects names.
+	Logged uint64
+	// Taken is the highest generation an issuer ConfigMap name takes.
+	Taken uint64
+	// HiddenRecord reports a covered jammed log with a valid record hidden
+	// after its last valid record (its own survey).
+	HiddenRecord bool
+	// ManagerUnverified reports that the manager did not verify every
+	// restored head current (a head the tool cannot judge, since it does
+	// not read the floor records).
+	ManagerUnverified bool
+}
+
+// CheckRecomputedProposal refuses a proposed generation g other than the
+// one the tool computes: one above the highest of MaxCertified, Logged and
+// Taken, plus the margin when its own survey found a hidden record, or when
+// the manager did not verify every head current. The manager's verdict can
+// only add the margin, never remove it.
+func CheckRecomputedProposal(g uint64, in RecomputedProposal) error {
+	known := max(in.MaxCertified, in.Taken)
+	if !mutationOff(guardToolCountsLogs) {
+		known = max(known, in.Logged)
+	}
+	margin := in.ManagerUnverified
+	if !mutationOff(guardToolOwnSurveyMargin) {
+		margin = margin || in.HiddenRecord
+	}
+	want := known + 1
+	if margin {
+		want = known + GenerationMargin + 1
+	}
+	if g != want {
+		why := "no margin: every restored head current"
+		if margin {
+			why = "with the margin: a restored head not verified current"
+		}
+		return fmt.Errorf("%w: the request proposes %d, the tool computes %d (%s)", ErrProposedGeneration, g, want, why)
+	}
+	return nil
+}

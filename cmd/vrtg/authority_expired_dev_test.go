@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -58,4 +59,15 @@ func TestCertifyIssuer_ExpiredEarlierIssuer(t *testing.T) {
 	f.replaceIssuer(1, "other.test", f.now.Add(-400*24*time.Hour), f.now.Add(-35*24*time.Hour))
 	_, err = f.run()
 	require.ErrorIs(t, err, errCertify, "an earlier issuer naming another authority is still refused")
+}
+
+// The tool computes the proposal from what it reads itself: a generation a
+// version of a covered log names above the certified ones moves it, so a
+// status proposal below it is refused.
+func TestCertifyIssuer_RecomputesTheProposal(t *testing.T) {
+	f := newCertifyFixture(t, 2)
+	f.logs.maxGen = 4
+	_, err := f.run()
+	require.ErrorIs(t, err, errCertify, "a log names generation 4: the next is 5")
+	assert.ErrorContains(t, err, "computes 5")
 }

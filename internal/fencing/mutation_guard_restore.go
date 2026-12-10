@@ -102,6 +102,12 @@ const (
 	// guardExecCertBeforeNotAfter: an issuer ConfigMap created after the
 	// request's notAfter is refused.
 	guardExecCertBeforeNotAfter mutationGuard = "fencing-exec-cert-before-not-after"
+	// guardToolCountsLogs: the ceremony principal's tool counts every
+	// generation the covered logs name when it computes the proposal.
+	guardToolCountsLogs mutationGuard = "fencing-tool-counts-logs"
+	// guardToolOwnSurveyMargin: the tool takes the margin when its own
+	// survey finds a hidden valid record, whatever the manager says.
+	guardToolOwnSurveyMargin mutationGuard = "fencing-tool-own-survey-margin"
 )
 
 // restoreMutationGuards lists the guards declared in this file.
@@ -112,5 +118,6 @@ func restoreMutationGuards() []mutationGuard {
 		guardExecAPIServiceLocal, guardExecAPIServiceSettled, guardExecAPIServiceSameRV, guardExecOthersHealthy,
 		guardExecUnverifiedAcknowledged, guardExecCertBinding, guardExecCertKeyMatchesCustody, guardExecCertOnce,
 		guardExecCurrentAtOpen, guardAppendAtLogGeneration, guardExecFreshGeneration, guardExecOneCeremony,
-		guardExecTakenNames, guardTailAckExact, guardExecFloorNotBehind, guardExecCertBeforeNotAfter}
+		guardExecTakenNames, guardTailAckExact, guardExecFloorNotBehind, guardExecCertBeforeNotAfter, guardToolCountsLogs,
+		guardToolOwnSurveyMargin}
 }

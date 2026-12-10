@@ -485,11 +485,12 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 	if err != nil {
 		return err
 	}
-	base, logged, allCurrent, err := checkLogs(ctx, w, logs, req, digest, providers)
+	var own logFindings
+	base, logged, allCurrent, err := checkLogs(ctx, w, logs, req, digest, providers, &own)
 	if err != nil {
 		return err
 	}
-	certified, err := certifiedIssuers(ctx, env, w, co.managerNamespace, td, installID, anchor, g)
+	certified, err := certifiedIssuers(ctx, env, w, co.managerNamespace, td, installID, anchor, g, &own)
 	if err != nil {
 		return err
 	}
@@ -501,13 +502,18 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 	if err := fencing.CheckProposedGeneration(g, res); err != nil {
 		return fmt.Errorf("%w: %w", errCertify, err)
 	}
-	if allCurrent && g != res.MaxCertified+1 {
-		return fmt.Errorf("%w: the manager verified every restored head current, so the proposal must be the next "+
-			"generation %d, not %d", errCertify, res.MaxCertified+1, g)
-	}
-	if !allCurrent && g == res.MaxCertified+1 {
-		return fmt.Errorf("%w: a restored head is not verified current, so the proposal must take the margin, not be the "+
-			"next generation %d", errCertify, g)
+	// The tool computes the proposal itself from what it read, never taking
+	// it (or whether the heads are current) from the request's status,
+	// which the seal does not cover: one above the highest certified
+	// generation, every generation any version of a covered log names and
+	// every issuer ConfigMap name; with the margin when its own survey
+	// finds a jammed log with a hidden valid record. A head the tool cannot
+	// judge (it does not read the floor records) takes the margin only when
+	// the manager says so as well; the manager's verdict never lowers the
+	// tool's.
+	if err := fencing.CheckRecomputedProposal(g, fencing.RecomputedProposal{MaxCertified: res.MaxCertified,
+		Logged: max(base, own.logMax), Taken: own.takenMax, HiddenRecord: own.unverified, ManagerUnverified: !allCurrent}); err != nil {
+		return fmt.Errorf("%w: %w", errCertify, err)
 	}
 	if g == res.MaxCertified+1 {
 		w.printf("Proposed g is the next generation (no margin): the manager found every restored head verified current.\n")
@@ -763,7 +769,7 @@ func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1
 // called current, and an expected head (on the target Provider) that is
 // not that record.
 func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav1alpha1.FencingRecoveryRequest, digest string,
-	providers []coveredProvider) (uint64, map[uint64]string, bool, error) {
+	providers []coveredProvider, own *logFindings) (uint64, map[uint64]string, bool, error) {
 	var base uint64
 	logged := map[uint64]string{}
 	allCurrent := true
@@ -780,12 +786,17 @@ func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav
 	for i, p := range providers {
 		recs, err := logs.ReadRecords(ctx, p.uid)
 		jammed, consistent := false, false
+		s, serr := logs.Survey(ctx, p.uid)
+		if serr != nil {
+			return 0, nil, false, fmt.Errorf("%w: survey Provider %s/%s's authority log: %w", errCertify, p.namespace, p.name, serr)
+		}
+		own.logMax = max(own.logMax, s.MaxGeneration, s.TailIncarnation)
 		if err != nil {
-			s, serr := logs.Survey(ctx, p.uid)
-			if serr != nil || s.Jam == nil {
+			if s.Jam == nil {
 				return 0, nil, false, fmt.Errorf("%w: read Provider %s/%s's authority log: %w", errCertify, p.namespace, p.name, err)
 			}
 			recs, jammed, consistent = s.Records, true, s.Consistent
+			own.unverified = own.unverified || !consistent
 			w.printf("  %q/%q: the log is jammed (%s); its last valid record is used, consistent: %t\n", p.namespace, p.name,
 				s.Jam.Reason, consistent)
 		}
@@ -865,11 +876,24 @@ func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav
 	return base, logged, allCurrent, nil
 }
 
+// logFindings is what the tool finds itself, for its own computation of the
+// proposal.
+type logFindings struct {
+	// logMax is the highest generation (and tail incarnation) any version
+	// of any covered log's objects names.
+	logMax uint64
+	// takenMax is the highest generation an issuer ConfigMap name takes.
+	takenMax uint64
+	// unverified reports a covered jammed log with a valid record hidden
+	// after its last valid record.
+	unverified bool
+}
+
 // certifiedIssuers lists the issuer ConfigMaps in the manager namespace and
 // returns the digest of each whose certificate verifies; it refuses when
 // generation g already has one.
 func certifiedIssuers(ctx context.Context, env certifyEnv, w *errWriter, namespace, td string, installID []byte,
-	anchor *x509.Certificate, g uint64) (map[uint64]string, error) {
+	anchor *x509.Certificate, g uint64, own *logFindings) (map[uint64]string, error) {
 	list := &corev1.ConfigMapList{}
 	if err := env.c.List(ctx, list, client.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list ConfigMaps in %s: %w", namespace, err)
@@ -885,6 +909,7 @@ func certifiedIssuers(ctx context.Context, env certifyEnv, w *errWriter, namespa
 		if err != nil || strconv.FormatUint(gen, 10) != rest {
 			continue
 		}
+		own.takenMax = max(own.takenMax, gen)
 		if gen == g {
 			return nil, fmt.Errorf("%w: generation %d is already certified (ConfigMap %s exists)", errCertify, g, cm.Name)
 		}
