@@ -201,7 +201,7 @@ func (s *Server) timeSync(ctx context.Context, req *providerv1.TimeSyncRequest) 
 		return refused, answer.ReasonChallengeUnknown
 	case found == attest.Expired:
 		return refused, answer.ReasonChallengeExpired
-	case purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME && !guard.Off(guard.TimeSyncChallengePurpose):
+	case purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME && !guard.Off(guard.TimeSyncRefusesAttestChallenge):
 		return refused, answer.ReasonChallengeUnknown
 	}
 	stamp, ok := s.challenges.Take(purpose, nonce)

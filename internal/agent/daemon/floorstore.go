@@ -88,6 +88,11 @@ func (f floorStore) Save(ctx context.Context, s clockfloor.State) error {
 			if err := old.UnmarshalBinary(stored); err != nil {
 				return nil, fmt.Errorf("%w: stored record: %w", errFloorUnreadable, err)
 			}
+			if err := clockfloor.CheckReplace(old, s); err != nil {
+				// A periodic save taken before a catch-up committed: the
+				// stored record is newer and stays.
+				return nil, err
+			}
 			if s.Floor.Before(old.Floor) && !guard.Off(guard.ClockFloorNeverLower) {
 				return nil, fmt.Errorf("%w: %s < %s", errFloorLower, s.Floor.Format(time.RFC3339), old.Floor.Format(time.RFC3339))
 			}

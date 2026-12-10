@@ -54,12 +54,18 @@ const serverFloor = 50
 // corroborated rules on the challenge clock.
 func newFencingEnv(t *testing.T, mods ...withOptions) *authEnv {
 	t.Helper()
+	return newFencingEnvFloor(t, &clockfloor.MemStore{}, mods...)
+}
+
+// newFencingEnvFloor is newFencingEnv with the clock floor kept in fs.
+func newFencingEnvFloor(t *testing.T, fs clockfloor.Store, mods ...withOptions) *authEnv {
+	t.Helper()
 	p := trusttest.NewWithRecord(t, func(r *hostidentity.Record) { r.Mode, r.FenceFloor = hostidentity.ModeFencing, serverFloor })
 	off := &atomic.Int64{}
 	var floor *clockfloor.Floor
 	withFloor := func(o *server.Options) {
 		var err error
-		floor, err = clockfloor.Open(context.Background(), clockfloor.Config{Store: &clockfloor.MemStore{}, FirstUse: true,
+		floor, err = clockfloor.Open(context.Background(), clockfloor.Config{Store: fs, FirstUse: true,
 			Corroborated: true, Raw: rawOf{o.ChallengeClock}, BootID: fixedBoot{}, TimeNS: noTimeNS{},
 			Wall: grantverify.ClockFunc(func() time.Time { return time.Now().Add(time.Duration(off.Load())) })})
 		require.NoError(t, err)

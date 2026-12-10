@@ -614,9 +614,24 @@ const (
 	// TimeSyncEpochFenced: a time synchronisation grant is accepted only at
 	// the activated epoch.
 	TimeSyncEpochFenced Name = "time-sync-epoch-fenced"
-	// TimeSyncChallengePurpose: a time synchronisation grant must name a TIME
-	// challenge, and a time challenge serves nothing else.
-	TimeSyncChallengePurpose Name = "time-sync-challenge-purpose"
+	// TimeSyncRefusesAttestChallenge: a time synchronisation grant that names
+	// an ATTEST or REATTEST challenge is refused.
+	TimeSyncRefusesAttestChallenge Name = "time-sync-refuses-attest-challenge"
+	// AttestRefusesTimeChallenge: an attestation grant that names a TIME
+	// challenge is refused.
+	AttestRefusesTimeChallenge Name = "attest-refuses-time-challenge"
+	// ClockFloorStaleSaveBenign: a periodic save refused as taken before a
+	// committed catch-up does not fail the clock floor.
+	ClockFloorStaleSaveBenign Name = "clock-floor-stale-save-benign"
+	// ClockMigratedUncorroborated: a floor carried over from the own-clock
+	// rules opens marked never corroborated.
+	ClockMigratedUncorroborated Name = "clock-migrated-uncorroborated"
+	// ClockNoDowntimeCredit: a new boot anchors the floor and the budget at
+	// the raw clock when the floor opens.
+	ClockNoDowntimeCredit Name = "clock-no-downtime-credit"
+	// ClockMergeNeverLower: a catch-up's record never writes a floor below
+	// the stored one.
+	ClockMergeNeverLower Name = "clock-merge-never-lower"
 
 	// PoolMarkerSeal: a pool marker decodes only when its seal and canonical form verify.
 	PoolMarkerSeal Name = "pool-marker-seal"
@@ -1486,7 +1501,8 @@ func All() []Name {
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 		ClockFloorVerifyAtFeff, ClockFloorDerate, ClockFloorTickNoRebase, ClockFloorNoWallRaise, ClockCatchUpFresh, ClockCatchUpAgree,
 		ClockCatchUpBudget, ClockBudgetCap, ClockCorroborationOverdue, ClockUncorroboratedFirst, ClockCatchUpCommitted,
-		TimeSyncEpochFenced, TimeSyncChallengePurpose,
+		TimeSyncEpochFenced, TimeSyncRefusesAttestChallenge, AttestRefusesTimeChallenge, ClockFloorStaleSaveBenign,
+		ClockMigratedUncorroborated, ClockNoDowntimeCredit, ClockMergeNeverLower,
 		PoolMarkerSeal, PoolEpochSameEpochOther, PoolEpochRenameLost, PoolEpochRepairCheck, PoolEpochJournalLost,
 		PoolEpochRolledBack, PoolAdminRootOnly, PoolRequiresEnrolment, PoolRegisterEmptyRoot, PoolRootOwner,
 		PoolMountRoot, PoolMountDevMatch, PoolFSType, PoolFSUUIDRequired, PoolUdevSingleMatch, PoolStableDevice,

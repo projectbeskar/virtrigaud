@@ -62,7 +62,24 @@ var (
 	ErrCatchUpBusy = errors.New("another clock floor catch-up is in progress")
 	// ErrFloorFailed is returned by BeginCatchUp on a failed Floor.
 	ErrFloorFailed = errors.New("the clock floor has failed")
+	// ErrStaleSnapshot is what a Store's Save returns (CheckReplace) for a
+	// record of the corroborated rules taken before a catch-up that has
+	// since been committed: the stored record is newer and is kept. It is
+	// not a failure of the Floor.
+	ErrStaleSnapshot = errors.New("the clock floor record was taken before a committed catch-up")
 )
+
+// CheckReplace is the rule a Store applies, in the transaction that writes
+// next over stored: a record of the corroborated rules whose catch-up
+// sequence is below the stored one's was taken before a catch-up committed,
+// and is refused ErrStaleSnapshot (the stored record stays); otherwise nil.
+// The Store still refuses a floor below the stored one.
+func CheckReplace(stored, next State) error {
+	if stored.Corroborated && next.Corroborated && next.Seq < stored.Seq {
+		return ErrStaleSnapshot
+	}
+	return nil
+}
 
 // Alarms is a set of clock alarms. Each alarm is informational: none changes
 // what the host accepts. A host reports the set in its fencing state.
@@ -179,8 +196,8 @@ func (s State) budget(raw time.Duration) time.Duration {
 // marshalCorroborated encodes a validated record of the corroborated rules:
 // magic, version 3, the floor, anchor floor, anchor raw, anchor wall, budget,
 // refill raw and corroboration raw as big-endian nanosecond integers (0 for a
-// zero time), the alarm set, a flags byte, the boot_id and a CRC-32 over
-// everything before it.
+// zero time) and the catch-up sequence, the alarm set, a flags byte, the
+// boot_id and a CRC-32 over everything before it.
 func (s State) marshalCorroborated() []byte {
 	buf := make([]byte, 0, stateFixedCorroborated+len(s.BootID))
 	buf = append(buf, stateMagic...)
@@ -189,6 +206,7 @@ func (s State) marshalCorroborated() []byte {
 		int64(s.RefillRaw), int64(s.CorrRaw)} {
 		buf = binary.BigEndian.AppendUint64(buf, uint64(v)) // #nosec G115 -- validateCorroborated: every value is not negative
 	}
+	buf = binary.BigEndian.AppendUint64(buf, s.Seq)
 	buf = binary.BigEndian.AppendUint16(buf, uint16(s.Alarms))
 	var flags byte
 	if s.Drained {
@@ -196,6 +214,9 @@ func (s State) marshalCorroborated() []byte {
 	}
 	if s.Set {
 		flags |= flagSet
+	}
+	if s.Uncorroborated {
+		flags |= flagUncorroborated
 	}
 	buf = append(buf, flags)
 	buf = append(buf, byte(len(s.BootID))) // #nosec G115 -- validate: boot_id is at most maxBootIDLen (64) bytes
@@ -225,7 +246,8 @@ func (s *State) unmarshalCorroborated(b []byte) error {
 		return fmt.Errorf("%w: bad length", ErrCorrupt)
 	}
 	off := len(stateMagic) + 1
-	idLen := int(b[off+7*8+2+1])
+	const valuesEnd = corroboratedValues * 8
+	idLen := int(b[off+valuesEnd+2+1])
 	if len(b) != stateFixedCorroborated+idLen {
 		return fmt.Errorf("%w: bad length", ErrCorrupt)
 	}
@@ -241,24 +263,27 @@ func (s *State) unmarshalCorroborated(b []byte) error {
 		}
 		v[i] = int64(u) // #nosec G115 -- checked against math.MaxInt64 above
 	}
-	alarms := Alarms(binary.BigEndian.Uint16(b[off+7*8:]))
-	flags := b[off+7*8+2]
-	if flags&^byte(flagDrained|flagSet) != 0 {
+	seq := binary.BigEndian.Uint64(b[off+valuesEnd-8:])
+	alarms := Alarms(binary.BigEndian.Uint16(b[off+valuesEnd:]))
+	flags := b[off+valuesEnd+2]
+	if flags&^byte(flagDrained|flagSet|flagUncorroborated) != 0 {
 		return fmt.Errorf("%w: unknown flags", ErrCorrupt)
 	}
 	out := State{
-		Corroborated: true,
-		Floor:        timeOf(v[0]),
-		AnchorFloor:  timeOf(v[1]),
-		AnchorRaw:    time.Duration(v[2]),
-		AnchorWall:   timeOf(v[3]),
-		Budget:       time.Duration(v[4]),
-		RefillRaw:    time.Duration(v[5]),
-		CorrRaw:      time.Duration(v[6]),
-		Alarms:       alarms,
-		Drained:      flags&flagDrained != 0,
-		Set:          flags&flagSet != 0,
-		BootID:       string(b[off+7*8+2+2 : off+7*8+2+2+idLen]),
+		Corroborated:   true,
+		Floor:          timeOf(v[0]),
+		AnchorFloor:    timeOf(v[1]),
+		AnchorRaw:      time.Duration(v[2]),
+		AnchorWall:     timeOf(v[3]),
+		Budget:         time.Duration(v[4]),
+		RefillRaw:      time.Duration(v[5]),
+		CorrRaw:        time.Duration(v[6]),
+		Alarms:         alarms,
+		Drained:        flags&flagDrained != 0,
+		Set:            flags&flagSet != 0,
+		Uncorroborated: flags&flagUncorroborated != 0,
+		Seq:            seq,
+		BootID:         string(b[off+valuesEnd+2+2 : off+valuesEnd+2+2+idLen]),
 	}
 	if err := out.validate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrCorrupt, err)
@@ -278,8 +303,8 @@ func (s State) validateCorroborated() error {
 		return fmt.Errorf("floor or anchor is outside (epoch, year %d]", MaxFloorYear)
 	case s.Set && s.AnchorFloor.After(s.Floor):
 		return errors.New("anchor floor is above the floor")
-	case !s.Set && (!s.Floor.IsZero() || !s.AnchorFloor.IsZero() || s.Budget != 0):
-		return errors.New("an unset floor carries a floor, an anchor or a budget")
+	case !s.Set && (!s.Floor.IsZero() || !s.AnchorFloor.IsZero() || s.Budget != 0 || s.Uncorroborated):
+		return errors.New("an unset floor carries a floor, an anchor, a budget or the uncorroborated mark")
 	case !inRange(s.AnchorWall):
 		return fmt.Errorf("anchor wall clock is outside (epoch, year %d]", MaxFloorYear)
 	case s.AnchorRaw < 0 || s.RefillRaw < 0 || s.CorrRaw < 0 || s.Budget < 0 || s.BootTime != 0:

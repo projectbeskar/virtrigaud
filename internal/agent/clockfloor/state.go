@@ -119,6 +119,15 @@ type State struct {
 	CorrRaw time.Duration
 	// Alarms are the raised clock alarms.
 	Alarms Alarms
+	// Uncorroborated marks a set floor that no corroboration has caught up
+	// yet: a floor carried over from the own-clock rules. The host treats it
+	// as unset for its attestation rule, and only a committed catch-up
+	// clears it.
+	Uncorroborated bool
+	// Seq counts the catch-ups committed to the record; a periodic save
+	// carries the Seq of the state it was taken from, so a save taken
+	// before a catch-up committed is recognised as stale (CheckReplace).
+	Seq uint64
 }
 
 // Store persists the floor. Implementations must be safe for use by one
@@ -161,12 +170,19 @@ const (
 	// magic, version, seven 8-byte values (floor, anchor floor, anchor raw,
 	// anchor wall, budget, refill raw, corroboration raw), the alarm set,
 	// flags, the boot_id length and the checksum.
-	stateFixedCorroborated = len(stateMagic) + 1 + 7*8 + 2 + 1 + 1 + 4
+	stateFixedCorroborated = len(stateMagic) + 1 + corroboratedValues*8 + 2 + 1 + 1 + 4
+	// corroboratedValues is the number of 8-byte values of a record version
+	// 3: floor, anchor floor, anchor raw, anchor wall, budget, refill raw,
+	// corroboration raw and catch-up sequence.
+	corroboratedValues = 8
 
 	// flagDrained is the flags bit of State.Drained.
 	flagDrained = 1
 	// flagSet is the flags bit of State.Set (record version 3 only).
 	flagSet = 2
+	// flagUncorroborated is the flags bit of State.Uncorroborated (record
+	// version 3 only).
+	flagUncorroborated = 4
 )
 
 // MarshalBinary encodes s as a self-checking record for a Store to write:
@@ -243,7 +259,7 @@ func (s State) validate() error {
 		return s.validateCorroborated()
 	}
 	if s.Set || !s.AnchorFloor.IsZero() || s.AnchorRaw != 0 || !s.AnchorWall.IsZero() || s.Budget != 0 || s.RefillRaw != 0 ||
-		s.CorrRaw != 0 || s.Alarms != 0 {
+		s.CorrRaw != 0 || s.Alarms != 0 || s.Uncorroborated || s.Seq != 0 {
 		return errors.New("a field of the corroborated rules in a record of the own-clock rules")
 	}
 	if !inRange(s.Floor) {

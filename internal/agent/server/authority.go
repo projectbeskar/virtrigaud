@@ -205,7 +205,7 @@ func (s *Server) attestDecide(ctx context.Context, req *providerv1.AttestRequest
 		return refused, answer.ReasonChallengeExpired, opstore.AttestResult{}
 	}
 	if purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST && purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST &&
-		!guard.Off(guard.TimeSyncChallengePurpose) {
+		!guard.Off(guard.AttestRefusesTimeChallenge) {
 		// A time challenge serves only a time synchronisation.
 		return refused, answer.ReasonChallengeUnknown, opstore.AttestResult{}
 	}
@@ -239,13 +239,15 @@ func (s *Server) attestDecide(ctx context.Context, req *providerv1.AttestRequest
 		}
 		r.Fencing = &opstore.AttestFencing{Grant: g, IssuedFloor: got.Body.GetIssuedFloor(), HWAcked: epochOf(got.Body.GetLedgerHwAcked())}
 		// The clock floor's catch-up, decided before anything changes: an
-		// attestation that would leave the floor unset is refused; any
-		// other carries its catch-up into the attestation's commit.
+		// attestation that would leave the floor unset, or never
+		// corroborated (a floor carried over from the own-clock rules), is
+		// refused; any other carries its catch-up into the attestation's
+		// commit.
 		if plan = s.beginCatchUp(stamp, got.Body.GetIssuedAt().AsTime()); plan == nil {
 			return refused, opstore.ReasonClockUncorroborated, opstore.AttestResult{}
 		}
 		defer plan.Abort()
-		if !plan.Result().Set && !guard.Off(guard.ClockUncorroboratedFirst) {
+		if res := plan.Result(); (!res.Set || res.Uncorroborated) && !guard.Off(guard.ClockUncorroboratedFirst) {
 			s.opts.Log.Info("an attestation was refused: it would leave the clock floor uncorroborated",
 				"corroboration", string(plan.Result().Outcome))
 			return refused, opstore.ReasonClockUncorroborated, opstore.AttestResult{}

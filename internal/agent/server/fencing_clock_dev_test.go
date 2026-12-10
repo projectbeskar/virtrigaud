@@ -19,6 +19,7 @@ limitations under the License.
 package server_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
+	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
@@ -186,4 +188,25 @@ func TestFencingClock_NoCorroboratorRefusesAttestation(t *testing.T) {
 	e := newFencingEnv(t, func(o *server.Options) { o.Clock = nil })
 	a, _ := e.attestV3(t, pAttest, termEpoch(), 1, nil)
 	wantOutcome(t, a, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, opstore.ReasonClockUncorroborated)
+}
+
+// TestFencingClock_MigratedFloorMustCorroborate: a floor carried over from the
+// own-clock rules protects verification but has never been corroborated; the
+// first attestation must corroborate it, as for an unset floor, and clears
+// the mark only with its committed catch-up.
+func TestFencingClock_MigratedFloorMustCorroborate(t *testing.T) {
+	fs := &clockfloor.MemStore{}
+	require.NoError(t, fs.Save(context.Background(), clockfloor.State{Floor: time.Now().Add(-3 * time.Hour), BootID: "boot-test",
+		BootTime: time.Hour}))
+	e := newFencingEnvFloor(t, fs)
+	require.True(t, e.floor.Status().Set)
+	e.setWall(10 * time.Minute)
+	a, _ := e.attestV3(t, pAttest, termEpoch(), 1, nil)
+	wantOutcome(t, a, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, opstore.ReasonClockUncorroborated)
+	_, attested := e.store.Attestation()
+	assert.False(t, attested)
+	e.setWall(0)
+	a, _ = e.attestV3(t, pAttest, termEpoch(), 1, nil)
+	wantOutcome(t, a, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, "")
+	assert.WithinDuration(t, time.Now(), e.floor.Status().Floor, 5*time.Second, "caught up, not left three hours behind")
 }

@@ -54,9 +54,13 @@ func openCorroborated(ctx context.Context, cfg Config, bootID string, wall time.
 		case !persisted.Corroborated:
 			// A floor kept under the own-clock rules: it is the set floor,
 			// anchored in this boot with no budget and no credit for the
-			// time before (its boot-time reading is on another clock).
+			// time before (its boot-time reading is on another clock). It
+			// still protects verification, but no corroboration has caught
+			// it up: the host's attestation rule treats it as unset until a
+			// committed catch-up clears the mark.
 			f := ceilMs(persisted.Floor)
 			cur.Set, cur.Floor, cur.AnchorFloor = true, f, f
+			cur.Uncorroborated = !guard.Off(guard.ClockMigratedUncorroborated)
 		case persisted.BootID == bootID:
 			// The agent restarted in the same boot: the anchor, the budget
 			// and the last corroboration carry on as they were.
@@ -71,6 +75,12 @@ func openCorroborated(ctx context.Context, cfg Config, bootID string, wall time.
 			// corroboration of the earlier boot counts in this one.
 			cur.Set, cur.Floor, cur.AnchorFloor = persisted.Set, persisted.Floor, persisted.Floor
 			cur.Budget, cur.Alarms = persisted.Budget, persisted.Alarms
+			cur.Uncorroborated, cur.Seq = persisted.Uncorroborated, persisted.Seq
+			if guard.Off(guard.ClockNoDowntimeCredit) {
+				// The mutant anchors at the start of the boot, crediting the
+				// raw time before the agent opened the floor.
+				cur.AnchorRaw, cur.RefillRaw = 0, 0
+			}
 		}
 	}
 	if cur.effective(raw).After(maxFloor) {
@@ -241,6 +251,12 @@ func (f *Floor) observeCorroborated(ctx context.Context, force, drained bool) er
 		f.persisting = false
 		return fmt.Errorf("save clock floor: %w", err)
 	}
+	if errors.Is(err, ErrStaleSnapshot) && !guard.Off(guard.ClockFloorStaleSaveBenign) {
+		// A catch-up committed after this save took its snapshot: the
+		// stored record is the catch-up's, newer than the snapshot, and is
+		// kept. Nothing failed; the next save writes the current state.
+		return nil
+	}
 	if err != nil {
 		f.failed = fmt.Errorf("save clock floor: %w", err)
 		return f.failed
@@ -309,6 +325,10 @@ type CatchUpResult struct {
 	Lag time.Duration
 	// Alarms is the alarm set after the catch-up.
 	Alarms Alarms
+	// Uncorroborated reports that the floor after the catch-up has never
+	// been caught up by a corroboration (a floor carried over from the
+	// own-clock rules that this catch-up did not corroborate).
+	Uncorroborated bool
 }
 
 // CatchUpPlan is a catch-up computed and not applied. Exactly one of Commit,
@@ -317,9 +337,11 @@ type CatchUpResult struct {
 type CatchUpPlan struct {
 	f    *Floor
 	next State
-	raw  time.Duration
-	res  CatchUpResult
-	done bool
+	// baseSeq is the catch-up sequence of the state the plan started from.
+	baseSeq uint64
+	raw     time.Duration
+	res     CatchUpResult
+	done    bool
 }
 
 // BeginCatchUp computes the catch-up of a corroboration whose challenge was
@@ -381,9 +403,9 @@ func (f *Floor) BeginCatchUp(at Stamp, issuedAt time.Time) (*CatchUpPlan, error)
 			res.Lag = lag
 		}
 	}
-	res.Set, res.Floor, res.Alarms = next.Set, next.Floor, next.Alarms
+	res.Set, res.Floor, res.Alarms, res.Uncorroborated = next.Set, next.Floor, next.Alarms, next.Uncorroborated
 	f.catching = true
-	return &CatchUpPlan{f: f, next: next, raw: raw, res: res}, nil
+	return &CatchUpPlan{f: f, next: next, baseSeq: f.cur.Seq, raw: raw, res: res}, nil
 }
 
 // agrees reports whether issuedAt agrees with the challenge stamped at and
@@ -415,6 +437,16 @@ func catchUp(s *State, raw time.Duration, wall, issuedAt time.Time) time.Duratio
 	}
 	fl, b := s.effective(raw), s.budget(raw)
 	s.Floor, s.Budget, s.RefillRaw = fl, b, raw
+	if s.Uncorroborated {
+		// A floor carried over from the own-clock rules is caught up like an
+		// unset one, never lowered: its first corroboration sets the reference.
+		s.Uncorroborated = false
+		if !target.After(fl) {
+			return 0
+		}
+		s.Floor, s.AnchorFloor, s.AnchorRaw, s.AnchorWall = target, target, raw, wall
+		return target.Sub(fl)
+	}
 	if !target.After(fl) {
 		return 0
 	}
@@ -438,19 +470,31 @@ func (p *CatchUpPlan) Corroborated() bool { return p.res.Outcome == Corroborated
 // stored now (nil for none), for use inside the transaction that commits the
 // grant the catch-up belongs to: the plan's floor, kept at or above the
 // stored one, so the stored floor never goes down.
+//
+// The record's catch-up sequence is one above both the plan's base and the
+// stored record's, so a periodic save taken before this catch-up is
+// recognised as stale (CheckReplace). The plan's Result reports the floor as
+// merged.
 func (p *CatchUpPlan) Merge(stored []byte) ([]byte, error) {
+	p.next.Seq = p.baseSeq + 1
 	if stored != nil {
 		var old State
 		if err := old.UnmarshalBinary(stored); err != nil {
 			return nil, fmt.Errorf("stored clock floor: %w", err)
 		}
-		if old.Floor.After(p.next.Floor) && p.next.Set {
-			p.next.Floor = old.Floor
+		if !guard.Off(guard.ClockMergeNeverLower) {
+			if old.Floor.After(p.next.Floor) && p.next.Set {
+				p.next.Floor = old.Floor
+			}
+			if old.Floor.After(p.next.Floor) {
+				return nil, errors.New("clock floor below the stored floor")
+			}
 		}
-		if old.Floor.After(p.next.Floor) {
-			return nil, errors.New("clock floor below the stored floor")
+		if old.Corroborated && old.Seq >= p.next.Seq {
+			p.next.Seq = old.Seq + 1
 		}
 	}
+	p.res.Floor = p.next.Floor
 	return p.next.MarshalBinary()
 }
 

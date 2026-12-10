@@ -518,3 +518,130 @@ func TestCorroborated_AlarmWords(t *testing.T) {
 	assert.True(t, all.Has(clockfloor.AlarmFloorLag))
 	assert.Nil(t, clockfloor.Alarms(0).Words())
 }
+
+// heldStore is a MemStore whose next Save, once armed, waits until it is
+// released: it holds a periodic save between its snapshot and its write.
+type heldStore struct {
+	*clockfloor.MemStore
+	armed   bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *heldStore) Save(ctx context.Context, s clockfloor.State) error {
+	if h.armed {
+		h.armed = false
+		close(h.entered)
+		<-h.release
+	}
+	return h.MemStore.Save(ctx, s)
+}
+
+// TestCorroborated_SaveRacingACatchUp: a periodic save whose snapshot was
+// taken before a catch-up committed is refused by the store as stale; the
+// floor does not fail, keeps the catch-up, and the next save writes the
+// current state.
+func TestCorroborated_SaveRacingACatchUp(t *testing.T) {
+	c, ms := newRawClocks(), &clockfloor.MemStore{}
+	hs := &heldStore{MemStore: ms, entered: make(chan struct{}), release: make(chan struct{})}
+	f := openCorr(t, c, hs)
+	corroborate(t, f, ms, c, 0)
+	c.advance(10 * time.Minute)
+
+	hs.armed = true
+	done := make(chan error, 1)
+	go func() { done <- f.Flush(context.Background()) }()
+	<-hs.entered // the save holds its snapshot
+	res := corroborate(t, f, ms, c, 0)
+	require.Equal(t, clockfloor.Corroborated, res.Outcome)
+	close(hs.release)
+	require.NoError(t, <-done, "a stale save is not a failure")
+	require.Equal(t, clockfloor.StateOK, f.Status().State)
+	var stored clockfloor.State
+	require.NoError(t, stored.UnmarshalBinary(ms.Raw()))
+	assert.Equal(t, res.Floor, stored.Floor, "the catch-up's record stays")
+	assert.Equal(t, uint64(2), stored.Seq)
+	require.NoError(t, f.Flush(context.Background()))
+	require.NoError(t, stored.UnmarshalBinary(ms.Raw()))
+	assert.Equal(t, uint64(2), stored.Seq, "the next save writes the current state")
+	assert.False(t, f.Now().IsZero())
+}
+
+// TestCorroborated_MigratedFloorUncorroborated: a floor carried over from the
+// own-clock rules opens set (it protects verification) but marked never
+// corroborated; the mark survives a reopen, and only a committed, fresh,
+// agreeing catch-up clears it, raising the floor to the target whatever the
+// budget and never lowering it.
+func TestCorroborated_MigratedFloorUncorroborated(t *testing.T) {
+	c, ms := newRawClocks(), &clockfloor.MemStore{}
+	require.NoError(t, ms.Save(context.Background(), clockfloor.State{Floor: t0.Add(-3 * time.Hour), BootID: "boot-a", BootTime: time.Hour}))
+	f := openCorr(t, c, ms)
+	st := f.Status()
+	require.True(t, st.Set)
+	assert.Equal(t, t0.Add(-3*time.Hour), st.Floor)
+	g := openCorr(t, c, ms)
+	p, err := g.BeginCatchUp(g.Stamp(), c.truth.Add(10*time.Minute))
+	require.NoError(t, err)
+	assert.True(t, p.Result().Uncorroborated, "a disagreeing corroboration leaves it uncorroborated")
+	p.Abort()
+	res := corroborate(t, g, ms, c, 0)
+	assert.False(t, res.Uncorroborated)
+	assert.Equal(t, c.truth, res.Floor, "caught up to the target, not by the budget")
+	var stored clockfloor.State
+	require.NoError(t, stored.UnmarshalBinary(ms.Raw()))
+	assert.False(t, stored.Uncorroborated)
+	h := openCorr(t, c, ms)
+	p, err = h.BeginCatchUp(h.Stamp(), c.truth.Add(10*time.Minute))
+	require.NoError(t, err)
+	assert.False(t, p.Result().Uncorroborated, "the mark stays cleared")
+	p.Abort()
+}
+
+// TestCorroborated_NewBootEarnsNothingBeforeOpen: a new boot anchors at the
+// saved floor at the raw clock when the floor opens, whatever raw time passed
+// in the boot before.
+func TestCorroborated_NewBootEarnsNothingBeforeOpen(t *testing.T) {
+	c, ms := newRawClocks(), &clockfloor.MemStore{}
+	f := openCorr(t, c, ms)
+	corroborate(t, f, ms, c, 0)
+	require.NoError(t, f.Drain(context.Background()))
+	saved := f.Status().Floor
+	c.down(time.Hour, "boot-b")
+	c.raw = 2 * time.Hour // the host was up two hours before the agent started
+	g := openCorr(t, c, ms)
+	assert.Equal(t, saved, g.Status().Floor)
+	p, err := g.BeginCatchUp(g.Stamp(), c.truth)
+	require.NoError(t, err)
+	assert.Zero(t, p.Result().Raised, "no budget earned before the open")
+	p.Abort()
+}
+
+// TestCorroborated_ResultIsTheMergedFloor: a plan whose record was merged
+// over a higher stored floor reports the floor it commits.
+func TestCorroborated_ResultIsTheMergedFloor(t *testing.T) {
+	c, ms := newRawClocks(), &clockfloor.MemStore{}
+	f := openCorr(t, c, ms)
+	corroborate(t, f, ms, c, 0)
+	var high clockfloor.State
+	require.NoError(t, high.UnmarshalBinary(ms.Raw()))
+	high.Floor = high.Floor.Add(time.Minute)
+	b, err := high.MarshalBinary()
+	require.NoError(t, err)
+	p, err := f.BeginCatchUp(f.Stamp(), c.truth)
+	require.NoError(t, err)
+	_, err = p.Merge(b)
+	require.NoError(t, err)
+	assert.Equal(t, high.Floor, p.Result().Floor)
+	p.Commit()
+	assert.Equal(t, high.Floor, f.Status().Floor)
+}
+
+// TestCheckReplace: only a corroborated record with a lower catch-up
+// sequence than the stored one is stale.
+func TestCheckReplace(t *testing.T) {
+	stored := clockfloor.State{Corroborated: true, Seq: 3}
+	assert.ErrorIs(t, clockfloor.CheckReplace(stored, clockfloor.State{Corroborated: true, Seq: 2}), clockfloor.ErrStaleSnapshot)
+	assert.NoError(t, clockfloor.CheckReplace(stored, clockfloor.State{Corroborated: true, Seq: 3}))
+	assert.NoError(t, clockfloor.CheckReplace(stored, clockfloor.State{Seq: 0}))
+	assert.NoError(t, clockfloor.CheckReplace(clockfloor.State{}, clockfloor.State{Corroborated: true}))
+}
