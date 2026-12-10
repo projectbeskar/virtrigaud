@@ -57,6 +57,7 @@ const (
 	floorKeyWriteCounter    = "writeCounter"
 	floorKeyPending         = "pendingRevocations"
 	floorKeyCheckpoint      = "ealCheckpointDigest"
+	floorKeyCeremonyAt      = "ceremonyAt"
 	markerKeyProviderUID    = "providerUID"
 	markerKeyInstallID      = "installID"
 	markerKeyCreatedGen     = "createdGeneration"

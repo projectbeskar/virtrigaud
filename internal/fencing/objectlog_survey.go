@@ -72,6 +72,14 @@ type LogSurvey struct {
 	Revoked []string
 	// Retired reports that a valid version retires the Provider.
 	Retired bool
+	// Consumed holds the uid of every request any valid version consumes
+	// (a request_consumed record, a checkpoint's list, a restore record).
+	Consumed map[string]bool
+	// Certified maps every generation any valid version records an issuer
+	// certification of to that certification; CertifiedConflict names the
+	// generations two versions certify differently.
+	Certified         map[uint64]IssuerCertification
+	CertifiedConflict map[uint64]bool
 }
 
 // Head is the last record of s.Records (zero when there is none).
@@ -108,12 +116,40 @@ type surveyTally struct {
 	maxGen, maxCounter uint64
 	revoked            map[string]bool
 	retired            bool
+	consumed           map[string]bool
+	certified          map[uint64]IssuerCertification
+	conflict           map[uint64]bool
+}
+
+// newSurveyTally returns an empty tally.
+func newSurveyTally() surveyTally {
+	return surveyTally{revoked: map[string]bool{}, consumed: map[string]bool{}, certified: map[uint64]IssuerCertification{},
+		conflict: map[uint64]bool{}}
+}
+
+// certify counts a certification of c.Generation.
+func (t *surveyTally) certify(c IssuerCertification) {
+	if cur, ok := t.certified[c.Generation]; ok && cur.CertificateDigest != c.CertificateDigest {
+		t.conflict[c.Generation] = true
+		return
+	}
+	if _, ok := t.certified[c.Generation]; !ok {
+		t.certified[c.Generation] = c
+	}
 }
 
 // note counts r.
 func (t *surveyTally) note(r LogRecord) {
 	t.maxGen = max(t.maxGen, r.Generation)
 	switch r.Kind {
+	case LogRecordRequestConsumed:
+		if r.Consumed != nil {
+			t.consumed[r.Consumed.RequestUID] = true
+		}
+	case LogRecordIssuerCertified:
+		if r.Certified != nil {
+			t.certify(*r.Certified)
+		}
 	case LogRecordReserve:
 		t.maxCounter = max(t.maxCounter, r.Counter)
 	case LogRecordRevokeHost:
@@ -132,10 +168,19 @@ func (t *surveyTally) note(r LogRecord) {
 			for _, id := range c.RevokedEnrolments {
 				t.revoked[id] = true
 			}
+			for _, u := range c.ConsumedRequests {
+				t.consumed[u] = true
+			}
+			for _, ic := range c.CertifiedIssuers {
+				t.certify(ic)
+			}
 		}
 	case LogRecordCeremony:
 		if rs := r.Restore; rs != nil {
 			t.maxCounter = max(t.maxCounter, rs.CounterFloor)
+			t.consumed[rs.Request.RequestUID] = true
+			t.certify(IssuerCertification{Generation: r.Position.Incarnation, CertificateDigest: rs.IssuerCertDigest,
+				CauseRequestUID: rs.Request.RequestUID, CauseSpecDigest: rs.Request.SpecDigest})
 			for _, tl := range rs.AcknowledgedTails {
 				for _, id := range tl.RevokedEnrolments {
 					t.revoked[id] = true
@@ -163,7 +208,7 @@ func (l *ObjectLog) Survey(ctx context.Context, providerUID string) (LogSurvey, 
 	if err != nil {
 		return LogSurvey{}, fmt.Errorf("%w: %w", ErrLogNotSurveyable, err)
 	}
-	tally := surveyTally{revoked: map[string]bool{}}
+	tally := newSurveyTally()
 	valid := map[string]bool{} // a key with any valid version
 	clean := map[string]bool{} // a key with exactly one version, valid
 	byKey := map[string]tailInfo{}
@@ -197,7 +242,8 @@ func (l *ObjectLog) Survey(ctx context.Context, providerUID string) (LogSurvey, 
 		clean[kv.key] = n == 1 && len(kv.versions) == 1
 		byKey[kv.key] = info
 	}
-	s := LogSurvey{MaxGeneration: tally.maxGen, MaxCounter: tally.maxCounter, Retired: tally.retired}
+	s := LogSurvey{MaxGeneration: tally.maxGen, MaxCounter: tally.maxCounter, Retired: tally.retired, Consumed: tally.consumed,
+		Certified: tally.certified, CertifiedConflict: tally.conflict}
 	for id := range tally.revoked {
 		s.Revoked = append(s.Revoked, id)
 	}

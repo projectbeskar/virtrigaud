@@ -39,10 +39,59 @@ const (
 	// guardOpenPastJamTailsBelow: an incarnation is opened past a jam only
 	// above every incarnation a tail key lies in.
 	guardOpenPastJamTailsBelow mutationGuard = "fencing-open-past-jam-tails-below"
+	// guardExecVerdictApplied: a restored head is verified current only
+	// when it is the floor record's applied position.
+	guardExecVerdictApplied mutationGuard = "fencing-exec-verdict-applied"
+	// guardExecMarginWhenUnverified: the generation margin is taken when a
+	// restored head is not verified current.
+	guardExecMarginWhenUnverified mutationGuard = "fencing-exec-margin-when-unverified"
+	// guardExecFloorAboveEvidence: a new counter floor lies above every
+	// counter a host acknowledged.
+	guardExecFloorAboveEvidence mutationGuard = "fencing-exec-floor-above-evidence"
+	// guardExecReplayRevocations: every enrolment a restored log revokes
+	// (any version) is retired.
+	guardExecReplayRevocations mutationGuard = "fencing-exec-replay-revocations"
+	// guardExecFloorTests: the ceremony's floor record write tests every
+	// field it read.
+	guardExecFloorTests mutationGuard = "fencing-exec-floor-tests"
+	// guardExecLeaseTests: the ceremony's Lease write tests the holder,
+	// the term nonce and the resourceVersion it read.
+	guardExecLeaseTests mutationGuard = "fencing-exec-lease-tests"
+	// guardExecAPIServiceLocal: no request is consumed while the v1alpha1
+	// APIService delegates to an aggregated server.
+	guardExecAPIServiceLocal mutationGuard = "fencing-exec-api-service-local"
+	// guardExecAPIServiceSettled: the manager must have seen the
+	// APIService's resourceVersion for the settle interval.
+	guardExecAPIServiceSettled mutationGuard = "fencing-exec-api-service-settled"
+	// guardExecAPIServiceSameRV: the APIService is at one resourceVersion
+	// before and after the request and its approvals are read.
+	guardExecAPIServiceSameRV mutationGuard = "fencing-exec-api-service-same-rv"
+	// guardExecOthersHealthy: no request is consumed while a fencing
+	// Provider it does not cover is held for an authority log reason.
+	guardExecOthersHealthy mutationGuard = "fencing-exec-others-healthy"
+	// guardExecUnverifiedAcknowledged: a request whose restored head is
+	// not verified current is consumed only if it acknowledges that.
+	guardExecUnverifiedAcknowledged mutationGuard = "fencing-exec-unverified-acknowledged"
+	// guardExecCertBinding: the issuer ConfigMap must be bound to the
+	// request being executed.
+	guardExecCertBinding mutationGuard = "fencing-exec-cert-binding"
+	// guardExecCertKeyMatchesCustody: the certified issuer carries the
+	// custody's key of the generation.
+	guardExecCertKeyMatchesCustody mutationGuard = "fencing-exec-cert-key-matches-custody"
+	// guardExecCertOnce: no log may certify another issuer of the
+	// generation.
+	guardExecCertOnce mutationGuard = "fencing-exec-cert-once"
+	// guardExecCurrentAtOpen: a generation without the margin opens only
+	// logs whose heads are still verified current.
+	guardExecCurrentAtOpen mutationGuard = "fencing-exec-current-at-open"
 )
 
 // restoreMutationGuards lists the guards declared in this file.
 func restoreMutationGuards() []mutationGuard {
 	return []mutationGuard{guardTailRevocationsCarried, guardTailAckRange, guardCeremonyHold, guardSurveyMaskedUnverified,
-		guardSurveyNoncurrentMax, guardOpenPastJamTailsBelow}
+		guardSurveyNoncurrentMax, guardOpenPastJamTailsBelow, guardExecVerdictApplied, guardExecMarginWhenUnverified,
+		guardExecFloorAboveEvidence, guardExecReplayRevocations, guardExecFloorTests, guardExecLeaseTests,
+		guardExecAPIServiceLocal, guardExecAPIServiceSettled, guardExecAPIServiceSameRV, guardExecOthersHealthy,
+		guardExecUnverifiedAcknowledged, guardExecCertBinding, guardExecCertKeyMatchesCustody, guardExecCertOnce,
+		guardExecCurrentAtOpen}
 }

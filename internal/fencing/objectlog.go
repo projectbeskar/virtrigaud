@@ -738,9 +738,9 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 	switch {
 	case rec.InstallID != l.installHex:
 		return LogRecord{}, errors.New("authority log: the record names another install")
-	case rec.Generation != l.cfg.Signer.AuthorityGeneration():
+	case rec.Generation != recordGeneration(l.cfg.Signer):
 		return LogRecord{}, fmt.Errorf("authority log: the record's generation %d is not the signer's %d", rec.Generation,
-			l.cfg.Signer.AuthorityGeneration())
+			recordGeneration(l.cfg.Signer))
 	case rec.Position.Incarnation == 0 || rec.Position.Seq == 0 || rec.ProviderUID == "":
 		return LogRecord{}, errors.New("authority log: the record has no position or Provider")
 	case rec.Generation < rec.Position.Incarnation:
@@ -811,6 +811,22 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 	}
 	l.mu.Unlock()
 	return o.rec, nil
+}
+
+// recordGenerationSource is a record signer whose record generation can
+// differ from its grant generation (the custody signer, during a restore
+// ceremony).
+type recordGenerationSource interface {
+	// RecordGeneration is the generation whose issuer signs records.
+	RecordGeneration() uint64
+}
+
+// recordGeneration is the generation s signs records at.
+func recordGeneration(s operation.AuthorityRecordSigner) uint64 {
+	if r, ok := s.(recordGenerationSource); ok {
+		return r.RecordGeneration()
+	}
+	return s.AuthorityGeneration()
 }
 
 // digestAt is the digest of the record at before (the record an append

@@ -151,6 +151,9 @@ type RecoveryReconciler struct {
 	// the authority log); the oldest are evaluated, the others wait with
 	// reason TooManyRequests (default DefaultMaxPendingRecoveryRequests).
 	MaxPendingPerNamespace int
+	// Restore, when set, carries out approved authority_restore requests
+	// (without it an approved request stays Approved until it expires).
+	Restore *RestoreExecutor
 
 	impersonation impersonationCache
 }
@@ -195,6 +198,11 @@ func (r *RecoveryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if len(r.InstallID) != recordIDLen || r.Log == nil || r.SAR == nil || r.APIReader == nil {
 		return errors.New("recovery reconciler: an install id, a recovery log, a SubjectAccessReview client and an API reader are required")
 	}
+	if r.Restore != nil {
+		if err := r.Restore.check(); err != nil {
+			return err
+		}
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("fencingrecoveryrequest").
 		For(&infrav1alpha1.FencingRecoveryRequest{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -232,7 +240,15 @@ func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if fr.Status.Phase.Terminal() {
 		return ctrl.Result{}, nil
 	}
-	ev := r.Evaluate(ctx, fr)
+	var ev RecoveryEvaluation
+	if r.Restore != nil && fr.Spec.Action == infrav1alpha1.ActionAuthorityRestore {
+		ev = r.Restore.Run(ctx, r, fr)
+	} else {
+		ev = r.Evaluate(ctx, fr)
+	}
+	if ev.skipStatus {
+		return ctrl.Result{}, ev.Transient
+	}
 	status := ev.Status
 	if !sameRecoveryStatus(fr.Status, status) {
 		old := fr.Status.Phase
@@ -295,11 +311,27 @@ type RecoveryEvaluation struct {
 	// Counted are the approvals (decision approve) counted towards the
 	// request, in evaluation order.
 	Counted []infrav1alpha1.FencingRecoveryApproval
+	// skipStatus asks Reconcile to write nothing (a test stopped the
+	// restore executor where a crash would).
+	skipStatus bool
+}
+
+// evalSources are what an evaluation reads the authority log and lists the
+// namespace's requests and approvals through.
+type evalSources struct {
+	// log is the recovery history.
+	log RecoveryLog
+	// lists lists requests and approvals.
+	lists client.Reader
+	// resume does not refuse a request already consumed: its own restore
+	// ceremony needs its approver list again.
+	resume bool
 }
 
 // evaluation is one request evaluation in progress.
 type evaluation struct {
 	r         *RecoveryReconciler
+	src       evalSources
 	fr        *infrav1alpha1.FencingRecoveryRequest
 	now       time.Time
 	status    infrav1alpha1.FencingRecoveryRequestStatus
@@ -349,7 +381,12 @@ func (e *evaluation) setCondition(t string, st metav1.ConditionStatus, reason, m
 // run cheapest first, and none reads or writes an authority log before the
 // requester is authorised for every covered Provider.
 func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.FencingRecoveryRequest) RecoveryEvaluation {
-	e := &evaluation{r: r, fr: fr, now: r.now()}
+	return r.evaluateWith(ctx, fr, evalSources{log: r.Log, lists: r.Client})
+}
+
+// evaluateWith is Evaluate reading through src.
+func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1.FencingRecoveryRequest, src evalSources) RecoveryEvaluation {
+	e := &evaluation{r: r, src: src, fr: fr, now: r.now()}
 	e.status = infrav1alpha1.FencingRecoveryRequestStatus{ObservedGeneration: fr.Generation,
 		Conditions: slices.Clone(fr.Status.Conditions)}
 	e.status.Conditions = slices.DeleteFunc(e.status.Conditions, func(c metav1.Condition) bool {
@@ -413,7 +450,7 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 			break
 		}
 	}
-	if over, err := r.overCap(ctx, fr); err != nil {
+	if over, err := r.overCap(ctx, src.lists, fr); err != nil {
 		e.transient = err
 		return e.finish(infrav1alpha1.PhasePending, ReasonTooManyRequests, "the namespace's requests could not be listed; retrying")
 	} else if over && !mutationOff(guardRecoveryPendingCap) {
@@ -438,7 +475,7 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 	}
 	effective := observed.APIServiceWrittenAt
 	for i, p := range providers {
-		pol, err := r.Log.RecordRecoveryPolicy(ctx, p.uid, observed.Policy, e.now)
+		pol, err := src.log.RecordRecoveryPolicy(ctx, p.uid, observed.Policy, e.now)
 		if err != nil {
 			return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryHistoryUnavailable, err.Error())
 		}
@@ -452,11 +489,11 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 			"the request was created at or before the recovery policy in force took force; file it again")
 	}
 	for _, p := range providers {
-		h, err := r.Log.RecoveryHistory(ctx, p.uid)
+		h, err := src.log.RecoveryHistory(ctx, p.uid)
 		if err != nil {
 			return e.finish(infrav1alpha1.PhasePending, ReasonRecoveryHistoryUnavailable, err.Error())
 		}
-		if h.Consumed[string(fr.UID)] && !mutationOff(guardRecoveryConsumedCheck) {
+		if h.Consumed[string(fr.UID)] && !src.resume && !mutationOff(guardRecoveryConsumedCheck) {
 			return e.finish(infrav1alpha1.PhaseRejected, ReasonRequestConsumed, "the authority log records this request as consumed")
 		}
 	}
@@ -480,9 +517,9 @@ func (r *RecoveryReconciler) Evaluate(ctx context.Context, fr *infrav1alpha1.Fen
 // namespace's non-final requests (as their status says; a status that
 // lies only delays requests, it never approves one), ordered by creation,
 // fr is not among the first MaxPendingPerNamespace.
-func (r *RecoveryReconciler) overCap(ctx context.Context, fr *infrav1alpha1.FencingRecoveryRequest) (bool, error) {
+func (r *RecoveryReconciler) overCap(ctx context.Context, lists client.Reader, fr *infrav1alpha1.FencingRecoveryRequest) (bool, error) {
 	list := &infrav1alpha1.FencingRecoveryRequestList{}
-	if err := r.Client.List(ctx, list, client.InNamespace(fr.Namespace)); err != nil {
+	if err := lists.List(ctx, list, client.InNamespace(fr.Namespace)); err != nil {
 		return false, fmt.Errorf("list requests: %w", err)
 	}
 	open := slices.DeleteFunc(list.Items, func(o infrav1alpha1.FencingRecoveryRequest) bool {
@@ -551,7 +588,7 @@ func (r *RecoveryReconciler) coveredProviders(ctx context.Context, fr *infrav1al
 func (r *RecoveryReconciler) approvals(ctx context.Context, e *evaluation, digest string, effective time.Time,
 	providers []coveredProvider) (int, string, error) {
 	list := &infrav1alpha1.FencingRecoveryApprovalList{}
-	if err := r.Client.List(ctx, list, client.InNamespace(e.fr.Namespace)); err != nil {
+	if err := e.src.lists.List(ctx, list, client.InNamespace(e.fr.Namespace)); err != nil {
 		return 0, "", fmt.Errorf("list approvals: %w", err)
 	}
 	items := slices.DeleteFunc(list.Items, func(a infrav1alpha1.FencingRecoveryApproval) bool {

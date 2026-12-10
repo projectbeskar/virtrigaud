@@ -443,30 +443,193 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              execution:
+                description: |-
+                  Execution is where the manager stands in carrying out an approved
+                  authority restore.
+                properties:
+                  message:
+                    description: Message describes the step in progress or what it
+                      waits for.
+                    maxLength: 1024
+                    type: string
+                  step:
+                    description: Step is the last step completed.
+                    enum:
+                    - Consumed
+                    - Certified
+                    - IncarnationsOpened
+                    - HistoryReplayed
+                    - AuthorityMoved
+                    - GrantKeyDelegated
+                    - MarkersGated
+                    type: string
+                type: object
               generation:
                 description: |-
                   Generation is the authority generation an action that advances it
                   proposes, and whether the ceremony principal certified its issuer.
                 properties:
+                  base:
+                    description: |-
+                      Base is the authority generation in force when the generation was
+                      proposed.
+                    format: int64
+                    type: integer
                   certified:
                     description: |-
                       Certified reports that the manager verified an anchor certificate
                       of the proposed generation's issuer.
                     type: boolean
+                  issuerCertificateDigest:
+                    description: |-
+                      IssuerCertificateDigest is the SHA-256 digest (lower-case hex) of the
+                      certified issuer certificate, once verified.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
                   issuerConfigMap:
                     description: |-
                       IssuerConfigMap names the ConfigMap, in the manager namespace, that
                       holds (or will hold) the proposed generation's issuer certificate.
                     maxLength: 253
                     type: string
+                  margin:
+                    description: |-
+                      Margin reports that the proposal takes the generation margin: a
+                      restored Provider's authority log head was not verified current.
+                    type: boolean
                   proposed:
                     description: Proposed is the proposed authority generation.
                     format: int64
                     minimum: 1
                     type: integer
+                  providers:
+                    description: |-
+                      Providers are the per-Provider authority log verdicts the proposal
+                      rests on, for every fencing Provider of the installation.
+                    items:
+                      description: |-
+                        RecoveryProviderLogStatus is the manager's verdict on one fencing
+                        Provider's authority log when it proposed a generation.
+                      properties:
+                        head:
+                          description: |-
+                            Head is the log head the verdict was taken at: for a restored
+                            Provider, its last valid record before the request was consumed.
+                          properties:
+                            digest:
+                              description: Digest is the record's SHA-256 digest (lower-case
+                                hex).
+                              pattern: ^[0-9a-f]{64}$
+                              type: string
+                            incarnation:
+                              description: Incarnation is the log incarnation.
+                              format: int64
+                              minimum: 1
+                              type: integer
+                            seq:
+                              description: Seq is the record's sequence number in
+                                the incarnation.
+                              format: int64
+                              minimum: 1
+                              type: integer
+                          required:
+                          - digest
+                          - incarnation
+                          - seq
+                          type: object
+                        jammed:
+                          description: |-
+                            Jammed reports that the log does not read and was surveyed over
+                            every object version.
+                          type: boolean
+                        name:
+                          maxLength: 253
+                          type: string
+                        namespace:
+                          description: Namespace and Name locate the Provider.
+                          maxLength: 63
+                          type: string
+                        reason:
+                          description: Reason explains a verdict that is not verified
+                            current.
+                          maxLength: 512
+                          type: string
+                        restored:
+                          description: |-
+                            Restored reports that the request covers the Provider (its log gets
+                            a new incarnation; every other Provider's log gets a generation
+                            advance).
+                          type: boolean
+                        uid:
+                          description: UID is the Provider's metadata.uid.
+                          maxLength: 128
+                          minLength: 1
+                          type: string
+                        verifiedCurrent:
+                          description: |-
+                            VerifiedCurrent reports that the head was verified current (the
+                            floor record's applied position, with no valid record after it).
+                          type: boolean
+                      required:
+                      - name
+                      - namespace
+                      - uid
+                      type: object
+                    maxItems: 1024
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - uid
+                    x-kubernetes-list-type: map
                 required:
                 - proposed
                 type: object
+              hosts:
+                description: |-
+                  Hosts are the hosts of every fencing Provider and their progress
+                  towards the new authority generation (at most MaxRecoveryStatusHosts;
+                  HostsOmitted counts the rest).
+                items:
+                  description: RecoveryHostStatus is one host's progress after an
+                    authority restore.
+                  properties:
+                    name:
+                      maxLength: 253
+                      type: string
+                    namespace:
+                      description: Namespace and Name locate the Host.
+                      maxLength: 63
+                      type: string
+                    providerUID:
+                      description: ProviderUID is the uid of the host's Provider.
+                      maxLength: 128
+                      type: string
+                    reason:
+                      description: Reason explains the step.
+                      maxLength: 512
+                      type: string
+                    step:
+                      description: Step is where the host stands.
+                      enum:
+                      - pending
+                      - attested
+                      - activated
+                      - failed
+                      - excluded
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  - providerUID
+                  - step
+                  type: object
+                maxItems: 4096
+                type: array
+                x-kubernetes-list-type: atomic
+              hostsOmitted:
+                description: HostsOmitted counts the hosts Hosts does not list.
+                format: int32
+                type: integer
               observedGeneration:
                 description: ObservedGeneration is the generation the status describes.
                 format: int64
