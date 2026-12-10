@@ -20,7 +20,17 @@ It renders:
     fails on an older cluster): only the manager's ServiceAccount creates or
     changes the Lease and the authority ConfigMaps; floor records, epochs and
     the generation only rise; markers and tombstones never change; nobody
-    deletes them unless the release namespace is being deleted.
+    deletes them unless the release namespace is being deleted. Issuer
+    certificate ConfigMaps (virtrigaud-authority-issuer-g<g>) are created
+    only by members of experimental.fencing.ceremonyGroup (default
+    virtrigaud-ceremony; the manager must be started with the same
+    --dev-fencing-ceremony-group) and never changed or deleted.
+  - the opt-in ClusterRole virtrigaud-ceremony and Role virtrigaud-ceremony
+    (bound to nobody) for the ceremony principal running
+    vrtg authority certify-issuer: read recovery requests, approvals and
+    Providers, create SubjectAccessReviews, and list and create ConfigMaps
+    in the release namespace. Write access to the custody Secret is granted
+    separately.
 
 Keep the CEL identical to fencing.AuthorityPolicy in
 internal/fencing/policy.go (internal/fencing/chart_test.go compares them).
@@ -42,6 +52,10 @@ internal/fencing/policy.go (internal/fencing/chart_test.go compares them).
 {{- $user := printf "system:serviceaccount:%s:%s" $ns $sa }}
 {{- $lease := "8da97394.virtrigaud.io" }}
 {{- $name := printf "%s-fencing-authority" (include "virtrigaud.fullname" .) }}
+{{- $ceremony := $f.ceremonyGroup | default "virtrigaud-ceremony" }}
+{{- if or (contains "'" $ceremony) (contains "\"" $ceremony) (contains "\\" $ceremony) (hasPrefix "system:" $ceremony) }}
+{{- fail "experimental.fencing.ceremonyGroup must not contain a quote or a backslash, nor be a system group" }}
+{{- end }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -137,20 +151,24 @@ spec:
   - name: name
     expression: "request.name != '' ? request.name : (request.operation == 'CREATE' && has(object.metadata.generateName) ? object.metadata.generateName : '')"
   - name: kind
-    expression: "request.resource.resource == 'leases' ? (variables.name == '{{ $lease }}' ? 'lease' : '') : (variables.name.startsWith('virtrigaud-authority-floor-') ? 'floor' : variables.name.startsWith('virtrigaud-authority-init-') ? 'init' : variables.name.startsWith('virtrigaud-authority-retired-') ? 'retired' : '')"
+    expression: "request.resource.resource == 'leases' ? (variables.name == '{{ $lease }}' ? 'lease' : '') : (variables.name.startsWith('virtrigaud-authority-floor-') ? 'floor' : variables.name.startsWith('virtrigaud-authority-init-') ? 'init' : variables.name.startsWith('virtrigaud-authority-retired-') ? 'retired' : variables.name.startsWith('virtrigaud-authority-issuer-g') ? 'issuer' : '')"
   - name: isManager
     expression: "request.userInfo.username == '{{ $user }}'"
+  - name: isCeremony
+    expression: "has(request.userInfo.groups) && '{{ $ceremony }}' in request.userInfo.groups"
   - name: terminating
     expression: "namespaceObject != null && has(namespaceObject.status) && has(namespaceObject.status.phase) && namespaceObject.status.phase == 'Terminating'"
   validations:
-  - expression: "variables.kind == '' || request.operation != 'CREATE' || variables.isManager"
+  - expression: "variables.kind in ['', 'issuer'] || request.operation != 'CREATE' || variables.isManager"
     message: "only the VirtRigaud manager may create a fencing authority object"
+  - expression: "variables.kind != 'issuer' || request.operation != 'CREATE' || (variables.isCeremony && !variables.isManager)"
+    message: "only a member of the ceremony group may create an authority issuer certificate"
   - expression: "variables.kind == '' || request.operation != 'DELETE' || variables.terminating"
     message: "fencing authority objects are never deleted while their namespace is live"
   - expression: "variables.kind == '' || request.operation != 'UPDATE' || variables.isManager"
     message: "only the VirtRigaud manager may change a fencing authority object"
-  - expression: "!(variables.kind in ['init', 'retired']) || request.operation != 'UPDATE'"
-    message: "a fencing initialised marker or retirement tombstone is never changed"
+  - expression: "!(variables.kind in ['init', 'retired', 'issuer']) || request.operation != 'UPDATE'"
+    message: "a fencing initialised marker, retirement tombstone or issuer certificate is never changed"
   - expression: "variables.kind != 'floor' || request.operation != 'UPDATE' || (has(object.data) && ['issued', 'generation', 'ealAppliedIncarnation', 'ealAppliedSeq'].all(k, k in object.data) && int(object.data['issued']) >= int(oldObject.data['issued']) && int(object.data['generation']) >= int(oldObject.data['generation']) && (int(object.data['ealAppliedIncarnation']) > int(oldObject.data['ealAppliedIncarnation']) || (int(object.data['ealAppliedIncarnation']) == int(oldObject.data['ealAppliedIncarnation']) && int(object.data['ealAppliedSeq']) >= int(oldObject.data['ealAppliedSeq']))))"
     message: "a fencing floor record may only be raised"
   - expression: "variables.kind != 'lease' || request.operation != 'UPDATE' || !has(oldObject.metadata.annotations) || (oldObject.metadata.annotations.all(k, !k.startsWith('fencing.virtrigaud.io/epoch.') || (has(object.metadata.annotations) && k in object.metadata.annotations && int(object.metadata.annotations[k]) >= int(oldObject.metadata.annotations[k]))) && (!('fencing.virtrigaud.io/generation' in oldObject.metadata.annotations) || (has(object.metadata.annotations) && 'fencing.virtrigaud.io/generation' in object.metadata.annotations && int(object.metadata.annotations['fencing.virtrigaud.io/generation']) >= int(oldObject.metadata.annotations['fencing.virtrigaud.io/generation']))))"
@@ -166,4 +184,32 @@ metadata:
 spec:
   policyName: virtrigaud-authority-objects
   validationActions: ["Deny"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: virtrigaud-ceremony
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fencing-authority
+rules:
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["fencingrecoveryrequests", "fencingrecoveryapprovals", "providers"]
+  verbs: ["get", "list"]
+- apiGroups: ["authorization.k8s.io"]
+  resources: ["subjectaccessreviews"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: virtrigaud-ceremony
+  namespace: {{ $ns }}
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fencing-authority
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "create"]
 {{- end }}

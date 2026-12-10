@@ -274,6 +274,11 @@ func main() {
 	flag.StringVar(&devFencingNamespace, fencing.DevFencingNamespaceFlagName, "",
 		devOnly+"Namespace of the leader-election Lease and the fencing authority objects (empty: the pod's namespace). "+
 			"Needs --"+fencing.DevFencingAuthorityFlagName+".")
+	var devCeremonyGroup string
+	flag.StringVar(&devCeremonyGroup, fencing.DevCeremonyGroupFlagName, fencing.DefaultCeremonyGroup,
+		devOnly+"Group whose members (the ceremony principal) may create authority issuer certificate ConfigMaps; the "+
+			"authority objects admission policy must name the same group (chart value experimental.fencing.ceremonyGroup). "+
+			"Needs --"+fencing.DevFencingAuthorityFlagName+" when not the default.")
 	var devRecoveryMaxPending int
 	flag.IntVar(&devRecoveryMaxPending, fencing.DevRecoveryMaxPendingFlagName, 0,
 		devOnly+"How many non-final fencing recovery requests per namespace are evaluated past the requester's authorisation "+
@@ -466,6 +471,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := fencing.CheckRecoveryMaxPending(devFencingAuthority, devRecoveryMaxPending); err != nil {
+		setupLog.Error(err, "invalid fencing authority flags")
+		os.Exit(1)
+	}
+	if err := fencing.CheckCeremonyGroup(devFencingAuthority, devCeremonyGroup); err != nil {
 		setupLog.Error(err, "invalid fencing authority flags")
 		os.Exit(1)
 	}
@@ -753,7 +762,7 @@ func main() {
 		}
 		authority, err := newFencingAuthority(context.Background(), restConfig, fencingLock, mgr.GetAPIReader(),
 			devOperationSigner.InstallID(), devAuthorityHold, devAuthorityLogOutageGrace, logOrNil(authorityLog),
-			grantAnchorsOf(devOperationSigner))
+			grantAnchorsOf(devOperationSigner), devCeremonyGroup)
 		if err != nil {
 			setupLog.Error(err, "unable to build the fencing authority")
 			os.Exit(1)

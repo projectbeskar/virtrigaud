@@ -413,6 +413,15 @@ experimental:
     # besides system:masters can impersonate users. See
     # docs/fencing-recovery-requests.md.
     recoveryImpersonationCheck: false
+    # Group whose members (the ceremony principal) may create the authority
+    # issuer certificate ConfigMaps virtrigaud-authority-issuer-g<g> in the
+    # release namespace (vrtg authority certify-issuer); nobody may change or
+    # delete them. Start the manager with the same
+    # --dev-fencing-ceremony-group, or it holds every fencing Provider (the
+    # admission policy it checks would differ). Must not contain a quote or a
+    # backslash, nor start with "system:". See
+    # docs/fencing-authority-issuer.md.
+    ceremonyGroup: virtrigaud-ceremony
     # External authority log (development builds only): an S3 bucket with
     # versioning and object lock that keeps each fencing Provider's signed,
     # hash-chained authority records outside etcd. Enabling it starts the

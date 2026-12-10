@@ -43,7 +43,25 @@ const (
 	// per namespace that are evaluated past authorisation
 	// (RecoveryReconciler.MaxPendingPerNamespace; 0 is the default).
 	DevRecoveryMaxPendingFlagName = "dev-fencing-recovery-max-pending-per-namespace"
+	// DevCeremonyGroupFlagName names the group whose members may create
+	// authority issuer certificate ConfigMaps (the authority objects
+	// admission policy the manager checks names it; default
+	// DefaultCeremonyGroup).
+	DevCeremonyGroupFlagName = "dev-fencing-ceremony-group"
 )
+
+// CheckCeremonyGroup refuses a ceremony group other than the default
+// without fencing, and one that is not a ValidCeremonyGroup.
+func CheckCeremonyGroup(enabled bool, group string) error {
+	switch {
+	case group != DefaultCeremonyGroup && !enabled:
+		return fmt.Errorf("--%s needs --%s", DevCeremonyGroupFlagName, DevFencingAuthorityFlagName)
+	case !ValidCeremonyGroup(group):
+		return fmt.Errorf("--%s %q is not a valid group name (1 to 256 printable characters, no quote or backslash, "+
+			"not a system group)", DevCeremonyGroupFlagName, group)
+	}
+	return nil
+}
 
 // CheckRecoveryMaxPending refuses a recovery request cap without fencing,
 // or outside 0..MaxMaxPendingRecoveryRequests (0: the default,

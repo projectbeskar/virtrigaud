@@ -111,7 +111,7 @@ func TestChart_FencingAuthority(t *testing.T) {
 	}
 	require.NotNil(t, gotBinding)
 	want, wantBinding := AuthorityPolicy(chartNamespace, "system:serviceaccount:"+chartNamespace+":rel-virtrigaud",
-		LeaderElectionID)
+		LeaderElectionID, DefaultCeremonyGroup)
 	assert.Equal(t, want.Spec, got.Spec, "the chart's policy is AuthorityPolicy's")
 	assert.Equal(t, wantBinding.Spec, gotBinding.Spec)
 
