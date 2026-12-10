@@ -160,8 +160,8 @@ func (l *LeaseLock) Create(ctx context.Context, ler resourcelock.LeaderElectionR
 	before, clockOK := l.now()
 	lease, err := l.cfg.Client.Leases(l.cfg.Namespace).Create(ctx, &coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      l.cfg.Name,
-			Namespace: l.cfg.Namespace,
+			Name:        l.cfg.Name,
+			Namespace:   l.cfg.Namespace,
 			Annotations: l.createAnnotations(nonce),
 		},
 		Spec: resourcelock.LeaderElectionRecordToLeaseSpec(&ler),
