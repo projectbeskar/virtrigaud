@@ -31,9 +31,11 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
+	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/operation/custody"
 )
@@ -186,32 +188,111 @@ func TestCertifyIssuer_ConfigMapBinding(t *testing.T) {
 	assert.Equal(t, f.digest, cm.Annotations[fencing.IssuerSpecDigestAnnotation])
 }
 
-// A request in a phase other than Approved or AwaitingIssuer is refused,
-// and when every covered head matches the request's expected head the
-// proposal must be the next generation.
+// A request in a phase other than Approved or AwaitingIssuer is refused;
+// when the manager verified every restored head current the proposal must
+// be the next generation, and otherwise it must take the margin; an
+// expected head is compared with the target's last record before the
+// ceremony's own.
 func TestCertifyIssuer_PhaseAndVerifiedCurrent(t *testing.T) {
 	f := newCertifyFixture(t, 2)
 	f.editRequest(func(r *infrav1alpha1.FencingRecoveryRequest) { r.Status.Phase = infrav1alpha1.PhasePending })
 	_, err := f.run()
 	require.ErrorIs(t, err, errCertify)
 
-	expect := func(f *certifyFixture) {
+	expect := func(f *certifyFixture, current bool) {
 		f.editRequest(func(r *infrav1alpha1.FencingRecoveryRequest) {
 			r.Spec.Parameters = &infrav1alpha1.RecoveryParameters{AuthorityRestore: &infrav1alpha1.AuthorityRestoreParameters{
-				ExpectedHead: &infrav1alpha1.RecoveryLogPosition{Incarnation: 1, Seq: 3, Digest: hexd("c")}}}
+				ExpectedHead: &infrav1alpha1.RecoveryLogPosition{Incarnation: 1, Seq: 2, Digest: hexd("r")}}}
+			r.Status.Generation.Providers[0].VerifiedCurrent = current
 		})
 	}
 	f = newCertifyFixture(t, int64(1+fencing.GenerationMargin+1))
-	expect(f)
+	expect(f, true)
 	f.in = "certify 258\n"
 	_, err = f.run()
 	require.ErrorIs(t, err, errCertify, "a verified-current head takes no margin")
 
 	f = newCertifyFixture(t, 2)
-	expect(f)
+	expect(f, false)
+	_, err = f.run()
+	require.ErrorIs(t, err, errCertify, "a head not verified current takes the margin")
+
+	f = newCertifyFixture(t, 2)
+	expect(f, true)
 	out, err := f.run()
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "matches the request's expected head")
+
+	f = newCertifyFixture(t, 2)
+	f.editRequest(func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Spec.Parameters = &infrav1alpha1.RecoveryParameters{AuthorityRestore: &infrav1alpha1.AuthorityRestoreParameters{
+			ExpectedHead: &infrav1alpha1.RecoveryLogPosition{Incarnation: 1, Seq: 3, Digest: hexd("c")}}}
+	})
+	_, err = f.run()
+	require.ErrorIs(t, err, errCertify, "the expected head is the one before the consumption")
+}
+
+// The manager's verdict is checked per covered Provider: one must exist for
+// each, name the log's last record before the ceremony's own, and a jammed
+// log with a masked record is never current. With several covered
+// Providers, one not verified current makes the proposal take the margin.
+func TestCertifyIssuer_PerProviderVerdicts(t *testing.T) {
+	f := newCertifyFixture(t, 2)
+	f.editRequest(func(r *infrav1alpha1.FencingRecoveryRequest) { r.Status.Generation.Providers = nil })
+	_, err := f.run()
+	require.ErrorIs(t, err, errCertify, "no verdict")
+
+	f = newCertifyFixture(t, 2)
+	f.editRequest(func(r *infrav1alpha1.FencingRecoveryRequest) { r.Status.Generation.Providers[0].Head.Seq = 1 })
+	_, err = f.run()
+	require.ErrorIs(t, err, errCertify, "a verdict about another head")
+
+	// A second covered Provider, jammed, whose log is consistent.
+	f = newCertifyFixture(t, 2)
+	f.addProvider("ch2", "prov-uid-2")
+	jam := &fencing.LogJamError{Reason: "a delete marker"}
+	recs := []fencing.LogRecord{{Kind: fencing.LogRecordGenesis, Position: fencing.LogPosition{Incarnation: 1, Seq: 1},
+		Generation: 1, Digest: hexd("g2")}}
+	f.logs.surveys = map[string]fencing.LogSurvey{"prov-uid-2": {Records: recs, Jam: jam, Consistent: true}}
+	verdict := infrav1alpha1.RecoveryProviderLogStatus{UID: "prov-uid-2", Namespace: tenantNS, Name: "ch2", Restored: true,
+		Jammed: true, VerifiedCurrent: true, Head: &infrav1alpha1.RecoveryLogPosition{Incarnation: 1, Seq: 1, Digest: hexd("g2")}}
+	f.editRequest(func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Status.Generation.Providers = append(r.Status.Generation.Providers, verdict)
+	})
+	out, err := f.run()
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "jammed")
+
+	f = newCertifyFixture(t, 2)
+	f.addProvider("ch2", "prov-uid-2")
+	f.logs.surveys = map[string]fencing.LogSurvey{"prov-uid-2": {Records: recs, Jam: jam, Consistent: false}}
+	f.editRequest(func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Status.Generation.Providers = append(r.Status.Generation.Providers, verdict)
+	})
+	_, err = f.run()
+	require.ErrorIs(t, err, errCertify, "a masked record is never current")
+
+	f = newCertifyFixture(t, 2)
+	f.addProvider("ch2", "prov-uid-2")
+	f.logs.surveys = map[string]fencing.LogSurvey{"prov-uid-2": {Records: recs, Jam: jam, Consistent: false}}
+	notCurrent := verdict
+	notCurrent.VerifiedCurrent = false
+	f.editRequest(func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Status.Generation.Providers = append(r.Status.Generation.Providers, notCurrent)
+	})
+	_, err = f.run()
+	require.ErrorIs(t, err, errCertify, "one restored head not current: generation 2 would need the margin")
+}
+
+// addProvider adds a second covered Provider to the fixture's request.
+func (f *certifyFixture) addProvider(name, uid string) {
+	f.t.Helper()
+	ctx := context.Background()
+	require.NoError(f.t, f.c.Create(ctx, &infrav1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Namespace: tenantNS, Name: name,
+		UID: types.UID(uid)}}))
+	f.editRequest(func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Spec.AdditionalProviders = []infrav1alpha1.RecoveryAdditionalProvider{{Namespace: tenantNS, Name: name, UID: uid}}
+	})
 }
 
 // The anchor key file is opened without following a symbolic link and must

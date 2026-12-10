@@ -126,7 +126,7 @@ func LoadSecretBackend(dir string, now time.Time) (*SecretBackend, error) {
 		if i < len(gens)-1 {
 			at = time.Time{}
 		}
-		iss, name, err := loadIssuer(dir, g, roots, at)
+		iss, name, err := loadIssuer(dir, g, roots, anchor, at)
 		if err != nil {
 			return nil, fmt.Errorf("%w: generation %d: %w", errBackend, g, err)
 		}
@@ -191,8 +191,9 @@ func listGenerations(dir string) ([]uint64, error) {
 }
 
 // loadIssuer reads and checks generation g's issuer, verifying its chain at
-// now (the zero time: at the issuer's own notBefore).
-func loadIssuer(dir string, g uint64, roots *x509.CertPool, now time.Time) (issuer, grantverify.AuthorityName, error) {
+// now (the zero time: at the first instant both the issuer and the anchor
+// were valid).
+func loadIssuer(dir string, g uint64, roots *x509.CertPool, anchor *x509.Certificate, now time.Time) (issuer, grantverify.AuthorityName, error) {
 	cert, err := readCert(filepath.Join(dir, IssuerCertFile(g)))
 	if err != nil {
 		return issuer{}, grantverify.AuthorityName{}, err
@@ -203,6 +204,9 @@ func loadIssuer(dir string, g uint64, roots *x509.CertPool, now time.Time) (issu
 	}
 	if now.IsZero() {
 		now = cert.NotBefore
+		if anchor.NotBefore.After(now) {
+			now = anchor.NotBefore
+		}
 	}
 	if !mutationOff(guardIssuerUnderAnchor) {
 		if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now,

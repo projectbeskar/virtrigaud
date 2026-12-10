@@ -100,9 +100,11 @@ type certifyOptions struct {
 }
 
 // recordReader reads a Provider's authority log, verified, without writing
-// (fencing.ObjectLog.ReadRecords).
+// (fencing.ObjectLog.ReadRecords), and surveys one that does not read
+// (fencing.ObjectLog.Survey).
 type recordReader interface {
 	ReadRecords(ctx context.Context, providerUID string) ([]fencing.LogRecord, error)
+	Survey(ctx context.Context, providerUID string) (fencing.LogSurvey, error)
 }
 
 // custodySource is a source of issuer keys and certificates for a new
@@ -500,8 +502,12 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 		return fmt.Errorf("%w: %w", errCertify, err)
 	}
 	if allCurrent && g != res.MaxCertified+1 {
-		return fmt.Errorf("%w: every covered head matches the request's expected head, so the proposal must be the next "+
+		return fmt.Errorf("%w: the manager verified every restored head current, so the proposal must be the next "+
 			"generation %d, not %d", errCertify, res.MaxCertified+1, g)
+	}
+	if !allCurrent && g == res.MaxCertified+1 {
+		return fmt.Errorf("%w: a restored head is not verified current, so the proposal must take the margin, not be the "+
+			"next generation %d", errCertify, g)
 	}
 	if g == res.MaxCertified+1 {
 		w.printf("Proposed g is the next generation (no margin): the manager found every restored head verified current.\n")
@@ -550,7 +556,7 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 	}
 	w.printf("Certified generation %d: issuer certificate digest %s, ConfigMap %s/%s.\n", g, ic.Digest, co.managerNamespace,
 		cm.Name)
-	w.printf("Restart the authority signer so that it loads the new issuer; the manager verifies the certificate itself.\n")
+	w.printf("The manager verifies the certificate itself and has the authority signer load the new issuer (no restart).\n")
 	return w.err
 }
 
@@ -743,14 +749,19 @@ func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1
 	return nil
 }
 
-// checkLogs reads every covered Provider's authority log itself, shows the
-// consumed request records, the old heads and whether each matches the
-// request's expected head, and returns the generation in force (the highest
-// any log names), the issuer certifications the logs record, and whether
-// every covered head matches the request's expected head (the verified
-// current case). It refuses
-// a log that does not record the request as consumed, a consumed record for
-// another spec digest, and logs that disagree on a certification.
+// checkLogs reads every covered Provider's authority log itself (a jammed
+// one surveyed over every object version), shows the consumed request
+// records, the old heads and the manager's verdict on each, and returns the
+// generation in force (the highest any log names), the issuer
+// certifications the logs record, and whether the manager verified every
+// restored head current. It refuses a log that reads but does not record
+// the request as consumed (a jammed log takes no record: its restore record
+// will carry the request), a consumed record for another spec digest, logs
+// that disagree on a certification, a Provider the manager published no
+// verdict for, a verdict about another head than the log's last record
+// before the ceremony's own records, a jammed log with a masked record
+// called current, and an expected head (on the target Provider) that is
+// not that record.
 func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav1alpha1.FencingRecoveryRequest, digest string,
 	providers []coveredProvider) (uint64, map[uint64]string, bool, error) {
 	var base uint64
@@ -760,17 +771,30 @@ func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav
 	if p := req.Spec.Parameters; p != nil && p.AuthorityRestore != nil {
 		expected = p.AuthorityRestore.ExpectedHead
 	}
-	for _, p := range providers {
+	verdicts := map[string]infrav1alpha1.RecoveryProviderLogStatus{}
+	if gs := req.Status.Generation; gs != nil {
+		for _, v := range gs.Providers {
+			verdicts[v.UID] = v
+		}
+	}
+	for i, p := range providers {
 		recs, err := logs.ReadRecords(ctx, p.uid)
+		jammed, consistent := false, false
 		if err != nil {
-			return 0, nil, false, fmt.Errorf("%w: read Provider %s/%s's authority log: %w", errCertify, p.namespace, p.name, err)
+			s, serr := logs.Survey(ctx, p.uid)
+			if serr != nil || s.Jam == nil {
+				return 0, nil, false, fmt.Errorf("%w: read Provider %s/%s's authority log: %w", errCertify, p.namespace, p.name, err)
+			}
+			recs, jammed, consistent = s.Records, true, s.Consistent
+			w.printf("  %q/%q: the log is jammed (%s); its last valid record is used, consistent: %t\n", p.namespace, p.name,
+				s.Jam.Reason, consistent)
 		}
 		if len(recs) == 0 {
 			return 0, nil, false, fmt.Errorf("%w: Provider %s/%s's authority log is empty", errCertify, p.namespace, p.name)
 		}
 		h := fencing.SummariseHistory(recs)
 		base = max(base, h.Generation)
-		if !h.Consumed[string(req.UID)] {
+		if !jammed && !h.Consumed[string(req.UID)] {
 			return 0, nil, false, fmt.Errorf("%w: Provider %s/%s's authority log does not record the request as consumed", errCertify,
 				p.namespace, p.name)
 		}
@@ -791,23 +815,43 @@ func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav
 				r.Position.Incarnation, r.Position.Seq, strings.Join(ids, ","))
 			shown = true
 		}
-		if !shown {
+		if !shown && !jammed {
 			w.printf("  %q/%q: the request is consumed (kept by a checkpoint)\n", p.namespace, p.name)
 		}
-		head := recs[len(recs)-1]
+		head, ok := fencing.HeadBeforeCeremony(recs, string(req.UID))
+		if !ok {
+			return 0, nil, false, fmt.Errorf("%w: Provider %s/%s's log holds no record before the ceremony's own", errCertify,
+				p.namespace, p.name)
+		}
+		v, ok := verdicts[p.uid]
+		switch {
+		case !ok || !v.Restored || v.Head == nil:
+			return 0, nil, false, fmt.Errorf("%w: the manager published no verdict on Provider %s/%s's log head", errCertify,
+				p.namespace, p.name)
+		case uint64(v.Head.Incarnation) != head.Position.Incarnation || uint64(v.Head.Seq) != head.Position.Seq || // #nosec G115 -- validated positive
+			v.Head.Digest != head.Digest:
+			return 0, nil, false, fmt.Errorf("%w: the manager's verdict on Provider %s/%s is about head %d/%d, the log's is %d/%d",
+				errCertify, p.namespace, p.name, v.Head.Incarnation, v.Head.Seq, head.Position.Incarnation, head.Position.Seq)
+		case jammed && v.VerifiedCurrent && !consistent:
+			return 0, nil, false, fmt.Errorf("%w: the manager calls Provider %s/%s's jammed log current, but a valid record hides "+
+				"after its last valid record", errCertify, p.namespace, p.name)
+		}
 		match := "no expected head given"
-		current := false
-		if expected != nil {
-			match = "DIFFERS from the request's expected head"
-			if uint64(expected.Incarnation) == head.Position.Incarnation && uint64(expected.Seq) == head.Position.Seq &&
-				expected.Digest == head.Digest {
-				match = "matches the request's expected head"
-				current = true
+		if expected != nil && i == 0 {
+			match = "matches the request's expected head"
+			if uint64(expected.Incarnation) != head.Position.Incarnation || uint64(expected.Seq) != head.Position.Seq || // #nosec G115 -- validated positive
+				expected.Digest != head.Digest {
+				return 0, nil, false, fmt.Errorf("%w: Provider %s/%s's head %d/%d is not the request's expected head", errCertify,
+					p.namespace, p.name, head.Position.Incarnation, head.Position.Seq)
 			}
 		}
-		w.printf("  %q/%q old head %d/%d (%s, digest %s): %s\n", p.namespace, p.name, head.Position.Incarnation, head.Position.Seq,
-			head.Kind, head.Digest, match)
-		allCurrent = allCurrent && current
+		verdict := "verified current"
+		if !v.VerifiedCurrent {
+			verdict = "NOT verified current (" + v.Reason + ")"
+		}
+		w.printf("  %q/%q old head %d/%d (%s, digest %s): %s; the manager's verdict: %s\n", p.namespace, p.name,
+			head.Position.Incarnation, head.Position.Seq, head.Kind, head.Digest, match, verdict)
+		allCurrent = allCurrent && v.VerifiedCurrent
 		if recs[0].Unverified {
 			w.printf("  %q/%q: the newest checkpoint cannot be verified (the records before it expired)\n", p.namespace, p.name)
 		}

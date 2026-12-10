@@ -82,15 +82,29 @@ func (f *fakeSAR) Create(_ context.Context, r *authorizationv1.SubjectAccessRevi
 	return out, nil
 }
 
-// fakeLogs returns recs for every Provider.
+// fakeLogs returns recs for every Provider; a Provider in surveys is a
+// jammed log (ReadRecords fails, Survey answers it).
 type fakeLogs struct {
-	recs map[string][]fencing.LogRecord
-	err  error
+	recs    map[string][]fencing.LogRecord
+	err     error
+	surveys map[string]fencing.LogSurvey
 }
 
 // ReadRecords returns the Provider's records.
 func (f fakeLogs) ReadRecords(_ context.Context, uid string) ([]fencing.LogRecord, error) {
+	if _, ok := f.surveys[uid]; ok {
+		return nil, fencing.ErrLogJammed
+	}
 	return f.recs[uid], f.err
+}
+
+// Survey returns the Provider's survey.
+func (f fakeLogs) Survey(_ context.Context, uid string) (fencing.LogSurvey, error) {
+	s, ok := f.surveys[uid]
+	if !ok {
+		return fencing.LogSurvey{Records: f.recs[uid]}, f.err
+	}
+	return s, nil
 }
 
 // hexd is a SHA-256 digest of s in hex.
@@ -137,7 +151,10 @@ func newCertifyFixture(t *testing.T, proposed int64) *certifyFixture {
 			ProviderRef: infrav1alpha1.RecoveryProviderRef{Name: "ch"}, ProviderUID: testProvUID, Reason: "etcd restored",
 			NotAfter: metav1.NewTime(now.Add(time.Hour))},
 		Status: infrav1alpha1.FencingRecoveryRequestStatus{Phase: infrav1alpha1.PhaseAwaitingIssuer,
-			Generation: &infrav1alpha1.RecoveryGenerationStatus{Proposed: proposed}},
+			Generation: &infrav1alpha1.RecoveryGenerationStatus{Proposed: proposed, Providers: []infrav1alpha1.RecoveryProviderLogStatus{{
+				UID: testProvUID, Namespace: tenantNS, Name: "ch", Restored: true, VerifiedCurrent: proposed == 2,
+				Reason: "the head is not the floor record's applied position",
+				Head:   &infrav1alpha1.RecoveryLogPosition{Incarnation: 1, Seq: 2, Digest: hexd("r")}}}}},
 	}
 	digest, err := fencing.SpecDigest(req.Spec)
 	require.NoError(t, err)
@@ -229,7 +246,7 @@ func TestCertifyIssuer_Certifies(t *testing.T) {
 	out, err := f.run()
 	require.NoError(t, err, out)
 	for _, want := range []string{testReqUID, f.digest, "authority_restore", "alice", `"bob-ok" by "bob"`, "counted",
-		"request_consumed at 1/3", "old head 1/3", "Proposed g is the next generation", "Certified generation 2"} {
+		"request_consumed at 1/3", "old head 1/2", "verified current", "Proposed g is the next generation", "Certified generation 2"} {
 		assert.Contains(t, out, want)
 	}
 	cm := f.issuerCM(2)

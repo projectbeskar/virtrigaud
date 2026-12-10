@@ -642,3 +642,19 @@ func certKeyEqual(a, b *x509.Certificate) bool {
 	ka, ok := a.PublicKey.(equaler)
 	return ok && ka.Equal(b.PublicKey)
 }
+
+// HeadBeforeCeremony is the last record of recs (a log read from its newest
+// checkpoint) before the records request requestUID's restore ceremony
+// itself appends (its consumption, its issuer certification, a recovery
+// policy): the head the ceremony's verdict is about. ok is false when recs
+// hold nothing else.
+func HeadBeforeCeremony(recs []LogRecord, requestUID string) (LogRecord, bool) {
+	i := len(recs) - 1
+	for i >= 0 && ceremonyTrailer(recs[i], requestUID) {
+		i--
+	}
+	if i < 0 {
+		return LogRecord{}, false
+	}
+	return recs[i], true
+}
