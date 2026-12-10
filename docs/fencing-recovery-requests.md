@@ -21,9 +21,13 @@ kept by the API server and its audit log.
 the user who created it, the manager's evaluation of a request up to `Approved`
 (authorisation, distinct approvers, the approval count, the recovery policy and its
 continuity in each covered Provider's authority log, and whether the request was
-already consumed), and the `request_consumed` and `recovery_policy` records in the
-authority log. **Nothing carries out an approved request yet**: it stays `Approved`
-until its `notAfter`, then becomes `Expired`. See [Not implemented yet](#not-implemented-yet).
+already consumed), the `request_consumed` and `recovery_policy` records in the
+authority log, and the **authority restore executor**, which carries out an approved
+`authority_restore` request install-wide up to `Completed`
+([Carrying out an authority restore](#carrying-out-an-authority-restore)). Every other
+action stays `Approved` until its `notAfter`, then becomes `Expired`. The per-host
+attestation at the new generation that follows a restore is not implemented yet; see
+[Not implemented yet](#not-implemented-yet).
 
 ## Contents
 
@@ -34,6 +38,8 @@ until its `notAfter`, then becomes `Expired`. See [Not implemented yet](#not-imp
 - [How the manager evaluates a request](#how-the-manager-evaluates-a-request)
 - [The recovery policy and its continuity](#the-recovery-policy-and-its-continuity)
 - [Consumed requests](#consumed-requests)
+- [Carrying out an authority restore](#carrying-out-an-authority-restore)
+- [Restore runbook](#restore-runbook)
 - [Approvers and impersonation](#approvers-and-impersonation)
 - [Status, conditions and reasons](#status-conditions-and-reasons)
 - [What never leaves the manager](#what-never-leaves-the-manager)
@@ -305,15 +311,154 @@ that first record is not seen. Doing that needs write access to admission polici
 
 ## Consumed requests
 
-Carrying out an approved request (not implemented yet) will start by appending a
-`request_consumed` record to the authority log of every Provider the request covers,
-before anything is issued: the request's uid, its spec digest, and its approver list,
-the requester first, each person named by an identity digest. The record is built only
-from a fresh evaluation of the request (the spec digest recomputed, the approvals that
-evaluation counted), never from the request's status. A request whose uid any
-covered Provider's log records as consumed is `Rejected`, whatever etcd says about it
-now: a request brought back by an etcd restore cannot be carried out twice.
-Checkpoints carry every consumed uid forward.
+Carrying out an approved restore starts by appending a `request_consumed` record to
+the authority log of every Provider the request covers, before anything is issued: the
+request's uid, its spec digest, and its approver list, the requester first, each person
+named by an identity digest. The record is built only from a fresh evaluation of the
+request (the spec digest recomputed, the approvals that evaluation counted), never from
+the request's status. A jammed log takes no record: the restore record that opens its
+new incarnation carries the same request, spec digest and approver list instead. A
+request whose uid any covered Provider's log records as consumed, in any object version
+(a `request_consumed` record, a checkpoint's list or a restore record), is `Rejected`,
+whatever etcd says about it now: a request brought back by an etcd restore cannot be
+carried out twice. Checkpoints carry every consumed uid forward.
+
+## Carrying out an authority restore
+
+With the custody signer (`--dev-authority-custody-socket`) and an external authority
+log, the manager carries out every approved `authority_restore` request. Without them
+an approved request stays `Approved`. The restore is install-wide: the Providers the
+request covers (the **restored** Providers) get a new incarnation of their authority
+log; every other fencing Provider of the cluster gets a generation advance; the whole
+installation moves to one new authority generation g.
+
+The manager takes these steps, each idempotent, each written to the authority log or
+the authority objects before the request's status:
+
+1. **Verify.** Every fencing Provider's log is surveyed over every object version,
+   noncurrent versions included. A restored Provider's head is **verified current**
+   when it is its floor record's applied position (or, for a jammed log, the last valid
+   record, with no valid version of any key after it, current or noncurrent), no host
+   proved a log position beyond it, and a supplied record
+   (`parameters.authorityRestore.suppliedRecord`) does not lie beyond it. A supplied
+   record is verified to the anchor but never makes a head current. Every other
+   fencing Provider must not be held for an authority log reason: if one is, the
+   request must cover it, and the request waits with `PreconditionFailed` naming it.
+   When a restored head is not verified current, the request must say so
+   (`acknowledgeUnverifiedHead: true`); an `expectedHead` must be the target
+   Provider's head.
+2. **Consume.** See [Uncached consumption](#uncached-consumption). The restored
+   Providers are held from here on (reason `awaiting_issuer_certification`).
+3. **Propose.** g is one above every generation known: the Lease's, every generation in
+   every version of every log object, host-proved log positions, the regions of the
+   counters the host ledgers acknowledge, the supplied record, and the highest certified
+   generation. When a restored head is not verified current, g also takes the margin of
+   256. The request goes to `AwaitingIssuer` with `status.generation.proposed = g` and
+   the per-Provider verdicts in `status.generation.providers`.
+4. **Certify.** Once the ceremony principal created g's issuer ConfigMap
+   ([fencing-authority-issuer.md](fencing-authority-issuer.md)), the manager verifies
+   it: the anchor chain and the issuer profile, the request uid and spec digest it is
+   bound to (this request's), the custody's own key for g (the manager asks the
+   authority signer to load its keys again, so no restart is needed), and that no log
+   certifies another issuer for g. It then appends `issuer_certified` to every log that
+   reads, the restored ones and every other one. A g already certified for the request
+   is reused, never allocated twice; a ConfigMap of g certified for another request
+   makes the proposal move past g.
+5. **Open.** Records are now signed by g's issuer. Each restored log gets incarnation g:
+   a restore record at sequence 1, chained to the old head, carrying the request, the
+   new counter floor, whether the heads were verified current, the excluded hosts and
+   the issuer's digest, then a checkpoint at sequence 2. Before the restore record, in
+   the same critical section, the issuer certification and the recovery policy in force
+   are recorded if the log lacks them, so the checkpoint carries them, with every
+   consumed request uid. The counter floor is one above every counter the floor record,
+   the Lease, any version of any log object, the hosts' ledgers and the supplied record
+   name, and at least g's counter region. Every other log gets a `generation_advance` to
+   g.
+6. **Replay.** Every enrolment id that any version of any record, incarnation or
+   checkpoint of a restored log revokes (revocations found in an acknowledged tail
+   included) is retired on the Hosts of that Provider: its pins are removed and it joins
+   the never-reuse list. A Host's `spec.revoked` is never touched.
+7. **Move.** Every floor record moves to g (a restored one to its new counter floor and
+   the new checkpoint; every other one to its generation advance) and records the
+   ceremony time; then the Lease moves to g with the restored Providers' epochs at their
+   counter floors and a fresh term nonce (every write tests the values it read); then a
+   missing initialised marker is created. The manager starts a new leadership term.
+8. **Delegate.** The grant key moves to g and the old one is dropped. The restored
+   Providers leave the ceremony's hold.
+9. **Gate.** Operation markers that last changed at or before the ceremony time are
+   never retired as unknown to their host; orphan operations a host reports when it is
+   next activated are held, as always.
+
+The request is then `Completed`. Every host of every fencing Provider is listed in
+`status.hosts` (`pending`, or `excluded` for a host in `spec.excludedHosts`) and carries
+the Host condition `AwaitingGenerationAttestation=True`. The attestation of each host
+at g is the next step and is not implemented yet.
+
+Before the certification, a request whose `notAfter` passes becomes `Expired`: no
+generation was used and the restored Providers leave the ceremony's hold. After it, the
+request is never expired: the ceremony completes. A request that cannot complete
+becomes `Failed` (an issuer ConfigMap that does not verify, is bound to another request
+or does not carry the custody's key; a restored head that is no longer verified current
+when the proposal took no margin; a counter floor that would leave g's region).
+
+### Uncached consumption
+
+The consumption reads the request and its approvals uncached, through the API reader,
+between two reads of the `v1alpha1.infra.virtrigaud.io` APIService. Both reads must
+find it served locally (no `spec.service`) at the same resourceVersion, and the manager
+must itself have seen that resourceVersion at least 30 seconds earlier, on its own
+clock (the server's times are not used). The full evaluation then runs again under the
+evaluation lock of every restored Provider, and the `request_consumed` records are
+appended in the same critical section, built from that evaluation. A request whose
+APIService version is too recent waits with `APIServiceSettling`.
+
+### Jammed logs
+
+A log that does not read is split by the survey into the records from its newest
+checkpoint up to the last valid record, and the **tails** after them: the keys after
+the last valid record, and records a deposed writer left in an older incarnation after
+the head a newer incarnation chained to. A log whose tail holds no valid version, in
+any version, with its last valid record at the floor record's applied position, is
+**jammed but consistent**: it is restored without the margin (g is the next
+generation). The restore record acknowledges the tails: reads skip their keys from then
+on, the revocations found in them are carried into the new checkpoint, and anything
+written outside them still jams. An object at or above g's incarnation in a tail
+refuses the restore.
+
+### Status
+
+| Field | Meaning |
+|---|---|
+| `generation.proposed`, `base`, `margin` | g, the highest certified generation before it, and whether g takes the margin |
+| `generation.certified`, `issuerCertificateDigest` | the issuer certificate verified, and its digest |
+| `generation.providers` | per fencing Provider: restored or not, the head the verdict is about, verified current, jammed, the reason |
+| `execution.step` | the last step completed: `Consumed`, `Certified`, `IncarnationsOpened`, `HistoryReplayed`, `AuthorityMoved`, `GrantKeyDelegated`, `MarkersGated` |
+| `hosts`, `hostsOmitted` | every host of every fencing Provider and its step (at most 4096 listed) |
+| condition `Execution` | `PreconditionFailed`, `APIServiceSettling`, `AwaitingIssuerCertification`, `Executing`, `ExecutionFailed`, `Completed` |
+
+The status is derived again from the authority log and the authority objects on every
+evaluation: a manager that stops anywhere resumes from them.
+
+## Restore runbook
+
+1. Restore etcd with a revision bump: `etcdutl snapshot restore --bump-revision
+   1000000 --mark-compacted`. Start the managers with `--dev-authority-hold` while you
+   check the cluster, then restart them without it. Do not restore the authority log's
+   bucket with etcd: it is the history the ceremony restores from.
+2. Re-apply every host revocation requested since the snapshot (from the API audit log
+   and the `RevocationQueued` Events, which live outside etcd).
+3. Look at the held Providers (`kubectl get providers -A` and their
+   `FencingAuthorityHeld` condition). File one `authority_restore` request that covers
+   every Provider held for an authority log reason (`additionalProviders`), with
+   `acknowledgeUnverifiedHead: true` when etcd was restored, and list hosts you do not
+   want to wait for in `excludedHosts`.
+4. An approver files an approval naming the request's `status.specDigest`.
+5. Wait for `AwaitingIssuer`. Check `status.generation.proposed` and the per-Provider
+   verdicts, then run `vrtg authority certify-issuer --request <ns>/<name>` as the
+   ceremony principal ([fencing-authority-issuer.md](fencing-authority-issuer.md)).
+   Do not restart the authority signer: the manager has it load the new issuer.
+6. Wait for `Completed` (the request is evaluated again every 30 seconds). Every host
+   then shows `AwaitingGenerationAttestation`.
 
 ## Approvers and impersonation
 
@@ -336,7 +481,7 @@ possible; the regulated profile's approver signatures close this.
 
 | Field | Meaning |
 |---|---|
-| `phase` | `Pending`, `Approved`, `Rejected`, `Expired` today (`AwaitingIssuer`, `Executing`, `Completed`, `Failed` are reserved for carrying requests out) |
+| `phase` | `Pending`, `Approved`, `Rejected`, `Expired`; for an `authority_restore` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Carrying out an authority restore](#carrying-out-an-authority-restore)) |
 | `specDigest` | the digest approvals must name |
 | `observedProviderUIDs` | the covered Providers, as verified |
 | `approvals` | each approval: name, approver's user name, decision, whether it counts and why not |
@@ -382,19 +527,26 @@ Against envtest's API server (`internal/fencing`):
 - the log records: shapes, round trips, a forged one-person record refused on read,
   absorption after a crash, consumed requests and the policy kept by checkpoints, a
   checkpoint that drops a consumed request refused, and failing closed;
-- mutation guards (`internal/fencing/mutation_guard.go`, `hack/agent-mutation.sh`):
-  each switched off must make one of these tests fail.
+- the restore executor end to end on envtest with a test custody: a jammed but
+  consistent log (no margin, the jam exit), an etcd restore (the margin, the revocation
+  replayed, the policy and the request carried into the new checkpoint, hosts marked),
+  another Provider held for a log reason, the certificate checks, an APIService changed
+  while the request is read, stale reads of the floor record and the Lease, a head no
+  longer current, and a stop after every step followed by a restart that resumes from
+  the log;
+- mutation guards (`internal/fencing/mutation_guard.go`,
+  `internal/fencing/mutation_guard_restore.go`, `hack/agent-mutation.sh`): each
+  switched off must make one of these tests fail.
 
 ## Not implemented yet
 
-- Carrying out an approved request: proposing the new authority generation
-  (`status.generation.proposed`, which nothing sets yet), the restore ceremony itself
-  (the authority log's new incarnation and `generation_advance` records exist as
-  building blocks, see [fencing-authority-log.md](fencing-authority-log.md), but no
-  controller writes them), the jam exit, per-host re-attestation, and the host actions
-  (`fence`, `quarantine`, `reenrol`, `jump_approval`). Nothing writes a
-  `request_consumed` record outside tests. The issuer certification step exists:
-  [fencing-authority-issuer.md](fencing-authority-issuer.md).
+- The attestation of every host at the new generation after a restore (hosts stay
+  `pending` with `AwaitingGenerationAttestation`), the agents' check of the ceremony
+  record and their generation floor, and the host actions (`fence`, `quarantine`,
+  `reenrol`, `jump_approval`) and `site_restore`.
+- A restored Provider whose readable log has revocations queued in its floor record is
+  not consumed until they are written (a jammed one is: the queue drains into the new
+  incarnation).
 - The clock-floor reset and issuer key rotation ceremonies.
 - The regulated profile's anchor-signed approver list and approver signatures.
 - A command-line tool that files a request from `kubectl auth whoami` and computes the

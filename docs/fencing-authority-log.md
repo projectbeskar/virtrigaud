@@ -280,8 +280,8 @@ the newest checkpoint's summary for everything before it.
 
 ## Incarnations and generation advances
 
-These are the building blocks the restore ceremony uses. Nothing in a controller
-writes them yet; the functions exist and are tested.
+These are what the restore executor writes (see
+[fencing-recovery-requests.md](fencing-recovery-requests.md#carrying-out-an-authority-restore)).
 
 **A new incarnation g** (the installation's new authority generation after a restore)
 is opened by two records, both signed by generation g's issuer:
@@ -298,9 +298,14 @@ is opened by two records, both signed by generation g's issuer:
   the certified issuers and the highest counter and generation of every incarnation.
 
 The restore record is the commit point: a crash after it is resumed by writing the
-checkpoint. A retired Provider is never reopened. Before it writes anything, the log
-must already record g's issuer certification with the digest the restore names, and the
-request as consumed with its spec digest (after the newest checkpoint). After the restore
+checkpoint. A retired Provider is never reopened. Before it writes anything, a log that
+reads must already record g's issuer certification with the digest the restore names,
+and the request as consumed (with the same spec digest when a record after the newest
+checkpoint still shows it; a checkpoint keeps the uid only). The executor records the
+certification and the recovery policy in force in the same critical section as the
+restore record when the log lacks them, so nothing can write a checkpoint that hides
+them in between. A restore record itself counts as the consumption of its request and
+as the certification of its generation's issuer: checkpoints carry both forward. After the restore
 record it reads the log again; if a record was written into the old incarnation after
 the old head meanwhile, it fails before the checkpoint. The counter floor must lie inside
 g's counter region (at least g · 2^40 and below the end of the region); the caller must
@@ -355,14 +360,34 @@ Only a checkpoint, reservation, revocation, consumed request or recovery policy 
 of the manager's own generation (and install) is absorbed one position ahead of the
 floor record; anything else holds the Provider (`eal_ahead`).
 
-A jam holds the Provider (`eal_jammed`) until a ceremony, which is not implemented
-yet. The error says where and why, and whether a valid record version lies masked at
-or after the anomaly (for example a delete marker placed over a valid record, or a
-first version under a second one). That classification is version-aware: it looks at
-every version of every key from the anomaly on. A jam with no masked valid record is
-"jammed but consistent" (no legitimate writer went past its own lost create); a jam
-that masks a valid record must be treated, by the future ceremony, as a log that may
-have been taken back.
+A jam holds the Provider (`eal_jammed`) until an authority restore. The error says
+where and why, and whether a valid record version lies masked at or after the anomaly
+(for example a delete marker placed over a valid record, or a first version under a
+second one). That classification is version-aware: it looks at every version of every
+key from the anomaly on.
+
+**Surveys.** The restore executor reads every fencing Provider's log with a survey: every
+version of every object under the Provider's prefix, noncurrent versions included, is
+opened, so that the highest generation and counter, every revoked enrolment and every
+consumed request any valid version names are known even when a delete marker hides a
+record. A log that a plain read jams is split into the records from its newest
+checkpoint up to the last valid record, which verify like a plain read, and the
+**tails** after them: the keys after the last valid record, and the records a deposed
+writer left in an older incarnation after the head a newer incarnation chained to. A
+log whose tail keys hold no valid version, current or noncurrent, is "jammed but
+consistent" (no legitimate writer went past its own lost create); with its last valid
+record at the floor record's applied position, it is restored without the margin. A
+masked valid record makes the restore take the margin.
+
+**The jam exit.** The new incarnation's restore record chains to the last valid record
+and names the tails as **acknowledged tails** (an incarnation, the sequence number the
+range follows, its last sequence number, and the enrolment ids of the valid revocations
+found in it). From then on, every read skips the keys of an acknowledged range instead
+of jamming on them, and the checkpoint that follows the restore record carries the
+range's revocations. A record written into the old incarnation outside the range jams
+again. A restore of a jammed log refuses when a tail key lies at or above the new
+incarnation. The same acknowledgement ends a jam on an old incarnation's tail found
+after an earlier restore.
 
 ## Outages
 
@@ -562,19 +587,18 @@ run yet**: no real object-lock store has been qualified.
 
 ## Not implemented yet
 
-- The restore ceremony and the jam exit: the records that open a new incarnation and
-  advance the generation exist, but no controller writes them, so a held Provider
-  (`eal_ahead`, `eal_behind`, `eal_jammed`, `eal_ahead_uninitialised`) stays held.
-  Opening an incarnation past a jammed log is not supported yet.
+- A restore of a Provider whose log is behind its floor record (`eal_behind`) or whose
+  newest checkpoint cannot be verified and was never applied: both are refused.
+- A record written into an old incarnation after an acknowledged range is found only
+  by full listings (a read from the newest checkpoint lists only the newest
+  incarnation's boundary).
 - Judging the positions in hosts' heartbeat answers (`HostAnswer.fencing`): only
   activation and version 3 attestation answers are judged.
 - Rotating the authority anchor: records are verified against the configured anchor,
   so a new anchor would jam every log written under the old one. Anchor rotation is
   tracked with the ceremony work.
 - Clock-floor reset, key-rotation and site-restore ceremony payloads, enrolment and
-  pin-change records. Consumed request and recovery policy records are written (see
-  [fencing-recovery-requests.md](fencing-recovery-requests.md)), but nothing consumes a
-  request yet.
+  pin-change records.
 - Google Cloud Storage and Azure Blob backends; a transparency-log notary.
 - A decision on static credentials for release builds.
 - Qualification of MinIO, Ceph RGW or any appliance on real hardware.
