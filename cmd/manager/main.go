@@ -44,6 +44,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/controller"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
@@ -273,6 +274,11 @@ func main() {
 	flag.StringVar(&devFencingNamespace, fencing.DevFencingNamespaceFlagName, "",
 		devOnly+"Namespace of the leader-election Lease and the fencing authority objects (empty: the pod's namespace). "+
 			"Needs --"+fencing.DevFencingAuthorityFlagName+".")
+	var devRecoveryMaxPending int
+	flag.IntVar(&devRecoveryMaxPending, fencing.DevRecoveryMaxPendingFlagName, 0,
+		devOnly+"How many non-final fencing recovery requests per namespace are evaluated past the requester's authorisation "+
+			"(the oldest first; the others wait with reason TooManyRequests). 0: the default, 16; at most 1024. Needs --"+
+			fencing.DevFencingAuthorityFlagName+".")
 	var authorityLogFlags fencing.LogFlags
 	authorityLogFlags.Register(flag.CommandLine, devOnly)
 	var hostLedgerKeyDir, hostLedgerKeySecret string
@@ -459,6 +465,10 @@ func main() {
 		setupLog.Error(err, "invalid fencing authority flags")
 		os.Exit(1)
 	}
+	if err := fencing.CheckRecoveryMaxPending(devFencingAuthority, devRecoveryMaxPending); err != nil {
+		setupLog.Error(err, "invalid fencing authority flags")
+		os.Exit(1)
+	}
 	if err := fencing.CheckLogFlags(devFencingAuthority, authorityLogFlags); err != nil {
 		setupLog.Error(err, "invalid fencing authority flags")
 		os.Exit(1)
@@ -642,6 +652,9 @@ func main() {
 			os.Exit(1)
 		}
 		fencingManagerOptions(&mgrOptions, fencingLock)
+		// The recovery request kinds (v1alpha1) exist only with the fencing
+		// authority.
+		utilruntime.Must(infrav1alpha1.AddToScheme(scheme))
 		setupLog.Info("WARNING: the development fencing authority is enabled; this manager is not for production use",
 			"lease", fencingLock.Describe(), "identity", fencingLock.Identity())
 	}
@@ -763,6 +776,13 @@ func main() {
 			if pins, ok := hostAnswers.Trust.(*controller.PinsHostTrust); ok {
 				pins.Fencing = authority
 			}
+		}
+		// Recovery requests are evaluated (never carried out yet) when their
+		// CRDs are installed (the chart's fencing values install them).
+		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
+			devRecoveryMaxPending); err != nil {
+			setupLog.Error(err, "unable to set up fencing recovery requests")
+			os.Exit(1)
 		}
 	}
 

@@ -74,6 +74,19 @@ gen-crds: controller-gen ## Generate CRDs and put them in config/crd/bases
 	@echo "Generating CRDs..."
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook paths="./api/infra.virtrigaud.io/v1beta1" paths="./internal/controller/..." output:crd:artifacts:config=config/crd/bases
 	@echo "✅ CRDs generated in config/crd/bases/"
+	@$(MAKE) --no-print-directory gen-dev-crds
+
+# The v1alpha1 kinds (host-scoped fencing recovery requests and approvals) are
+# development-only: they are never in config/crd/bases or the chart's crds/
+# directory, which every install applies. Their CRDs are generated into the
+# chart's files/dev-crds/ and rendered from a template only with the
+# development fencing values (charts/virtrigaud/templates/fencing-recovery.yaml).
+DEV_CRD_DIR = charts/virtrigaud/files/dev-crds
+
+.PHONY: gen-dev-crds
+gen-dev-crds: controller-gen ## Generate the development-only v1alpha1 CRDs into the chart's files/dev-crds/
+	@rm -f $(DEV_CRD_DIR)/*.yaml
+	$(CONTROLLER_GEN) crd paths="./api/infra.virtrigaud.io/v1alpha1" output:crd:artifacts:config=$(DEV_CRD_DIR)
 
 .PHONY: gen-helm-crds
 gen-helm-crds: controller-gen ## Generate CRDs directly into Helm chart directory

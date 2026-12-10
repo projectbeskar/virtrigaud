@@ -364,9 +364,11 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
 
 ## Not implemented yet
 
-- **Recovery and restore ceremonies, and their request and approval resources**: a
-  Provider held for an authority-history reason stays held; an activation beyond the
-  agent's jump bound needs a re-enrolment.
+- **Recovery and restore ceremonies**: a Provider held for an authority-history reason
+  stays held; an activation beyond the agent's jump bound needs a re-enrolment. The
+  request and approval resources exist and are evaluated up to `Approved` (see
+  [Fencing recovery requests](fencing-recovery-requests.md)), but nothing carries out an
+  approved request.
 - Cancelling an inherited operation (held instead).
 - Operation receipts from a host in fencing mode: the manager verifies and records
   receipts of sends at grant version 2 only, so for a host in fencing mode no receipt is

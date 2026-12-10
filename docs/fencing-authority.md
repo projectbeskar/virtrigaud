@@ -299,6 +299,10 @@ not render the cluster-wide Lease rule (`create`, `get`, `list`, `update` on eve
 Lease) of the manager's role. There is no `delete` on Leases or ConfigMaps, no
 `list` and no `watch`: the authority objects are only read one by one, uncached.
 
+The same value also renders the fencing recovery request CRDs, their admission policy
+and the manager's grants to evaluate them: see
+[Fencing recovery requests](fencing-recovery-requests.md#rbac).
+
 With default values the chart's RBAC is unchanged. The kustomize leader-election
 Role (`config/rbac/leader_election_role.yaml`) no longer grants `delete` on Leases or
 ConfigMaps, in every build: client-go's Lease lock never deletes, and nothing else
@@ -385,7 +389,9 @@ Lease has lost its epoch annotations, and stays held until a restore ceremony.
   qualified log, no host is activated outside tests.
 - No restore ceremony: a Provider held by `eal_ahead`, `eal_behind`,
   `eal_ahead_uninitialised`, `authority_state_missing` or `authority_state_mismatch`
-  stays held.
+  stays held. Recovery requests can be filed and approved
+  ([Fencing recovery requests](fencing-recovery-requests.md)), but nothing carries
+  them out yet.
 - Retirement exists as an operation of the authority but nothing calls it yet:
   deleting a fencing Provider does not retire it.
 - The ceiling of about 3,000 fencing Providers per install (the Lease size limit).

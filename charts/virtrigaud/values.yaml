@@ -398,6 +398,21 @@ experimental:
     # Must be set to true together with enabled: an explicit statement that
     # the manager image is a development build. Rendering fails otherwise.
     developmentBuild: false
+    # Fencing recovery requests (development builds only): with
+    # fencing.enabled the chart also renders the infra.virtrigaud.io/v1alpha1
+    # FencingRecoveryRequest and FencingRecoveryApproval CRDs (from
+    # files/dev-crds/, never from crds/), the admission policy that seals
+    # them to their creators, the manager's grants to evaluate them, and the
+    # opt-in ClusterRoles virtrigaud-fencing-requester and
+    # virtrigaud-fencing-approver (bound to nobody). The CRDs are kept
+    # (helm.sh/resource-policy: keep) when uninstalling or turning fencing
+    # off, with every request and approval: delete them by hand to remove
+    # them. These names are cluster-wide: one such release per cluster.
+    # recoveryImpersonationCheck additionally grants the manager list on
+    # RBAC roles and bindings, so that it warns on each request when anyone
+    # besides system:masters can impersonate users. See
+    # docs/fencing-recovery-requests.md.
+    recoveryImpersonationCheck: false
     # External authority log (development builds only): an S3 bucket with
     # versioning and object lock that keeps each fencing Provider's signed,
     # hash-chained authority records outside etcd. Enabling it starts the

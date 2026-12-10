@@ -65,6 +65,7 @@ const (
 	hookAfterRevokeRecord
 	hookAfterRevokeEffect
 	hookAfterFailSafeEffect
+	hookHistoryFloorPatch
 )
 
 // errHookAbort is returned by a test hook to stop acquisition at a point, as
@@ -677,6 +678,7 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 	absorbable := head.Position == applied.Next() && sameInstall &&
 		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider ||
 			head.Kind == LogRecordCheckpoint && sameGeneration && !head.Unverified ||
+			(head.Kind == LogRecordRequestConsumed || head.Kind == LogRecordRecoveryPolicy) && sameGeneration ||
 			head.Kind == LogRecordRevokeHost && sameGeneration && (a.revocationEffect() != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))
 	if !absorbable && mutationOff(guardAbsorbOnlyOne) && applied.Less(head.Position) {
 		absorbable = true

@@ -179,7 +179,12 @@ of a well-formed record of its install and the named generation (see
 answer before it uses it.
 
 **Kinds this manager writes:** `genesis`, `reserve`, `checkpoint`, `revoke_host`,
-`retire_provider`. It reads any other defined kind as history it cannot absorb.
+`retire_provider`, and, for [fencing recovery requests](fencing-recovery-requests.md),
+`request_consumed` (a request's uid, spec digest and approver list, the requester
+first; a record naming fewer than two distinct people, or one person twice, does not
+verify) and `recovery_policy` (the recovery request policy's objects by uid and
+generation, and when it took force). It reads any other defined kind as history it
+cannot absorb.
 
 **Verification on every read:** the `SignedBlob` has no unknown field and the record
 body type; the signer certificate is a path-length-0 CA naming this install's
@@ -250,7 +255,10 @@ expire.
 A checkpoint record summarises the log up to the record before it: that record's
 position and digest, the highest counter reserved in this and every older
 incarnation, the highest authority generation, every revoked enrolment id (16 bytes
-each, ascending) and whether the Provider was retired. The manager writes one
+each, ascending), whether the Provider was retired, the uid of every consumed recovery
+request (ascending) and the newest recovery policy. A consumed request therefore stays
+consumed, and the policy in force stays known, after the records before the checkpoint
+expire. The manager writes one
 once 1,024 records follow the newest checkpoint (or the genesis), or once a record is
 stored at least 24 hours after it (both times on the store's clock, so a skewed
 manager clock moves nothing). A checkpoint is written like any record: the log first,
@@ -260,9 +268,9 @@ the newest checkpoint's summary for everything before it.
 
 ## Jams
 
-Only a checkpoint, reservation or revocation of the manager's own generation (and
-install) is absorbed one position ahead of the floor record; anything else holds the
-Provider (`eal_ahead`).
+Only a checkpoint, reservation, revocation, consumed request or recovery policy record
+of the manager's own generation (and install) is absorbed one position ahead of the
+floor record; anything else holds the Provider (`eal_ahead`).
 
 A jam holds the Provider (`eal_jammed`) until a ceremony, which is not implemented
 yet. The error says where and why, and whether a valid record version lies masked at
@@ -478,7 +486,10 @@ run yet**: no real object-lock store has been qualified.
 - Rotating the authority anchor: records are verified against the configured anchor,
   so a new anchor would jam every log written under the old one. Anchor rotation is
   tracked with the ceremony work.
-- Generation advances, ceremony, enrolment and pin-change records.
+- Generation advances, ceremony, enrolment and pin-change records. Consumed request
+  and recovery policy records are written (see
+  [fencing-recovery-requests.md](fencing-recovery-requests.md)), but nothing consumes a
+  request yet.
 - Google Cloud Storage and Azure Blob backends; a transparency-log notary.
 - A decision on static credentials for release builds.
 - Qualification of MinIO, Ceph RGW or any appliance on real hardware.

@@ -240,8 +240,8 @@ message EALApproval {
   bytes approval_digest = 2;
   // identity_digest is the SHA-256 digest of the 34 ASCII bytes
   // "virtrigaud.io/approver-identity/v1" and one zero byte, the 16-byte
-  // install_id, the approver's user name, one zero byte and the approver's
-  // user uid.
+  // install_id, then the approver's user name and user uid, each preceded
+  // by its length in bytes as a 4-byte big-endian number.
   bytes identity_digest = 3;
 }
 
@@ -278,6 +278,44 @@ message EALCheckpoint {
   repeated bytes revoked_enrolment_ids = 5;
   // provider_retired is set when the Provider has been retired.
   bool provider_retired = 6;
+  // consumed_request_uids are the request_uid values of every
+  // EAL_RECORD_KIND_REQUEST_CONSUMED record in this and every older
+  // incarnation, in ascending byte order, so that a consumed request stays
+  // consumed after the records before the checkpoint expire.
+  repeated string consumed_request_uids = 7;
+  // recovery_policy is the payload of the newest
+  // EAL_RECORD_KIND_RECOVERY_POLICY record before the checkpoint, if any.
+  RecoveryPolicy recovery_policy = 8;
+}
+
+// RecoveryPolicyObject is one admission or schema object of the recovery
+// request policy, as the manager observed it.
+message RecoveryPolicyObject {
+  // role is what the object is to the policy, from a closed set of
+  // lower-case words joined by underscores (for example "seal_policy").
+  string role = 1;
+  // name is the object's metadata.name.
+  string name = 2;
+  // uid is the object's metadata.uid.
+  string uid = 3;
+  // generation is the object's metadata.generation.
+  int64 generation = 4;
+}
+
+// RecoveryPolicy is the payload of an EAL_RECORD_KIND_RECOVERY_POLICY
+// record: the recovery request policy in force from effective_since on.
+message RecoveryPolicy {
+  // objects are the policy's objects, one per role, in ascending role
+  // order.
+  repeated RecoveryPolicyObject objects = 1;
+  // effective_since is when the policy took force. The first policy a
+  // Provider's log records takes force at the newest creation or change of
+  // its objects as the cluster recorded them. A later policy that differs
+  // from the recorded one takes force no earlier than that, than the
+  // manager's observation of the change, or than the previous record's
+  // effective_since. A recovery request or approval created at or before it
+  // is never acted on.
+  google.protobuf.Timestamp effective_since = 2;
 }
 
 // EALRecord is one record of the manager's external authority log for one
@@ -331,5 +369,7 @@ message EALRecord {
     GenerationAdvance generation_advance = 20;
     // checkpoint is the payload of a checkpoint.
     EALCheckpoint checkpoint = 21;
+    // recovery_policy is the payload of a recovery policy record.
+    RecoveryPolicy recovery_policy = 22;
   }
 }

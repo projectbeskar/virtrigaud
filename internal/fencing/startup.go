@@ -39,7 +39,24 @@ const (
 	// LeaderElectFlagName is the manager's leader-election flag, mandatory
 	// with fencing.
 	LeaderElectFlagName = "leader-elect"
+	// DevRecoveryMaxPendingFlagName caps the non-final recovery requests
+	// per namespace that are evaluated past authorisation
+	// (RecoveryReconciler.MaxPendingPerNamespace; 0 is the default).
+	DevRecoveryMaxPendingFlagName = "dev-fencing-recovery-max-pending-per-namespace"
 )
+
+// CheckRecoveryMaxPending refuses a recovery request cap without fencing,
+// or outside 0..MaxMaxPendingRecoveryRequests (0: the default,
+// DefaultMaxPendingRecoveryRequests).
+func CheckRecoveryMaxPending(enabled bool, n int) error {
+	switch {
+	case n != 0 && !enabled:
+		return fmt.Errorf("--%s needs --%s", DevRecoveryMaxPendingFlagName, DevFencingAuthorityFlagName)
+	case n < 0 || n > MaxMaxPendingRecoveryRequests:
+		return fmt.Errorf("--%s %d is outside 0..%d", DevRecoveryMaxPendingFlagName, n, MaxMaxPendingRecoveryRequests)
+	}
+	return nil
+}
 
 // Election timing of a fencing manager: controller-runtime's defaults,
 // stated so the lock's term-local guard counts the same lease duration.

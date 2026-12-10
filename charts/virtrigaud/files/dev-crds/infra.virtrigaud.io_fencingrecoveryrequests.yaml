@@ -1,0 +1,519 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: fencingrecoveryrequests.infra.virtrigaud.io
+spec:
+  group: infra.virtrigaud.io
+  names:
+    kind: FencingRecoveryRequest
+    listKind: FencingRecoveryRequestList
+    plural: fencingrecoveryrequests
+    shortNames:
+    - frr
+    singular: fencingrecoveryrequest
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.action
+      name: Action
+      type: string
+    - jsonPath: .spec.providerRef.name
+      name: Provider
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          FencingRecoveryRequest asks for a fencing recovery action (development
+          builds only). Its spec is immutable and sealed to its creator.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              FencingRecoveryRequestSpec is an immutable request for a fencing recovery
+              action on a Provider in the request's namespace.
+            properties:
+              action:
+                description: Action is what the request asks for.
+                enum:
+                - authority_restore
+                - clock_floor_reset
+                - wkey_rotate
+                - site_restore
+                - fence
+                - quarantine
+                - reenrol
+                - jump_approval
+                type: string
+              additionalProviders:
+                description: |-
+                  AdditionalProviders are the other Providers an installation-wide
+                  request covers (actions that advance the authority generation only).
+                  Each needs its own authorisation.
+                items:
+                  description: |-
+                    RecoveryAdditionalProvider names another Provider an installation-wide
+                    request covers.
+                  properties:
+                    name:
+                      description: Name is the Provider's name.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: Namespace is the Provider's namespace.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    uid:
+                      description: UID must equal the Provider's metadata.uid.
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  - uid
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - namespace
+                - name
+                x-kubernetes-list-type: map
+              excludedHosts:
+                description: |-
+                  ExcludedHosts are hosts an installation-wide action does not wait
+                  for; each completes when it next answers.
+                items:
+                  maxLength: 253
+                  type: string
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: set
+              hosts:
+                description: Hosts scope a host action (fence, quarantine, reenrol).
+                items:
+                  maxLength: 253
+                  type: string
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: set
+              notAfter:
+                description: |-
+                  NotAfter is when the request expires: after its creation and at most
+                  24 hours after it (enforced on create).
+                format: date-time
+                type: string
+              parameters:
+                description: |-
+                  Parameters parameterise the action: at most one member, the one that
+                  matches the action.
+                properties:
+                  authorityRestore:
+                    description: AuthorityRestore parameterises an authority_restore.
+                    properties:
+                      acknowledgeUnverifiedHead:
+                        description: |-
+                          AcknowledgeUnverifiedHead accepts restoring from an authority log
+                          head the manager cannot verify as current (the larger generation
+                          margin is then used).
+                        type: boolean
+                      expectedHead:
+                        description: |-
+                          ExpectedHead is the log head the operator expects the ceremony to
+                          start from.
+                        properties:
+                          digest:
+                            description: Digest is the record's SHA-256 digest (lower-case
+                              hex).
+                            pattern: ^[0-9a-f]{64}$
+                            type: string
+                          incarnation:
+                            description: Incarnation is the log incarnation.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          seq:
+                            description: Seq is the record's sequence number in the
+                              incarnation.
+                            format: int64
+                            minimum: 1
+                            type: integer
+                        required:
+                        - digest
+                        - incarnation
+                        - seq
+                        type: object
+                      suppliedRecord:
+                        description: |-
+                          SuppliedRecord is the last ceremony record signed by the authority,
+                          supplied by the operator when the log head cannot be read. It is
+                          verified, but never taken as current.
+                        format: byte
+                        maxLength: 16384
+                        type: string
+                    type: object
+                  clockFloorReset:
+                    description: ClockFloorReset parameterises a clock_floor_reset
+                      (required for it).
+                    properties:
+                      host:
+                        description: Host is the Host whose clock floor is reset.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      observedFloor:
+                        description: ObservedFloor is the clock floor the operator
+                          saw on the host.
+                        format: date-time
+                        type: string
+                    required:
+                    - host
+                    - observedFloor
+                    type: object
+                  jumpApproval:
+                    description: JumpApproval parameterises a jump_approval (required
+                      for it).
+                    properties:
+                      host:
+                        description: Host is the Host allowed one activation beyond
+                          its jump bound.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      targetCounter:
+                        description: TargetCounter is the epoch counter that activation
+                          may reach.
+                        format: int64
+                        minimum: 1
+                        type: integer
+                    required:
+                    - host
+                    - targetCounter
+                    type: object
+                  wkeyRotate:
+                    description: WKeyRotate parameterises a wkey_rotate.
+                    properties:
+                      suspectedSince:
+                        description: |-
+                          SuspectedSince is when the issuer key is suspected to have been
+                          exposed.
+                        format: date-time
+                        type: string
+                    type: object
+                type: object
+              providerRef:
+                description: ProviderRef names the target Provider, in the request's
+                  namespace.
+                properties:
+                  name:
+                    description: Name is the Provider's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              providerUID:
+                description: |-
+                  ProviderUID must equal the target Provider's metadata.uid, so a
+                  Provider deleted and re-created under the same name is not the
+                  target.
+                maxLength: 128
+                minLength: 1
+                type: string
+              reason:
+                description: |-
+                  Reason explains the request. It must not contain secrets: it is kept
+                  in the API server and its audit log.
+                maxLength: 1024
+                minLength: 1
+                type: string
+              requester:
+                description: |-
+                  Requester is the user filing the request; it must equal the creating
+                  user exactly.
+                properties:
+                  extra:
+                    additionalProperties:
+                      description: RecoveryExtraValue is the list of values of one
+                        extra authentication key.
+                      items:
+                        maxLength: 1024
+                        type: string
+                      maxItems: 64
+                      type: array
+                    description: |-
+                      Extra is the user's extra authentication information, exactly as the
+                      API server reports it (values in the same order).
+                    maxProperties: 32
+                    type: object
+                  groups:
+                    description: |-
+                      Groups are the user's groups, every one the API server reports
+                      (including system:authenticated).
+                    items:
+                      maxLength: 512
+                      type: string
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: set
+                  uid:
+                    description: UID is the user's uid, when the authenticator sets
+                      one.
+                    maxLength: 256
+                    type: string
+                  username:
+                    description: Username is the user's name.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                required:
+                - username
+                type: object
+              ticket:
+                description: Ticket references the change or incident record.
+                maxLength: 256
+                type: string
+            required:
+            - action
+            - notAfter
+            - providerRef
+            - providerUID
+            - reason
+            - requester
+            type: object
+            x-kubernetes-validations:
+            - message: spec is immutable
+              rule: self == oldSelf
+            - message: parameters.authorityRestore is only for authority_restore
+              rule: '!has(self.parameters) || !has(self.parameters.authorityRestore)
+                || self.action == ''authority_restore'''
+            - message: parameters.wkeyRotate is only for wkey_rotate
+              rule: '!has(self.parameters) || !has(self.parameters.wkeyRotate) ||
+                self.action == ''wkey_rotate'''
+            - message: parameters.clockFloorReset is required for clock_floor_reset
+                and only for it
+              rule: (has(self.parameters) && has(self.parameters.clockFloorReset))
+                == (self.action == 'clock_floor_reset')
+            - message: parameters.jumpApproval is required for jump_approval and only
+                for it
+              rule: (has(self.parameters) && has(self.parameters.jumpApproval)) ==
+                (self.action == 'jump_approval')
+            - message: fence, quarantine and reenrol need hosts
+              rule: '!(self.action in [''fence'', ''quarantine'', ''reenrol'']) ||
+                (has(self.hosts) && size(self.hosts) > 0)'
+            - message: additionalProviders is only for actions that advance the authority
+                generation
+              rule: '!has(self.additionalProviders) || size(self.additionalProviders)
+                == 0 || self.action in [''authority_restore'', ''clock_floor_reset'',
+                ''wkey_rotate'', ''site_restore'']'
+            - message: excludedHosts is only for actions that advance the authority
+                generation
+              rule: '!has(self.excludedHosts) || size(self.excludedHosts) == 0 ||
+                self.action in [''authority_restore'', ''clock_floor_reset'', ''wkey_rotate'',
+                ''site_restore'']'
+          status:
+            description: |-
+              FencingRecoveryRequestStatus is the manager's evaluation of a request.
+              Only the manager writes it, and it is informational: the manager derives
+              every decision again from the spec, the approvals, authorisation checks
+              and the authority log.
+            properties:
+              approvals:
+                description: Approvals are the approvals the manager evaluated.
+                items:
+                  description: RecoveryApprovalStatus is one approval the manager
+                    counted or refused.
+                  properties:
+                    approval:
+                      description: Approval is the approval's name.
+                      type: string
+                    counted:
+                      description: Counted reports whether the approval counts towards
+                        the request.
+                      type: boolean
+                    decision:
+                      description: Decision is the approval's decision.
+                      enum:
+                      - approve
+                      - reject
+                      type: string
+                    observedAt:
+                      description: ObservedAt is when the manager last evaluated it.
+                      format: date-time
+                      type: string
+                    reason:
+                      description: Reason says why an approval does not count.
+                      type: string
+                    username:
+                      description: Username is the approver's user name.
+                      type: string
+                  required:
+                  - approval
+                  - counted
+                  - decision
+                  - observedAt
+                  - username
+                  type: object
+                type: array
+              conditions:
+                description: Conditions are the request's conditions.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation the status describes.
+                format: int64
+                type: integer
+              observedProviderUIDs:
+                description: |-
+                  ObservedProviderUIDs are the uids of the Providers the request
+                  covers, as verified.
+                items:
+                  type: string
+                type: array
+              phase:
+                description: Phase is where the request stands.
+                enum:
+                - Pending
+                - Approved
+                - AwaitingIssuer
+                - Executing
+                - Completed
+                - Rejected
+                - Expired
+                - Failed
+                type: string
+              policy:
+                description: Policy is the recovery policy in force.
+                properties:
+                  effectiveSince:
+                    description: |-
+                      EffectiveSince is when the policy took force; requests and approvals
+                      created at or before it are never acted on.
+                    format: date-time
+                    type: string
+                  objects:
+                    description: Objects are the policy's objects.
+                    items:
+                      description: RecoveryPolicyObjectStatus is one object of the
+                        recovery policy in force.
+                      properties:
+                        generation:
+                          description: Generation is the object's metadata.generation.
+                          format: int64
+                          type: integer
+                        name:
+                          description: Name is the object's name.
+                          type: string
+                        role:
+                          description: Role is what the object is to the policy.
+                          type: string
+                        uid:
+                          description: UID is the object's metadata.uid.
+                          type: string
+                      required:
+                      - generation
+                      - name
+                      - role
+                      - uid
+                      type: object
+                    type: array
+                required:
+                - effectiveSince
+                type: object
+              specDigest:
+                description: |-
+                  SpecDigest is the SHA-256 digest (lower-case hex) of the request's
+                  spec that approvals must name.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,0 +1,60 @@
+# A fencing recovery request and an approval of it (development builds only:
+# the infra.virtrigaud.io/v1alpha1 kinds exist only when the chart is installed
+# with experimental.fencing.enabled and experimental.fencing.developmentBuild,
+# and only a development manager started with --dev-fencing-authority
+# evaluates them). See docs/fencing-recovery-requests.md.
+#
+# The manager evaluates the request up to Approved; nothing carries out an
+# approved request yet, so it stays Approved until notAfter.
+#
+# Before use, replace:
+#   - requester / approver: your own identity exactly as the API server reports
+#     it (kubectl auth whoami -o yaml): user name, uid (if any), every group
+#     (system:authenticated included) and extra. An admission policy refuses an
+#     object filed in anyone else's name, and ServiceAccounts may not file or
+#     approve at all.
+#   - providerRef / providerUID: the held fencing Provider in this namespace and
+#     its metadata.uid (kubectl get provider <name> -o jsonpath='{.metadata.uid}').
+#   - notAfter: after now and at most 24 hours from now.
+#   - requestRef.uid and specDigest of the approval: the request's metadata.uid
+#     and status.specDigest, once the manager has evaluated it.
+#
+# reason, ticket and comment are kept in the API server and its audit log:
+# never put a secret in them.
+---
+apiVersion: infra.virtrigaud.io/v1alpha1
+kind: FencingRecoveryRequest
+metadata:
+  name: restore-after-etcd-restore
+  namespace: tenant-a
+spec:
+  requester:
+    username: alice@example.com
+    groups:
+      - system:authenticated
+      - sre
+  action: authority_restore
+  providerRef:
+    name: ch
+  providerUID: 00000000-0000-0000-0000-000000000000
+  reason: etcd restored from the 02:00 snapshot; the Provider is held eal_ahead
+  ticket: CHG-1234
+  notAfter: "2030-01-01T00:00:00Z"
+---
+apiVersion: infra.virtrigaud.io/v1alpha1
+kind: FencingRecoveryApproval
+metadata:
+  name: restore-after-etcd-restore-bob
+  namespace: tenant-a
+spec:
+  approver:
+    username: bob@example.com
+    groups:
+      - system:authenticated
+      - sre-leads
+  requestRef:
+    name: restore-after-etcd-restore
+    uid: 00000000-0000-0000-0000-000000000001
+  specDigest: "0000000000000000000000000000000000000000000000000000000000000000"
+  decision: approve
+  comment: checked the restore runbook and the snapshot time

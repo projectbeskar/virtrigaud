@@ -236,6 +236,95 @@ const (
 	// verified is trusted only as one this authority applied, and never
 	// absorbed.
 	guardUnverifiedCheckpoint mutationGuard = "fencing-unverified-checkpoint"
+
+	// Recovery request history in the authority log.
+
+	// guardRecordApproverList: a consumed request record names at least
+	// two distinct people (the requester and an approver).
+	guardRecordApproverList mutationGuard = "fencing-record-approver-list"
+	// guardConsumedOnce: a request the log already records as consumed is
+	// never consumed again.
+	guardConsumedOnce mutationGuard = "fencing-consumed-once"
+	// guardConsumedFromCheckpoint: the consumed requests a checkpoint
+	// carries forward stay consumed.
+	guardConsumedFromCheckpoint mutationGuard = "fencing-consumed-from-checkpoint"
+	// guardPolicyContinuity: a recovery policy whose objects or
+	// generations differ from the newest recorded one is recorded anew.
+	guardPolicyContinuity mutationGuard = "fencing-policy-continuity"
+	// guardPolicyMonotone: a recorded recovery policy's effective time
+	// never moves back.
+	guardPolicyMonotone mutationGuard = "fencing-policy-monotone"
+	// guardHistoryCaughtUp: the recovery history is read only from a log
+	// whose head is at or after the floor record's applied position.
+	guardHistoryCaughtUp mutationGuard = "fencing-history-caught-up"
+
+	// Recovery request evaluation.
+
+	// guardRecoverySealCheck: no request is acted on while the seal policy
+	// or its binding is missing or not as expected.
+	guardRecoverySealCheck mutationGuard = "fencing-recovery-seal-check"
+	// guardRecoveryNoSystemIdentity: the manager refuses a system identity
+	// as requester or approver, and a system:masters member as approver,
+	// whatever admission let through.
+	guardRecoveryNoSystemIdentity mutationGuard = "fencing-recovery-no-system-identity"
+	// guardRecoveryNotAfter: a request past its notAfter, or whose notAfter
+	// is not within 24 hours after its creation, is never approved.
+	guardRecoveryNotAfter mutationGuard = "fencing-recovery-not-after"
+	// guardRecoveryProviderUID: every covered Provider must carry the uid
+	// the request names.
+	guardRecoveryProviderUID mutationGuard = "fencing-recovery-provider-uid"
+	// guardRecoveryCreatedAfterPolicy: a request or approval created at or
+	// before the recovery policy in force took force does not count.
+	guardRecoveryCreatedAfterPolicy mutationGuard = "fencing-recovery-created-after-policy"
+	// guardRecoveryConsumedCheck: a request any covered Provider's log
+	// records as consumed is rejected.
+	guardRecoveryConsumedCheck mutationGuard = "fencing-recovery-consumed-check"
+	// guardRecoverySARVerb: an authorisation asks for the action's own verb
+	// (approve for an approver), not a read.
+	guardRecoverySARVerb mutationGuard = "fencing-recovery-sar-verb"
+	// guardRecoverySAREveryProvider: the requester and each approver are
+	// authorised for every covered Provider, not only the first.
+	guardRecoverySAREveryProvider mutationGuard = "fencing-recovery-sar-every-provider"
+	// guardRecoveryApprovalBinding: an approval counts only for the request
+	// uid and spec digest it names.
+	guardRecoveryApprovalBinding mutationGuard = "fencing-recovery-approval-binding"
+	// guardRecoveryApproverDistinct: an approver is neither the requester
+	// nor an approver already counted (by user name or uid).
+	guardRecoveryApproverDistinct mutationGuard = "fencing-recovery-approver-distinct"
+	// guardRecoveryApprovalCount: a request needs the profile's number of
+	// approvals.
+	guardRecoveryApprovalCount mutationGuard = "fencing-recovery-approval-count"
+	// guardRecoveryRejectFinal: an authorised rejection rejects the request.
+	guardRecoveryRejectFinal mutationGuard = "fencing-recovery-reject-final"
+	// guardRecoverySealUpdate: the seal policy matches UPDATE and refuses
+	// any change of a spec, whatever the CRDs' own rules say.
+	guardRecoverySealUpdate mutationGuard = "fencing-recovery-seal-update"
+	// guardRecoverySealSameObjects: the seal policy and binding recorded in
+	// the recovery policy are the ones whose content was checked.
+	guardRecoverySealSameObjects mutationGuard = "fencing-recovery-seal-same-objects"
+	// guardRecoveryLocalAPIService: no request is acted on while the
+	// v1alpha1 APIService delegates to an aggregated server.
+	guardRecoveryLocalAPIService mutationGuard = "fencing-recovery-local-api-service"
+	// guardRecoveryRequesterDeniedFinal: a requester the authorizer denies
+	// is rejected for good, before any authority log access.
+	guardRecoveryRequesterDeniedFinal mutationGuard = "fencing-recovery-requester-denied-final"
+	// guardRecoveryPendingCap: at most the configured number of non-final
+	// requests per namespace reach the authority log.
+	guardRecoveryPendingCap mutationGuard = "fencing-recovery-pending-cap"
+	// guardRecoveryApprovalNotDeleting: an approval being deleted does not
+	// count.
+	guardRecoveryApprovalNotDeleting mutationGuard = "fencing-recovery-approval-not-deleting"
+	// guardConsumedRecordFresh: a consumed record is built only from a
+	// fresh evaluation, never from a request's status.
+	guardConsumedRecordFresh mutationGuard = "fencing-consumed-record-fresh"
+	// guardHistoryAbsorbFirst: a recovery history append absorbs a
+	// one-ahead record first and never appends past an unabsorbed head of
+	// a Provider that is not held.
+	guardHistoryAbsorbFirst mutationGuard = "fencing-history-absorb-first"
+	// guardRecordRequestFieldsOnlyConsumed: a request uid, spec digest or
+	// approval list on a record of another kind than request_consumed is
+	// refused.
+	guardRecordRequestFieldsOnlyConsumed mutationGuard = "fencing-record-request-fields-only-consumed"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -254,5 +343,13 @@ func mutationGuards() []mutationGuard {
 		guardRevokedFailClosed, guardAbsorbRevokeNeedsEffect, guardNoUpkeepInGrace,
 		guardHostPositionHold, guardLogGenerationIsIncarnation, guardLogGenerationMonotone, guardLogCheckpointContent,
 		guardLogCheckpointHead, guardRevokedHeadCaughtUp, guardPositionAheadBound,
-		guardLogNoInstanceRole, guardQualifyBackoff, guardUnverifiedCheckpoint}
+		guardLogNoInstanceRole, guardQualifyBackoff, guardUnverifiedCheckpoint,
+		guardRecordApproverList, guardConsumedOnce, guardConsumedFromCheckpoint, guardPolicyContinuity,
+		guardPolicyMonotone, guardHistoryCaughtUp,
+		guardRecoverySealCheck, guardRecoveryNoSystemIdentity, guardRecoveryNotAfter, guardRecoveryProviderUID,
+		guardRecoveryCreatedAfterPolicy, guardRecoveryConsumedCheck, guardRecoverySARVerb, guardRecoverySAREveryProvider,
+		guardRecoveryApprovalBinding, guardRecoveryApproverDistinct, guardRecoveryApprovalCount, guardRecoveryRejectFinal,
+		guardRecoverySealUpdate, guardRecoverySealSameObjects, guardRecoveryLocalAPIService, guardRecoveryRequesterDeniedFinal,
+		guardRecoveryPendingCap, guardRecoveryApprovalNotDeleting, guardConsumedRecordFresh, guardHistoryAbsorbFirst,
+		guardRecordRequestFieldsOnlyConsumed}
 }
