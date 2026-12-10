@@ -25,6 +25,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -199,11 +200,17 @@ func (x *RestoreExecutor) moveAuthority(ctx context.Context, w *restoreWorld, g 
 // moveFloor raises t's floor record to generation g (or creates it, for a
 // restored Provider without one), recording the ceremony time.
 func (x *RestoreExecutor) moveFloor(ctx context.Context, t ceremonyTarget, g uint64, at string) error {
-	a := x.Authority
-	f, err := a.obj.readFloor(ctx, t.p.UID)
+	f, err := x.Authority.obj.readFloor(ctx, t.p.UID)
 	if err != nil {
 		return err
 	}
+	return x.moveFloorFrom(ctx, t, g, at, f)
+}
+
+// moveFloorFrom is moveFloor from the floor record f as read: the write
+// tests every field it read.
+func (x *RestoreExecutor) moveFloorFrom(ctx context.Context, t ceremonyTarget, g uint64, at string, f floorRecord) error {
+	a := x.Authority
 	issued := f.issued
 	if t.restored {
 		issued = max(issued, t.issued)
@@ -260,6 +267,13 @@ func (x *RestoreExecutor) moveLease(ctx context.Context, targets []ceremonyTarge
 	if err != nil {
 		return fmt.Errorf("read the Lease: %w", err)
 	}
+	return x.moveLeaseFrom(ctx, targets, g, lease)
+}
+
+// moveLeaseFrom is moveLease from the Lease as read: the write tests the
+// holder, this term's nonce and the resourceVersion read.
+func (x *RestoreExecutor) moveLeaseFrom(ctx context.Context, targets []ceremonyTarget, g uint64, lease *coordinationv1.Lease) error {
+	a := x.Authority
 	lv, err := viewLease(lease, "")
 	if err != nil {
 		return err

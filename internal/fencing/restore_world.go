@@ -468,7 +468,7 @@ func (x *RestoreExecutor) plan(ctx context.Context, r client.Reader, w *restoreW
 		if ahead, ok := x.Authority.provenHostPosition(p.UID); ok {
 			known = max(known, ahead.Incarnation)
 		}
-		if x.HostEvidence != nil {
+		if x.HostEvidence != nil && !mutationOff(guardExecGenerationAboveEvidence) {
 			hw, err := x.HostEvidence.HighestAckedCounter(ctx, p.UID)
 			if err != nil {
 				return pl, fmt.Errorf("read the acknowledged counters of Provider %s: %w", p.UID, err)
@@ -503,7 +503,7 @@ func (x *RestoreExecutor) counterFloor(ctx context.Context, w *restoreWorld, p P
 	if v, err := viewLease(w.lease, p.UID); err == nil && v.hasEpoch {
 		hi = max(hi, v.epoch)
 	}
-	if x.HostEvidence != nil && !mutationOff(guardExecFloorAboveEvidence) {
+	if x.HostEvidence != nil {
 		hw, err := x.HostEvidence.HighestAckedCounter(ctx, p.UID)
 		if err != nil {
 			return 0, fmt.Errorf("read the acknowledged counters of Provider %s: %w", p.UID, err)

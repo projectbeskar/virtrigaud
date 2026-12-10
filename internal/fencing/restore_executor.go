@@ -634,6 +634,10 @@ func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan,
 			return rr.fail(err), false
 		}
 		pending = pending || !opened
+		if v := pl.verdicts[p.UID]; !opened && !pl.margin && !v.current && !mutationOff(guardExecCurrentAtOpen) {
+			return rr.fail(fmt.Errorf("Provider %s/%s's log head is no longer verified current (%s), and generation %d takes no "+
+				"margin; file a new request", p.Namespace, p.Name, v.reason, g)), false
+		}
 	}
 	if consumed == nil && pending {
 		consumed = consumedFromLogs(w)
@@ -667,11 +671,6 @@ func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan,
 		}
 		if opened {
 			continue
-		}
-		v := pl.verdicts[p.UID]
-		if !pl.margin && !v.current && !mutationOff(guardExecCurrentAtOpen) {
-			return rr.fail(fmt.Errorf("Provider %s/%s's log head is no longer verified current (%s), and generation %d takes no "+
-				"margin; file a new request", p.Namespace, p.Name, v.reason, g)), false
 		}
 		floor, err := x.counterFloor(ctx, w, p, g, pl.supplied)
 		if err != nil {

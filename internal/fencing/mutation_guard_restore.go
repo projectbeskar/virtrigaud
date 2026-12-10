@@ -45,9 +45,9 @@ const (
 	// guardExecMarginWhenUnverified: the generation margin is taken when a
 	// restored head is not verified current.
 	guardExecMarginWhenUnverified mutationGuard = "fencing-exec-margin-when-unverified"
-	// guardExecFloorAboveEvidence: a new counter floor lies above every
-	// counter a host acknowledged.
-	guardExecFloorAboveEvidence mutationGuard = "fencing-exec-floor-above-evidence"
+	// guardExecGenerationAboveEvidence: the new generation lies above the
+	// region of every counter a host acknowledged.
+	guardExecGenerationAboveEvidence mutationGuard = "fencing-exec-generation-above-evidence"
 	// guardExecReplayRevocations: every enrolment a restored log revokes
 	// (any version) is retired.
 	guardExecReplayRevocations mutationGuard = "fencing-exec-replay-revocations"
@@ -90,7 +90,7 @@ const (
 func restoreMutationGuards() []mutationGuard {
 	return []mutationGuard{guardTailRevocationsCarried, guardTailAckRange, guardCeremonyHold, guardSurveyMaskedUnverified,
 		guardSurveyNoncurrentMax, guardOpenPastJamTailsBelow, guardExecVerdictApplied, guardExecMarginWhenUnverified,
-		guardExecFloorAboveEvidence, guardExecReplayRevocations, guardExecFloorTests, guardExecLeaseTests,
+		guardExecGenerationAboveEvidence, guardExecReplayRevocations, guardExecFloorTests, guardExecLeaseTests,
 		guardExecAPIServiceLocal, guardExecAPIServiceSettled, guardExecAPIServiceSameRV, guardExecOthersHealthy,
 		guardExecUnverifiedAcknowledged, guardExecCertBinding, guardExecCertKeyMatchesCustody, guardExecCertOnce,
 		guardExecCurrentAtOpen}
