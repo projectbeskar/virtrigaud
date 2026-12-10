@@ -60,8 +60,9 @@ type ImageRef struct {
 	URL string
 	// Digest is the SHA-256 of the source bytes.
 	Digest [sha256.Size]byte
-	// Format is the source format (raw; qcow2 needs the confined converter,
-	// which comes later).
+	// Format is the source format: raw, or qcow2, which the image cache
+	// converts to raw through the confined converter and refuses
+	// (IMAGE_FORMAT_UNSUPPORTED) when none is configured.
 	Format cache.Format
 }
 
@@ -492,7 +493,10 @@ type Options struct {
 	// QuotaMaxBytes is the largest hard limit the helper sets for one
 	// binding (its configuration's per-binding maximum); a binding that
 	// would need more is refused as an invalid request. 0 means no check
-	// here (the helper still refuses).
+	// here: the helper still refuses a limit over its maximum, and that
+	// refusal comes back as QUOTA_UNAVAILABLE, which is retryable, so a
+	// grow over the maximum is then held for retry instead of refused for
+	// good. Set it from the helper configuration.
 	QuotaMaxBytes uint64
 	// LabelFor returns the categories of a VM's label (the Key's Type is
 	// ignored: the binding directory gets label.TypeVMDir and its files

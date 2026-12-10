@@ -47,7 +47,12 @@ type Image struct {
 	Size uint64
 	// Digest is the source digest.
 	Digest [sha256.Size]byte
-	// Format is the source format.
+	// Format is the SOURCE format, part of the entry's key; it never says
+	// how to open File. File is always a raw image: a qcow2 source was
+	// converted, and its bytes are raw and guest-controlled (they may even
+	// look like a qcow2 or another format's header). Every consumer opens
+	// File, and every disk made from it, explicitly as raw: never as qcow2,
+	// never with format probing or auto-detection.
 	Format Format
 
 	release func()
@@ -81,7 +86,7 @@ func (i *Image) Close() error {
 // when w's Reacquire fails its error is joined.
 func (c *Cache) Acquire(ctx context.Context, req Request, w Waiter) (*Image, error) {
 	fc, ok := req.Format.code()
-	if !ok || !req.Format.supported() {
+	if !ok || !req.Format.supported(c.o.Converter != nil) {
 		return nil, fail(ReasonFormatUnsupported, "")
 	}
 	m, err := c.o.Fetcher.Match(req.URL)
@@ -448,6 +453,12 @@ type pub struct {
 	req   Request
 	// flight is the key of the download that runs the publish.
 	flight string
+	// helper is set once a conversion helper may have been spawned for the
+	// operation: its leaf is killed before the staging is removed.
+	helper bool
+	// rawDigest is the digest of the raw image published (the source
+	// digest of a raw image, the hash of a converted one).
+	rawDigest []byte
 }
 
 // publish downloads, verifies and publishes one image (the internal cache
@@ -540,6 +551,42 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 	if err != nil {
 		return c.failBeforePublishing(ctx, p, tmp, err)
 	}
+	// A qcow2 image is converted to raw now, still on the publish's own
+	// context: an abandonment, the publish deadline or a shutdown stops the
+	// conversion (the runner kills its helper leaf), and the staging is
+	// discarded (or, at a shutdown, left to recovery, which kills the leaf
+	// again before it removes anything).
+	img := part
+	p.rawDigest = req.Digest[:]
+	if req.Format == FormatQCOW2 {
+		out, err := c.convertImage(ctx, p, dir)
+		if err != nil {
+			return c.failBeforePublishing(ctx, p, tmp, err)
+		}
+		defer func() { _ = out.Close() }()
+		// Agent-only before anything else touches or records it (no ACL,
+		// nothing for the group or others, the agent's, one link): the
+		// helper workload's slot uid could reach it while it ran.
+		if err := c.agentOnly(out); err != nil {
+			return c.failBeforePublishing(ctx, p, tmp, err)
+		}
+		// The converted image's own digest, which the publishing record
+		// and the entry hold and the scrub checks. It is read while the
+		// publish can still be cancelled: hashing a large sparse image
+		// takes minutes, and a cancellation here is an ordinary discard
+		// before the publishing record.
+		if c.h.beforeHash != nil {
+			c.h.beforeHash(func() { fl.cancel(errAbandoned) })
+		}
+		hctx := ctx
+		if guard.Off(guard.CacheHashBeforeDetach) {
+			hctx = context.WithoutCancel(ctx)
+		}
+		if p.rawDigest, err = hashImage(hctx, out); err != nil {
+			return c.failBeforePublishing(ctx, p, tmp, err)
+		}
+		img = out
+	}
 	// The body is complete and verified: from here on the publish is not
 	// abandoned and finishes on a bounded context of its own. A
 	// cancellation now would strand a complete image in cache/tmp with its
@@ -564,31 +611,38 @@ func (c *Cache) publish(ctx context.Context, fl *flight) error {
 	if c.crashAt("publish-streamed") {
 		return errCrashed
 	}
-	if err := fsx.Rename(dir, partName, dir, imageName, fsx.RenameNoReplace); err != nil {
-		return c.failBeforePublishing(ctx, p, tmp, err)
+	if img == part {
+		if err := fsx.Rename(dir, partName, dir, imageName, fsx.RenameNoReplace); err != nil {
+			return c.failBeforePublishing(ctx, p, tmp, err)
+		}
 	}
 	stamp := stampPrefix + p.op
 	// The stamp first: setting a user attribute needs write permission on
 	// the inode, which the read-only mode takes away.
-	if err := part.SetXattr(StampXattr, []byte(stamp)); err != nil {
+	if err := img.SetXattr(StampXattr, []byte(stamp)); err != nil {
 		return c.failBeforePublishing(ctx, p, tmp, err)
 	}
-	if err := part.Chmod(imageMode); err != nil {
+	if err := img.Chmod(imageMode); err != nil {
 		return c.failBeforePublishing(ctx, p, tmp, err)
 	}
-	if err := c.syncPoint(part, guard.CacheSyncImage); err != nil {
+	if err := c.syncPoint(img, guard.CacheSyncImage); err != nil {
 		return c.failBeforePublishing(ctx, p, tmp, err)
 	}
 	if err := c.syncPoint(dir, guard.CacheSyncTmpOp); err != nil {
 		return c.failBeforePublishing(ctx, p, tmp, err)
 	}
-	st, err := part.Statx()
+	st, err := img.Statx()
 	if err != nil {
 		return c.failBeforePublishing(ctx, p, tmp, err)
 	}
+	size := n
+	if img != part {
+		size = uint64(st.Size) // #nosec G115 -- a size is not negative
+	}
 	p.rec.SubStep = pb.StorageSubStep_STORAGE_SUB_STEP_PUBLISHING
 	p.rec.Target.SizeBytes = n
-	p.rec.StagedIdentity = []*pb.StorageFileIdentity{{Name: imageName, Ino: st.Ino, BtimeNs: uint64(st.Btime.UnixNano()), Stamp: stamp, Size: n}} // #nosec G115 -- after 1970
+	p.rec.RawSha256 = p.rawDigest
+	p.rec.StagedIdentity = []*pb.StorageFileIdentity{{Name: imageName, Ino: st.Ino, BtimeNs: uint64(st.Btime.UnixNano()), Stamp: stamp, Size: size}} // #nosec G115 -- after 1970
 	if err := c.commit(ctx, "publish-publishing", func(tx *journal.Tx) error { return storage.PutInternalOp(tx, id, p.rec) }); err != nil {
 		if guard.Off(guard.CachePublishingCommitCleanup) {
 			return fail(ReasonInternal, "")
@@ -701,8 +755,16 @@ func (c *Cache) publishRename(ctx context.Context, root *fsx.Root, tmp *fsx.File
 // verified on use).
 func (c *Cache) commitDone(ctx context.Context, p *pub) error {
 	id := p.rec.GetStagedIdentity()[0]
+	raw := p.rawDigest
+	if raw == nil {
+		raw = p.rec.GetTarget().GetDigest()
+	}
+	source := p.rec.GetTarget().GetSizeBytes()
+	if source == 0 {
+		source = id.GetSize()
+	}
 	entry := &pb.StorageCacheEntry{State: pb.StorageCacheState_STORAGE_CACHE_STATE_PUBLISHED,
-		RawSha256: p.rec.GetTarget().GetDigest(), RawSize: id.GetSize(), SourceSize: id.GetSize(),
+		RawSha256: raw, RawSize: id.GetSize(), SourceSize: source,
 		File:      &pb.StorageFileIdentity{Name: imageName, Ino: id.GetIno(), BtimeNs: id.GetBtimeNs(), Stamp: id.GetStamp(), Size: id.GetSize()},
 		PublishOp: p.id, LastUsedUnix: c.o.Now().Unix()}
 	p.rec.SubStep = pb.StorageSubStep_STORAGE_SUB_STEP_DONE
@@ -752,6 +814,19 @@ func (c *Cache) failBeforePublishing(ctx context.Context, p *pub, tmp *fsx.File,
 	}
 	dctx, cancel := c.detached(ctx)
 	defer cancel()
+	if p.helper && !guard.Off(guard.StorageHelperKillFirst) {
+		// A conversion helper may still hold the staging's files: kill its
+		// leaf, and wait until it is empty, before anything is removed. A
+		// kill that fails leaves the staging and the open intent to
+		// recovery, which kills first again.
+		if err := c.killHelper(dctx, p.id); err != nil {
+			c.o.Log.Error(err, "image cache conversion helper not killed; the staging is left to recovery", "pool", p.pool, "op", p.op)
+			if reason.Sub == SubSuperseded {
+				return nil
+			}
+			return reason
+		}
+	}
 	if tmp == nil {
 		root, err := c.o.Pools.Root(p.pool, false)
 		if err != nil {

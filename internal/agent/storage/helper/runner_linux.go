@@ -56,9 +56,12 @@ limitations under the License.
 //
 // Before anything runs, the runner refuses a qcow2 source whose header names
 // a backing file or an external data file (ErrSourceRefused): qemu-img would
-// open those by path. The convert profile also disables the backing chain
-// and Landlock refuses any open beyond the passed files, so this is the
-// first of three controls, and the only one that reports a clear reason.
+// open those by path. It also refuses an encrypted image (a crypt method
+// other than none), a header marked dirty or corrupt, or one with an
+// incompatible feature bit qemu does not know. The convert
+// profile also disables the backing chain and Landlock refuses any open
+// beyond the passed files, so this is the first of three controls, and the
+// only one that reports a clear reason.
 //
 // A runner exists only next to the real fence. Recovery kills an
 // operation's helper leaf before it removes anything a helper may have
@@ -384,18 +387,25 @@ func (r *runner) files(s spec, req Request) ([]*os.File, []fileInfo, error) {
 // The qcow2 header fields the source check reads (big-endian; version 3
 // adds the feature bit fields).
 const (
-	qcow2Magic          = 0x514649fb // "QFI\xfb"
-	qcow2HeaderV2Bytes  = 72
-	qcow2HeaderV3Bytes  = 104
-	qcow2BackingOffset  = 8  // u64 backing_file_offset
-	qcow2BackingSize    = 16 // u32 backing_file_size
-	qcow2Incompatible   = 72 // u64 incompatible_features (version 3)
-	qcow2ExternalData   = 1 << 2
-	qcow2MinVersion     = 2
-	qcow2MaxVersion     = 3
-	qcow2VersionOffset  = 4
-	qcow2MagicOffset    = 0
-	qcow2SourceFormatID = "qcow2"
+	qcow2Magic         = 0x514649fb // "QFI\xfb"
+	qcow2HeaderV2Bytes = 72
+	qcow2HeaderV3Bytes = 104
+	qcow2BackingOffset = 8  // u64 backing_file_offset
+	qcow2BackingSize   = 16 // u32 backing_file_size
+	qcow2CryptMethod   = 32 // u32 crypt_method (0: none)
+	qcow2Incompatible  = 72 // u64 incompatible_features (version 3)
+	qcow2ExternalData  = 1 << 2
+	// qcow2Dirty and qcow2Corrupt are the dirty and corrupt incompatible
+	// bits; qcow2KnownIncompatible are every bit qemu knows (dirty, corrupt,
+	// external data, compression type, extended L2).
+	qcow2Dirty             = 1 << 0
+	qcow2Corrupt           = 1 << 1
+	qcow2KnownIncompatible = 0x1f
+	qcow2MinVersion        = 2
+	qcow2MaxVersion        = 3
+	qcow2VersionOffset     = 4
+	qcow2MagicOffset       = 0
+	qcow2SourceFormatID    = "qcow2"
 )
 
 // checkSource refuses a qcow2 source that is not a qcow2 image of a known
@@ -418,12 +428,18 @@ func (r *runner) checkSource(format string, src *os.File) error {
 	switch {
 	case v < qcow2MinVersion || v > qcow2MaxVersion:
 		return fmt.Errorf("%w: qcow2 version %d", ErrSourceRefused, v)
+	case binary.BigEndian.Uint32(h[qcow2CryptMethod:]) != 0:
+		return fmt.Errorf("%w: the image is encrypted", ErrSourceRefused)
 	case binary.BigEndian.Uint64(h[qcow2BackingOffset:]) != 0 || binary.BigEndian.Uint32(h[qcow2BackingSize:]) != 0:
 		return fmt.Errorf("%w: the image names a backing file", ErrSourceRefused)
 	case v == qcow2MaxVersion && n < qcow2HeaderV3Bytes:
 		return fmt.Errorf("%w: a truncated qcow2 version 3 header", ErrSourceRefused)
 	case v == qcow2MaxVersion && binary.BigEndian.Uint64(h[qcow2Incompatible:])&qcow2ExternalData != 0:
 		return fmt.Errorf("%w: the image keeps its data in an external data file", ErrSourceRefused)
+	case v == qcow2MaxVersion && binary.BigEndian.Uint64(h[qcow2Incompatible:])&^qcow2KnownIncompatible != 0:
+		return fmt.Errorf("%w: an incompatible feature qemu does not know", ErrSourceRefused)
+	case v == qcow2MaxVersion && binary.BigEndian.Uint64(h[qcow2Incompatible:])&(qcow2Dirty|qcow2Corrupt) != 0:
+		return fmt.Errorf("%w: the image is marked dirty or corrupt", ErrSourceRefused)
 	}
 	return nil
 }

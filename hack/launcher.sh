@@ -234,10 +234,11 @@ cmd_test() {
 	rm -rf "${dir}"
 	build_test "${dir}"
 	run_c_and_go_tests "${dir}" -v
-	# The storage runner end to end: a stand-in helper spawns this test build,
-	# which runs the static qemu-img (skips without it).
-	VRTG_LAUNCHER_TEST_DIR="${dir}" go test -count=1 -tags "${TAG}" -v -run '^TestRunQemuImgEndToEnd$' \
-		./internal/agent/storage/helper/
+	# The storage runner and the image cache's qcow2 conversion end to end: a
+	# stand-in helper spawns this test build, which runs the static qemu-img
+	# (skips without it).
+	VRTG_LAUNCHER_TEST_DIR="${dir}" go test -count=1 -tags "${TAG}" -v -run '^(TestRunQemuImgEndToEnd|TestQcow2CacheEndToEnd)$' \
+		./internal/agent/storage/helper/ ./internal/agent/storage/cache/
 }
 
 # The mutations: name, the macros it defines, and the tests that must notice

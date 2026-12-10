@@ -21,6 +21,7 @@ package cache
 import (
 	"context"
 	"crypto/sha256"
+	"os"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -34,12 +35,14 @@ import (
 // Format is an image's source format.
 type Format string
 
-// The formats. Only raw images are published; qcow2 needs the confined
-// conversion helper, which comes later.
+// The formats. Raw images are published as downloaded; qcow2 images are
+// converted to raw through the confined converter (Options.Converter), and
+// refused when none is configured.
 const (
 	// FormatRaw is a raw disk image.
 	FormatRaw Format = "raw"
-	// FormatQCOW2 is a qcow2 image (refused for now).
+	// FormatQCOW2 is a qcow2 image, converted to raw before it is published
+	// (refused without a converter).
 	FormatQCOW2 Format = "qcow2"
 )
 
@@ -65,9 +68,29 @@ func formatOf(c byte) (Format, bool) {
 	return "", false
 }
 
-// supported reports whether images of the format can be published.
-func (f Format) supported() bool {
-	return f == FormatRaw || guard.Off(guard.CacheFormatCheck)
+// supported reports whether images of the format can be published: raw
+// always, qcow2 only with a converter.
+func (f Format) supported(converter bool) bool {
+	return f == FormatRaw || (f == FormatQCOW2 && converter) || guard.Off(guard.CacheFormatCheck)
+}
+
+// Converter is the confined image converter (qcow2 to raw): qemu-img run as
+// a helper workload in a per-operation helper leaf (*helper.Converter
+// satisfies it). An error for which an ImageRefused() bool method in its
+// chain answers true refuses the image itself; any other error is a failure
+// of the converter.
+type Converter interface {
+	// Info runs the pre-check of the qcow2 source src (read-only,
+	// agent-owned, mode 0600, on pool) for the operation op and returns
+	// the image's virtual size, at most maxVirtual.
+	Info(ctx context.Context, op [16]byte, pool string, src *os.File, maxVirtual uint64) (uint64, error)
+	// Convert converts src into out (read-write, agent-owned, mode 0600,
+	// pre-sized to size). On any error the output is discarded.
+	Convert(ctx context.Context, op [16]byte, pool string, src, out *os.File, size uint64) error
+	// Kill kills the operation's helper leaf, waits until it is empty and
+	// removes it: with a nil error no helper process of the operation
+	// remains, and what it wrote may be removed.
+	Kill(ctx context.Context, op [16]byte) error
 }
 
 // Request names the image a requester needs in a pool's cache.
@@ -153,6 +176,12 @@ const (
 	DefaultLowWatermarkPercent = 5
 	// DefaultScrubBytesPerSecond is the deep scrub's read rate.
 	DefaultScrubBytesPerSecond = 50 << 20
+	// DefaultMaxVirtualBytes caps the virtual size of a converted image
+	// (256 GiB): above common cloud images' virtual sizes (a few GiB to
+	// tens of GiB; a VM's root disk grows beyond its image at create), and
+	// small enough that the output reservation a conversion takes stays a
+	// fraction of a typical pool.
+	DefaultMaxVirtualBytes uint64 = 256 << 30
 )
 
 // Options configure a Cache.
@@ -164,6 +193,16 @@ type Options struct {
 	// Fetcher downloads images; its allow-list decides what may be
 	// fetched.
 	Fetcher *Fetcher
+	// Converter converts qcow2 images to raw; nil refuses qcow2 images
+	// (IMAGE_FORMAT_UNSUPPORTED). Recovery also kills, through it, the
+	// helper of a conversion a crash interrupted before it removes what the
+	// conversion wrote; without it such an operation is left open (the
+	// pool's recovery fails) rather than cleaned up behind a helper that may
+	// still run.
+	Converter Converter
+	// MaxVirtualBytes caps the virtual size of a converted image; 0 means
+	// DefaultMaxVirtualBytes.
+	MaxVirtualBytes uint64
 	// AgentUID is the agent's user id, the owner of every cache file; a
 	// negative value means the effective uid.
 	AgentUID int

@@ -1550,9 +1550,11 @@ registered pool.
 
 **Who fetches.** The agent downloads images itself, in process, with Go's
 HTTP client and no helper. A request names the pool, the source URL, the
-SHA-256 digest of the source bytes and the format. Only raw images are
-accepted for now; `qcow2` (and every other format) is refused with
-`IMAGE_FORMAT_UNSUPPORTED`.
+SHA-256 digest of the source bytes and the format. Raw images are published
+as downloaded. `qcow2` images are accepted only when the agent runs the host
+helpers (`--dev-host-helper=storage`), which give the cache its confined
+converter (see **qcow2 images** below); otherwise `qcow2` is
+refused with `IMAGE_FORMAT_UNSUPPORTED`, as is every other format.
 
 **Image source allow-list.** Default deny: a URL is fetched only when it
 matches an entry. An entry is structured, never a string prefix:
@@ -1725,9 +1727,78 @@ path.
 switched off (`hack/agent-mutation.sh`); a static test checks that every fsync
 of the package goes through a named durability point.
 
+**qcow2 images.** With a converter configured (`cache.Options.Converter`,
+built by the agent with `--dev-host-helper=storage` from the
+[helper workload runner](#the-helper-workload-runner-development-builds)), a
+`qcow2` request runs the same publish operation, keyed by (source digest,
+`qcow2`), with these steps between the verified download and the publish:
+
+1. the pre-check: `qemu-img info` on `source.part` through the runner. The
+   runner first refuses a header that names a backing file or an external
+   data file, is encrypted (a crypt method other than none), is marked dirty
+   or corrupt, or has an incompatible feature bit qemu does not know; the
+   JSON answer (at most 1 MiB, never logged) is then read into fixed fields,
+   by exact key only (an object with a key that is not lower case is
+   refused), and refused for any backing key, an external data file,
+   encryption, a corrupt or dirty image, a cluster size that is not a power
+   of two from 512 bytes to 2 MiB, or a virtual size of zero or above the
+   cap. The cap is the storage configuration's `maxVirtualBytes` (at least
+   1 MiB, at most 16 TiB, the convert profile's output limit), 256 GiB when
+   unset: above common cloud images' virtual sizes (a root disk grows past
+   its image at create), and small enough that the output reservation of
+   step 2 stays a fraction of a pool. A refusal, or qemu-img's own non-zero
+   exit when nothing else went wrong in the run, is
+   `IMAGE_FORMAT_UNSUPPORTED`; a non-zero exit joined with a host fault (the
+   runner's `ErrACLResidue` or `ErrFileChanged`, a leaf that could not be
+   killed or released) is the host's failure, `CACHE_INTERNAL`, logged as
+   an error;
+2. the output's virtual size is reserved beyond the download's reservation
+   (`INSUFFICIENT_SPACE` when the pool cannot hold it);
+3. `image.raw` is created agent-only (`0600`), pre-sized to the virtual size,
+   and `qemu-img convert` writes it through the runner (its size cap is the
+   virtual size); `source.part` is then removed;
+4. the publish-time check, on the output's own descriptor: no access or
+   default ACL, no group or other permission, owned by the agent, one link
+   (the slot uid of the workload could reach the file while it ran);
+5. the image is hashed while the publish can still be cancelled (a
+   cancellation is an ordinary discard), then stamped, made `0400` and
+   fsynced as a raw image is; the publishing record holds the raw digest,
+   and the entry records the raw image's own digest and size (and the
+   source's size), so hits and the deep scrub check the converted bytes.
+
+The entry's format (and a binding's READY image format) is the *source*
+format. The published file, and every disk cloned from it, is always raw:
+a converted image's bytes are raw and guest-controlled, so any consumer must
+open them explicitly as raw, never as qcow2 and never with format probing.
+No separate published-format field was added (the published format is
+always raw); `cache.Image.Format` and `ready.Image.Format` say so.
+
+The conversion runs on the publish's own context: abandonment, the publish
+deadline and a shutdown stop it (the runner kills its helper leaf). Any
+failure (the runner's `ErrACLResidue` or `ErrFileChanged` included) discards
+the staging, but only after the operation's helper leaf was killed through
+the real fence and found empty; a kill that fails leaves the staging and the
+open intent to recovery. Recovery kills the helper leaf of every open publish
+whose record is not a raw image before it removes, quarantines or rolls
+forward anything; without a converter it removes nothing and the pool's
+recovery fails (it is retried). A roll-forward of a converted image hashes
+the file it verified against its identity and publishes it only when the
+hash matches the raw digest of the publishing record (journal field
+`StorageOp.raw_sha256`); otherwise the staging is quarantined and the
+publish ends not performed. Guards: `storage-helper-kill-first`,
+`cache-converted-acl-check`, `cache-convert-reserves-output`,
+`convert-virtual-size-cap`, `convert-refusal-sole-error`,
+`cache-hash-before-detach`, `cache-roll-forward-raw-digest` and
+`cache-format-check`. The unit tests use a
+fake converter; `TestQcow2CacheEndToEnd` converts a qcow2 image made by the
+static qemu-img through the cache with the real runner and the launcher's
+test build (`make test-launcher`). An agent killed during a long conversion
+on a real host (its leaf killed by the next start's recovery, no deleted
+files held open on the pool, the space returned) is not shown yet.
+
 **Not implemented yet.**
 
-- `qcow2` images (the confined conversion helper) and every other format.
+- Formats other than raw and `qcow2`.
 - Authenticated sources: headers and credentials are not supported, so every
   source is public and an entry may serve every tenant. When authenticated
   sources arrive, a hit must not bypass the source's authorisation.
@@ -2125,6 +2196,7 @@ or others, at most 64 KiB, no unknown member):
   "profile": "standard",
   "imageSources": [{"id": "mirror", "host": "mirror.example.org", "pathPrefix": "/images/"}],
   "maxImageBytes": 0,
+  "maxVirtualBytes": 0,
   "vmUIDBase": 200000,
   "vmUIDCount": 100000,
   "adminSocket": "/run/virtrigaud-agent/admin.sock"
@@ -2237,7 +2309,13 @@ and each create (and grow) reads the mount table again, so a pool remounted
 with `pqnoenforce` or without `prjquota` gets no new quota. A binding that
 already has a project id is not grown while its mount does not enforce
 project quotas (`QUOTA_UNAVAILABLE`, whatever the profile): once enforcement
-came back, a disk grown without a raised limit would fail its writes. The
+came back, a disk grown without a raised limit would fail its writes. A grow
+the recorded limit already covers raises nothing and is not refused (for
+example the record of an online grow whose limit was raised before the
+VMM's resize). The bindings check the per-binding maximum themselves only
+when `binding.Options.QuotaMaxBytes` is set (the agent sets it from the
+helper configuration); with 0 the helper's refusal of a limit over its
+maximum comes back as the retryable `QUOTA_UNAVAILABLE`. The
 helper checks too: it refuses to set a limit on a mount that does not
 enforce project quotas (`UNSUPPORTED_HOST`, `quota_not_enforced`), so a
 limit is never reported set where it would bound nothing.
@@ -2300,9 +2378,9 @@ workload onto a pool unless the VM scope watcher verified the scope and
 found it ordered after that pool's mount unit (a pool added after the scope
 was created is refused until the scope is re-created), and unless every file
 of the workload is on that pool's device (the named pool is not taken on
-trust). The local storage builds such a gate (`SpawnGate`), but nothing in
-the agent runs a helper workload yet: the image converter that will use the
-runner is not wired, so no spawn goes through the gate today.
+trust). The local storage builds such a gate (`SpawnGate`), and the image
+cache's qcow2 converter is built only with it (and the real fence), so
+every conversion workload goes through it.
 
 **Not yet shown on a real host.** The quota and label lifecycle runs in unit
 tests with fake helpers only. Real project quotas on XFS and ext4 (new files
@@ -3283,7 +3361,8 @@ The agent's client (`internal/agent/hostsup/client`) offers `ReserveSlot`,
 caller's, after the client checked that it is a pidfd of the process the
 answer names) and `Wait`. The
 [helper workload runner](#the-helper-workload-runner-development-builds)
-calls them; the agent daemon does not run the runner yet.
+calls them; the agent daemon runs the runner, for the image cache's qcow2
+conversions, with `--dev-host-helper=storage`.
 
 ### The scope watcher and the real fence (development builds)
 
@@ -3308,8 +3387,9 @@ runner (`internal/agent/storage/helper`) can be built only next to the real
 fence (`helper.New` takes `*vmmfence.Scope`): the default fence's helper kill
 succeeds without doing anything, which is true only while no runner exists.
 The fence also gives the runner the verified scope generation its spawn and
-leaf verbs take. The agent daemon does not run the watcher, the real fence
-or the runner yet; it keeps the development fence.
+leaf verbs take. With `--dev-host-helper=storage` the agent daemon runs the
+watcher and builds the real fence for the image cache's converter (and its
+recovery kills); the bindings keep the development fence.
 
 **Before the agent runs the scope.** The wiring of the watcher and the
 real fence into the agent daemon is a later change. It must:
@@ -3652,9 +3732,10 @@ convert, the pre-sized output (`O_RDWR`) and its size cap. Both files must
 be regular, owned by the agent, single-linked, of a mode with no group or
 other permission, and not the same file; anything else, or a parameter
 outside the profile, is `ErrBadRequest`. A qcow2 source that is not a qcow2
-image of version 2 or 3, or whose header names a backing file or an external
-data file, is `ErrSourceRefused` (qemu-img would open either by path). Both
-refusals come before the helper is asked anything.
+image of version 2 or 3, whose header names a backing file or an external
+data file (qemu-img would open either by path), is encrypted, is marked
+dirty or corrupt, or has an incompatible feature bit qemu does not know, is
+`ErrSourceRefused`. Both refusals come before the helper is asked anything.
 
 **The slot ACL lifecycle.** qemu-img's reopen of `/proc/self/fd/N` is a
 fresh permission check with the slot uid's credentials, and the files are
@@ -3704,6 +3785,18 @@ stand-in helper that spawns the launcher's test build with the static
 qemu-img (`make test-launcher`). The `vmm` role's own tests spawn the
 qemu-img-convert profile and check that its readiness sample compares the
 running workload's status and limits with the profile's.
+
+**The converter.** `helper.NewConverter` builds, like `helper.New`, only with
+the `vmm` client, a pool gate and the real fence. `Info` runs the info
+workload and parses its JSON (`ParseInfo`; the refusals are listed under
+qcow2 images in [the image cache](#image-cache-development-builds)) into the
+virtual size; `Convert` runs the convert workload into the pre-sized output; `Kill` kills the operation's
+helper leaf through the fence (which reads the leaf again itself) and then
+removes it with `REMOVE_LEAF`. An error for which `helper.ImageRefused` is
+true refuses the image (a refused header or description, qemu-img's own
+non-zero exit as the run's only failure); any other error, a non-zero exit
+joined with a residue, size change or leaf failure included, is a failure
+of the converter.
 
 ## Host key signer
 

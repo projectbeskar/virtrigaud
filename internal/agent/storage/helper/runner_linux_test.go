@@ -624,14 +624,27 @@ func qcow2Header(v uint32, backing uint64, incompatible uint64) []byte {
 	return h
 }
 
+// withCrypt sets a header's crypt_method.
+func withCrypt(h []byte, method uint32) []byte {
+	binary.BigEndian.PutUint32(h[32:], method)
+	return h
+}
+
 // TestRunRefusesSourceHeader: a source that is not a qcow2 image of a known
-// version, or whose header names a backing file or an external data file, is
-// refused before the helper is asked anything.
+// version, whose header names a backing file or an external data file, is
+// encrypted (a crypt method other than none), is marked dirty or corrupt, or
+// has an incompatible feature bit qemu does not know, is refused before the
+// helper is asked anything.
 func TestRunRefusesSourceHeader(t *testing.T) {
 	for name, header := range map[string][]byte{
 		"backing file":        qcow2Header(3, 0x200, 0),
 		"backing file (v2)":   qcow2Header(2, 0x200, 0),
 		"external data file":  qcow2Header(3, 0, qcow2ExternalData),
+		"dirty":               qcow2Header(3, 0, qcow2Dirty),
+		"corrupt":             qcow2Header(3, 0, qcow2Corrupt),
+		"unknown feature":     qcow2Header(3, 0, 1<<5),
+		"encrypted (AES)":     withCrypt(qcow2Header(3, 0, 0), 1),
+		"encrypted (LUKS v2)": withCrypt(qcow2Header(2, 0, 0), 2),
 		"version 4":           qcow2Header(4, 0, 0),
 		"not qcow2":           []byte("this is a raw image, not a qcow2 one ......................................................."),
 		"truncated v3 header": qcow2Header(3, 0, 0)[:80],
