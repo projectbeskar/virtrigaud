@@ -624,16 +624,25 @@ in the operation store (record version 3), committed as described there.
   never raises it, and suspended time earns nothing. The periodic tick never moves the
   anchor, so no credit is lost to rounding; it keeps the current floor as the starting
   floor of the next boot and commits it once a minute of raw time. A restart in the same
-  boot keeps the anchor; a new boot anchors at the committed floor and earns nothing for
-  the downtime.
+  boot keeps the anchor; a new boot anchors at the committed floor at the raw clock when
+  the floor opens, and earns nothing for the downtime or for the boot's time before the
+  agent started.
+- **Saves and catch-ups.** Every committed catch-up raises a catch-up sequence in the
+  record. A periodic save carries the sequence of the state it was taken from, so a save
+  taken before a catch-up committed is refused by the store as stale and the catch-up's
+  record stays; the floor does not fail, and the next save writes the current state.
 - **Verification.** Every grant certificate is verified at the later of the wall clock
   and the floor, computed when the grant is verified. A floor ahead of the wall clock by
   more than 5 minutes still refuses every grant (`clock_floor_ahead`).
-- **Unset until corroborated.** A new enrolment's floor is unset (grants verify at the
-  wall clock). The host refuses an attestation that would leave it unset
-  (`CLOCK_UNCORROBORATED`), so no host in fencing mode is attested without a floor. A
-  floor kept under the identity-mode rules (a store re-enrolled from identity mode)
-  opens as a set floor.
+- **Unset, or never corroborated, until corroborated.** A new enrolment's floor is
+  unset (grants verify at the wall clock). A floor kept under the identity-mode rules (a
+  store re-enrolled in place from identity mode) opens set, so it still protects
+  verification, but marked never corroborated in the record. The host refuses an
+  attestation that would leave the floor unset or never corroborated
+  (`CLOCK_UNCORROBORATED`), so no host in fencing mode is attested without a
+  corroborated floor; the mark clears only with the committed catch-up of a fresh,
+  agreeing attestation, which raises a carried-over floor to the target whatever the
+  budget (never lowering it).
 - **Catch-up.** Only an accepted version 3 attestation or time synchronisation moves the
   anchor, each bound to a challenge the host issued (the challenge records the raw and
   wall clocks when it was issued). It corroborates only when it arrives within five
@@ -641,7 +650,8 @@ in the operation store (record version 3), committed as described there.
   clock at the challenge less five minutes and that wall clock plus the raw time since
   plus five minutes, and within five minutes of the wall clock now. Then the floor rises
   towards the earlier of the wall clock and `issued_at` plus five minutes: an unset
-  floor is set there; a set floor rises by at most its budget, which refills one for one
+  floor is set there, a never-corroborated one raised there; a set floor rises by at
+  most its budget, which refills one for one
   with credited uptime while the floor is set, is capped at seven days, and never refills
   with downtime. The catch-up is committed in the same transaction as the attestation or
   time synchronisation; a refused grant changes nothing.
@@ -673,7 +683,9 @@ Mutation guards: `clock-floor-verify-at-feff`, `clock-floor-derate`,
 `clock-floor-tick-no-rebase`, `clock-floor-no-wall-raise`, `clock-catch-up-fresh`,
 `clock-catch-up-agree`, `clock-catch-up-budget`, `clock-budget-cap`,
 `clock-corroboration-overdue`, `clock-uncorroborated-first`, `clock-catch-up-committed`,
-`time-sync-epoch-fenced`, `time-sync-challenge-purpose`.
+`time-sync-epoch-fenced`, `time-sync-refuses-attest-challenge`,
+`attest-refuses-time-challenge`, `clock-floor-stale-save-benign`,
+`clock-migrated-uncorroborated`, `clock-no-downtime-credit`, `clock-merge-never-lower`.
 
 Residuals of this build: the first catch-up of an enrolment is not budget-bounded, so a
 host and a manager whose clocks are wrong together at that moment set the floor wrong;

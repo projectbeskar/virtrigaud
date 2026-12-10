@@ -209,14 +209,18 @@ manager-signed grant corroborates. The manager provides those corroborations:
   manager's clock, checked against the challenge the host issued. The host refuses an
   attestation that would leave its floor unset (`CLOCK_UNCORROBORATED`): a first
   attestation whose `issued_at` disagrees with the host's wall clock by more than five
-  minutes. The driver logs the refusal and challenges again later; fix the clock that is
+  minutes, and likewise the first attestation after the host was re-enrolled in place
+  from identity mode (its carried-over floor has never been corroborated). The driver logs the refusal and challenges again later; fix the clock that is
   wrong (the host's, or the manager's).
 - **Hourly, by time synchronisation.** For each host that has activated the term's epoch
   and read every inherited page, the attestation driver asks for a challenge of purpose
   `TIME` (with the fencing state), then sends a `GRANT_KIND_TIME_SYNC` grant at grant
   version 3 under the term's epoch, naming the challenge, issued at the manager's clock,
-  and verifies the signed answer. An applied one defers the next by an hour; anything
-  else is retried after a minute. The host refuses a grant at another epoch
+  and verifies the signed answer. An applied one defers the next by an hour; after one
+  that does not apply the host waits 1, 2, 4, 8, then at most 15 minutes (an applied one
+  resets the wait). Time synchronisations draw on a token bucket of their own (10 a
+  second, burst 20), so a manager whose clock every host refuses does not starve
+  activations. The host refuses a grant at another epoch
   (`STALE_EPOCH`, `EPOCH_NOT_ACTIVATED`), below its minimum generation, or for a
   challenge that is not an outstanding `TIME` challenge; it answers
   `CLOCK_UNCORROBORATED`, and raises an alarm, when the challenge was held more than
@@ -224,7 +228,8 @@ manager-signed grant corroborates. The manager provides those corroborations:
 - **`ClockCorroborationOverdue`.** A host whose floor has had no applied corroboration
   for three hours, or whose fencing state reports the `clock_corroboration_overdue`
   alarm, is in this condition: it is logged once per episode and counted by the gauge
-  `virtrigaud_fencing_clock_corroboration_overdue_hosts`. Grants still verify on such a
+  `virtrigaud_fencing_clock_corroboration_overdue_hosts`, recomputed at most every 30
+  seconds from the driver's steps, also while the Provider is held. Grants still verify on such a
   host; its protection against a rolled-back clock is only as good as its lagging floor.
   Alert on the gauge.
 
@@ -314,7 +319,8 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   `adoption-until-verified`, `ack-never-lowered`, `ack-current-enrolment`,
   `rekey-no-mode-downgrade`, `fencing-no-epoch-hold`, `fencing-authority-grants-v3`,
   `activation-pacing-at-term`, `adoption-check-at-activated`, `adoption-refusal-bound`,
-  `time-sync-term-epoch`, `time-sync-applied-only`, `clock-overdue-host-alarm`;
+  `time-sync-term-epoch`, `time-sync-applied-only`, `clock-overdue-host-alarm`,
+  `time-sync-own-bucket`, `time-sync-backoff`;
 - fencing authority: `fencing-log-grace-bound`, `fencing-log-grace-applied`,
   `fencing-floor-draw-committed`, `fencing-no-acquire-in-grace`;
 - host answer verifier: `answer-fencing-mode`, `answer-fencing-echo`,

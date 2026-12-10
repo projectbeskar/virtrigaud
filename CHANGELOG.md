@@ -5,6 +5,44 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-11 10:00] - Clock floor of hosts in fencing mode: review fixes to saves racing catch-ups, carried-over floors and time synchronisation pacing (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/clockfloor/corroborated.go`, `corroborated_floor.go`, `memstore.go`, `internal/agent/daemon/floorstore.go`: A periodic save that raced a catch-up failed the clock floor for good.
+  - Records of the corroborated rules carry a catch-up sequence, raised by every committed catch-up.
+  - The store refuses a save whose sequence is below the stored one as a stale snapshot (`CheckReplace`, `ErrStaleSnapshot`) and keeps the stored record; the floor treats that refusal as benign.
+  - Holding the save lock across a catch-up was rejected because it can deadlock: a store's first attestation commits the floor from inside the attestation.
+- `internal/agent/clockfloor/corroborated_floor.go`, `internal/agent/server/authority.go`: A floor carried over from the identity-mode rules (a store re-enrolled in place) opened as a set floor and skipped the first-attestation rule.
+  - It now opens set but marked never corroborated, persisted in the record.
+  - The host refuses an attestation that would leave it so (`CLOCK_UNCORROBORATED`).
+  - Its first fresh, agreeing catch-up raises it to the target whatever the budget, never lowering it, and clears the mark in the same commit.
+- `internal/controller/host_fencing_time.go`, `host_ledger_driver.go`: Time synchronisations drew on the activation token bucket and retried every minute indefinitely.
+  - They have their own traffic class and bucket (10/s, burst 20).
+  - After an attempt that does not apply, a host waits 1, 2, 4, 8, then at most 15 minutes; an applied one resets the wait.
+- `internal/controller/host_fencing_time.go`: The `ClockCorroborationOverdue` gauge and log are recomputed from the driver's steps at most every 30 seconds, so they keep moving while the Provider is held.
+- `internal/agent/clockfloor/corroborated_floor.go`: A catch-up plan's result reports the floor as merged over the stored record.
+
+### Changed
+- `internal/agent/internal/guard/guard.go`, `internal/controller/mutation_guard.go`: Guards.
+  - `time-sync-challenge-purpose` is split into `attest-refuses-time-challenge` and `time-sync-refuses-attest-challenge`.
+  - New agent guards: `clock-floor-stale-save-benign`, `clock-migrated-uncorroborated`, `clock-no-downtime-credit`, `clock-merge-never-lower`.
+  - New manager guards: `time-sync-own-bucket`, `time-sync-backoff`.
+  - Each is killed by its tests.
+- `docs/per-host-agent-development.md`, `docs/fencing-activation.md`: The stale-save rule, the never-corroborated mark of a carried-over floor, time synchronisation pacing and the gauge.
+
+### Why
+The security review of the clock floor change found three should-fix defects:
+- a save racing a catch-up could leave a host refusing every grant until restart;
+- an in-place re-enrolment skipped the corroboration of the first attestation;
+- a wrong manager clock could starve activations.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-10 18:00] - Clock floor of hosts in fencing mode: corroborated catch-ups and hourly time synchronisation (development builds only)
 **Author:** @wrkode (William Rizzo)
 
