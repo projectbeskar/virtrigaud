@@ -67,6 +67,21 @@ const (
 	// guardRecordCurrentGeneration: the sidecar signs records only with the
 	// current (highest certified) generation's issuer key.
 	guardRecordCurrentGeneration mutationGuard = "custody-record-current-generation"
+	// guardRecordPreviousOnlyCertifies: the generation before the current
+	// one signs only the record of the current generation's issuer
+	// certification.
+	guardRecordPreviousOnlyCertifies mutationGuard = "custody-record-previous-only-certifies"
+	// guardReloadSameAuthority: a reload is refused when the keys name
+	// another anchor, trust domain or install, or lack a generation the
+	// sidecar held.
+	guardReloadSameAuthority mutationGuard = "custody-reload-same-authority"
+	// guardLoadIssuerChecked: the manager uses a generation's issuer only
+	// after checking that it verifies to its pinned anchor and names that
+	// generation of its authority.
+	guardLoadIssuerChecked mutationGuard = "custody-load-issuer-checked"
+	// guardGrantKeyDroppedFirst: moving to a new generation drops the old
+	// grant key before a new one is asked for.
+	guardGrantKeyDroppedFirst mutationGuard = "custody-grant-key-dropped-first"
 )
 
 // mutationGuards lists every custody mutation guard.
@@ -74,5 +89,6 @@ func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardUnknownRequestField, guardKeyCurve, guardPeerUID, guardIssuerUnderAnchor,
 		guardLeafKeyMatch, guardLeafChainCheck, guardRenewAtHalfLife, guardPreflightRefusal, guardRoundTimeout,
 		guardPeerUIDRequired, guardRecordInputShape, guardRecordSignatureCheck,
-		guardRecordCurrentGeneration}
+		guardRecordCurrentGeneration, guardRecordPreviousOnlyCertifies, guardReloadSameAuthority, guardLoadIssuerChecked,
+		guardGrantKeyDroppedFirst}
 }

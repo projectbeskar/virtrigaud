@@ -39,6 +39,11 @@ const (
 	// generation issuer's key in its record role (POST RecordSignRequest,
 	// RecordSignResponse).
 	PathAuthorityRecords = "/v1/authority-records"
+	// PathReload loads the issuer keys again (POST, no body,
+	// GenerationsResponse): the manager asks for it once the ceremony
+	// principal added a generation's issuer to the custody, so the new
+	// generation is used without a restart.
+	PathReload = "/v1/reload"
 )
 
 // Grant-key lifetime and renewal.

@@ -82,24 +82,9 @@ var errAuthorityInput = errors.New("not an authority record signature input")
 // record signer checks it before it signs, so the issuer key's record role
 // signs nothing else.
 func CheckAuthorityRecordInput(input, installID []byte, generation uint64) error {
-	rest, ok := bytes.CutPrefix(input, []byte(AuthorityDomainSeparator))
-	if !ok || len(rest) < 2 {
-		return fmt.Errorf("%w: no authority domain separator", errAuthorityInput)
-	}
-	n := int(binary.BigEndian.Uint16(rest))
-	rest = rest[2:]
-	if n != len(BodyTypeEALRecord) || len(rest) < n+4 || string(rest[:n]) != BodyTypeEALRecord {
-		return fmt.Errorf("%w: the body type is not %s", errAuthorityInput, BodyTypeEALRecord)
-	}
-	rest = rest[n:]
-	bl := binary.BigEndian.Uint32(rest)
-	body := rest[4:]
-	if uint64(bl) != uint64(len(body)) || len(body) == 0 || len(body) > MaxAuthorityRecordBytes {
-		return fmt.Errorf("%w: the body length does not match", errAuthorityInput)
-	}
-	rec, err := DecodeAuthorityRecord(body)
+	rec, err := AuthorityRecordOfInput(input)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errAuthorityInput, err)
+		return err
 	}
 	switch {
 	case !bytes.Equal(rec.GetInstallId(), installID):
@@ -109,6 +94,42 @@ func CheckAuthorityRecordInput(input, installID []byte, generation uint64) error
 			rec.GetAuthorityGeneration(), generation)
 	}
 	return nil
+}
+
+// AuthorityRecordOfInput decodes the record a signature input frames
+// (AuthorityRecordSignatureInput), checked as DecodeAuthorityRecord checks
+// it, without binding it to an install or a generation.
+func AuthorityRecordOfInput(input []byte) (*providerv1.EALRecord, error) {
+	rest, ok := bytes.CutPrefix(input, []byte(AuthorityDomainSeparator))
+	if !ok || len(rest) < 2 {
+		return nil, fmt.Errorf("%w: no authority domain separator", errAuthorityInput)
+	}
+	n := int(binary.BigEndian.Uint16(rest))
+	rest = rest[2:]
+	if n != len(BodyTypeEALRecord) || len(rest) < n+4 || string(rest[:n]) != BodyTypeEALRecord {
+		return nil, fmt.Errorf("%w: the body type is not %s", errAuthorityInput, BodyTypeEALRecord)
+	}
+	rest = rest[n:]
+	bl := binary.BigEndian.Uint32(rest)
+	body := rest[4:]
+	if uint64(bl) != uint64(len(body)) || len(body) == 0 || len(body) > MaxAuthorityRecordBytes {
+		return nil, fmt.Errorf("%w: the body length does not match", errAuthorityInput)
+	}
+	rec, err := DecodeAuthorityRecord(body)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errAuthorityInput, err)
+	}
+	return rec, nil
+}
+
+// CertifiesGeneration reports whether input frames an issuer_certified
+// record of generation g's issuer (the one record an issuer key of the
+// generation before g still signs while a ceremony records g's
+// certification).
+func CertifiesGeneration(input []byte, g uint64) bool {
+	rec, err := AuthorityRecordOfInput(input)
+	return err == nil && rec.GetKind() == providerv1.EALRecordKind_EAL_RECORD_KIND_ISSUER_CERTIFIED &&
+		rec.GetIssuerCertified().GetGeneration() == g
 }
 
 // DecodeAuthorityRecord decodes body strictly as an EALRecord and checks the

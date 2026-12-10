@@ -127,3 +127,11 @@ func (c *Client) SignAuthorityRecord(ctx context.Context, g uint64, input []byte
 	err := c.do(ctx, http.MethodPost, PathAuthorityRecords, nil, RecordSignRequest{Generation: g, Input: input}, &out)
 	return out, err
 }
+
+// Reload asks the sidecar to load its issuer keys again and returns the
+// generations it then holds.
+func (c *Client) Reload(ctx context.Context) (GenerationsResponse, error) {
+	var out GenerationsResponse
+	err := c.do(ctx, http.MethodPost, PathReload, nil, struct{}{}, &out)
+	return out, err
+}

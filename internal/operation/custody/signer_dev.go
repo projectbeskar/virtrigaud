@@ -27,6 +27,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -85,6 +86,8 @@ type grantKey struct {
 	leaf     *x509.Certificate
 	issuer   *x509.Certificate
 	obtained time.Time
+	// generation is the generation it was certified under.
+	generation uint64
 }
 
 // Signer is the manager's operation-grant signer under custody: it holds a
@@ -101,10 +104,16 @@ type Signer struct {
 	anchors     *x509.CertPool
 	trustDomain string
 	installID   []byte
-	generation  uint64
 
-	mu      sync.Mutex
-	current *grantKey
+	mu sync.Mutex
+	// generation is the generation whose issuer certifies the grant keys,
+	// and recordGen the one whose issuer signs authority log records; a
+	// restore ceremony moves the record generation first (its records
+	// are written before any grant at the new generation) and the grant
+	// generation last.
+	generation uint64
+	recordGen  uint64
+	current    *grantKey
 }
 
 // Compile-time assertions: a Signer signs grants, authenticates intents and
@@ -152,16 +161,132 @@ func NewSigner(ctx context.Context, cfg SignerConfig) (*Signer, error) {
 	pool := x509.NewCertPool()
 	pool.AddCert(anchor)
 	s := &Signer{cfg: cfg, now: now, anchor: anchor, anchors: pool, trustDomain: gens.TrustDomain,
-		installID: append([]byte(nil), gens.InstallID...), generation: g}
-	if err := s.checkIssuer(issuer, now()); err != nil {
+		installID: append([]byte(nil), gens.InstallID...), generation: g, recordGen: g}
+	if err := s.checkIssuer(issuer, g, now()); err != nil {
 		return nil, fmt.Errorf("custody signer: generation %d: %w", g, err)
 	}
 	return s, nil
 }
 
+// grantGen is the generation whose issuer certifies grant keys.
+func (s *Signer) grantGen() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.generation
+}
+
+// RecordGeneration is the generation whose issuer signs authority log
+// records.
+func (s *Signer) RecordGeneration() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recordGen
+}
+
+// ErrGenerationNotHeld reports a generation the authority signer does not
+// hold, even after reloading its keys.
+var ErrGenerationNotHeld = errors.New("the authority signer holds no issuer of that generation")
+
+// IssuerCertificate returns generation g's issuer certificate as the
+// authority signer holds it, asking the signer to reload its keys first
+// when it does not hold g yet (the ceremony principal just added it). The
+// issuer must verify to the pinned anchor and name generation g of this
+// signer's authority.
+func (s *Signer) IssuerCertificate(ctx context.Context, g uint64) (*x509.Certificate, error) {
+	cctx, cancel := s.callContext(ctx)
+	defer cancel()
+	gens, err := s.cfg.Client.Generations(cctx)
+	if err != nil {
+		return nil, fmt.Errorf("custody signer: %w", err)
+	}
+	if !slices.Contains(gens.Generations, g) {
+		if gens, err = s.cfg.Client.Reload(cctx); err != nil {
+			return nil, fmt.Errorf("custody signer: reload the issuer keys: %w", err)
+		}
+		if !slices.Contains(gens.Generations, g) {
+			return nil, fmt.Errorf("custody signer: generation %d: %w", g, ErrGenerationNotHeld)
+		}
+	}
+	chain, err := s.cfg.Client.Chain(cctx, g)
+	if err != nil {
+		return nil, fmt.Errorf("custody signer: %w", err)
+	}
+	issuer, err := x509.ParseCertificate(chain.Issuer)
+	if err != nil {
+		return nil, fmt.Errorf("custody signer: generation %d's issuer does not parse", g)
+	}
+	if !mutationOff(guardLoadIssuerChecked) {
+		anchor, err := x509.ParseCertificate(chain.Anchor)
+		if err != nil || !anchor.Equal(s.anchor) {
+			return nil, fmt.Errorf("custody signer: generation %d comes with another anchor", g)
+		}
+		if err := s.checkIssuer(issuer, g, s.now()); err != nil {
+			return nil, fmt.Errorf("custody signer: generation %d: %w", g, err)
+		}
+	}
+	return issuer, nil
+}
+
+// UseRecordGeneration makes authority log records signed by generation g's
+// issuer (loaded and checked as IssuerCertificate does).
+func (s *Signer) UseRecordGeneration(ctx context.Context, g uint64) error {
+	if _, err := s.IssuerCertificate(ctx, g); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.recordGen = g
+	s.mu.Unlock()
+	return nil
+}
+
+// UseGrantGeneration moves grant keys to generation g: the current grant
+// key is dropped first (nothing is signed under the old generation any
+// more), then a key certified under g's issuer is obtained. When that fails
+// the signer holds no key until the grant-key loop obtains one at g.
+func (s *Signer) UseGrantGeneration(ctx context.Context, g uint64) error {
+	if _, err := s.IssuerCertificate(ctx, g); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if !mutationOff(guardGrantKeyDroppedFirst) {
+		s.current = nil
+	}
+	s.generation = g
+	cur := s.current
+	s.mu.Unlock()
+	if cur != nil && cur.issuer != nil {
+		if name, err := grantverify.CertAuthorityName(cur.issuer, ""); err == nil && name.Generation == g {
+			return nil
+		}
+	}
+	k, err := s.obtain(ctx, s.now())
+	if err != nil {
+		return fmt.Errorf("custody signer: obtain a grant key at generation %d: %w", g, err)
+	}
+	s.mu.Lock()
+	s.current = k
+	s.mu.Unlock()
+	s.cfg.Logger.Info("Grant key moved to a new authority generation", "generation", g, "leafDigest", digest(k.leaf.Raw))
+	return nil
+}
+
+// UseGeneration runs the signer at generation g for grants and records, as a
+// manager does at start when the install's generation (the Lease's) is
+// below the highest the authority signer holds (a restore ceremony is in
+// progress). It holds no grant key until the grant-key loop obtains one.
+func (s *Signer) UseGeneration(ctx context.Context, g uint64) error {
+	if _, err := s.IssuerCertificate(ctx, g); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.generation, s.recordGen, s.current = g, g, nil
+	s.mu.Unlock()
+	return nil
+}
+
 // checkIssuer refuses an issuer that does not verify to the pinned anchor at
-// now or does not name this signer's authority.
-func (s *Signer) checkIssuer(issuer *x509.Certificate, now time.Time) error {
+// now or does not name generation g of this signer's authority.
+func (s *Signer) checkIssuer(issuer *x509.Certificate, g uint64, now time.Time) error {
 	if _, err := issuer.Verify(x509.VerifyOptions{Roots: s.anchors, CurrentTime: now,
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
 		return errors.New("the issuer does not verify to the anchor")
@@ -170,15 +295,15 @@ func (s *Signer) checkIssuer(issuer *x509.Certificate, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("the issuer names no authority: %w", err)
 	}
-	if !s.names(name) {
+	if !s.names(name, g) {
 		return errors.New("the issuer names another authority")
 	}
 	return nil
 }
 
-// names reports whether name is this signer's authority.
-func (s *Signer) names(name grantverify.AuthorityName) bool {
-	return name.TrustDomain == s.trustDomain && name.Generation == s.generation && string(name.InstallID) == string(s.installID)
+// names reports whether name is generation g of this signer's authority.
+func (s *Signer) names(name grantverify.AuthorityName, g uint64) bool {
+	return name.TrustDomain == s.trustDomain && name.Generation == g && string(name.InstallID) == string(s.installID)
 }
 
 // InstallID implements operation.Signer.
@@ -189,7 +314,7 @@ func (s *Signer) TrustDomain() string { return s.trustDomain }
 
 // AuthorityGeneration implements operation.Signer: the generation whose
 // issuer certifies the grant keys.
-func (s *Signer) AuthorityGeneration() uint64 { return s.generation }
+func (s *Signer) AuthorityGeneration() uint64 { return s.grantGen() }
 
 // Anchor returns the authority anchor, for the host-answer trust separation
 // check.
@@ -210,7 +335,7 @@ func (s *Signer) Start(ctx context.Context) error {
 	for {
 		wait, err := s.Round(ctx)
 		if err != nil {
-			s.cfg.Logger.Error(err, "Grant-key round failed; retrying", "generation", s.generation, "retryIn", backoff)
+			s.cfg.Logger.Error(err, "Grant-key round failed; retrying", "generation", s.grantGen(), "retryIn", backoff)
 			wait, backoff = backoff, min(2*backoff, retryMax)
 		} else {
 			backoff = retryMin
@@ -257,7 +382,7 @@ func (s *Signer) Round(ctx context.Context) (time.Duration, error) {
 		s.mu.Lock()
 		s.current = k
 		s.mu.Unlock()
-		s.cfg.Logger.Info("Grant key certified by the authority signer", "generation", s.generation,
+		s.cfg.Logger.Info("Grant key certified by the authority signer", "generation", k.generation,
 			"leafDigest", digest(k.leaf.Raw), "notAfter", k.leaf.NotAfter.UTC())
 		cur = k
 	}
@@ -289,7 +414,8 @@ func (s *Signer) obtain(ctx context.Context, now time.Time) (*grantKey, error) {
 	}
 	cctx, cancel := s.callContext(ctx)
 	defer cancel()
-	resp, err := s.cfg.Client.CertifyGrantKey(cctx, s.generation, pub)
+	g := s.grantGen()
+	resp, err := s.cfg.Client.CertifyGrantKey(cctx, g, pub)
 	if err != nil {
 		return nil, err
 	}
@@ -301,10 +427,10 @@ func (s *Signer) obtain(ctx context.Context, now time.Time) (*grantKey, error) {
 	if err != nil {
 		return nil, errors.New("the certified grant key's issuer does not parse")
 	}
-	if err := s.checkLeaf(key, leaf, issuer, now); err != nil {
+	if err := s.checkLeaf(key, leaf, issuer, g, now); err != nil {
 		return nil, fmt.Errorf("the authority signer's certificate is not usable: %w", err)
 	}
-	return &grantKey{key: key, leaf: leaf, issuer: issuer, obtained: now}, nil
+	return &grantKey{key: key, leaf: leaf, issuer: issuer, obtained: now, generation: g}, nil
 }
 
 // checkLeaf checks a certified grant key as an agent will: the leaf carries
@@ -312,7 +438,7 @@ func (s *Signer) obtain(ctx context.Context, now time.Time) (*grantKey, error) {
 // authority with the grant role, is valid for at most
 // grantverify.MaxLeafLifetime and at least GrantKeyRenewAfter from now, and
 // verifies through issuer (which names the authority) to the pinned anchor.
-func (s *Signer) checkLeaf(key *ecdsa.PrivateKey, leaf, issuer *x509.Certificate, now time.Time) error {
+func (s *Signer) checkLeaf(key *ecdsa.PrivateKey, leaf, issuer *x509.Certificate, g uint64, now time.Time) error {
 	if !mutationOff(guardLeafKeyMatch) {
 		pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
 		if !ok || !pub.Equal(&key.PublicKey) {
@@ -332,10 +458,10 @@ func (s *Signer) checkLeaf(key *ecdsa.PrivateKey, leaf, issuer *x509.Certificate
 		return errors.New("the leaf is not valid for the next renewal interval")
 	}
 	name, err := grantverify.CertAuthorityName(leaf, grantverify.GrantRole)
-	if err != nil || !s.names(name) {
+	if err != nil || !s.names(name, g) {
 		return errors.New("the leaf does not name this signer's authority")
 	}
-	if err := s.checkIssuer(issuer, now); err != nil {
+	if err := s.checkIssuer(issuer, g, now); err != nil {
 		return err
 	}
 	inter := x509.NewCertPool()
@@ -404,12 +530,13 @@ var _ operation.AuthorityRecordSigner = (*Signer)(nil)
 // verifies under it (low-S). It needs no grant key, so a manager signs
 // records while it renews its grant key.
 func (s *Signer) SignAuthorityRecord(ctx context.Context, input []byte) ([]byte, []byte, error) {
-	if err := operation.CheckAuthorityRecordInput(input, s.installID, s.generation); err != nil {
+	g := s.RecordGeneration()
+	if err := operation.CheckAuthorityRecordInput(input, s.installID, g); err != nil {
 		return nil, nil, fmt.Errorf("custody signer: %w", err)
 	}
 	cctx, cancel := s.callContext(ctx)
 	defer cancel()
-	resp, err := s.cfg.Client.SignAuthorityRecord(cctx, s.generation, input)
+	resp, err := s.cfg.Client.SignAuthorityRecord(cctx, g, input)
 	if err != nil {
 		return nil, nil, fmt.Errorf("custody signer: %w", err)
 	}
@@ -420,7 +547,7 @@ func (s *Signer) SignAuthorityRecord(ctx context.Context, input []byte) ([]byte,
 	if err != nil {
 		return nil, nil, errors.New("custody signer: the record signer's issuer does not parse")
 	}
-	if err := s.checkIssuer(issuer, s.now()); err != nil {
+	if err := s.checkIssuer(issuer, g, s.now()); err != nil {
 		return nil, nil, fmt.Errorf("custody signer: the record signer's issuer: %w", err)
 	}
 	pub, ok := issuer.PublicKey.(*ecdsa.PublicKey)
