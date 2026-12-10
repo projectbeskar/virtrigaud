@@ -20,6 +20,9 @@ package custody
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"net/http"
 	"os"
@@ -51,23 +54,84 @@ func certifiedInput(t *testing.T, installID []byte, at, certified uint64) []byte
 	return in
 }
 
-// The generation before the current one signs only the record of the
-// current generation's issuer certification (guard
-// custody-record-previous-only-certifies); every other record stays the
-// current generation's.
-func TestServer_PreviousGenerationSignsOnlyTheCertification(t *testing.T) {
+// serveDeclared starts a sidecar for cfg and declares records and grants
+// at g.
+func serveDeclared(t *testing.T, cfg ServerConfig, g uint64) string {
+	t.Helper()
+	path := serve(t, cfg)
+	require.NoError(t, NewClient(path).Declare(context.Background(), DeclareRequest{Records: g, Grants: g}))
+	return path
+}
+
+// ceremonyInput is the signature input of a record of kind at position
+// (inc, seq) and generation g (an advance names advance).
+func ceremonyInput(t *testing.T, installID []byte, kind providerv1.EALRecordKind, inc, seq, g, advance uint64) []byte {
+	t.Helper()
+	m := &providerv1.EALRecord{RecordVersion: operation.AuthorityRecordVersion, InstallId: installID, ProviderUid: "p-uid",
+		Incarnation: inc, Seq: seq, Kind: kind, AuthorityGeneration: g}
+	if advance != 0 {
+		m.Payload = &providerv1.EALRecord_GenerationAdvance{GenerationAdvance: &providerv1.GenerationAdvance{Generation: advance}}
+	}
+	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
+	require.NoError(t, err)
+	in, err := operation.AuthorityRecordSignatureInput(body)
+	require.NoError(t, err)
+	return in
+}
+
+// The sidecar signs relative to the declared generations, never to the
+// highest it holds: nothing before a declaration, every record at the
+// declared record generation (guard custody-record-current-generation),
+// only a ceremony's own records at a declared next generation (guard
+// custody-record-next-only-ceremony), grant keys only under the declared
+// grant generation (guard custody-certify-declared-only), and declarations
+// never go down (guard custody-declare-monotone).
+func TestServer_SignsAtDeclaredGenerations(t *testing.T) {
 	f := newFixture(t, 1, 2)
 	path := serve(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now})
 	c := NewClient(path)
 	ctx := context.Background()
-	_, err := c.SignAuthorityRecord(ctx, 1, certifiedInput(t, f.installID, 1, 2))
-	require.NoError(t, err, "generation 1 records generation 2's certification")
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
 	_, err = c.SignAuthorityRecord(ctx, 1, recordInput(t, f.installID, 1))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "(403)")
-	_, err = c.SignAuthorityRecord(ctx, 1, certifiedInput(t, f.installID, 1, 3))
-	require.Error(t, err, "a certification of a generation the signer is not at")
-	assert.Contains(t, err.Error(), "(403)")
+	require.ErrorContains(t, err, errNotDeclared)
+	_, err = c.CertifyGrantKey(ctx, 1, pkixOf(t, key))
+	require.ErrorContains(t, err, errNotDeclared)
+
+	// Generation 2 is held but not declared: generation 1 still signs.
+	require.NoError(t, c.Declare(ctx, DeclareRequest{Records: 1, Grants: 1}))
+	_, err = c.SignAuthorityRecord(ctx, 1, certifiedInput(t, f.installID, 1, 2))
+	require.NoError(t, err)
+	_, err = c.SignAuthorityRecord(ctx, 1, recordInput(t, f.installID, 1))
+	require.NoError(t, err)
+	_, err = c.SignAuthorityRecord(ctx, 2, recordInput(t, f.installID, 2))
+	require.ErrorContains(t, err, "(409)", "an undeclared generation signs nothing")
+	_, err = c.CertifyGrantKey(ctx, 2, pkixOf(t, key))
+	require.ErrorContains(t, err, "(409)")
+	_, err = c.CertifyGrantKey(ctx, 1, pkixOf(t, key))
+	require.NoError(t, err)
+
+	// Generation 2 prepared as next: its ceremony records only.
+	require.NoError(t, c.Declare(ctx, DeclareRequest{Records: 1, Next: 2, Grants: 1}))
+	for name, in := range map[string][]byte{
+		"restore":    ceremonyInput(t, f.installID, providerv1.EALRecordKind_EAL_RECORD_KIND_CEREMONY, 2, 1, 2, 0),
+		"checkpoint": ceremonyInput(t, f.installID, providerv1.EALRecordKind_EAL_RECORD_KIND_CHECKPOINT, 2, 2, 2, 0),
+		"advance":    ceremonyInput(t, f.installID, providerv1.EALRecordKind_EAL_RECORD_KIND_GENERATION_ADVANCE, 1, 5, 2, 2),
+	} {
+		_, err = c.SignAuthorityRecord(ctx, 2, in)
+		require.NoError(t, err, name)
+	}
+	_, err = c.SignAuthorityRecord(ctx, 2, ceremonyInput(t, f.installID, providerv1.EALRecordKind_EAL_RECORD_KIND_RESERVE, 2, 3, 2, 0))
+	require.ErrorContains(t, err, "(409)", "an ordinary record at the next generation")
+	_, err = c.SignAuthorityRecord(ctx, 2, ceremonyInput(t, f.installID, providerv1.EALRecordKind_EAL_RECORD_KIND_CHECKPOINT, 2, 7, 2, 0))
+	require.ErrorContains(t, err, "(409)", "a later checkpoint at the next generation")
+
+	require.NoError(t, c.Declare(ctx, DeclareRequest{Records: 2, Grants: 2}))
+	_, err = c.SignAuthorityRecord(ctx, 1, recordInput(t, f.installID, 1))
+	require.ErrorContains(t, err, "(409)", "the old generation signs nothing once moved")
+	require.ErrorContains(t, c.Declare(ctx, DeclareRequest{Records: 1, Grants: 2}), "(409)", "never down")
+	require.ErrorContains(t, c.Declare(ctx, DeclareRequest{Records: 2, Grants: 1}), "(409)", "never down")
+	require.ErrorContains(t, c.Declare(ctx, DeclareRequest{Records: 2, Next: 3, Grants: 2}), "(409)", "not held")
 }
 
 // A reload adds the generation the ceremony principal wrote into the
@@ -84,8 +148,17 @@ func TestServer_Reload(t *testing.T) {
 	gens, err := c.Reload(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2}, gens.Generations)
+	require.NoError(t, c.Declare(ctx, DeclareRequest{Records: 2, Grants: 2}))
 	_, err = c.SignAuthorityRecord(ctx, 2, recordInput(t, f.installID, 2))
-	require.NoError(t, err, "the new generation signs after the reload")
+	require.NoError(t, err, "the new generation signs after the reload and the declaration")
+
+	// Another issuer certificate for a generation already held is refused.
+	require.NoError(t, os.Remove(filepath.Join(dir, IssuerCertFile(2))))
+	require.NoError(t, os.Remove(filepath.Join(dir, IssuerKeyFile(2))))
+	f.issue(t, 2, f.anchor, f.installID)
+	_, err = c.Reload(ctx)
+	require.ErrorContains(t, err, "(409)", "generation 2's issuer replaced")
+	f.clock.add(time.Minute)
 
 	require.NoError(t, os.Remove(filepath.Join(dir, IssuerCertFile(1))))
 	require.NoError(t, os.Remove(filepath.Join(dir, IssuerKeyFile(1))))
@@ -126,11 +199,20 @@ func TestSigner_MovesToANewGeneration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), name.Generation)
 
-	// The record generation moves first; grants stay at 1 meanwhile, and
-	// generation 1 still signs generation 2's certification.
+	// Generation 1 still signs (2 is held, not declared); the ceremony's
+	// records at 2 are prepared, then the record generation moves; grants
+	// stay at 1 meanwhile.
 	_, _, err = s.SignAuthorityRecord(ctx, certifiedInput(t, f.installID, 1, 2))
 	require.NoError(t, err)
+	_, _, err = s.SignAuthorityRecord(ctx, recordInput(t, f.installID, 1))
+	require.NoError(t, err)
+	require.NoError(t, s.PrepareRecordGeneration(ctx, 2))
+	assert.True(t, s.SignsRecordsAt(1))
+	assert.True(t, s.SignsRecordsAt(2))
+	_, _, err = s.SignAuthorityRecord(ctx, ceremonyInput(t, f.installID, providerv1.EALRecordKind_EAL_RECORD_KIND_CEREMONY, 2, 1, 2, 0))
+	require.NoError(t, err)
 	require.NoError(t, s.UseRecordGeneration(ctx, 2))
+	assert.False(t, s.SignsRecordsAt(1))
 	assert.Equal(t, uint64(2), s.RecordGeneration())
 	assert.Equal(t, uint64(1), s.AuthorityGeneration())
 	_, _, err = s.SignAuthorityRecord(ctx, recordInput(t, f.installID, 2))
@@ -226,4 +308,23 @@ func TestSecretBackend_EarlierIssuerMayExpire(t *testing.T) {
 	b, err := LoadSecretBackend(f.dir, now)
 	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2}, b.Generations())
+}
+
+// Reloads are rate limited (guard custody-reload-rate-limit).
+func TestServer_ReloadRateLimit(t *testing.T) {
+	f := newFixture(t, 1)
+	dir := f.dir
+	path := serve(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now,
+		Reload: func() (Backend, error) { return LoadSecretBackend(dir, f.clock.now()) }})
+	c := NewClient(path)
+	ctx := context.Background()
+	for i := 0; i < reloadBurst; i++ {
+		_, err := c.Reload(ctx)
+		require.NoError(t, err)
+	}
+	_, err := c.Reload(ctx)
+	require.ErrorContains(t, err, "(429)")
+	f.clock.add(reloadRefill)
+	_, err = c.Reload(ctx)
+	require.NoError(t, err)
 }

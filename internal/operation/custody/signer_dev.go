@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -113,7 +114,15 @@ type Signer struct {
 	// generation last.
 	generation uint64
 	recordGen  uint64
-	current    *grantKey
+	// nextGen, when not 0, is a prepared next generation: the ceremony's
+	// own records (restore records, their checkpoints, generation
+	// advances) are signed at it while every other record stays at
+	// recordGen.
+	nextGen uint64
+	current *grantKey
+	// isDeclared reports that the generations were declared to the
+	// authority signer.
+	isDeclared bool
 }
 
 // Compile-time assertions: a Signer signs grants, authenticates intents and
@@ -228,15 +237,41 @@ func (s *Signer) IssuerCertificate(ctx context.Context, g uint64) (*x509.Certifi
 }
 
 // UseRecordGeneration makes authority log records signed by generation g's
-// issuer (loaded and checked as IssuerCertificate does).
+// issuer (loaded and checked as IssuerCertificate does), ending a prepared
+// next generation.
 func (s *Signer) UseRecordGeneration(ctx context.Context, g uint64) error {
 	if _, err := s.IssuerCertificate(ctx, g); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.recordGen = g
+	s.recordGen, s.nextGen = g, 0
 	s.mu.Unlock()
-	return nil
+	return s.declare(ctx)
+}
+
+// PrepareRecordGeneration lets the ceremony's own records be signed at
+// generation g (above the record generation) while every other record stays
+// at the record generation; the authority signer is told, and signs at g
+// only those kinds.
+func (s *Signer) PrepareRecordGeneration(ctx context.Context, g uint64) error {
+	if g <= s.RecordGeneration() {
+		return fmt.Errorf("custody signer: generation %d is not above the record generation", g)
+	}
+	if _, err := s.IssuerCertificate(ctx, g); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.nextGen = g
+	s.mu.Unlock()
+	return s.declare(ctx)
+}
+
+// SignsRecordsAt reports whether the signer signs authority log records at
+// generation g: the record generation, or a prepared next one.
+func (s *Signer) SignsRecordsAt(g uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return g == s.recordGen || (s.nextGen != 0 && g == s.nextGen)
 }
 
 // UseGrantGeneration moves grant keys to generation g: the current grant
@@ -254,6 +289,9 @@ func (s *Signer) UseGrantGeneration(ctx context.Context, g uint64) error {
 	s.generation = g
 	cur := s.current
 	s.mu.Unlock()
+	if err := s.declare(ctx); err != nil {
+		return err
+	}
 	if cur != nil && cur.issuer != nil {
 		if name, err := grantverify.CertAuthorityName(cur.issuer, ""); err == nil && name.Generation == g {
 			return nil
@@ -279,9 +317,53 @@ func (s *Signer) UseGeneration(ctx context.Context, g uint64) error {
 		return err
 	}
 	s.mu.Lock()
-	s.generation, s.recordGen, s.current = g, g, nil
+	s.generation, s.recordGen, s.nextGen, s.current = g, g, 0, nil
+	s.mu.Unlock()
+	return s.declare(ctx)
+}
+
+// declare tells the authority signer the generations this signer signs at:
+// the record generation, a prepared next one, and the grant generation.
+func (s *Signer) declare(ctx context.Context) error {
+	s.mu.Lock()
+	req := DeclareRequest{Records: s.recordGen, Next: s.nextGen, Grants: s.generation}
+	s.mu.Unlock()
+	cctx, cancel := s.callContext(ctx)
+	defer cancel()
+	if err := s.cfg.Client.Declare(cctx, req); err != nil {
+		return fmt.Errorf("custody signer: declare the generations: %w", err)
+	}
+	s.mu.Lock()
+	s.isDeclared = true
 	s.mu.Unlock()
 	return nil
+}
+
+// declared runs call (bounded by the call timeout) after declaring the
+// generations when this signer has not yet, and declares and runs it once
+// more when the authority signer answers that nothing is declared (it
+// restarted).
+func (s *Signer) declared(ctx context.Context, call func(context.Context) error) error {
+	s.mu.Lock()
+	done := s.isDeclared
+	s.mu.Unlock()
+	if !done {
+		if err := s.declare(ctx); err != nil {
+			return err
+		}
+	}
+	cctx, cancel := s.callContext(ctx)
+	err := call(cctx)
+	cancel()
+	if err == nil || !strings.Contains(err.Error(), errNotDeclared) {
+		return err
+	}
+	if err := s.declare(ctx); err != nil {
+		return err
+	}
+	cctx, cancel = s.callContext(ctx)
+	defer cancel()
+	return call(cctx)
 }
 
 // checkIssuer refuses an issuer that does not verify to the pinned anchor at
@@ -412,10 +494,13 @@ func (s *Signer) obtain(ctx context.Context, now time.Time) (*grantKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode the grant key: %w", err)
 	}
-	cctx, cancel := s.callContext(ctx)
-	defer cancel()
 	g := s.grantGen()
-	resp, err := s.cfg.Client.CertifyGrantKey(cctx, g, pub)
+	var resp CertifyResponse
+	err = s.declared(ctx, func(cctx context.Context) error {
+		var err error
+		resp, err = s.cfg.Client.CertifyGrantKey(cctx, g, pub)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -530,13 +615,23 @@ var _ operation.AuthorityRecordSigner = (*Signer)(nil)
 // verifies under it (low-S). It needs no grant key, so a manager signs
 // records while it renews its grant key.
 func (s *Signer) SignAuthorityRecord(ctx context.Context, input []byte) ([]byte, []byte, error) {
-	g := s.RecordGeneration()
+	m, err := operation.AuthorityRecordOfInput(input)
+	if err != nil {
+		return nil, nil, fmt.Errorf("custody signer: %w", err)
+	}
+	g := m.GetAuthorityGeneration()
+	if !s.SignsRecordsAt(g) {
+		return nil, nil, fmt.Errorf("custody signer: records are not signed at generation %d", g)
+	}
 	if err := operation.CheckAuthorityRecordInput(input, s.installID, g); err != nil {
 		return nil, nil, fmt.Errorf("custody signer: %w", err)
 	}
-	cctx, cancel := s.callContext(ctx)
-	defer cancel()
-	resp, err := s.cfg.Client.SignAuthorityRecord(cctx, g, input)
+	var resp RecordSignResponse
+	err = s.declared(ctx, func(cctx context.Context) error {
+		var err error
+		resp, err = s.cfg.Client.SignAuthorityRecord(cctx, g, input)
+		return err
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("custody signer: %w", err)
 	}

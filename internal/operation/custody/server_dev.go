@@ -36,7 +36,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -123,6 +122,11 @@ type Server struct {
 	// recordTokens and recordLast are the record signatures' bucket.
 	recordTokens float64
 	recordLast   time.Time
+	// reloadTokens and reloadLast are the reloads' bucket.
+	reloadTokens float64
+	reloadLast   time.Time
+	// decl is what the manager declared.
+	decl declaration
 }
 
 // NewServer returns a sidecar server for cfg.
@@ -164,6 +168,10 @@ func (s *Server) reload(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotFound, "this authority signer cannot reload its keys")
 		return
 	}
+	if !s.allowReload() {
+		refuse(w, http.StatusTooManyRequests, "rate limited")
+		return
+	}
 	next, err := s.cfg.Reload()
 	if err != nil {
 		s.cfg.Logger.Info("Reload refused: the keys do not load", "kind", "reload", "reason", err.Error())
@@ -175,9 +183,13 @@ func (s *Server) reload(w http.ResponseWriter, r *http.Request) {
 	cur := s.backend
 	same := next.Anchor().Equal(cur.Anchor()) && next.TrustDomain() == cur.TrustDomain() &&
 		string(next.InstallID()) == string(cur.InstallID())
+	// Every generation held stays, with the very same issuer certificate:
+	// a reload adds generations, it never replaces one.
 	kept := true
 	for _, g := range cur.Generations() {
-		kept = kept && slices.Contains(next.Generations(), g)
+		c, _, _ := cur.Issuer(g)
+		n, _, ok := next.Issuer(g)
+		kept = kept && ok && c != nil && n != nil && c.Equal(n)
 	}
 	if (!same || !kept) && !mutationOff(guardReloadSameAuthority) {
 		s.cfg.Logger.Info("Reload refused: the keys name another authority or lost a generation", "kind", "reload")
@@ -197,6 +209,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(PathChain, s.chain)
 	mux.HandleFunc(PathAuthorityRecords, s.signRecord)
 	mux.HandleFunc(PathReload, s.reload)
+	mux.HandleFunc(PathDeclare, s.declare)
 	return mux
 }
 
@@ -311,6 +324,14 @@ func (s *Server) certify(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "the public key is not an ECDSA P-256 key")
 		return
 	}
+	if d := s.declared(); (!d.set || req.Generation != d.grants) && !mutationOff(guardCertifyDeclaredOnly) {
+		reason := "grant keys are certified only under the declared grant generation"
+		if !d.set {
+			reason = errNotDeclared
+		}
+		refuse(w, http.StatusConflict, reason)
+		return
+	}
 	backend := s.currentBackend()
 	issuerCert, issuerKey, ok := backend.Issuer(req.Generation)
 	if !ok {
@@ -391,11 +412,17 @@ func (s *Server) signRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	backend := s.currentBackend()
-	if !recordGenerationAllowed(backend.Generations(), req.Generation, req.Input) && !mutationOff(guardRecordCurrentGeneration) {
-		// A retired generation's issuer key signs no record: the log reads
-		// a record's generation as its incarnation's, and an older
-		// generation's record could otherwise rewrite history.
-		refuse(w, http.StatusForbidden, "records are signed only by the current generation's issuer")
+	if d := s.declared(); !recordAllowed(d, req.Generation, req.Input) && !mutationOff(guardRecordCurrentGeneration) {
+		// Records are signed only at the generation the manager declared
+		// (and the ceremony's own records at a declared next one): an
+		// older generation's issuer key signs no record, since a record
+		// of an older generation could otherwise rewrite history, and an
+		// issuer merely held (not declared) signs nothing.
+		reason := "records are signed only at the declared record generation"
+		if !d.set {
+			reason = errNotDeclared
+		}
+		refuse(w, http.StatusConflict, reason)
 		return
 	}
 	issuerCert, issuerKey, ok := backend.Issuer(req.Generation)
@@ -430,25 +457,6 @@ func (s *Server) signRecord(w http.ResponseWriter, r *http.Request) {
 	s.cfg.Logger.Info("Authority record signed", "kind", "sign_authority_record", "generation", req.Generation,
 		"inputDigest", digest(req.Input))
 	reply(w, RecordSignResponse{Signature: sig, Issuer: issuerCert.Raw})
-}
-
-// recordGenerationAllowed reports whether a record of generation g may be
-// signed while the signer holds gens (ascending): the current (highest)
-// generation signs any record; the generation just before it signs only the
-// record of the current generation's issuer certification, which every
-// fencing Provider's log takes at its old generation while a restore
-// ceremony moves the install to the new one.
-func recordGenerationAllowed(gens []uint64, g uint64, input []byte) bool {
-	n := len(gens)
-	switch {
-	case n == 0:
-		return false
-	case g == gens[n-1]:
-		return true
-	case n >= 2 && g == gens[n-2]:
-		return operation.CertifiesGeneration(input, gens[n-1]) || mutationOff(guardRecordPreviousOnlyCertifies)
-	}
-	return false
 }
 
 // generations lists the certified generations.

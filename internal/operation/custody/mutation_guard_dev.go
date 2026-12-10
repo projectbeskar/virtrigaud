@@ -64,13 +64,20 @@ const (
 	// guardRecordSignatureCheck: the manager refuses a record signature
 	// that does not verify under its own generation's issuer.
 	guardRecordSignatureCheck mutationGuard = "custody-record-signature-check"
-	// guardRecordCurrentGeneration: the sidecar signs records only with the
-	// current (highest certified) generation's issuer key.
+	// guardRecordCurrentGeneration: the sidecar signs records only at the
+	// generation the manager declared.
 	guardRecordCurrentGeneration mutationGuard = "custody-record-current-generation"
-	// guardRecordPreviousOnlyCertifies: the generation before the current
-	// one signs only the record of the current generation's issuer
-	// certification.
-	guardRecordPreviousOnlyCertifies mutationGuard = "custody-record-previous-only-certifies"
+	// guardRecordNextOnlyCeremony: at a declared next generation the
+	// sidecar signs only a restore ceremony's own records.
+	guardRecordNextOnlyCeremony mutationGuard = "custody-record-next-only-ceremony"
+	// guardDeclareMonotone: a declared record or grant generation never
+	// goes down within one sidecar process.
+	guardDeclareMonotone mutationGuard = "custody-declare-monotone"
+	// guardCertifyDeclaredOnly: grant keys are certified only under the
+	// declared grant generation.
+	guardCertifyDeclaredOnly mutationGuard = "custody-certify-declared-only"
+	// guardReloadRateLimit: reloads are rate limited.
+	guardReloadRateLimit mutationGuard = "custody-reload-rate-limit"
 	// guardReloadSameAuthority: a reload is refused when the keys name
 	// another anchor, trust domain or install, or lack a generation the
 	// sidecar held.
@@ -89,6 +96,7 @@ func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardUnknownRequestField, guardKeyCurve, guardPeerUID, guardIssuerUnderAnchor,
 		guardLeafKeyMatch, guardLeafChainCheck, guardRenewAtHalfLife, guardPreflightRefusal, guardRoundTimeout,
 		guardPeerUIDRequired, guardRecordInputShape, guardRecordSignatureCheck,
-		guardRecordCurrentGeneration, guardRecordPreviousOnlyCertifies, guardReloadSameAuthority, guardLoadIssuerChecked,
+		guardRecordCurrentGeneration, guardRecordNextOnlyCeremony, guardDeclareMonotone, guardCertifyDeclaredOnly,
+		guardReloadRateLimit, guardReloadSameAuthority, guardLoadIssuerChecked,
 		guardGrantKeyDroppedFirst}
 }

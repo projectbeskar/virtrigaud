@@ -122,16 +122,6 @@ func AuthorityRecordOfInput(input []byte) (*providerv1.EALRecord, error) {
 	return rec, nil
 }
 
-// CertifiesGeneration reports whether input frames an issuer_certified
-// record of generation g's issuer (the one record an issuer key of the
-// generation before g still signs while a ceremony records g's
-// certification).
-func CertifiesGeneration(input []byte, g uint64) bool {
-	rec, err := AuthorityRecordOfInput(input)
-	return err == nil && rec.GetKind() == providerv1.EALRecordKind_EAL_RECORD_KIND_ISSUER_CERTIFIED &&
-		rec.GetIssuerCertified().GetGeneration() == g
-}
-
 // DecodeAuthorityRecord decodes body strictly as an EALRecord and checks the
 // fields every record carries: the supported record_version, a 16-byte
 // install id, a Provider uid, an incarnation and a sequence number of at

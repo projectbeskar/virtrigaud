@@ -135,3 +135,9 @@ func (c *Client) Reload(ctx context.Context) (GenerationsResponse, error) {
 	err := c.do(ctx, http.MethodPost, PathReload, nil, struct{}{}, &out)
 	return out, err
 }
+
+// Declare declares the generations the sidecar signs at.
+func (c *Client) Declare(ctx context.Context, req DeclareRequest) error {
+	var out DeclareRequest
+	return c.do(ctx, http.MethodPost, PathDeclare, nil, req, &out)
+}

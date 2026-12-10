@@ -44,6 +44,10 @@ const (
 	// principal added a generation's issuer to the custody, so the new
 	// generation is used without a restart.
 	PathReload = "/v1/reload"
+	// PathDeclare declares the generations the sidecar signs at (POST
+	// DeclareRequest): the record generation, a prepared next one, and
+	// the grant generation.
+	PathDeclare = "/v1/declare"
 )
 
 // Grant-key lifetime and renewal.
