@@ -23,9 +23,6 @@ const (
 	// guardTailRevocationsCarried: the revocations an acknowledged tail
 	// names are carried into the next checkpoint.
 	guardTailRevocationsCarried mutationGuard = "fencing-tail-revocations-carried"
-	// guardTailAckRange: an acknowledged tail covers only its own range of
-	// sequence numbers.
-	guardTailAckRange mutationGuard = "fencing-tail-ack-range"
 	// guardCeremonyHold: a Provider a restore ceremony covers is held from
 	// the consumption of the request until the new generation's grant key.
 	guardCeremonyHold mutationGuard = "fencing-ceremony-hold"
@@ -109,7 +106,7 @@ const (
 
 // restoreMutationGuards lists the guards declared in this file.
 func restoreMutationGuards() []mutationGuard {
-	return []mutationGuard{guardTailRevocationsCarried, guardTailAckRange, guardCeremonyHold, guardSurveyMaskedUnverified,
+	return []mutationGuard{guardTailRevocationsCarried, guardCeremonyHold, guardSurveyMaskedUnverified,
 		guardSurveyNoncurrentMax, guardOpenPastJamTailsBelow, guardExecVerdictApplied, guardExecMarginWhenUnverified,
 		guardExecGenerationAboveEvidence, guardExecReplayRevocations, guardExecFloorTests, guardExecLeaseTests,
 		guardExecAPIServiceLocal, guardExecAPIServiceSettled, guardExecAPIServiceSameRV, guardExecOthersHealthy,

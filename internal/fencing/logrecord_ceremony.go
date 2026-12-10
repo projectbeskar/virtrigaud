@@ -198,8 +198,16 @@ func checkAckTails(tails []AcknowledgedTail, pos LogPosition) error {
 			(i > 0 && tails[i-1].Incarnation >= t.Incarnation) {
 			return fmt.Errorf("%w: a restore record's acknowledged tails are not ranges of older incarnations in order", errRecordInvalid)
 		}
-		if len(t.RevokedEnrolments) > maxTailRevocations {
-			return fmt.Errorf("%w: an acknowledged tail carries too many revocations", errRecordInvalid)
+		if len(t.RevokedEnrolments) > maxTailRevocations || len(t.Seqs) > maxTailRevocations {
+			return fmt.Errorf("%w: an acknowledged tail carries too many revocations or keys", errRecordInvalid)
+		}
+		if n := len(t.Seqs); n == 0 || t.Seqs[0] <= t.AfterSeq || t.Seqs[n-1] != t.LastSeq {
+			return fmt.Errorf("%w: an acknowledged tail does not list its keys within its range", errRecordInvalid)
+		}
+		for j := 1; j < len(t.Seqs); j++ {
+			if t.Seqs[j-1] >= t.Seqs[j] {
+				return fmt.Errorf("%w: an acknowledged tail's keys are not distinct and in order", errRecordInvalid)
+			}
 		}
 		for j, id := range t.RevokedEnrolments {
 			if b, err := decodeHexID("revoked enrolment id", id); err != nil || len(b) != recordIDLen ||
@@ -215,7 +223,8 @@ func checkAckTails(tails []AcknowledgedTail, pos LogPosition) error {
 func tailMessages(tails []AcknowledgedTail) ([]*providerv1.EALAcknowledgedTail, error) {
 	out := make([]*providerv1.EALAcknowledgedTail, 0, len(tails))
 	for _, t := range tails {
-		m := &providerv1.EALAcknowledgedTail{Generation: t.Incarnation, AfterSeq: t.AfterSeq, LastSeq: t.LastSeq}
+		m := &providerv1.EALAcknowledgedTail{Generation: t.Incarnation, AfterSeq: t.AfterSeq, LastSeq: t.LastSeq,
+			Seqs: slices.Clone(t.Seqs)}
 		for _, id := range t.RevokedEnrolments {
 			b, err := decodeHexID("revoked enrolment id", id)
 			if err != nil {
@@ -232,7 +241,8 @@ func tailMessages(tails []AcknowledgedTail) ([]*providerv1.EALAcknowledgedTail, 
 func tailsOf(ms []*providerv1.EALAcknowledgedTail) []AcknowledgedTail {
 	var out []AcknowledgedTail
 	for _, m := range ms {
-		t := AcknowledgedTail{Incarnation: m.GetGeneration(), AfterSeq: m.GetAfterSeq(), LastSeq: m.GetLastSeq()}
+		t := AcknowledgedTail{Incarnation: m.GetGeneration(), AfterSeq: m.GetAfterSeq(), LastSeq: m.GetLastSeq(),
+			Seqs: slices.Clone(m.GetSeqs())}
 		for _, b := range m.GetRevokedEnrolmentIds() {
 			t.RevokedEnrolments = append(t.RevokedEnrolments, hex.EncodeToString(b))
 		}
@@ -250,6 +260,7 @@ func cloneTails(tails []AcknowledgedTail) []AcknowledgedTail {
 	for i, t := range tails {
 		out[i] = t
 		out[i].RevokedEnrolments = slices.Clone(t.RevokedEnrolments)
+		out[i].Seqs = slices.Clone(t.Seqs)
 	}
 	return out
 }

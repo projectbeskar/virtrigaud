@@ -318,6 +318,7 @@ func (l *ObjectLog) oldIncarnationTails(ctx context.Context, providerUID string,
 		for _, k := range keys[:i] {
 			if k.pos.Incarnation == head.Incarnation && k.pos.Seq > head.Seq {
 				t.LastSeq = max(t.LastSeq, k.pos.Seq)
+				t.Seqs = append(t.Seqs, k.pos.Seq)
 				t.RevokedEnrolments = append(t.RevokedEnrolments, byKey[k.key].revoked...)
 			}
 		}
@@ -390,6 +391,7 @@ func suffixTails(head LogPosition, suffix []keyVersions, byKey map[string]tailIn
 			n++
 		}
 		out[n-1].LastSeq = max(out[n-1].LastSeq, kv.pos.Seq)
+		out[n-1].Seqs = append(out[n-1].Seqs, kv.pos.Seq)
 		out[n-1].RevokedEnrolments = append(out[n-1].RevokedEnrolments, byKey[kv.key].revoked...)
 	}
 	return out
@@ -405,17 +407,21 @@ func mergeTails(a, b []AcknowledgedTail) []AcknowledgedTail {
 		if !ok {
 			c := t
 			c.RevokedEnrolments = slices.Clone(t.RevokedEnrolments)
+			c.Seqs = slices.Clone(t.Seqs)
 			by[t.Incarnation] = &c
 			continue
 		}
 		cur.AfterSeq = min(cur.AfterSeq, t.AfterSeq)
 		cur.LastSeq = max(cur.LastSeq, t.LastSeq)
 		cur.RevokedEnrolments = append(cur.RevokedEnrolments, t.RevokedEnrolments...)
+		cur.Seqs = append(cur.Seqs, t.Seqs...)
 	}
 	out := make([]AcknowledgedTail, 0, len(by))
 	for _, t := range by {
 		slices.Sort(t.RevokedEnrolments)
 		t.RevokedEnrolments = slices.Compact(t.RevokedEnrolments)
+		slices.Sort(t.Seqs)
+		t.Seqs = slices.Compact(t.Seqs)
 		if len(t.RevokedEnrolments) == 0 {
 			t.RevokedEnrolments = nil
 		}

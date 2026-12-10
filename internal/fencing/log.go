@@ -177,11 +177,22 @@ type AcknowledgedTail struct {
 	// RevokedEnrolments are the enrolment ids (hex) of the valid
 	// revocations found in the range, ascending.
 	RevokedEnrolments []string
+	// Seqs are exactly the sequence numbers acknowledged, ascending, the
+	// last LastSeq: a key that appears later in a gap is not covered.
+	Seqs []uint64
 }
 
-// Covers reports whether t covers pos.
+// Covers reports whether t covers pos: one of its sequence numbers in its
+// incarnation.
 func (t AcknowledgedTail) Covers(pos LogPosition) bool {
-	return pos.Incarnation == t.Incarnation && pos.Seq > t.AfterSeq && (pos.Seq <= t.LastSeq || mutationOff(guardTailAckRange))
+	if pos.Incarnation != t.Incarnation || pos.Seq <= t.AfterSeq || pos.Seq > t.LastSeq {
+		return false
+	}
+	if mutationOff(guardTailAckExact) {
+		return true
+	}
+	_, found := slices.BinarySearch(t.Seqs, pos.Seq)
+	return found
 }
 
 // RecoveryPolicyObject is one admission or schema object of the recovery

@@ -329,6 +329,10 @@ message EALAcknowledgedTail {
   // revoked_enrolment_ids are the 16-byte enrolment identifiers of the
   // valid revocations found in the range, in ascending order.
   repeated bytes revoked_enrolment_ids = 4;
+  // seqs are exactly the sequence numbers of the keys acknowledged, in
+  // ascending order, the last one last_seq: a key that appears later in a
+  // gap between them is not acknowledged.
+  repeated uint64 seqs = 5;
 }
 
 // EALCheckpoint is the payload of an EAL_RECORD_KIND_CHECKPOINT record: a

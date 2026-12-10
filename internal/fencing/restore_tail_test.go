@@ -28,7 +28,7 @@ import (
 // the jam on it: reads skip the acknowledged keys, the revocation found
 // there is carried into the new incarnation's checkpoint, and a record
 // written into the old incarnation past the acknowledged range jams again
-// (guards fencing-tail-ack-range, fencing-tail-revocations-carried).
+// (guards fencing-tail-ack-exact, fencing-tail-revocations-carried).
 func TestObjectLog_AcknowledgedTail(t *testing.T) {
 	ctx := context.Background()
 	f := newLogFixture(t)
@@ -40,7 +40,7 @@ func TestObjectLog_AcknowledgedTail(t *testing.T) {
 
 	l5 := f.genLog(t, 5)
 	r := f.restore(t, 5, written[3].Position)
-	r.AcknowledgedTails = []AcknowledgedTail{{Incarnation: 1, AfterSeq: 2, LastSeq: 3, RevokedEnrolments: []string{rev.EnrolmentID}}}
+	r.AcknowledgedTails = []AcknowledgedTail{{Incarnation: 1, AfterSeq: 2, LastSeq: 3, RevokedEnrolments: []string{rev.EnrolmentID}, Seqs: []uint64{3}}}
 	rs, err := l5.Append(ctx, LogRecord{Kind: LogRecordCeremony, InstallID: testInstallHex, ProviderUID: uid,
 		Position: at(5, 1), Generation: 5, TermNonce: testNonce, Restore: &r})
 	require.NoError(t, err)
@@ -73,15 +73,50 @@ func TestObjectLog_AcknowledgedTail(t *testing.T) {
 func TestCheckAckTails(t *testing.T) {
 	id := testInstallHex
 	at5 := at(5, 1)
-	require.NoError(t, checkAckTails([]AcknowledgedTail{{Incarnation: 1, AfterSeq: 2, LastSeq: 3}, {Incarnation: 3, LastSeq: 1,
-		RevokedEnrolments: []string{id}}}, at5))
+	require.NoError(t, checkAckTails([]AcknowledgedTail{{Incarnation: 1, AfterSeq: 2, LastSeq: 5, Seqs: []uint64{3, 5}},
+		{Incarnation: 3, LastSeq: 1, RevokedEnrolments: []string{id}, Seqs: []uint64{1}}}, at5))
 	for _, bad := range [][]AcknowledgedTail{
-		{{Incarnation: 5, AfterSeq: 1, LastSeq: 2}},
-		{{Incarnation: 1, AfterSeq: 2, LastSeq: 2}},
-		{{Incarnation: 3, LastSeq: 1}, {Incarnation: 1, LastSeq: 1}},
-		{{Incarnation: 1, LastSeq: 1, RevokedEnrolments: []string{id, id}}},
-		{{Incarnation: 1, LastSeq: 1, RevokedEnrolments: []string{"zz"}}},
+		{{Incarnation: 5, AfterSeq: 1, LastSeq: 2, Seqs: []uint64{2}}},
+		{{Incarnation: 1, AfterSeq: 2, LastSeq: 2, Seqs: []uint64{2}}},
+		{{Incarnation: 3, LastSeq: 1, Seqs: []uint64{1}}, {Incarnation: 1, LastSeq: 1, Seqs: []uint64{1}}},
+		{{Incarnation: 1, LastSeq: 1, RevokedEnrolments: []string{id, id}, Seqs: []uint64{1}}},
+		{{Incarnation: 1, LastSeq: 1, RevokedEnrolments: []string{"zz"}, Seqs: []uint64{1}}},
+		{{Incarnation: 1, AfterSeq: 2, LastSeq: 3}},
+		{{Incarnation: 1, AfterSeq: 2, LastSeq: 5, Seqs: []uint64{3, 4}}},
+		{{Incarnation: 1, AfterSeq: 2, LastSeq: 5, Seqs: []uint64{2, 5}}},
+		{{Incarnation: 1, AfterSeq: 2, LastSeq: 5, Seqs: []uint64{4, 4, 5}}},
 	} {
 		require.ErrorIs(t, checkAckTails(bad, at5), errRecordInvalid, "%+v", bad)
 	}
+}
+
+// An acknowledged tail covers exactly the keys the survey found, not the
+// gaps between them (guard fencing-tail-ack-exact): a jam at two keys with a
+// gap is exited, and a record that appears later in the gap jams again.
+func TestAuthority_AcknowledgedTailWithGap(t *testing.T) {
+	ctx := context.Background()
+	cs, ns := testClient(t)
+	f := newLogFixture(t)
+	_, a := logTerm(t, cs, ns, f.log, nil, nil)
+	uid := newUID()
+	requireEpoch(t, a, uid)
+	head := floorOf(t, cs, ns, uid).applied
+	f.srv.PutDeleteMarker(f.key(uid, head.Next()))
+	f.srv.PutDeleteMarker(f.key(uid, head.Next().Next().Next()))
+	b := genTerm(t, cs, ns, 2, f.genLog(t, 2), nil)
+	s, err := f.log.Survey(ctx, uid)
+	require.NoError(t, err)
+	require.Len(t, s.Tails, 1)
+	assert.Equal(t, []uint64{head.Seq + 1, head.Seq + 3}, s.Tails[0].Seqs)
+	r := f.restore(t, 2, head)
+	r.CounterFloor = 2<<regionShift + 1
+	_, err = b.openIncarnation(ctx, uid, r, openOptions{survey: &s})
+	require.NoError(t, err)
+	_, err = f.readAll(t, uid)
+	require.NoError(t, err, "the acknowledged keys no longer jam")
+
+	f.forge(t, f.signer, f.key(uid, head.Next().Next()), LogRecord{Kind: LogRecordReserve, InstallID: testInstallHex,
+		ProviderUID: uid, Position: head.Next().Next(), Generation: 1, Counter: 77, TermNonce: testNonce}, nil, 0)
+	_, err = f.readAll(t, uid)
+	require.ErrorIs(t, err, ErrLogJammed, "a key that appears in the gap is not acknowledged")
 }
