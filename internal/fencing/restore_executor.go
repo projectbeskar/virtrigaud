@@ -326,8 +326,28 @@ func (x *RestoreExecutor) Run(ctx context.Context, r *RecoveryReconciler, fr *in
 		}
 		return rr.transient(phase, err)
 	}
-	if !w.consumedEvidence() {
+	consumed := w.consumedEvidence()
+	if !consumed {
+		// A verified issuer ConfigMap bound to the request is evidence too:
+		// on an install whose restored logs are all jammed (no consumed
+		// record) and with no other Provider, it is the only one before the
+		// new incarnations open.
+		names, err := x.issuerConfigMaps(ctx, r.APIReader)
+		if err != nil {
+			rr.st = *fr.Status.DeepCopy()
+			return rr.transient(infrav1alpha1.PhaseApproved, err)
+		}
+		for g, ic := range names.verified {
+			consumed = consumed || (names.atNow[g] && ic.RequestUID == string(fr.UID) && ic.SpecDigest == digest)
+		}
+	}
+	if !consumed {
 		ev := r.evaluateWith(ctx, fr, evalSources{log: restoreLog{a: x.Authority, w: w}, lists: r.Client})
+		if ev.Status.Phase.Terminal() {
+			// A hold this process placed for the request (a consumption
+			// that left no record in a jammed log) ends with it.
+			x.Authority.releaseCeremony(string(fr.UID))
+		}
 		if ev.Status.Phase != infrav1alpha1.PhaseApproved || ev.Transient != nil {
 			return ev
 		}
@@ -366,6 +386,11 @@ func (x *RestoreExecutor) Run(ctx context.Context, r *RecoveryReconciler, fr *in
 // when it can); final when it never can.
 func (x *RestoreExecutor) preconditions(ctx context.Context, r *RecoveryReconciler, w *restoreWorld,
 	fr *infrav1alpha1.FencingRecoveryRequest) (string, bool) {
+	if other, err := x.otherCeremony(ctx, r, w); err != nil {
+		return err.Error(), false
+	} else if other != "" && !mutationOff(guardExecOneCeremony) {
+		return "the restore ceremony of request " + other + " is in progress; one ceremony runs at a time", false
+	}
 	for _, p := range w.others {
 		if why := x.otherHealthy(w, p); why != "" && !mutationOff(guardExecOthersHealthy) {
 			return fmt.Sprintf("fencing Provider %s/%s is held for an authority log reason (%s) and the request does not cover it; "+
@@ -410,6 +435,51 @@ func (x *RestoreExecutor) preconditions(ctx context.Context, r *RecoveryReconcil
 		}
 	}
 	return "", false
+}
+
+// otherCeremony names another request whose restore ceremony is in progress
+// ("" when none): one that holds a Provider in this process, or one the logs
+// show consumed or certified for without a restore record of it, while the
+// request still exists and is not final.
+func (x *RestoreExecutor) otherCeremony(ctx context.Context, r *RecoveryReconciler, w *restoreWorld) (string, error) {
+	for _, p := range w.all() {
+		for _, h := range x.Authority.ceremonyHolders(p.UID) {
+			if h != w.uid {
+				return h, nil
+			}
+		}
+	}
+	candidates := map[string]bool{}
+	restored := map[string]bool{}
+	for _, p := range w.all() {
+		s := w.surveys[p.UID]
+		for u := range s.Consumed {
+			candidates[u] = true
+		}
+		for _, c := range s.Certified {
+			candidates[c.CauseRequestUID] = true
+		}
+		for u := range s.Restored {
+			restored[u] = true
+		}
+	}
+	delete(candidates, w.uid)
+	for u := range restored {
+		delete(candidates, u)
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	list := &infrav1alpha1.FencingRecoveryRequestList{}
+	if err := r.APIReader.List(ctx, list); err != nil {
+		return "", fmt.Errorf("list the recovery requests: %w", err)
+	}
+	for _, o := range list.Items {
+		if candidates[string(o.UID)] && !o.Status.Phase.Terminal() {
+			return string(o.UID), nil
+		}
+	}
+	return "", nil
 }
 
 // consumedFromLogs is the request_consumed record of the request in a
@@ -580,6 +650,9 @@ func (rr *restoreRun) certify(ctx context.Context, w *restoreWorld, pl restorePl
 	var cert IssuerCertificate
 	if pl.own != nil {
 		cert = *pl.own
+		if !cert.Created.IsZero() && cert.Created.After(fr.Spec.NotAfter.Time) && !mutationOff(guardExecCertBeforeNotAfter) {
+			return cert, false, rr.fail(fmt.Errorf("the issuer ConfigMap of generation %d was created after the request's notAfter", g))
+		}
 	} else {
 		cert = IssuerCertificate{Generation: g, Digest: pl.ownLogged.CertificateDigest, RequestUID: w.uid, SpecDigest: w.digest}
 	}

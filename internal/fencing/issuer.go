@@ -66,6 +66,12 @@ const (
 	// IssuerSpecDigestAnnotation names, on an issuer ConfigMap, that
 	// request's spec digest.
 	IssuerSpecDigestAnnotation = "fencing.virtrigaud.io/spec-digest"
+	// IssuerConfigMapLabel marks an issuer ConfigMap (value
+	// IssuerConfigMapLabelValue, required on create by the admission
+	// policy), so the manager lists them by label as well as by name.
+	IssuerConfigMapLabel = "fencing.virtrigaud.io/issuer"
+	// IssuerConfigMapLabelValue is IssuerConfigMapLabel's value.
+	IssuerConfigMapLabelValue = "true"
 	// DefaultCeremonyGroup is the default group whose members may create
 	// issuer certificate ConfigMaps.
 	DefaultCeremonyGroup = "virtrigaud-ceremony"
@@ -102,6 +108,9 @@ type IssuerCertificate struct {
 	// certificate was verified on its own).
 	RequestUID string
 	SpecDigest string
+	// Created is when the issuer ConfigMap was created (zero when the
+	// certificate was verified on its own).
+	Created time.Time
 }
 
 // CertDigest is the SHA-256 digest (hex) of a certificate's DER encoding.
@@ -206,7 +215,8 @@ func ParseIssuerCertPEM(data []byte) (*x509.Certificate, error) {
 func IssuerConfigMap(namespace string, g uint64, certPEM []byte, requestUID, specDigest string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: IssuerConfigMapName(g), Namespace: namespace,
-			Labels:      map[string]string{"app.kubernetes.io/component": "fencing-authority"},
+			Labels: map[string]string{"app.kubernetes.io/component": "fencing-authority",
+				IssuerConfigMapLabel: IssuerConfigMapLabelValue},
 			Annotations: map[string]string{IssuerRequestUIDAnnotation: requestUID, IssuerSpecDigestAnnotation: specDigest}},
 		Data: map[string]string{IssuerConfigMapKey: string(certPEM)},
 	}
@@ -245,6 +255,19 @@ func (v IssuerVerifier) ReadIssuerCertificate(ctx context.Context, r client.Read
 	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: IssuerConfigMapName(g)}, cm); err != nil {
 		return IssuerCertificate{}, fmt.Errorf("read issuer ConfigMap %s: %w", IssuerConfigMapName(g), err)
 	}
+	return v.verifyConfigMap(cm, g, &now)
+}
+
+// VerifyIssuerConfigMap verifies cm as generation g's issuer ConfigMap as
+// ReadIssuerCertificate does, at now; with now nil the certificate's
+// validity period is not checked (an earlier generation's issuer may have
+// expired).
+func (v IssuerVerifier) VerifyIssuerConfigMap(cm *corev1.ConfigMap, g uint64, now *time.Time) (IssuerCertificate, error) {
+	return v.verifyConfigMap(cm, g, now)
+}
+
+// verifyConfigMap is VerifyIssuerConfigMap.
+func (v IssuerVerifier) verifyConfigMap(cm *corev1.ConfigMap, g uint64, now *time.Time) (IssuerCertificate, error) {
 	cert, err := issuerCertOf(cm)
 	if err != nil {
 		return IssuerCertificate{}, err
@@ -254,11 +277,19 @@ func (v IssuerVerifier) ReadIssuerCertificate(ctx context.Context, r client.Read
 		!mutationOff(guardIssuerConfigMapBinding) {
 		return IssuerCertificate{}, fmt.Errorf("%w: ConfigMap %s names no request uid and spec digest", errIssuerCert, cm.Name)
 	}
-	ic, err := VerifyIssuerCertificate(cert, v.Anchors, v.TrustDomain, v.InstallID, g, now)
+	var ic IssuerCertificate
+	if now != nil {
+		ic, err = VerifyIssuerCertificate(cert, v.Anchors, v.TrustDomain, v.InstallID, g, *now)
+	} else if ic, err = VerifyIssuerProfile(cert, v.Anchors, v.TrustDomain, v.InstallID, g); err == nil {
+		roles := grantverify.IssuerRoles(cert)
+		if !slices.Contains(roles, grantverify.IssuerRoleGrantIssuer) || !slices.Contains(roles, grantverify.IssuerRoleEAL) {
+			err = fmt.Errorf("%w: it lacks the grant-issuer or record role", errIssuerCert)
+		}
+	}
 	if err != nil {
 		return IssuerCertificate{}, err
 	}
-	ic.RequestUID, ic.SpecDigest = uid, spec
+	ic.RequestUID, ic.SpecDigest, ic.Created = uid, spec, cm.CreationTimestamp.Time
 	return ic, nil
 }
 

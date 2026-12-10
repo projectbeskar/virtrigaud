@@ -358,12 +358,13 @@ func (x *RestoreExecutor) suppliedRecord(w *restoreWorld, fr *infrav1alpha1.Fenc
 // issuerConfigMaps lists the issuer ConfigMaps of the manager namespace and
 // returns, by generation, each whose certificate verifies (with its
 // binding).
-func (x *RestoreExecutor) issuerConfigMaps(ctx context.Context, r client.Reader) (map[uint64]IssuerCertificate, error) {
+func (x *RestoreExecutor) issuerConfigMaps(ctx context.Context, r client.Reader) (issuerNames, error) {
 	list := &corev1.ConfigMapList{}
-	if err := r.List(ctx, list, client.InNamespace(x.Authority.obj.namespace)); err != nil {
-		return nil, fmt.Errorf("list the issuer ConfigMaps: %w", err)
+	if err := r.List(ctx, list, client.InNamespace(x.Authority.obj.namespace),
+		client.MatchingLabels{IssuerConfigMapLabel: IssuerConfigMapLabelValue}); err != nil {
+		return issuerNames{}, fmt.Errorf("list the issuer ConfigMaps: %w", err)
 	}
-	out := map[uint64]IssuerCertificate{}
+	out := issuerNames{verified: map[uint64]IssuerCertificate{}, atNow: map[uint64]bool{}, taken: map[uint64]bool{}}
 	now := x.clock()
 	for i := range list.Items {
 		cm := &list.Items[i]
@@ -372,16 +373,34 @@ func (x *RestoreExecutor) issuerConfigMaps(ctx context.Context, r client.Reader)
 			continue
 		}
 		g, err := strconv.ParseUint(rest, 10, 64)
-		if err != nil || strconv.FormatUint(g, 10) != rest {
+		if err != nil || strconv.FormatUint(g, 10) != rest || g == 0 {
 			continue
 		}
-		ic, err := x.Issuers.ReadIssuerCertificate(ctx, r, x.Authority.obj.namespace, g, now)
-		if err != nil {
+		// A well-formed name takes its generation whatever its content:
+		// a generation is never proposed twice, even past a certificate
+		// that does not verify.
+		out.taken[g] = true
+		if ic, err := x.Issuers.VerifyIssuerConfigMap(cm, g, &now); err == nil {
+			out.verified[g], out.atNow[g] = ic, true
 			continue
 		}
-		out[g] = ic
+		// An earlier generation's issuer may have expired: its anchor,
+		// profile, name and binding still count.
+		if ic, err := x.Issuers.VerifyIssuerConfigMap(cm, g, nil); err == nil {
+			out.verified[g] = ic
+		}
 	}
 	return out, nil
+}
+
+// issuerNames are the issuer ConfigMaps of the manager namespace.
+type issuerNames struct {
+	// verified are those whose certificate verifies (atNow: also within
+	// its validity period now).
+	verified map[uint64]IssuerCertificate
+	atNow    map[uint64]bool
+	// taken are the generations of every well-formed name.
+	taken map[uint64]bool
 }
 
 // plan decides the generation: the one certified for the request when
@@ -403,10 +422,11 @@ func (x *RestoreExecutor) plan(ctx context.Context, r client.Reader, w *restoreW
 		pl.verdicts[p.UID] = v
 		allCurrent = allCurrent && v.current
 	}
-	cms, err := x.issuerConfigMaps(ctx, r)
+	names, err := x.issuerConfigMaps(ctx, r)
 	if err != nil {
 		return pl, err
 	}
+	cms := names.verified
 	logged := map[uint64]string{}
 	for _, p := range w.all() {
 		s := w.surveys[p.UID]
@@ -425,7 +445,7 @@ func (x *RestoreExecutor) plan(ctx context.Context, r client.Reader, w *restoreW
 		}
 	}
 	for g, ic := range cms {
-		if ic.RequestUID == w.uid && ic.SpecDigest == w.digest {
+		if ic.RequestUID == w.uid && ic.SpecDigest == w.digest && names.atNow[g] {
 			if pl.own != nil && pl.own.Generation != g {
 				return pl, fmt.Errorf("%w: two issuer ConfigMaps are bound to the request", errRestoreFinal)
 			}
@@ -457,14 +477,20 @@ func (x *RestoreExecutor) plan(ctx context.Context, r client.Reader, w *restoreW
 	}
 	res := CertifiedGenerations(IssuerRecordInput{Base: w.leaseGen, Certificates: certs, Logged: others})
 	pl.base = res.MaxCertified
-	if ownGen != 0 {
+	if pl.ownLogged != nil {
+		// Once a log records the certification, it is authoritative.
 		pl.g = ownGen
 		pl.margin = pl.g > pl.base+1
 		return pl, nil
 	}
 	known := max(w.leaseGen, res.MaxCertified)
+	for g := range names.taken {
+		if g != ownGen && !mutationOff(guardExecTakenNames) {
+			known = max(known, g)
+		}
+	}
 	for _, p := range w.all() {
-		known = max(known, w.surveys[p.UID].MaxGeneration)
+		known = max(known, w.surveys[p.UID].MaxGeneration, w.surveys[p.UID].TailIncarnation)
 		if ahead, ok := x.Authority.provenHostPosition(p.UID); ok {
 			known = max(known, ahead.Incarnation)
 		}
@@ -485,6 +511,16 @@ func (x *RestoreExecutor) plan(ctx context.Context, r client.Reader, w *restoreW
 	pl.g = known + 1
 	if !allCurrent && !mutationOff(guardExecMarginWhenUnverified) {
 		pl.g = known + GenerationMargin + 1
+	}
+	if pl.own != nil {
+		// A ConfigMap bound to the request is accepted only for the very
+		// generation the executor proposes now: never one the status (which
+		// the seal does not cover) or a ceremony principal chose.
+		if pl.own.Generation != pl.g && !mutationOff(guardExecFreshGeneration) {
+			return pl, fmt.Errorf("%w: the issuer ConfigMap bound to the request certifies generation %d, the executor proposes %d",
+				errRestoreFinal, pl.own.Generation, pl.g)
+		}
+		pl.g = pl.own.Generation
 	}
 	pl.margin = pl.g > pl.base+1
 	if err := CheckProposedGeneration(pl.g, res); err != nil {
@@ -595,6 +631,10 @@ func (l restoreLog) RecordRecoveryPolicy(ctx context.Context, providerUID string
 	}
 	switch {
 	case found != nil:
+		if h.Policy != nil && !mutationOff(guardPolicyMonotone) {
+			// Never earlier than what this log recorded last.
+			found.EffectiveSince = latest(found.EffectiveSince, h.Policy.EffectiveSince)
+		}
 		return *found, nil
 	case h.Policy == nil:
 		// No policy was ever recorded in this log: it would record the

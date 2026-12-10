@@ -70,6 +70,10 @@ func TestAuthorityPolicy_IssuerConfigMaps(t *testing.T) {
 	unbound.Annotations = nil
 	_, err = ceremony.CoreV1().ConfigMaps(ns).Create(ctx, unbound, metav1.CreateOptions{})
 	requireDenied(t, err, "must name the request uid and spec digest")
+	unlabelled := issuer()
+	delete(unlabelled.Labels, IssuerConfigMapLabel)
+	_, err = ceremony.CoreV1().ConfigMaps(ns).Create(ctx, unlabelled, metav1.CreateOptions{})
+	requireDenied(t, err, "carry the issuer label")
 	sc := rest.CopyConfig(testEnv(t))
 	sc.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + ns + ":other",
 		Groups: []string{DefaultCeremonyGroup, "system:authenticated"}}

@@ -80,6 +80,9 @@ type LogSurvey struct {
 	// generations two versions certify differently.
 	Certified         map[uint64]IssuerCertification
 	CertifiedConflict map[uint64]bool
+	// Restored holds the uid of every request a restore record of any
+	// valid version carries (a ceremony that opened an incarnation).
+	Restored map[string]bool
 }
 
 // Head is the last record of s.Records (zero when there is none).
@@ -119,12 +122,13 @@ type surveyTally struct {
 	consumed           map[string]bool
 	certified          map[uint64]IssuerCertification
 	conflict           map[uint64]bool
+	restored           map[string]bool
 }
 
 // newSurveyTally returns an empty tally.
 func newSurveyTally() surveyTally {
 	return surveyTally{revoked: map[string]bool{}, consumed: map[string]bool{}, certified: map[uint64]IssuerCertification{},
-		conflict: map[uint64]bool{}}
+		conflict: map[uint64]bool{}, restored: map[string]bool{}}
 }
 
 // certify counts a certification of c.Generation.
@@ -179,6 +183,7 @@ func (t *surveyTally) note(r LogRecord) {
 		if rs := r.Restore; rs != nil {
 			t.maxCounter = max(t.maxCounter, rs.CounterFloor)
 			t.consumed[rs.Request.RequestUID] = true
+			t.restored[rs.Request.RequestUID] = true
 			t.certify(IssuerCertification{Generation: r.Position.Incarnation, CertificateDigest: rs.IssuerCertDigest,
 				CauseRequestUID: rs.Request.RequestUID, CauseSpecDigest: rs.Request.SpecDigest})
 			for _, tl := range rs.AcknowledgedTails {
@@ -243,7 +248,7 @@ func (l *ObjectLog) Survey(ctx context.Context, providerUID string) (LogSurvey, 
 		byKey[kv.key] = info
 	}
 	s := LogSurvey{MaxGeneration: tally.maxGen, MaxCounter: tally.maxCounter, Retired: tally.retired, Consumed: tally.consumed,
-		Certified: tally.certified, CertifiedConflict: tally.conflict}
+		Certified: tally.certified, CertifiedConflict: tally.conflict, Restored: tally.restored}
 	for id := range tally.revoked {
 		s.Revoked = append(s.Revoked, id)
 	}

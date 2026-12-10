@@ -118,8 +118,11 @@ func AuthorityPolicy(namespace, managerUsername, leaseName, ceremonyGroup string
 						"object.metadata.annotations[" + celString(IssuerRequestUIDAnnotation) + "].matches('" +
 						requestUIDAnnotationPattern + "') && " +
 						celString(IssuerSpecDigestAnnotation) + " in object.metadata.annotations && " +
-						"object.metadata.annotations[" + celString(IssuerSpecDigestAnnotation) + "].matches('^[0-9a-f]{64}$'))",
-					Message: "an authority issuer certificate must name the request uid and spec digest it was certified for",
+						"object.metadata.annotations[" + celString(IssuerSpecDigestAnnotation) + "].matches('^[0-9a-f]{64}$') && " +
+						"has(object.metadata.labels) && " + celString(IssuerConfigMapLabel) + " in object.metadata.labels && " +
+						"object.metadata.labels[" + celString(IssuerConfigMapLabel) + "] == " + celString(IssuerConfigMapLabelValue) + ")",
+					Message: "an authority issuer certificate must name the request uid and spec digest it was certified for, " +
+						"and carry the issuer label",
 				},
 				{
 					Expression: "variables.kind == '' || request.operation != 'DELETE' || variables.terminating",

@@ -401,10 +401,10 @@ func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1
 	e.digest = digest
 	e.status.SpecDigest = digest
 	created := fr.CreationTimestamp.Time
-	if !e.now.Before(fr.Spec.NotAfter.Time) && !mutationOff(guardRecoveryNotAfter) {
+	if !src.resume && !e.now.Before(fr.Spec.NotAfter.Time) && !mutationOff(guardRecoveryNotAfter) {
 		return e.finish(infrav1alpha1.PhaseExpired, ReasonExpired, "notAfter passed before the request was acted on")
 	}
-	if !requestLifetimeOK(created, fr.Spec.NotAfter.Time) && !mutationOff(guardRecoveryNotAfter) {
+	if !src.resume && !requestLifetimeOK(created, fr.Spec.NotAfter.Time) && !mutationOff(guardRecoveryNotAfter) {
 		return e.finish(infrav1alpha1.PhaseRejected, ReasonInvalidRequest, "notAfter must lie after the creation and at most 24h after it")
 	}
 	if systemIdentity(fr.Spec.Requester) && !mutationOff(guardRecoveryNoSystemIdentity) {
@@ -432,6 +432,9 @@ func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1
 	// The requester first: no authority log is read or written for a
 	// request its requester may not file.
 	for _, p := range providers {
+		if src.resume {
+			break // a certified ceremony completes: the requester is not asked again
+		}
 		ok, err := authorised(ctx, r.SAR, fr.Spec.Requester, string(fr.Spec.Action), p)
 		if err != nil {
 			e.transient = err
@@ -484,7 +487,7 @@ func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1
 		}
 		effective = latest(effective, pol.EffectiveSince)
 	}
-	if !created.After(effective) && !mutationOff(guardRecoveryCreatedAfterPolicy) {
+	if !src.resume && !created.After(effective) && !mutationOff(guardRecoveryCreatedAfterPolicy) {
 		return e.finish(infrav1alpha1.PhaseRejected, ReasonCreatedBeforePolicy,
 			"the request was created at or before the recovery policy in force took force; file it again")
 	}
@@ -507,6 +510,11 @@ func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1
 		return e.finish(infrav1alpha1.PhaseRejected, ReasonApprovalRejected, "rejected by approval "+rejected)
 	}
 	need := RequiredApprovers(r.Profile, fr.Spec.Action)
+	if src.resume {
+		// A certified ceremony completes with the approvals that still
+		// bind the request: its approver list names at least one.
+		need = 1
+	}
 	if approved >= need || mutationOff(guardRecoveryApprovalCount) {
 		return e.finish(infrav1alpha1.PhaseApproved, ReasonApproved, fmt.Sprintf("%d of %d approvals", approved, need))
 	}
@@ -637,7 +645,7 @@ func (r *RecoveryReconciler) approvalProblem(ctx context.Context, e *evaluation,
 		return "the approval names another request uid", nil
 	case a.Spec.SpecDigest != digest && !mutationOff(guardRecoveryApprovalBinding):
 		return "the approval names another spec digest", nil
-	case !a.CreationTimestamp.After(effective) && !mutationOff(guardRecoveryCreatedAfterPolicy):
+	case !e.src.resume && !a.CreationTimestamp.After(effective) && !mutationOff(guardRecoveryCreatedAfterPolicy):
 		return "created at or before the recovery policy in force took force", nil
 	case systemIdentity(a.Spec.Approver) && !mutationOff(guardRecoveryNoSystemIdentity):
 		return "a system identity may not approve", nil
@@ -654,6 +662,9 @@ func (r *RecoveryReconciler) approvalProblem(ctx context.Context, e *evaluation,
 		}
 	}
 	for _, p := range providers {
+		if e.src.resume {
+			break // a certified ceremony completes: approvers are not asked again
+		}
 		ok, err := authorised(ctx, r.SAR, a.Spec.Approver, recoveryApproveVerb, p)
 		if err != nil {
 			return "", err

@@ -204,6 +204,10 @@ func (x *RestoreExecutor) moveFloorFrom(ctx context.Context, t ceremonyTarget, g
 	if f.generation >= g {
 		return nil
 	}
+	if t.applied.Less(f.applied) && !mutationOff(guardExecFloorNotBehind) {
+		return fmt.Errorf("Provider %s's floor record is at %d/%d, past the ceremony's %d/%d: it is never moved back", t.p.UID,
+			f.applied.Incarnation, f.applied.Seq, t.applied.Incarnation, t.applied.Seq)
+	}
 	p := &jsonPatch{}
 	if !mutationOff(guardExecFloorTests) {
 		for _, k := range []string{floorKeyIssued, floorKeyGeneration, floorKeyAppliedInc, floorKeyAppliedSeq, floorKeyWriteCounter} {

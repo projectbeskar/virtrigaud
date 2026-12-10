@@ -311,7 +311,7 @@ func TestAPIServiceRV_RefusesDelegation(t *testing.T) {
 		"resourceVersion": "7"}, "spec": map[string]any{}}}
 	rv, err := apiServiceRV(context.Background(), staticReader{obj: u})
 	require.NoError(t, err)
-	assert.Equal(t, "7", rv)
+	assert.Equal(t, "/7", rv, "the uid and the resourceVersion")
 	u.Object["spec"] = map[string]any{"service": map[string]any{"name": "evil", "namespace": "x"}}
 	_, err = apiServiceRV(context.Background(), staticReader{obj: u})
 	require.Error(t, err)

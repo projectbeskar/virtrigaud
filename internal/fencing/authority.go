@@ -180,7 +180,7 @@ type Authority struct {
 	// key moves to the new generation. Kept in this process only; a
 	// manager that restarts resumes the ceremony from the authority log
 	// and holds the Provider again.
-	ceremony map[string]string
+	ceremony map[string]map[string]bool
 
 	// hook, when set (tests), is called at each hookPoint; an error stops
 	// acquisition there.
@@ -223,7 +223,7 @@ func NewAuthority(cfg Config) (*Authority, error) {
 		unlogged:    map[string]int{},
 		hostAhead:   map[string]LogPosition{},
 		revokedSeen: map[string]map[string]bool{},
-		ceremony:    map[string]string{},
+		ceremony:    map[string]map[string]bool{},
 	}
 	a.curGen.Store(gen)
 	return a, nil
@@ -360,10 +360,10 @@ func (a *Authority) evaluate(ctx context.Context, providerUID string) State {
 		return held(HeldOperator, "the manager was started with the authority hold")
 	}
 	a.mu.Lock()
-	req, inCeremony := a.ceremony[providerUID]
+	inCeremony := len(a.ceremony[providerUID]) > 0
 	a.mu.Unlock()
 	if inCeremony && !mutationOff(guardCeremonyHold) {
-		return held(HeldAwaitingIssuer, "a restore ceremony (request "+req+") holds the Provider until its new generation's grant key")
+		return held(HeldAwaitingIssuer, "a restore ceremony holds the Provider until its new generation's grant key")
 	}
 	nonce, ok := a.cfg.Lock.Term()
 	if !ok {

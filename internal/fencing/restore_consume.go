@@ -61,23 +61,28 @@ func apiServiceRV(ctx context.Context, r client.Reader) (string, error) {
 	if (err != nil || (found && svc != nil)) && !mutationOff(guardExecAPIServiceLocal) {
 		return "", fmt.Errorf("APIService %s delegates to an aggregated server", RecoveryAPIServiceName)
 	}
-	return u.GetResourceVersion(), nil
+	// The uid and the resourceVersion together name one version of one
+	// object: an APIService deleted and re-created never reuses a version
+	// seen before.
+	return string(u.GetUID()) + "/" + u.GetResourceVersion(), nil
 }
 
-// apiServiceSeen keeps when this process first saw each resourceVersion of
-// the APIService (its own monotonic clock).
+// apiServiceSeen keeps when this process first saw each version (uid and
+// resourceVersion) of the APIService, on its own monotonic clock, within
+// one leadership term.
 type apiServiceSeen struct {
 	mu   sync.Mutex
+	term string
 	seen map[string]time.Time
 }
 
-// note records rv as seen now, unless seen before, and returns how long ago
-// it was first seen.
-func (s *apiServiceSeen) note(rv string, now time.Time) time.Duration {
+// note records rv as seen now in term, unless seen before in it, and
+// returns how long ago it was first seen; a new term forgets everything.
+func (s *apiServiceSeen) note(term, rv string, now time.Time) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.seen == nil {
-		s.seen = map[string]time.Time{}
+	if s.seen == nil || s.term != term {
+		s.seen, s.term = map[string]time.Time{}, term
 	}
 	first, ok := s.seen[rv]
 	if !ok {
@@ -99,8 +104,17 @@ func (s *apiServiceSeen) note(rv string, now time.Time) time.Duration {
 // usually known by the time the approvals are in).
 func (x *RestoreExecutor) noteAPIService(ctx context.Context, r client.Reader) {
 	if rv, err := apiServiceRV(ctx, r); err == nil {
-		x.seen.note(rv, x.monotonic())
+		x.seen.note(x.term(), rv, x.monotonic())
 	}
+}
+
+// term is the manager's current term nonce ("" without one).
+func (x *RestoreExecutor) term() string {
+	n, ok := x.Authority.cfg.Lock.Term()
+	if !ok {
+		return ""
+	}
+	return n
 }
 
 // lockProviders takes the evaluation lock of every Provider in uids, in uid
@@ -146,7 +160,7 @@ func (x *RestoreExecutor) consume(ctx context.Context, r *RecoveryReconciler, fr
 	if err != nil {
 		return consumeOutcome{}, err
 	}
-	if since := x.seen.note(rv, x.monotonic()); since < x.settleInterval() && !mutationOff(guardExecAPIServiceSettled) {
+	if since := x.seen.note(x.term(), rv, x.monotonic()); since < x.settleInterval() && !mutationOff(guardExecAPIServiceSettled) {
 		return consumeOutcome{settle: x.settleInterval() - since}, nil
 	}
 	uids := make([]string, 0, len(w.restored))
@@ -195,22 +209,40 @@ func (x *RestoreExecutor) consume(ctx context.Context, r *RecoveryReconciler, fr
 }
 
 // holdCeremony holds every Provider in uids for the restore ceremony of
-// request requestUID.
+// request requestUID (the holds of several requests are kept apart).
 func (a *Authority) holdCeremony(uids []string, requestUID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, u := range uids {
-		a.ceremony[u] = requestUID
+		if a.ceremony[u] == nil {
+			a.ceremony[u] = map[string]bool{}
+		}
+		a.ceremony[u][requestUID] = true
 	}
 }
 
-// releaseCeremony ends the ceremony hold request requestUID placed.
+// releaseCeremony ends the ceremony hold request requestUID placed, and only
+// that one.
 func (a *Authority) releaseCeremony(requestUID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for u, r := range a.ceremony {
-		if r == requestUID {
+	for u, reqs := range a.ceremony {
+		delete(reqs, requestUID)
+		if len(reqs) == 0 {
 			delete(a.ceremony, u)
 		}
 	}
+}
+
+// ceremonyHolders are the requests whose ceremony holds providerUID,
+// sorted.
+func (a *Authority) ceremonyHolders(providerUID string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, 0, len(a.ceremony[providerUID]))
+	for r := range a.ceremony[providerUID] {
+		out = append(out, r)
+	}
+	slices.Sort(out)
+	return out
 }
