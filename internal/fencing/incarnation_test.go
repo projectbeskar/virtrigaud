@@ -114,8 +114,6 @@ func (f *logFixture) forgeMsg(t *testing.T, uid string, m *providerv1.EALRecord)
 	t.Helper()
 	m.RecordVersion, m.InstallId, m.ProviderUid = operation.AuthorityRecordVersion, testInstallID, uid
 	m.WrittenAt = timestamppb.New(f.srv.Now())
-	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
-	require.NoError(t, err)
 	signer := f.genSigner(t, m.GetAuthorityGeneration())
 	if r := m.GetAuthorityRestore(); r != nil && r.IssuerCertDigest == nil {
 		r.IssuerCertDigest = mustHex(t, CertDigest(signer.cert))
@@ -123,7 +121,7 @@ func (f *logFixture) forgeMsg(t *testing.T, uid string, m *providerv1.EALRecord)
 	if a := m.GetGenerationAdvance(); a != nil && a.IssuerCertDigest == nil {
 		a.IssuerCertDigest = mustHex(t, CertDigest(signer.cert))
 	}
-	body, err = proto.MarshalOptions{Deterministic: true}.Marshal(m)
+	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
 	require.NoError(t, err)
 	f.forgeBody(t, signer, f.key(uid, at(m.GetIncarnation(), m.GetSeq())), body)
 }
