@@ -33,6 +33,10 @@ var _ contracts.HostAuthorityCaller = (*Client)(nil)
 // Compile-time assertion that the client delivers activation grants.
 var _ contracts.HostActivator = (*Client)(nil)
 
+// Compile-time assertion that the client delivers time synchronisation
+// grants.
+var _ contracts.HostTimeSyncer = (*Client)(nil)
+
 // authorityCallTimeout bounds one host authority call.
 const authorityCallTimeout = 30 * time.Second
 
@@ -199,6 +203,36 @@ func (c *Client) Activate(ctx context.Context, o contracts.ActivateOrder) (contr
 	if err != nil {
 		read.Answer = answerFromStatus(err)
 		return read, c.mapGRPCError("activate", err)
+	}
+	read.Answer = answerFromField(resp.GetHostAnswer())
+	return read, nil
+}
+
+// TimeSync implements contracts.HostTimeSyncer: it mints a time
+// synchronisation grant over exactly what o names, issued at the manager's
+// clock now, and delivers it.
+func (c *Client) TimeSync(ctx context.Context, o contracts.TimeSyncOrder) (contracts.AuthorityRead, error) {
+	ha, err := c.authorityClient("time sync")
+	if err != nil {
+		return contracts.AuthorityRead{}, err
+	}
+	nonce, err := drawAnswerNonce()
+	if err != nil {
+		return contracts.AuthorityRead{}, err
+	}
+	grant, err := operation.MintTimeSyncGrant(ctx, c.opSigner, operation.TimeSyncMintRequest{ProviderUID: o.ProviderUID,
+		HostID: o.HostID, EnrolmentID: o.EnrolmentID, Epoch: operation.Epoch{Counter: o.Epoch.Counter, Holder: o.Epoch.Holder},
+		ChallengeNonce: o.ChallengeNonce, IssuedAt: time.Now()})
+	if err != nil {
+		return contracts.AuthorityRead{}, fmt.Errorf("time sync: %w", err)
+	}
+	read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce}, GrantDigest: grantverify.GrantDigest(grant)}
+	ctx, cancel := context.WithTimeout(ctx, authorityCallTimeout)
+	defer cancel()
+	resp, err := ha.TimeSync(ctx, &providerv1.TimeSyncRequest{TargetHostId: o.HostID, AnswerNonce: nonce, Grant: grant})
+	if err != nil {
+		read.Answer = answerFromStatus(err)
+		return read, c.mapGRPCError("timeSync", err)
 	}
 	read.Answer = answerFromField(resp.GetHostAnswer())
 	return read, nil

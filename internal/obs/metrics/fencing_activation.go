@@ -40,3 +40,19 @@ func SetFencingActivationIncomplete(hosts int, oldestSeconds float64) {
 	fencingActivationIncompleteHosts.Set(float64(hosts))
 	fencingActivationIncompleteOldestSeconds.Set(oldestSeconds)
 }
+
+// fencingClockCorroborationOverdueHosts counts the hosts in fencing mode
+// whose clock floor has gone without a fresh, agreeing corroboration for
+// three hours (the ClockCorroborationOverdue condition): the host reports
+// the overdue alarm, or the manager's last applied time synchronisation of
+// it is that old.
+var fencingClockCorroborationOverdueHosts = registerer.NewGauge(prometheus.GaugeOpts{
+	Name: "virtrigaud_fencing_clock_corroboration_overdue_hosts",
+	Help: "Hosts in fencing mode whose clock floor has not been corroborated for three hours (ClockCorroborationOverdue).",
+})
+
+// SetFencingClockCorroborationOverdue records how many hosts are in the
+// ClockCorroborationOverdue condition.
+func SetFencingClockCorroborationOverdue(hosts int) {
+	fencingClockCorroborationOverdueHosts.Set(float64(hosts))
+}

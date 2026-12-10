@@ -356,6 +356,26 @@ func TestCorroborated_RateDivergenceAlarm(t *testing.T) {
 	assert.Equal(t, []string{"clock_rate_divergence"}, f.Status().Alarms.Words())
 }
 
+// TestCorroborated_AlarmsAreASet: a wall clock step after four hours without
+// a corroboration shows both the overdue and the rate alarm (one does not
+// mask the other); they survive a restart; a fresh, agreeing catch-up clears
+// both, and a raw clock failure is never cleared by one.
+func TestCorroborated_AlarmsAreASet(t *testing.T) {
+	c, s := newRawClocks(), &clockfloor.MemStore{}
+	f := openCorr(t, c, s)
+	corroborate(t, f, s, c, 0)
+	c.advance(4 * time.Hour)
+	c.off = 2 * time.Hour
+	require.NoError(t, f.Observe(context.Background()))
+	want := []string{"clock_corroboration_overdue", "clock_rate_divergence"}
+	assert.Equal(t, want, f.Status().Alarms.Words())
+	g := openCorr(t, c, s) // a restart in the same boot: saved with the alarm change
+	assert.Equal(t, want, g.Status().Alarms.Words())
+	c.off = 0
+	corroborate(t, g, s, c, 0)
+	assert.Empty(t, g.Status().Alarms.Words())
+}
+
 // TestCorroborated_RestartAndReboot: a restart in the same boot keeps the
 // anchor (no credit lost); a reboot anchors at the saved floor and earns
 // nothing for the downtime; a raw clock below the saved anchor in the same

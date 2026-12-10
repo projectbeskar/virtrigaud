@@ -144,7 +144,7 @@ func newAuthEnvPKI(t *testing.T, p *trusttest.PKI, storeMod func(*opstore.Option
 	proxy.mu.Lock()
 	proxy.st = e.store
 	proxy.mu.Unlock()
-	a := &authEnv{opsEnv: e, clock: clock, ha: providerv1.NewHostAuthorityClient(e.cc())}
+	a := &authEnv{opsEnv: e, clock: clock, ha: providerv1.NewHostAuthorityClient(e.cc()), floor: nil, wallOff: &atomic.Int64{}}
 	a.syncView()
 	return a
 }

@@ -386,6 +386,13 @@ func (h *HostAnswers) inSession(ctx context.Context, provider *infravirtrigaudio
 			logger.Info("The host's adoptions were not checked", "error", err.Error())
 		}
 	}
+	if t.FencingMode && auth != nil && h.readyAtTerm(provider, hostID, t.Enrolment.EnrolmentID) &&
+		h.timeSyncDue(provider, hostID, t.Enrolment.EnrolmentID) {
+		// The hourly corroboration of the host's clock floor.
+		if err := h.timeSync(ctx, provider, auth, hostID, t, rec.StoreID); err != nil {
+			logger.Info("The host's clock floor was not corroborated", "error", err.Error())
+		}
+	}
 	h.markReady(ctx, provider, hostID, rec.StoreID, v)
 }
 
@@ -445,6 +452,9 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 		l.Observe(provider, hostID, ev)
 	}
 	ch := vc.Challenge
+	if t.FencingMode {
+		h.noteClockAlarms(provider, hostID, t.Enrolment.EnrolmentID, ch.GetFencing().GetClockAlarms())
+	}
 	switch ch.GetNotIssuedReason() {
 	case "":
 	case hostidentity.ChallengeNotIssuedQuarantined:
