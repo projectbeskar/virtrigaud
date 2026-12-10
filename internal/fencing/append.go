@@ -18,7 +18,6 @@ package fencing
 
 import (
 	"context"
-	"errors"
 	"fmt"
 )
 
@@ -58,6 +57,3 @@ func checkAppendGeneration(recs []LogRecord, rec LogRecord) error {
 	}
 	return fmt.Errorf("%w: a %s record at generation %d, the log is at %d", errLogGenerationMoved, rec.Kind, rec.Generation, cur)
 }
-
-// isGenerationMoved reports whether err is a refusal of checkAppendGeneration.
-func isGenerationMoved(err error) bool { return errors.Is(err, errLogGenerationMoved) }
