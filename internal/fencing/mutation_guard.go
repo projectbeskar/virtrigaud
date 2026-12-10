@@ -398,6 +398,37 @@ const (
 	// guardRecoverySAREvaluationErrorTransient: a SubjectAccessReview the
 	// authorizer failed to evaluate is retried, not a final denial.
 	guardRecoverySAREvaluationErrorTransient mutationGuard = "fencing-recovery-sar-evaluation-error-transient"
+	// guardLogRecordTrustDomain: a record's signer names the install's
+	// trust domain.
+	guardLogRecordTrustDomain mutationGuard = "fencing-log-record-trust-domain"
+	// guardRecordIssuerDigestIsSigner: a generation advance or restore
+	// record names its own signer's certificate as the new issuer's.
+	guardRecordIssuerDigestIsSigner mutationGuard = "fencing-record-issuer-digest-is-signer"
+	// guardIssuerCertExtensions: an issuer certificate has no unhandled
+	// critical extension and no extended key usage other than any.
+	guardIssuerCertExtensions mutationGuard = "fencing-issuer-cert-extensions"
+	// guardAdvanceIssuerCertified: a generation advance names an issuer
+	// certificate the log records as certified for its generation.
+	guardAdvanceIssuerCertified mutationGuard = "fencing-advance-issuer-certified"
+	// guardRestoreIssuerCertified: a restore names an issuer certificate the
+	// log records as certified for the new generation.
+	guardRestoreIssuerCertified mutationGuard = "fencing-restore-issuer-certified"
+	// guardRestoreRequestConsumed: a restore names a request the log
+	// records as consumed, with the same spec digest.
+	guardRestoreRequestConsumed mutationGuard = "fencing-restore-request-consumed"
+	// guardRestoreOldHeadIsPrevious: the record before a restore record is
+	// the old head it names.
+	guardRestoreOldHeadIsPrevious mutationGuard = "fencing-restore-old-head-is-previous"
+	// guardLogOldIncarnationTail: a record in an older incarnation after
+	// the head a newer incarnation chained to jams the log, and a
+	// revocation there stays effective.
+	guardLogOldIncarnationTail mutationGuard = "fencing-log-old-incarnation-tail"
+	// guardOpenIncarnationRecheck: after the restore record, the old
+	// incarnation must still end at the old head.
+	guardOpenIncarnationRecheck mutationGuard = "fencing-open-incarnation-recheck"
+	// guardIssuerConfigMapBinding: an issuer ConfigMap names the request
+	// (uid and spec digest) its certification was made for.
+	guardIssuerConfigMapBinding mutationGuard = "fencing-issuer-configmap-binding"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -430,5 +461,7 @@ func mutationGuards() []mutationGuard {
 		guardRestoreCounterAbove, guardIssuerCertAnchor, guardIssuerCertPathLen, guardIssuerCertSAN, guardIssuerCertRoles,
 		guardIssuerCertValidity, guardIssuerLogDigest, guardIssuerRecordCertifiedOnly, guardIssuerRecordMargin,
 		guardProposedAboveCertified, guardProposedWithinMargin, guardRecoveryCRDShape, guardSpecDigestCanonical,
-		guardRecoverySAREvaluationErrorTransient}
+		guardRecoverySAREvaluationErrorTransient, guardLogRecordTrustDomain, guardRecordIssuerDigestIsSigner,
+		guardIssuerCertExtensions, guardAdvanceIssuerCertified, guardRestoreIssuerCertified, guardRestoreRequestConsumed,
+		guardRestoreOldHeadIsPrevious, guardLogOldIncarnationTail, guardOpenIncarnationRecheck, guardIssuerConfigMapBinding}
 }

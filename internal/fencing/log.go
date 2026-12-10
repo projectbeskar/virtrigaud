@@ -127,6 +127,11 @@ type IssuerCertification struct {
 	// CertificateDigest is the SHA-256 digest (hex) of the issuer's DER
 	// certificate.
 	CertificateDigest string
+	// CauseRequestUID is the metadata.uid of the approved request the
+	// certification was made for.
+	CauseRequestUID string
+	// CauseSpecDigest is that request's spec digest (hex).
+	CauseSpecDigest string
 }
 
 // IncarnationRestore is the content of the ceremony record that opens a new

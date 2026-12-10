@@ -96,7 +96,7 @@ func AuthorityPolicy(namespace, managerUsername, leaseName, ceremonyGroup string
 					"variables.name.startsWith(" + celString(IssuerConfigMapPrefix) + ") ? 'issuer' : '')"},
 				{Name: "isManager", Expression: "request.userInfo.username == " + celString(managerUsername)},
 				{Name: "isCeremony", Expression: "has(request.userInfo.groups) && " + celString(ceremonyGroup) +
-					" in request.userInfo.groups"},
+					" in request.userInfo.groups && !request.userInfo.username.startsWith(" + celString(SystemUserPrefix) + ")"},
 				{Name: "terminating", Expression: "namespaceObject != null && has(namespaceObject.status) && " +
 					"has(namespaceObject.status.phase) && namespaceObject.status.phase == 'Terminating'"},
 			},
@@ -109,6 +109,16 @@ func AuthorityPolicy(namespace, managerUsername, leaseName, ceremonyGroup string
 					Expression: "variables.kind != 'issuer' || request.operation != 'CREATE' || " +
 						"(variables.isCeremony && !variables.isManager)",
 					Message: "only a member of the ceremony group may create an authority issuer certificate",
+				},
+				{
+					Expression: "variables.kind != 'issuer' || request.operation != 'CREATE' || " +
+						"(has(object.metadata.annotations) && " +
+						celString(IssuerRequestUIDAnnotation) + " in object.metadata.annotations && " +
+						"size(object.metadata.annotations[" + celString(IssuerRequestUIDAnnotation) + "]) > 0 && " +
+						"size(object.metadata.annotations[" + celString(IssuerRequestUIDAnnotation) + "]) <= 128 && " +
+						celString(IssuerSpecDigestAnnotation) + " in object.metadata.annotations && " +
+						"object.metadata.annotations[" + celString(IssuerSpecDigestAnnotation) + "].matches('^[0-9a-f]{64}$'))",
+					Message: "an authority issuer certificate must name the request uid and spec digest it was certified for",
 				},
 				{
 					Expression: "variables.kind == '' || request.operation != 'DELETE' || variables.terminating",

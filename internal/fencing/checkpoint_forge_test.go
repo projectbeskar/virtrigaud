@@ -107,7 +107,7 @@ func TestObjectLog_GenerationNeverFalls(t *testing.T) {
 		digestOf(t, g), 0)
 	require.NotEmpty(t, cp)
 	blob := f.srv.Versions(f.key(uid, pos(2)))[0].Body
-	o, err := openRecord(blob, anchorsOf(f.anchor), testInstallID)
+	o, err := openRecord(blob, anchorsOf(f.anchor), testAuthorityTD, testInstallID)
 	require.NoError(t, err)
 	f.forge(t, f.signer, f.key(uid, pos(3)), LogRecord{Kind: LogRecordReserve, InstallID: testInstallHex, ProviderUID: uid,
 		Position: pos(3), Generation: 1, Counter: 2, TermNonce: testNonce}, o.digest, 0)

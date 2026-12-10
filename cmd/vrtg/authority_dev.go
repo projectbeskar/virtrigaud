@@ -129,7 +129,7 @@ type certifyEnv struct {
 	// custody is the issuer custody.
 	custody custodySource
 	// logs builds the authority log reader for the install.
-	logs func(installID []byte, anchor *x509.Certificate) (recordReader, error)
+	logs func(trustDomain string, installID []byte, anchor *x509.Certificate) (recordReader, error)
 	// now reads the clock.
 	now func() time.Time
 	// in is where the confirmation is read; out is where the summary goes.
@@ -220,8 +220,8 @@ func (o *options) certifyIssuer(cmd *cobra.Command, co *certifyOptions) error {
 	env := certifyEnv{
 		c: c, sar: cs.AuthorizationV1().SubjectAccessReviews(), custody: cust, now: time.Now,
 		in: cmd.InOrStdin(), out: cmd.OutOrStdout(),
-		logs: func(installID []byte, anchor *x509.Certificate) (recordReader, error) {
-			return newLogReader(co.log, installID, anchor)
+		logs: func(trustDomain string, installID []byte, anchor *x509.Certificate) (recordReader, error) {
+			return newLogReader(co.log, trustDomain, installID, anchor)
 		},
 	}
 	return runCertifyIssuer(ctx, env, *co)
@@ -255,7 +255,7 @@ func splitRef(s, flag string) (string, string, error) {
 }
 
 // newLogReader builds the read-only authority log reader from the flags.
-func newLogReader(f fencing.LogFlags, installID []byte, anchor *x509.Certificate) (recordReader, error) {
+func newLogReader(f fencing.LogFlags, trustDomain string, installID []byte, anchor *x509.Certificate) (recordReader, error) {
 	cfg := fencing.S3LogStoreConfig{Endpoint: f.Endpoint, Bucket: f.Bucket, Region: f.Region, UsePathStyle: f.PathStyle}
 	if f.CredentialsDir != "" {
 		id, secret, err := fencing.ReadLogCredentials(f.CredentialsDir)
@@ -268,7 +268,7 @@ func newLogReader(f fencing.LogFlags, installID []byte, anchor *x509.Certificate
 	if err != nil {
 		return nil, err
 	}
-	return fencing.NewObjectLog(fencing.ObjectLogConfig{Store: store, Prefix: f.Prefix, InstallID: installID,
+	return fencing.NewObjectLog(fencing.ObjectLogConfig{Store: store, Prefix: f.Prefix, InstallID: installID, TrustDomain: trustDomain,
 		Anchors: []*x509.Certificate{anchor}, ReadOnly: true})
 }
 
@@ -472,7 +472,7 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 
 	td, installID := env.custody.Authority()
 	anchor := env.custody.Anchor()
-	logs, err := env.logs(installID, anchor)
+	logs, err := env.logs(td, installID, anchor)
 	if err != nil {
 		return err
 	}
@@ -529,7 +529,7 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 	if err != nil {
 		return fmt.Errorf("%w: the issuer certificate does not verify: %w", errCertify, err)
 	}
-	cm := fencing.IssuerConfigMap(co.managerNamespace, g, certPEM)
+	cm := fencing.IssuerConfigMap(co.managerNamespace, g, certPEM, string(req.UID), digest)
 	if err := env.c.Create(ctx, cm); err != nil {
 		return fmt.Errorf("create the issuer ConfigMap %s/%s: %w", co.managerNamespace, cm.Name, err)
 	}

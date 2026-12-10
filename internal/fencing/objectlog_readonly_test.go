@@ -32,7 +32,7 @@ func TestObjectLog_ReadOnly(t *testing.T) {
 	f := newLogFixture(t)
 	uid := newUID()
 	openTwoIncarnations(t, f, uid, true)
-	ro, err := NewObjectLog(ObjectLogConfig{Store: f.store, Prefix: testLogPrefix, InstallID: testInstallID,
+	ro, err := NewObjectLog(ObjectLogConfig{Store: f.store, Prefix: testLogPrefix, TrustDomain: testAuthorityTD, InstallID: testInstallID,
 		Anchors: anchorsOf(f.anchor), ReadOnly: true})
 	require.NoError(t, err)
 	recs, err := ro.ReadRecords(ctx, uid)
@@ -48,7 +48,7 @@ func TestObjectLog_ReadOnly(t *testing.T) {
 	_, err = ro.Qualify(ctx)
 	require.ErrorIs(t, err, errLogReadOnly)
 
-	_, err = NewObjectLog(ObjectLogConfig{Store: f.store, Prefix: testLogPrefix, InstallID: testInstallID,
+	_, err = NewObjectLog(ObjectLogConfig{Store: f.store, Prefix: testLogPrefix, TrustDomain: testAuthorityTD, InstallID: testInstallID,
 		Anchors: anchorsOf(f.anchor)})
 	require.Error(t, err, "a writing log needs a signer")
 
@@ -56,9 +56,9 @@ func TestObjectLog_ReadOnly(t *testing.T) {
 	// breaks the chain when the new incarnation's checkpoint is verified
 	// (by a reader that has not verified it before).
 	f.appendRec(t, uid, LogRecordReserve, pos(3), 3)
-	fresh, err := NewObjectLog(ObjectLogConfig{Store: f.store, Prefix: testLogPrefix, InstallID: testInstallID,
+	fresh, err := NewObjectLog(ObjectLogConfig{Store: f.store, Prefix: testLogPrefix, TrustDomain: testAuthorityTD, InstallID: testInstallID,
 		Anchors: anchorsOf(f.anchor), ReadOnly: true})
 	require.NoError(t, err)
 	_, err = fresh.ReadRecords(ctx, uid)
-	_ = requireJam(t, err, "does not chain")
+	_ = requireJam(t, err, "older incarnation after the head")
 }

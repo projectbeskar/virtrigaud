@@ -427,7 +427,9 @@ type openedRecord struct {
 // generation is the issuer's. Validity periods are not checked: a record
 // outlives the certificate of the key that signed it, and the anchor
 // signature and the generation binding are what tie it to the authority.
-func openRecord(blob []byte, anchors []*x509.Certificate, installID []byte) (openedRecord, error) {
+// The signer must name trustDomain. A generation advance and a restore
+// record must name their own signer's certificate as the new issuer's.
+func openRecord(blob []byte, anchors []*x509.Certificate, trustDomain string, installID []byte) (openedRecord, error) {
 	var sb providerv1.SignedBlob
 	if err := proto.Unmarshal(blob, &sb); err != nil || len(sb.ProtoReflect().GetUnknown()) != 0 {
 		return openedRecord{}, fmt.Errorf("%w: the object is not a signed record", errRecordInvalid)
@@ -444,7 +446,7 @@ func openRecord(blob []byte, anchors []*x509.Certificate, installID []byte) (ope
 		return openedRecord{}, fmt.Errorf("%w: the signer is not an authority generation issuer", errRecordInvalid)
 	}
 	name, err := grantverify.CertAuthorityName(cert, "")
-	if err != nil || !bytes.Equal(name.InstallID, installID) {
+	if err != nil || !bytes.Equal(name.InstallID, installID) || (name.TrustDomain != trustDomain && !mutationOff(guardLogRecordTrustDomain)) {
 		return openedRecord{}, fmt.Errorf("%w: the signer does not name this install's authority", errRecordInvalid)
 	}
 	if !underAnchor(cert, anchors) && !mutationOff(guardLogRecordAnchor) {
@@ -474,9 +476,24 @@ func openRecord(blob []byte, anchors []*x509.Certificate, installID []byte) (ope
 	if err != nil {
 		return openedRecord{}, err
 	}
+	if d := issuerDigestOf(rec); d != "" && d != CertDigest(cert) && !mutationOff(guardRecordIssuerDigestIsSigner) {
+		return openedRecord{}, fmt.Errorf("%w: the record names another issuer certificate than its signer's", errRecordInvalid)
+	}
 	sum := sha256.Sum256(sb.GetBody())
 	rec.Digest = hex.EncodeToString(sum[:])
 	return openedRecord{rec: rec, body: sb.GetBody(), digest: sum[:], prev: m.GetPrevDigest()}, nil
+}
+
+// issuerDigestOf is the new issuer certificate digest a generation advance
+// or a restore record names ("" for other kinds).
+func issuerDigestOf(r LogRecord) string {
+	switch {
+	case r.Kind == LogRecordGenerationAdvance && r.Advance != nil:
+		return r.Advance.IssuerCertDigest
+	case r.Kind == LogRecordCeremony && r.Restore != nil:
+		return r.Restore.IssuerCertDigest
+	}
+	return ""
 }
 
 // underAnchor reports whether cert is signed by one of anchors.

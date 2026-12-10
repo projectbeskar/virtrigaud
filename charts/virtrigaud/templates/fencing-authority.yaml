@@ -53,8 +53,8 @@ internal/fencing/policy.go (internal/fencing/chart_test.go compares them).
 {{- $lease := "8da97394.virtrigaud.io" }}
 {{- $name := printf "%s-fencing-authority" (include "virtrigaud.fullname" .) }}
 {{- $ceremony := $f.ceremonyGroup | default "virtrigaud-ceremony" }}
-{{- if or (contains "'" $ceremony) (contains "\"" $ceremony) (contains "\\" $ceremony) (hasPrefix "system:" $ceremony) }}
-{{- fail "experimental.fencing.ceremonyGroup must not contain a quote or a backslash, nor be a system group" }}
+{{- if or (not (regexMatch "^[^\\x00-\\x1f\\x7f'\"\\\\]{1,256}$" $ceremony)) (hasPrefix "system:" $ceremony) }}
+{{- fail "experimental.fencing.ceremonyGroup must be 1 to 256 printable characters without a quote or a backslash, and not a system group" }}
 {{- end }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -155,7 +155,7 @@ spec:
   - name: isManager
     expression: "request.userInfo.username == '{{ $user }}'"
   - name: isCeremony
-    expression: "has(request.userInfo.groups) && '{{ $ceremony }}' in request.userInfo.groups"
+    expression: "has(request.userInfo.groups) && '{{ $ceremony }}' in request.userInfo.groups && !request.userInfo.username.startsWith('system:')"
   - name: terminating
     expression: "namespaceObject != null && has(namespaceObject.status) && has(namespaceObject.status.phase) && namespaceObject.status.phase == 'Terminating'"
   validations:
@@ -163,6 +163,8 @@ spec:
     message: "only the VirtRigaud manager may create a fencing authority object"
   - expression: "variables.kind != 'issuer' || request.operation != 'CREATE' || (variables.isCeremony && !variables.isManager)"
     message: "only a member of the ceremony group may create an authority issuer certificate"
+  - expression: "variables.kind != 'issuer' || request.operation != 'CREATE' || (has(object.metadata.annotations) && 'fencing.virtrigaud.io/request-uid' in object.metadata.annotations && size(object.metadata.annotations['fencing.virtrigaud.io/request-uid']) > 0 && size(object.metadata.annotations['fencing.virtrigaud.io/request-uid']) <= 128 && 'fencing.virtrigaud.io/spec-digest' in object.metadata.annotations && object.metadata.annotations['fencing.virtrigaud.io/spec-digest'].matches('^[0-9a-f]{64}$'))"
+    message: "an authority issuer certificate must name the request uid and spec digest it was certified for"
   - expression: "variables.kind == '' || request.operation != 'DELETE' || variables.terminating"
     message: "fencing authority objects are never deleted while their namespace is live"
   - expression: "variables.kind == '' || request.operation != 'UPDATE' || variables.isManager"

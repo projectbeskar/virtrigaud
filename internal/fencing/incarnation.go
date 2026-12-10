@@ -63,6 +63,10 @@ func checkGenerations(recs []LogRecord) error {
 			!mutationOff(guardLogGenerationIsIncarnation) {
 			return &LogJamError{Position: pos, Reason: "a record whose generation is not its incarnation's"}
 		}
+		if r.Kind == LogRecordCeremony && r.Restore != nil && i > 0 && recs[i-1].Position != r.Restore.OldHead &&
+			!mutationOff(guardRestoreOldHeadIsPrevious) {
+			return &LogJamError{Position: pos, Reason: "a restore record whose old head is not the record before it"}
+		}
 		if r.Kind == LogRecordCheckpoint && r.Checkpoint != nil && r.Checkpoint.HighestGeneration > r.Generation &&
 			!mutationOff(guardLogGenerationMonotone) {
 			return &LogJamError{Position: pos, Reason: "a checkpoint that summarises a newer generation than its own"}
@@ -171,10 +175,22 @@ func (a *Authority) AppendGenerationAdvance(ctx context.Context, providerUID str
 		return LogRecord{}, fmt.Errorf("append generation advance: the authority runs at generation %d, not %d: %w",
 			a.generation, adv.Generation, ErrLogGenerationConflict)
 	}
-	return a.appendLogRecord(ctx, providerUID, false, func(v view, _ RecoveryHistory) (*LogRecord, *LogRecord, error) {
+	return a.appendLogRecord(ctx, providerUID, false, func(v view, h RecoveryHistory) (*LogRecord, *LogRecord, error) {
 		head := v.recs[len(v.recs)-1]
-		if head.Kind == LogRecordGenerationAdvance && head.Advance != nil && *head.Advance == adv {
-			return nil, &head, nil
+		// A resumed call: the same advance anywhere in the current
+		// incarnation is the one this call would write.
+		for i := len(v.recs) - 1; i >= 0; i-- {
+			r := v.recs[i]
+			if r.Position.Incarnation != head.Position.Incarnation {
+				break
+			}
+			if r.Kind == LogRecordGenerationAdvance && r.Advance != nil && *r.Advance == adv {
+				return nil, &r, nil
+			}
+		}
+		if d, ok := h.Certified[adv.Generation]; (!ok || d != adv.IssuerCertDigest) && !mutationOff(guardAdvanceIssuerCertified) {
+			return nil, nil, fmt.Errorf("append generation advance to %d: the log records no certification of that issuer "+
+				"certificate: %w", adv.Generation, ErrLogGenerationConflict)
 		}
 		if hg := checkpointOf(v.recs).HighestGeneration; hg >= adv.Generation && !mutationOff(guardAdvanceAboveLog) {
 			return nil, nil, fmt.Errorf("append generation advance to %d: the log is already at generation %d: %w",
@@ -231,6 +247,18 @@ type IncarnationOpened struct {
 // the caller's (the restore record is the commit point; a crash after it is
 // resumed by calling again, which writes the checkpoint). An incarnation g
 // already open is returned as found. A retired Provider is never reopened.
+// The log must already record g's issuer certification with
+// r.IssuerCertDigest and the request r.Request as consumed with its spec
+// digest after its newest checkpoint. After the restore record it reads the
+// log again: a record written into the old incarnation after the old head
+// meanwhile fails it before the checkpoint.
+//
+// The counter floor is the caller's: besides the counters this function
+// checks, the executor must raise it above every verified host-reported
+// high-water counter and every counter found in noncurrent versions of the
+// log's objects (which a read from the newest checkpoint does not show).
+// It must also lie below the end of g's counter region.
+//
 // It fails closed as ConsumeRequest does and needs a current term.
 func (a *Authority) OpenIncarnation(ctx context.Context, providerUID string, r IncarnationRestore) (IncarnationOpened, error) {
 	nonce, ok := a.cfg.Lock.Term()
@@ -297,6 +325,9 @@ func (a *Authority) OpenIncarnation(ctx context.Context, providerUID string, r I
 				return IncarnationOpened{}, fmt.Errorf("%w: append the restore record: %w", ErrRecoveryHistoryUnavailable, err)
 			}
 			out.Restore = rec
+			if err := a.recheckOldHead(ctx, providerUID, restore.OldHead, rec); err != nil {
+				return out, err
+			}
 			v.recs = append(v.recs, rec)
 		}
 		cp := checkpointOf(v.recs)
@@ -317,6 +348,31 @@ func (a *Authority) OpenIncarnation(ctx context.Context, providerUID string, r I
 	return IncarnationOpened{}, fmt.Errorf("%w: the authority log kept moving", ErrRecoveryHistoryUnavailable)
 }
 
+// recheckOldHead reads providerUID's log again after the restore record
+// rec was appended: the old incarnation must still end at oldHead (no
+// record was written into it after it, concurrently), and rec must follow
+// it. A record after the old head is an incarnation anomaly: the read jams,
+// and the error says so (the caller must not write the checkpoint).
+func (a *Authority) recheckOldHead(ctx context.Context, providerUID string, oldHead LogPosition, rec LogRecord) error {
+	if mutationOff(guardOpenIncarnationRecheck) {
+		return nil
+	}
+	recs, err := a.cfg.Log.Records(ctx, providerUID)
+	if err == nil {
+		err = checkRecords(recs, providerUID)
+	}
+	if err != nil {
+		return fmt.Errorf("open incarnation %d: the old incarnation changed after the restore record: %w: %w",
+			rec.Position.Incarnation, ErrLogGenerationConflict, err)
+	}
+	n := len(recs)
+	if n < 2 || recs[n-1].Position != rec.Position || recs[n-2].Position != oldHead {
+		return fmt.Errorf("open incarnation %d: the old incarnation does not end at %d/%d: %w", rec.Position.Incarnation,
+			oldHead.Incarnation, oldHead.Seq, ErrLogGenerationConflict)
+	}
+	return nil
+}
+
 // checkOpen checks a new incarnation at the authority's generation against
 // the log read in v (head its last record) and returns the restore record
 // to write, naming head as the old head.
@@ -329,6 +385,15 @@ func (a *Authority) checkOpen(v view, head LogRecord, r IncarnationRestore) (Inc
 	if sum.HighestGeneration >= g && !mutationOff(guardOpenIncarnationAbove) {
 		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the log already names generation %d: %w", g,
 			sum.HighestGeneration, ErrLogGenerationConflict)
+	}
+	h := historyOf(v.recs)
+	if d, ok := h.Certified[g]; (!ok || d != r.IssuerCertDigest) && !mutationOff(guardRestoreIssuerCertified) {
+		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the log records no certification of that issuer certificate: %w",
+			g, ErrLogGenerationConflict)
+	}
+	if spec, ok := h.ConsumedSpec[r.Request.RequestUID]; (!ok || spec != r.Request.SpecDigest) && !mutationOff(guardRestoreRequestConsumed) {
+		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the log shows no consumed record of request %s with that "+
+			"spec digest after its newest checkpoint: %w", g, r.Request.RequestUID, ErrLogGenerationConflict)
 	}
 	if !r.OldHead.IsZero() && r.OldHead != head.Position {
 		return IncarnationRestore{}, fmt.Errorf("open incarnation %d: the log head moved to %d/%d: %w", g,

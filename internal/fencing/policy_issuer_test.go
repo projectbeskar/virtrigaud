@@ -50,7 +50,7 @@ func TestAuthorityPolicy_IssuerConfigMaps(t *testing.T) {
 	c.Impersonate = rest.ImpersonationConfig{UserName: "carol", Groups: []string{DefaultCeremonyGroup, "system:authenticated"}}
 	ceremony, err := kubernetes.NewForConfig(c)
 	require.NoError(t, err)
-	issuer := func() *corev1.ConfigMap { return IssuerConfigMap(ns, 7, []byte("cert")) }
+	issuer := func() *corev1.ConfigMap { return IssuerConfigMap(ns, 7, []byte("cert"), "req-uid", hexDigest("spec")) }
 
 	_, err = tenant.CoreV1().ConfigMaps(ns).Create(ctx, issuer(), metav1.CreateOptions{})
 	requireDenied(t, err, "only a member of the ceremony group")
@@ -61,6 +61,21 @@ func TestAuthorityPolicy_IssuerConfigMaps(t *testing.T) {
 	_, err = ceremony.CoreV1().ConfigMaps(ns).Create(ctx, &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: FloorName(newUID())}}, metav1.CreateOptions{})
 	requireDenied(t, err, "only the VirtRigaud manager may create")
+
+	unbound := issuer()
+	unbound.Annotations = map[string]string{IssuerRequestUIDAnnotation: "req-uid", IssuerSpecDigestAnnotation: "not-a-digest"}
+	_, err = ceremony.CoreV1().ConfigMaps(ns).Create(ctx, unbound, metav1.CreateOptions{})
+	requireDenied(t, err, "must name the request uid and spec digest")
+	unbound.Annotations = nil
+	_, err = ceremony.CoreV1().ConfigMaps(ns).Create(ctx, unbound, metav1.CreateOptions{})
+	requireDenied(t, err, "must name the request uid and spec digest")
+	sc := rest.CopyConfig(testEnv(t))
+	sc.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + ns + ":other",
+		Groups: []string{DefaultCeremonyGroup, "system:authenticated"}}
+	saCeremony, err := kubernetes.NewForConfig(sc)
+	require.NoError(t, err)
+	_, err = saCeremony.CoreV1().ConfigMaps(ns).Create(ctx, issuer(), metav1.CreateOptions{})
+	requireDenied(t, err, "only a member of the ceremony group")
 
 	_, err = ceremony.CoreV1().ConfigMaps(ns).Create(ctx, issuer(), metav1.CreateOptions{})
 	require.NoError(t, err)

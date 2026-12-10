@@ -48,11 +48,61 @@ func testRestore(g uint64, oldHead LogPosition) IncarnationRestore {
 		Request: testConsumed("req-restore")}
 }
 
+// genSigner returns f's issuer of generation g (one per generation, so
+// that records name one certificate per generation).
+func (f *logFixture) genSigner(t *testing.T, g uint64) *testRecordSigner {
+	t.Helper()
+	if g == 1 {
+		return f.signer
+	}
+	if f.gens == nil {
+		f.gens = map[uint64]*testRecordSigner{}
+	}
+	if s := f.gens[g]; s != nil {
+		return s
+	}
+	s := newTestRecordSigner(t, f.anchor, testInstallID, g)
+	f.gens[g] = s
+	return s
+}
+
+// advance is a well-formed advance to g naming f's issuer of g.
+func (f *logFixture) advance(t *testing.T, g uint64) GenerationAdvance {
+	t.Helper()
+	a := testAdvance(g)
+	a.IssuerCertDigest = CertDigest(f.genSigner(t, g).cert)
+	return a
+}
+
+// restore is a well-formed restore into g naming f's issuer of g.
+func (f *logFixture) restore(t *testing.T, g uint64, oldHead LogPosition) IncarnationRestore {
+	t.Helper()
+	r := testRestore(g, oldHead)
+	r.IssuerCertDigest = CertDigest(f.genSigner(t, g).cert)
+	return r
+}
+
+// certification is the issuer certification of f's issuer of g, made for
+// the restore request.
+func (f *logFixture) certification(t *testing.T, g uint64) IssuerCertification {
+	t.Helper()
+	c := testConsumed("req-restore")
+	return IssuerCertification{Generation: g, CertificateDigest: CertDigest(f.genSigner(t, g).cert),
+		CauseRequestUID: c.RequestUID, CauseSpecDigest: c.SpecDigest}
+}
+
+// certOf is an issuer certification of generation g with digest d, made
+// for the restore request.
+func certOf(g uint64, d string) IssuerCertification {
+	c := testConsumed("req-restore")
+	return IssuerCertification{Generation: g, CertificateDigest: d, CauseRequestUID: c.RequestUID, CauseSpecDigest: c.SpecDigest}
+}
+
 // genLog returns an object log on f's bucket whose signer is generation g's
 // issuer.
 func (f *logFixture) genLog(t *testing.T, g uint64) *ObjectLog {
 	t.Helper()
-	l := f.newLog(t, newTestRecordSigner(t, f.anchor, testInstallID, g))
+	l := f.newLog(t, f.genSigner(t, g))
 	_, err := l.Qualify(context.Background())
 	require.NoError(t, err)
 	return l
@@ -66,7 +116,15 @@ func (f *logFixture) forgeMsg(t *testing.T, uid string, m *providerv1.EALRecord)
 	m.WrittenAt = timestamppb.New(f.srv.Now())
 	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
 	require.NoError(t, err)
-	signer := newTestRecordSigner(t, f.anchor, testInstallID, m.GetAuthorityGeneration())
+	signer := f.genSigner(t, m.GetAuthorityGeneration())
+	if r := m.GetAuthorityRestore(); r != nil && r.IssuerCertDigest == nil {
+		r.IssuerCertDigest = mustHex(t, CertDigest(signer.cert))
+	}
+	if a := m.GetGenerationAdvance(); a != nil && a.IssuerCertDigest == nil {
+		a.IssuerCertDigest = mustHex(t, CertDigest(signer.cert))
+	}
+	body, err = proto.MarshalOptions{Deterministic: true}.Marshal(m)
+	require.NoError(t, err)
 	f.forgeBody(t, signer, f.key(uid, at(m.GetIncarnation(), m.GetSeq())), body)
 }
 
@@ -85,7 +143,7 @@ func openTwoIncarnations(t *testing.T, f *logFixture, uid string, withCheckpoint
 	g := f.appendRec(t, uid, LogRecordGenesis, pos(1), 0)
 	r := f.appendRec(t, uid, LogRecordReserve, pos(2), 2)
 	l3 := f.genLog(t, 3)
-	restore := testRestore(3, r.Position)
+	restore := f.restore(t, 3, r.Position)
 	rs, err := l3.Append(ctx, LogRecord{Kind: LogRecordCeremony, InstallID: testInstallHex, ProviderUID: uid,
 		Position: at(3, 1), Generation: 3, TermNonce: testNonce, Restore: &restore})
 	require.NoError(t, err)
@@ -170,8 +228,8 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 		require.NoError(t, setConsumed(m, c))
 		m.Payload = &providerv1.EALRecord_AuthorityRestore{AuthorityRestore: &providerv1.AuthorityRestore{
 			Action: CauseAuthorityRestore, CounterFloor: floor,
-			OldHead:          &providerv1.EALPosition{Generation: oldHead.Incarnation, Seq: oldHead.Seq},
-			IssuerCertDigest: mustHex(t, hexDigest("issuer"))}}
+			OldHead: &providerv1.EALPosition{Generation: oldHead.Incarnation, Seq: oldHead.Seq},
+		}}
 		return m
 	}
 	advanceAt := func(t *testing.T, seq, gen, payloadGen uint64, prev []byte) *providerv1.EALRecord {
@@ -179,7 +237,7 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 			Kind: providerv1.EALRecordKind_EAL_RECORD_KIND_GENERATION_ADVANCE,
 			Payload: &providerv1.EALRecord_GenerationAdvance{GenerationAdvance: &providerv1.GenerationAdvance{
 				Generation: payloadGen, Cause: CauseWKeyRotate, CauseRequestUid: "req-w",
-				IssuerCertDigest: mustHex(t, hexDigest("issuer"))}}}
+			}}}
 	}
 	cases := map[string]struct {
 		forge forged
@@ -206,7 +264,7 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 		}, "does not chain"},
 		// guard fencing-log-gap
 		"an incarnation without its first record": {func(t *testing.T, f *logFixture, uid string, head LogRecord) {
-			adv := testAdvance(3)
+			adv := f.advance(t, 3)
 			a, err := f.genLog(t, 3).Append(context.Background(), LogRecord{Kind: LogRecordGenerationAdvance,
 				InstallID: testInstallHex, ProviderUID: uid, Position: head.Position.Next(), Generation: 3, TermNonce: testNonce,
 				Advance: &adv})
@@ -241,7 +299,7 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 		uid := newUID()
 		f.appendRec(t, uid, LogRecordGenesis, pos(1), 0)
 		head := f.appendRec(t, uid, LogRecordReserve, pos(2), 2)
-		adv := testAdvance(2)
+		adv := f.advance(t, 2)
 		a, err := f.genLog(t, 2).Append(context.Background(), LogRecord{Kind: LogRecordGenerationAdvance, InstallID: testInstallHex,
 			ProviderUID: uid, Position: pos(3), Generation: 2, TermNonce: testNonce, Advance: &adv})
 		require.NoError(t, err)
@@ -258,7 +316,7 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 		uid := newUID()
 		f.appendRec(t, uid, LogRecordGenesis, pos(1), 0)
 		f.appendRec(t, uid, LogRecordReserve, pos(2), 2)
-		adv := testAdvance(3)
+		adv := f.advance(t, 3)
 		a, err := f.genLog(t, 3).Append(context.Background(), LogRecord{Kind: LogRecordGenerationAdvance, InstallID: testInstallHex,
 			ProviderUID: uid, Position: pos(3), Generation: 3, TermNonce: testNonce, Advance: &adv})
 		require.NoError(t, err)
@@ -275,7 +333,7 @@ func TestObjectLog_IncarnationAnomalies(t *testing.T) {
 		openTwoIncarnations(t, f, uid, false)
 		f.appendRec(t, uid, LogRecordReserve, pos(3), 3)
 		_, err := f.readAll(t, uid)
-		_ = requireJam(t, err, "does not chain")
+		_ = requireJam(t, err, "older incarnation after the head")
 	})
 }
 
@@ -288,7 +346,7 @@ func TestObjectLog_GenerationAdvance(t *testing.T) {
 	f.appendRec(t, uid, LogRecordGenesis, pos(1), 0)
 	f.appendRec(t, uid, LogRecordReserve, pos(2), 2)
 	l2 := f.genLog(t, 2)
-	adv := testAdvance(2)
+	adv := f.advance(t, 2)
 	_, err := l2.Append(ctx, LogRecord{Kind: LogRecordGenerationAdvance, InstallID: testInstallHex, ProviderUID: uid,
 		Position: pos(3), Generation: 1, TermNonce: testNonce, Advance: &adv})
 	require.Error(t, err, "an advance is written at its own generation")
@@ -328,8 +386,14 @@ func TestGenerationRecordShapes(t *testing.T) {
 	bad.CauseRequestUID = ""
 	assert.ErrorIs(t, checkAdvance(bad), errRecordInvalid)
 
-	require.NoError(t, checkCertification(IssuerCertification{Generation: 4, CertificateDigest: hexDigest("c")}))
-	assert.ErrorIs(t, checkCertification(IssuerCertification{Generation: 0, CertificateDigest: hexDigest("c")}), errRecordInvalid)
+	require.NoError(t, checkCertification(certOf(4, hexDigest("c"))))
+	assert.ErrorIs(t, checkCertification(certOf(0, hexDigest("c"))), errRecordInvalid)
+	noReq := certOf(4, hexDigest("c"))
+	noReq.CauseRequestUID = ""
+	assert.ErrorIs(t, checkCertification(noReq), errRecordInvalid)
+	noSpec := certOf(4, hexDigest("c"))
+	noSpec.CauseSpecDigest = "00"
+	assert.ErrorIs(t, checkCertification(noSpec), errRecordInvalid)
 
 	r := testRestore(3, at(1, 7))
 	require.NoError(t, checkRestore(r, at(3, 1)))
@@ -411,27 +475,33 @@ func TestAuthority_GenerationAdvance(t *testing.T) {
 	_, a := logTerm(t, cs, ns, f.log, nil, nil)
 	uid := newUID()
 	requireEpoch(t, a, uid)
+	uncertified := newUID()
+	requireEpoch(t, a, uncertified)
+	_, err := a.AppendIssuerCertified(ctx, uid, f.certification(t, 2))
+	require.NoError(t, err)
 	applied := floorOf(t, cs, ns, uid).applied
 
-	_, err := a.AppendGenerationAdvance(ctx, uid, testAdvance(2))
+	_, err = a.AppendGenerationAdvance(ctx, uid, f.advance(t, 2))
 	require.ErrorIs(t, err, ErrLogGenerationConflict, "an authority at generation 1 cannot sign an advance to 2")
 
 	b := genTerm(t, cs, ns, 2, f.genLog(t, 2), nil)
-	rec, err := b.AppendGenerationAdvance(ctx, uid, testAdvance(2))
+	_, err = b.AppendGenerationAdvance(ctx, uncertified, f.advance(t, 2))
+	require.ErrorIs(t, err, ErrLogGenerationConflict, "the log certifies no issuer of generation 2 (guard fencing-advance-issuer-certified)")
+	rec, err := b.AppendGenerationAdvance(ctx, uid, f.advance(t, 2))
 	require.NoError(t, err)
 	assert.Equal(t, applied.Next(), rec.Position)
 	assert.Equal(t, applied, floorOf(t, cs, ns, uid).applied, "the floor record waits for the effect")
-	again, err := b.AppendGenerationAdvance(ctx, uid, testAdvance(2))
+	again, err := b.AppendGenerationAdvance(ctx, uid, f.advance(t, 2))
 	require.NoError(t, err)
 	assert.Equal(t, rec.Position, again.Position, "the same advance is not written twice")
-	other := testAdvance(2)
+	other := f.advance(t, 2)
 	other.Cause = CauseWKeyRotate
 	_, err = b.AppendGenerationAdvance(ctx, uid, other)
 	require.ErrorIs(t, err, ErrLogGenerationConflict)
 
 	// Not reflected yet: an effect-free history append refuses to absorb
 	// it, and the evaluation holds on the generation mismatch.
-	_, err = b.AppendIssuerCertified(ctx, uid, IssuerCertification{Generation: 2, CertificateDigest: hexDigest("c2")})
+	_, err = b.AppendIssuerCertified(ctx, uid, certOf(4, hexDigest("c4")))
 	require.ErrorIs(t, err, ErrRecoveryHistoryUnavailable)
 	requireHeld(t, b, uid, HeldStateMismatch)
 
@@ -458,11 +528,13 @@ func TestAuthority_GenerationAdvanceAbsorbedByHistoryAppend(t *testing.T) {
 	_, a := logTerm(t, cs, ns, f.log, nil, nil)
 	uid := newUID()
 	requireEpoch(t, a, uid)
+	_, err := a.AppendIssuerCertified(ctx, uid, f.certification(t, 2))
+	require.NoError(t, err)
 	b := genTerm(t, cs, ns, 2, f.genLog(t, 2), nil)
-	rec, err := b.AppendGenerationAdvance(ctx, uid, testAdvance(2))
+	rec, err := b.AppendGenerationAdvance(ctx, uid, f.advance(t, 2))
 	require.NoError(t, err)
 	setGenerations(t, cs, ns, uid, 2)
-	c, err := b.AppendIssuerCertified(ctx, uid, IssuerCertification{Generation: 2, CertificateDigest: hexDigest("c2")})
+	c, err := b.AppendIssuerCertified(ctx, uid, certOf(4, hexDigest("c4")))
 	require.NoError(t, err)
 	assert.Equal(t, rec.Position.Next(), c.Position)
 	assert.Equal(t, c.Position, floorOf(t, cs, ns, uid).applied)
@@ -479,20 +551,20 @@ func TestAuthority_IssuerCertified(t *testing.T) {
 	_, a := logTerm(t, cs, ns, f.log, nil, tune)
 	uid := newUID()
 	requireEpoch(t, a, uid)
-	c2 := IssuerCertification{Generation: 2, CertificateDigest: hexDigest("c2")}
+	c2 := certOf(2, hexDigest("c2"))
 	rec, err := a.AppendIssuerCertified(ctx, uid, c2)
 	require.NoError(t, err)
 	assert.Equal(t, rec.Position, floorOf(t, cs, ns, uid).applied)
 	none, err := a.AppendIssuerCertified(ctx, uid, c2)
 	require.NoError(t, err)
 	assert.Zero(t, none.Position, "not written twice")
-	_, err = a.AppendIssuerCertified(ctx, uid, IssuerCertification{Generation: 2, CertificateDigest: hexDigest("other")})
+	_, err = a.AppendIssuerCertified(ctx, uid, certOf(2, hexDigest("other")))
 	require.ErrorIs(t, err, ErrLogGenerationConflict)
 
 	// Appended without the floor record: absorbed.
 	recs, err := f.log.Records(ctx, uid)
 	require.NoError(t, err)
-	c3 := IssuerCertification{Generation: 3, CertificateDigest: hexDigest("c3")}
+	c3 := certOf(3, hexDigest("c3"))
 	_, err = f.log.Append(ctx, LogRecord{Kind: LogRecordIssuerCertified, InstallID: testInstallHex, ProviderUID: uid,
 		Position: recs[len(recs)-1].Position.Next(), Generation: 1, TermNonce: testNonce, Certified: &c3})
 	require.NoError(t, err)
@@ -521,31 +593,49 @@ func TestAuthority_OpenIncarnation(t *testing.T) {
 	cs, ns := testClient(t)
 	f := newLogFixture(t)
 	_, a := logTerm(t, cs, ns, f.log, nil, nil)
-	uid := newUID()
-	requireEpoch(t, a, uid)
-	_, err := a.ConsumeRequest(ctx, uid, testConsumed("req-old"))
-	require.NoError(t, err)
-	head := floorOf(t, cs, ns, uid).applied
-	uid2, uid3, uid4 := newUID(), newUID(), newUID()
-	for _, u := range []string{uid2, uid3, uid4} {
+	uid, uid2, uid3, uid4 := newUID(), newUID(), newUID(), newUID()
+	uncertified, unconsumed := newUID(), newUID()
+	for _, u := range []string{uid, uid2, uid3, uid4, uncertified, unconsumed} {
 		requireEpoch(t, a, u)
+		if u != uncertified {
+			_, err := a.AppendIssuerCertified(ctx, u, f.certification(t, 3))
+			require.NoError(t, err)
+		}
+		if u != unconsumed {
+			_, err := a.ConsumeRequest(ctx, u, testConsumed("req-restore"))
+			require.NoError(t, err)
+		}
 	}
+	head := floorOf(t, cs, ns, uid).applied
 
 	b := genTerm(t, cs, ns, 3, f.genLog(t, 3), nil)
-	low := testRestore(3, LogPosition{})
+	low := f.restore(t, 3, LogPosition{})
 	low.CounterFloor = 3<<regionShift - 1
-	_, err = b.OpenIncarnation(ctx, uid, low)
+	_, err := b.OpenIncarnation(ctx, uid, low)
 	require.ErrorIs(t, err, errRecordInvalid)
-	moved := testRestore(3, at(1, 1))
+	high := f.restore(t, 3, LogPosition{})
+	high.CounterFloor = 4<<regionShift - 1
+	_, err = b.OpenIncarnation(ctx, uid, high)
+	require.ErrorIs(t, err, errRecordInvalid, "a counter floor at the end of the region")
+	moved := f.restore(t, 3, at(1, 1))
 	_, err = b.OpenIncarnation(ctx, uid, moved)
 	require.ErrorIs(t, err, ErrLogGenerationConflict, "the expected old head is not the head")
+	_, err = b.OpenIncarnation(ctx, uncertified, f.restore(t, 3, LogPosition{}))
+	require.ErrorIs(t, err, ErrLogGenerationConflict, "no certification (guard fencing-restore-issuer-certified)")
+	_, err = b.OpenIncarnation(ctx, unconsumed, f.restore(t, 3, LogPosition{}))
+	require.ErrorIs(t, err, ErrLogGenerationConflict, "not consumed (guard fencing-restore-request-consumed)")
+	otherSpec := f.restore(t, 3, LogPosition{})
+	otherSpec.Request.SpecDigest = hexDigest("another spec")
+	otherSpec.Request.Approvals[0].ApprovalDigest = otherSpec.Request.SpecDigest
+	_, err = b.OpenIncarnation(ctx, uid, otherSpec)
+	require.ErrorIs(t, err, ErrLogGenerationConflict, "consumed with another spec digest")
 
 	setFloor(t, cs, ns, uid, 3<<regionShift, head, floorOf(t, cs, ns, uid).writeCounter+1)
-	_, err = b.OpenIncarnation(ctx, uid, testRestore(3, LogPosition{}))
+	_, err = b.OpenIncarnation(ctx, uid, f.restore(t, 3, LogPosition{}))
 	require.ErrorIs(t, err, ErrLogGenerationConflict, "the counter floor must exceed the floor record's")
 	setFloor(t, cs, ns, uid, 2, head, floorOf(t, cs, ns, uid).writeCounter+1)
 
-	out, err := b.OpenIncarnation(ctx, uid, testRestore(3, head))
+	out, err := b.OpenIncarnation(ctx, uid, f.restore(t, 3, head))
 	require.NoError(t, err)
 	assert.Equal(t, at(3, 1), out.Restore.Position)
 	assert.Equal(t, head, out.Restore.Restore.OldHead)
@@ -554,9 +644,10 @@ func TestAuthority_OpenIncarnation(t *testing.T) {
 	require.NotNil(t, cp)
 	assert.Equal(t, uint64(3)<<regionShift, cp.HighestCounter)
 	assert.Equal(t, uint64(3), cp.HighestGeneration)
-	assert.Equal(t, []string{"req-old"}, cp.ConsumedRequests, "consumed requests carried forward")
+	assert.Equal(t, []string{"req-restore"}, cp.ConsumedRequests, "consumed requests carried forward")
+	require.Len(t, cp.CertifiedIssuers, 1, "certified issuers carried forward")
 
-	again, err := b.OpenIncarnation(ctx, uid, testRestore(3, head))
+	again, err := b.OpenIncarnation(ctx, uid, f.restore(t, 3, head))
 	require.NoError(t, err)
 	assert.Equal(t, out.Checkpoint.Position, again.Checkpoint.Position)
 	recs, err := f.readAll(t, uid)
@@ -567,17 +658,17 @@ func TestAuthority_OpenIncarnation(t *testing.T) {
 	// A crash after the restore record: the next call writes the
 	// checkpoint only.
 	h2 := floorOf(t, cs, ns, uid2).applied
-	r := testRestore(3, h2)
+	r := f.restore(t, 3, h2)
 	_, err = f.genLog(t, 3).Append(ctx, LogRecord{Kind: LogRecordCeremony, InstallID: testInstallHex, ProviderUID: uid2,
 		Position: at(3, 1), Generation: 3, TermNonce: testNonce, Restore: &r})
 	require.NoError(t, err)
-	out2, err := b.OpenIncarnation(ctx, uid2, testRestore(3, h2))
+	out2, err := b.OpenIncarnation(ctx, uid2, f.restore(t, 3, h2))
 	require.NoError(t, err)
 	assert.Equal(t, at(3, 2), out2.Checkpoint.Position)
-	other := testRestore(3, h2)
+	other := f.restore(t, 3, h2)
 	other.Request = testConsumed("req-other")
 	h3 := floorOf(t, cs, ns, uid3).applied
-	r3 := testRestore(3, h3)
+	r3 := f.restore(t, 3, h3)
 	_, err = f.genLog(t, 3).Append(ctx, LogRecord{Kind: LogRecordCeremony, InstallID: testInstallHex, ProviderUID: uid3,
 		Position: at(3, 1), Generation: 3, TermNonce: testNonce, Restore: &r3})
 	require.NoError(t, err)
@@ -586,8 +677,95 @@ func TestAuthority_OpenIncarnation(t *testing.T) {
 
 	// A log that already names generation 3 (an advance) is not reopened
 	// at 3.
-	_, err = b.AppendGenerationAdvance(ctx, uid4, testAdvance(3))
+	_, err = b.AppendGenerationAdvance(ctx, uid4, f.advance(t, 3))
 	require.NoError(t, err)
-	_, err = b.OpenIncarnation(ctx, uid4, testRestore(3, LogPosition{}))
+	_, err = b.OpenIncarnation(ctx, uid4, f.restore(t, 3, LogPosition{}))
 	require.ErrorIs(t, err, ErrLogGenerationConflict)
+}
+
+// strayLog appends, right after a restore record, a record into the old
+// incarnation after the old head (a concurrent writer that did not see the
+// new incarnation).
+type strayLog struct {
+	AuthorityLog
+	t *testing.T
+	f *logFixture
+}
+
+// Append appends rec and then the stray record.
+func (s strayLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error) {
+	out, err := s.AuthorityLog.Append(ctx, rec)
+	if err == nil && rec.Kind == LogRecordCeremony {
+		s.f.appendRec(s.t, rec.ProviderUID, LogRecordReserve, rec.Restore.OldHead.Next(), 9)
+	}
+	return out, err
+}
+
+// After the restore record, OpenIncarnation reads the log again: a record
+// written into the old incarnation after the old head meanwhile fails it
+// before the checkpoint (guard fencing-open-incarnation-recheck), and the
+// log is jammed.
+func TestAuthority_OpenIncarnationRechecksOldHead(t *testing.T) {
+	ctx := context.Background()
+	cs, ns := testClient(t)
+	f := newLogFixture(t)
+	_, a := logTerm(t, cs, ns, f.log, nil, nil)
+	uid := newUID()
+	requireEpoch(t, a, uid)
+	_, err := a.AppendIssuerCertified(ctx, uid, f.certification(t, 3))
+	require.NoError(t, err)
+	_, err = a.ConsumeRequest(ctx, uid, testConsumed("req-restore"))
+	require.NoError(t, err)
+	b := genTerm(t, cs, ns, 3, strayLog{AuthorityLog: f.genLog(t, 3), t: t, f: f}, nil)
+	out, err := b.OpenIncarnation(ctx, uid, f.restore(t, 3, LogPosition{}))
+	require.ErrorIs(t, err, ErrLogGenerationConflict)
+	assert.Zero(t, out.Checkpoint.Position, "no checkpoint after an anomaly")
+	_, err = f.readAll(t, uid)
+	require.ErrorIs(t, err, ErrLogJammed)
+}
+
+// A record written into an old incarnation after a newer incarnation's
+// checkpoint is verified is found on every read (the newest boundary is
+// listed each time), and a revocation there stays effective (guard
+// fencing-log-old-incarnation-tail).
+func TestObjectLog_OldIncarnationTail(t *testing.T) {
+	ctx := context.Background()
+	f := newLogFixture(t)
+	uid := newUID()
+	openTwoIncarnations(t, f, uid, true)
+	reader := f.newLog(t, f.signer)
+	_, err := reader.Records(ctx, uid)
+	require.NoError(t, err, "verified once, the checkpoint verdict is kept")
+	rev := f.appendRec(t, uid, LogRecordRevokeHost, pos(3), 0)
+	_, err = reader.Records(ctx, uid)
+	j := requireJam(t, err, "older incarnation after the head")
+	assert.Equal(t, []string{rev.EnrolmentID}, j.RevokedEnrolments)
+	_, err = f.readAll(t, uid)
+	_ = requireJam(t, err, "older incarnation after the head")
+}
+
+// The authority treats a revocation found after an old head as effective
+// although the log is jammed.
+func TestAuthority_RevocationAfterOldHeadEffective(t *testing.T) {
+	ctx := context.Background()
+	cs, ns := testClient(t)
+	f := newLogFixture(t)
+	_, a := logTerm(t, cs, ns, f.log, nil, nil)
+	uid := newUID()
+	requireEpoch(t, a, uid)
+	_, err := a.AppendIssuerCertified(ctx, uid, f.certification(t, 3))
+	require.NoError(t, err)
+	_, err = a.ConsumeRequest(ctx, uid, testConsumed("req-restore"))
+	require.NoError(t, err)
+	head := floorOf(t, cs, ns, uid).applied
+	b := genTerm(t, cs, ns, 3, f.genLog(t, 3), nil)
+	_, err = b.OpenIncarnation(ctx, uid, f.restore(t, 3, head))
+	require.NoError(t, err)
+	rev := f.appendRec(t, uid, LogRecordRevokeHost, head.Next(), 0)
+	revoked, err := b.Revoked(ctx, uid, rev.EnrolmentID)
+	require.NoError(t, err)
+	assert.True(t, revoked)
+	st := b.Evaluate(ctx, uid)
+	require.True(t, st.Held)
+	assert.True(t, b.RevokedKnown(uid, rev.EnrolmentID))
 }

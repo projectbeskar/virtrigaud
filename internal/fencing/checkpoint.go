@@ -108,7 +108,7 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 	var cp LogCheckpoint
 	revoked := map[string]bool{}
 	consumed := map[string]bool{}
-	certified := map[uint64]string{}
+	certified := map[uint64]IssuerCertification{}
 	for _, r := range recs {
 		cp.HighestGeneration = max(cp.HighestGeneration, r.Generation)
 		switch r.Kind {
@@ -127,7 +127,7 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 					cp.Policy = clonePolicy(c.Policy)
 				}
 				for _, ic := range c.CertifiedIssuers {
-					certified[ic.Generation] = ic.CertificateDigest
+					certified[ic.Generation] = ic
 				}
 			}
 		case LogRecordReserve:
@@ -138,7 +138,7 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 			}
 		case LogRecordIssuerCertified:
 			if r.Certified != nil {
-				certified[r.Certified.Generation] = r.Certified.CertificateDigest
+				certified[r.Certified.Generation] = *r.Certified
 			}
 		case LogRecordRevokeHost:
 			revoked[r.EnrolmentID] = true
@@ -162,8 +162,8 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 		cp.ConsumedRequests = append(cp.ConsumedRequests, u)
 	}
 	slices.Sort(cp.ConsumedRequests)
-	for g, d := range certified {
-		cp.CertifiedIssuers = append(cp.CertifiedIssuers, IssuerCertification{Generation: g, CertificateDigest: d})
+	for _, ic := range certified {
+		cp.CertifiedIssuers = append(cp.CertifiedIssuers, ic)
 	}
 	slices.SortFunc(cp.CertifiedIssuers, func(a, b IssuerCertification) int { return cmp.Compare(a.Generation, b.Generation) })
 	return cp

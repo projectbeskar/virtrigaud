@@ -393,6 +393,9 @@ func (a *Authority) read(ctx context.Context, providerUID string) (view, *State)
 		return v, &st
 	}
 	if v.recs, err = a.cfg.Log.Records(ctx, providerUID); err != nil {
+		if ids := jamRevocations(err); len(ids) > 0 {
+			a.noteRevokedIDs(providerUID, ids)
+		}
 		st := logHold(err)
 		if errors.Is(err, ErrLogUnavailable) && v.floor.exists {
 			if recs, ok := a.graceRecords(providerUID, v.floor); ok {

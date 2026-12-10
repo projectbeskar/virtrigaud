@@ -103,12 +103,19 @@ func advanceOf(m *providerv1.GenerationAdvance, recordGeneration uint64) (*Gener
 }
 
 // checkCertification refuses an issuer certification without a usable
-// generation or a certificate digest.
+// generation, a certificate digest, or the request (uid and spec digest) it
+// was made for.
 func checkCertification(c IssuerCertification) error {
 	if !validGeneration(c.Generation) {
 		return fmt.Errorf("%w: an issuer certification of generation %d", errRecordInvalid, c.Generation)
 	}
 	if _, err := decodeDigest("issuer certificate digest", c.CertificateDigest); err != nil {
+		return err
+	}
+	if c.CauseRequestUID == "" || len(c.CauseRequestUID) > maxRequestUIDLen {
+		return fmt.Errorf("%w: an issuer certification names no request", errRecordInvalid)
+	}
+	if _, err := decodeDigest("cause spec digest", c.CauseSpecDigest); err != nil {
 		return err
 	}
 	return nil
@@ -123,12 +130,18 @@ func certificationMessage(c IssuerCertification) (*providerv1.IssuerCertified, e
 	if err != nil {
 		return nil, err
 	}
-	return &providerv1.IssuerCertified{Generation: c.Generation, CertificateDigest: d}, nil
+	sd, err := decodeDigest("cause spec digest", c.CauseSpecDigest)
+	if err != nil {
+		return nil, err
+	}
+	return &providerv1.IssuerCertified{Generation: c.Generation, CertificateDigest: d, CauseRequestUid: c.CauseRequestUID,
+		CauseSpecDigest: sd}, nil
 }
 
 // certificationOf converts a decoded issuer certification.
 func certificationOf(m *providerv1.IssuerCertified) (*IssuerCertification, error) {
-	c := &IssuerCertification{Generation: m.GetGeneration(), CertificateDigest: hex.EncodeToString(m.GetCertificateDigest())}
+	c := &IssuerCertification{Generation: m.GetGeneration(), CertificateDigest: hex.EncodeToString(m.GetCertificateDigest()),
+		CauseRequestUID: m.GetCauseRequestUid(), CauseSpecDigest: hex.EncodeToString(m.GetCauseSpecDigest())}
 	if err := checkCertification(*c); err != nil {
 		return nil, err
 	}
@@ -147,8 +160,9 @@ func checkRestore(r IncarnationRestore, pos LogPosition) error {
 	if r.OldHead.IsZero() || r.OldHead.Seq == 0 || r.OldHead.Incarnation >= pos.Incarnation {
 		return fmt.Errorf("%w: a restore record whose old head is not in an older incarnation", errRecordInvalid)
 	}
-	if (r.CounterFloor == 0 || r.CounterFloor < pos.Incarnation<<regionShift) && !mutationOff(guardRestoreCounterRegion) {
-		return fmt.Errorf("%w: a restore record whose counter floor is below the new generation's counter region", errRecordInvalid)
+	if (r.CounterFloor == 0 || r.CounterFloor < pos.Incarnation<<regionShift || r.CounterFloor >= (pos.Incarnation+1)<<regionShift-1) &&
+		!mutationOff(guardRestoreCounterRegion) {
+		return fmt.Errorf("%w: a restore record whose counter floor is outside the new generation's counter region", errRecordInvalid)
 	}
 	if len(r.ExcludedHosts) > maxExcludedHosts {
 		return fmt.Errorf("%w: a restore record excludes too many hosts", errRecordInvalid)

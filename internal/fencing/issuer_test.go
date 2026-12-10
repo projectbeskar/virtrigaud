@@ -23,6 +23,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"math/big"
 	"net/url"
@@ -99,15 +100,29 @@ func TestVerifyIssuerCertificate(t *testing.T) {
 			c.Policies, _ = grantverify.IssuerRolePolicies(grantverify.IssuerRoleGrantIssuer)
 		}), g: 5},
 		"no roles": {cert: issuerCert(t, a, testInstallID, 5, func(c *x509.Certificate) { c.Policies = nil }), g: 5},
-		"expired":  {cert: good, g: 5, now: now.Add(2 * time.Hour)},
-		"not yet":  {cert: good, g: 5, now: now.Add(-2 * time.Hour)},
+		"server auth only": {cert: issuerCert(t, a, testInstallID, 5, func(c *x509.Certificate) {
+			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		}), g: 5},
+		"unknown extended key usage": {cert: issuerCert(t, a, testInstallID, 5, func(c *x509.Certificate) {
+			c.UnknownExtKeyUsage = []asn1.ObjectIdentifier{{1, 3, 6, 1, 4, 1, 99999, 7}}
+		}), g: 5},
+		"unhandled critical extension": {cert: issuerCert(t, a, testInstallID, 5, func(c *x509.Certificate) {
+			c.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 8}, Critical: true, Value: []byte{5, 0}}}
+		}), g: 5},
+		"empty trust domain": {cert: good, g: 5, td: "-"},
+		"expired":            {cert: good, g: 5, now: now.Add(2 * time.Hour)},
+		"not yet":            {cert: good, g: 5, now: now.Add(-2 * time.Hour)},
 	} {
 		at := now
 		if !tc.now.IsZero() {
 			at = tc.now
 		}
 		td := testAuthorityTD
-		if tc.td != "" {
+		switch tc.td {
+		case "":
+		case "-":
+			td = ""
+		default:
 			td = tc.td
 		}
 		_, err := VerifyIssuerCertificate(tc.cert, anchorsOf(a), td, testInstallID, tc.g, at)
@@ -122,16 +137,24 @@ func TestReadIssuerCertificate(t *testing.T) {
 	a := newTestAnchor(t)
 	cert := issuerCert(t, a, testInstallID, 3, nil)
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
-	cm := IssuerConfigMap("mgr", 3, pemBytes)
+	cm := IssuerConfigMap("mgr", 3, pemBytes, "req-uid", hexDigest("spec"))
 	assert.Equal(t, "virtrigaud-authority-issuer-g3", cm.Name)
-	bad := IssuerConfigMap("mgr", 4, pemBytes)
+	bad := IssuerConfigMap("mgr", 4, pemBytes, "req-uid", hexDigest("spec"))
 	bad.Data["extra"] = "x"
-	two := IssuerConfigMap("mgr", 5, append(append([]byte{}, pemBytes...), pemBytes...))
-	r := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(cm, bad, two).Build()
+	two := IssuerConfigMap("mgr", 5, append(append([]byte{}, pemBytes...), pemBytes...), "req-uid", hexDigest("spec"))
+	cert7 := issuerCert(t, a, testInstallID, 7, nil)
+	unbound := IssuerConfigMap("mgr", 7, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert7.Raw}), "", "")
+	r := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(cm, bad, two, unbound).Build()
 	v := IssuerVerifier{Anchors: anchorsOf(a), TrustDomain: testAuthorityTD, InstallID: testInstallID}
 	ic, err := v.ReadIssuerCertificate(ctx, r, "mgr", 3, time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, CertDigest(cert), ic.Digest)
+	assert.Equal(t, "req-uid", ic.RequestUID)
+	assert.Equal(t, hexDigest("spec"), ic.SpecDigest)
+	_, err = v.ReadIssuerCertificate(ctx, r, "mgr", 7, time.Now())
+	assert.ErrorIs(t, err, errIssuerCert, "a ConfigMap that names no request (guard fencing-issuer-configmap-binding)")
+	_, err = IssuerVerifier{Anchors: anchorsOf(a), InstallID: testInstallID}.ReadIssuerCertificate(ctx, r, "mgr", 3, time.Now())
+	assert.ErrorIs(t, err, errIssuerCert, "no trust domain is not any trust domain")
 	_, err = v.ReadIssuerCertificate(ctx, r, "mgr", 4, time.Now())
 	assert.ErrorIs(t, err, errIssuerCert)
 	_, err = v.ReadIssuerCertificate(ctx, r, "mgr", 5, time.Now())

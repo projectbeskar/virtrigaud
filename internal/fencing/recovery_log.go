@@ -73,6 +73,10 @@ type RecoveryHistory struct {
 	Certified map[uint64]string
 	// Generation is the highest authority generation the log names.
 	Generation uint64
+	// ConsumedSpec maps the uid of every consumed request whose record
+	// lies after the newest checkpoint to the spec digest it recorded
+	// (checkpoints keep uids only).
+	ConsumedSpec map[string]string
 }
 
 // SummariseHistory summarises a Provider's log records (from the newest
@@ -82,7 +86,7 @@ func SummariseHistory(recs []LogRecord) RecoveryHistory { return historyOf(recs)
 
 // historyOf summarises recs (from the newest checkpoint on).
 func historyOf(recs []LogRecord) RecoveryHistory {
-	h := RecoveryHistory{Consumed: map[string]bool{}, Certified: map[uint64]string{}}
+	h := RecoveryHistory{Consumed: map[string]bool{}, Certified: map[uint64]string{}, ConsumedSpec: map[string]string{}}
 	for _, r := range recs {
 		h.Generation = max(h.Generation, r.Generation)
 		switch r.Kind {
@@ -108,6 +112,7 @@ func historyOf(recs []LogRecord) RecoveryHistory {
 		case LogRecordRequestConsumed:
 			if r.Consumed != nil {
 				h.Consumed[r.Consumed.RequestUID] = true
+				h.ConsumedSpec[r.Consumed.RequestUID] = r.Consumed.SpecDigest
 			}
 		case LogRecordRecoveryPolicy:
 			if r.Policy != nil {

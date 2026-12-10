@@ -273,6 +273,11 @@ message IssuerCertified {
   // certificate_digest is the SHA-256 digest of the issuer's DER
   // certificate.
   bytes certificate_digest = 2;
+  // cause_request_uid is the metadata.uid of the approved request the
+  // certification was made for.
+  string cause_request_uid = 3;
+  // cause_spec_digest is the SHA-256 digest of that request's spec.
+  bytes cause_spec_digest = 4;
 }
 
 // AuthorityRestore is the payload of an EAL_RECORD_KIND_CEREMONY record that

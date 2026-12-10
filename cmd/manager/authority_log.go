@@ -38,6 +38,11 @@ type anchorSource interface {
 	Anchor() *x509.Certificate
 }
 
+// trustDomainSource is a signer that names its authority's trust domain.
+type trustDomainSource interface {
+	TrustDomain() string
+}
+
 // newAuthorityLog builds the external authority log from flags (development
 // builds only; nil without a bucket): the S3 store with the configured or
 // the workload's credentials, records signed by signer's generation issuer
@@ -57,6 +62,10 @@ func newAuthorityLog(ctx context.Context, flags fencing.LogFlags, signer operati
 	if !ok || anchors.Anchor() == nil {
 		return nil, false, errors.New("the operation signer names no authority anchor")
 	}
+	td, ok := signer.(trustDomainSource)
+	if !ok || td.TrustDomain() == "" {
+		return nil, false, errors.New("the operation signer names no authority trust domain")
+	}
 	cfg := fencing.S3LogStoreConfig{Endpoint: flags.Endpoint, Bucket: flags.Bucket, Region: flags.Region,
 		UsePathStyle: flags.PathStyle}
 	static := flags.CredentialsDir != ""
@@ -72,7 +81,7 @@ func newAuthorityLog(ctx context.Context, flags fencing.LogFlags, signer operati
 		return nil, false, err
 	}
 	log, err := fencing.NewObjectLog(fencing.ObjectLogConfig{
-		Store: store, Prefix: flags.Prefix, InstallID: recSigner.InstallID(), Signer: recSigner,
+		Store: store, Prefix: flags.Prefix, InstallID: recSigner.InstallID(), TrustDomain: td.TrustDomain(), Signer: recSigner,
 		Anchors: []*x509.Certificate{anchors.Anchor()}, Retention: flags.Retention, StaticCredentials: static,
 	})
 	if err != nil {

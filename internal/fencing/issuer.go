@@ -59,6 +59,13 @@ const (
 	// IssuerConfigMapKey is the ConfigMap data key holding the issuer's
 	// PEM certificate.
 	IssuerConfigMapKey = "issuer.crt"
+	// IssuerRequestUIDAnnotation names, on an issuer ConfigMap, the uid of
+	// the approved request the certification was made for (required on
+	// create by the admission policy; the ConfigMap is never changed).
+	IssuerRequestUIDAnnotation = "fencing.virtrigaud.io/request-uid"
+	// IssuerSpecDigestAnnotation names, on an issuer ConfigMap, that
+	// request's spec digest.
+	IssuerSpecDigestAnnotation = "fencing.virtrigaud.io/spec-digest"
 	// DefaultCeremonyGroup is the default group whose members may create
 	// issuer certificate ConfigMaps.
 	DefaultCeremonyGroup = "virtrigaud-ceremony"
@@ -90,6 +97,11 @@ type IssuerCertificate struct {
 	Cert *x509.Certificate
 	// Digest is the SHA-256 digest (hex) of its DER encoding.
 	Digest string
+	// RequestUID and SpecDigest are the request the certification was
+	// made for (from the issuer ConfigMap's annotations; empty when the
+	// certificate was verified on its own).
+	RequestUID string
+	SpecDigest string
 }
 
 // CertDigest is the SHA-256 digest (hex) of a certificate's DER encoding.
@@ -99,15 +111,20 @@ func CertDigest(c *x509.Certificate) string {
 }
 
 // VerifyIssuerCertificate verifies that cert certifies generation g's
-// issuer of the install installID in trustDomain ("" accepts any): signed
-// by one of anchors; a CA with path length 0 that may sign certificates; an
-// ECDSA P-256 key; exactly one URI subject alternative name, the issuer
-// name of installID and g; the grant-issuer and record roles; and valid at
-// now.
+// issuer of the install installID in trustDomain (required): signed by one
+// of anchors; a CA with path length 0 that may sign certificates; no
+// critical extension the verifier does not handle and no extended key
+// usage other than any (either would make chain verification on the hosts
+// fail or narrow it); an ECDSA P-256 key; exactly one URI subject
+// alternative name, the issuer name of installID and g in trustDomain; the
+// grant-issuer and record roles; and valid at now.
 func VerifyIssuerCertificate(cert *x509.Certificate, anchors []*x509.Certificate, trustDomain string, installID []byte,
 	g uint64, now time.Time) (IssuerCertificate, error) {
 	if cert == nil {
 		return IssuerCertificate{}, fmt.Errorf("%w: no certificate", errIssuerCert)
+	}
+	if trustDomain == "" || len(installID) != recordIDLen {
+		return IssuerCertificate{}, fmt.Errorf("%w: no trust domain or install id to verify against", errIssuerCert)
 	}
 	if !underAnchor(cert, anchors) && !mutationOff(guardIssuerCertAnchor) {
 		return IssuerCertificate{}, fmt.Errorf("%w: not signed by the authority anchor", errIssuerCert)
@@ -116,12 +133,17 @@ func VerifyIssuerCertificate(cert *x509.Certificate, anchors []*x509.Certificate
 		cert.KeyUsage&x509.KeyUsageCertSign == 0) && !mutationOff(guardIssuerCertPathLen) {
 		return IssuerCertificate{}, fmt.Errorf("%w: not a path length 0 CA", errIssuerCert)
 	}
+	if (len(cert.UnhandledCriticalExtensions) > 0 || len(cert.UnknownExtKeyUsage) > 0 ||
+		slices.ContainsFunc(cert.ExtKeyUsage, func(u x509.ExtKeyUsage) bool { return u != x509.ExtKeyUsageAny })) &&
+		!mutationOff(guardIssuerCertExtensions) {
+		return IssuerCertificate{}, fmt.Errorf("%w: an unhandled critical extension or an extended key usage", errIssuerCert)
+	}
 	if pub, ok := cert.PublicKey.(*ecdsa.PublicKey); !ok || pub.Curve != elliptic.P256() {
 		return IssuerCertificate{}, fmt.Errorf("%w: not an ECDSA P-256 key", errIssuerCert)
 	}
 	name, err := grantverify.CertAuthorityName(cert, "")
 	if (err != nil || string(name.InstallID) != string(installID) || name.Generation != g ||
-		(trustDomain != "" && name.TrustDomain != trustDomain)) && !mutationOff(guardIssuerCertSAN) {
+		name.TrustDomain != trustDomain) && !mutationOff(guardIssuerCertSAN) {
 		return IssuerCertificate{}, fmt.Errorf("%w: it does not name generation %d of this install's authority", errIssuerCert, g)
 	}
 	roles := grantverify.IssuerRoles(cert)
@@ -152,11 +174,13 @@ func ParseIssuerCertPEM(data []byte) (*x509.Certificate, error) {
 }
 
 // IssuerConfigMap builds generation g's issuer certificate ConfigMap in
-// namespace, holding certPEM.
-func IssuerConfigMap(namespace string, g uint64, certPEM []byte) *corev1.ConfigMap {
+// namespace, holding certPEM, bound to the request (uid and spec digest)
+// the certification was made for.
+func IssuerConfigMap(namespace string, g uint64, certPEM []byte, requestUID, specDigest string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: IssuerConfigMapName(g), Namespace: namespace,
-			Labels: map[string]string{"app.kubernetes.io/component": "fencing-authority"}},
+			Labels:      map[string]string{"app.kubernetes.io/component": "fencing-authority"},
+			Annotations: map[string]string{IssuerRequestUIDAnnotation: requestUID, IssuerSpecDigestAnnotation: specDigest}},
 		Data: map[string]string{IssuerConfigMapKey: string(certPEM)},
 	}
 }
@@ -178,7 +202,7 @@ func issuerCertOf(cm *corev1.ConfigMap) (*x509.Certificate, error) {
 type IssuerVerifier struct {
 	// Anchors are the authority anchors.
 	Anchors []*x509.Certificate
-	// TrustDomain is the authority's trust domain ("" accepts any).
+	// TrustDomain is the authority's trust domain (required).
 	TrustDomain string
 	// InstallID is the install's 16-byte id.
 	InstallID []byte
@@ -198,7 +222,17 @@ func (v IssuerVerifier) ReadIssuerCertificate(ctx context.Context, r client.Read
 	if err != nil {
 		return IssuerCertificate{}, err
 	}
-	return VerifyIssuerCertificate(cert, v.Anchors, v.TrustDomain, v.InstallID, g, now)
+	uid, spec := cm.Annotations[IssuerRequestUIDAnnotation], cm.Annotations[IssuerSpecDigestAnnotation]
+	if _, derr := decodeDigest("spec digest", spec); (uid == "" || len(uid) > maxRequestUIDLen || derr != nil) &&
+		!mutationOff(guardIssuerConfigMapBinding) {
+		return IssuerCertificate{}, fmt.Errorf("%w: ConfigMap %s names no request uid and spec digest", errIssuerCert, cm.Name)
+	}
+	ic, err := VerifyIssuerCertificate(cert, v.Anchors, v.TrustDomain, v.InstallID, g, now)
+	if err != nil {
+		return IssuerCertificate{}, err
+	}
+	ic.RequestUID, ic.SpecDigest = uid, spec
+	return ic, nil
 }
 
 // IssuerRecordInput is what the certified-generation computation counts.

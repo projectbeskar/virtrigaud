@@ -260,7 +260,7 @@ func TestObjectLog_RaisedRetentionReadsOldRecords(t *testing.T) {
 	uid := newUID()
 	f.appendRec(t, uid, LogRecordGenesis, pos(1), 0)
 	f.appendRec(t, uid, LogRecordReserve, pos(2), 5)
-	l, err := NewObjectLog(ObjectLogConfig{Store: f.store, Prefix: testLogPrefix, InstallID: testInstallID, Signer: f.signer,
+	l, err := NewObjectLog(ObjectLogConfig{Store: f.store, Prefix: testLogPrefix, TrustDomain: testAuthorityTD, InstallID: testInstallID, Signer: f.signer,
 		Anchors: anchorsOf(f.anchor), Retention: DefaultLogRetention, Now: f.srv.Now})
 	require.NoError(t, err)
 	_, err = l.Qualify(context.Background())
@@ -373,7 +373,7 @@ func TestObjectLog_QualifiedOnly(t *testing.T) {
 	srv, st := newFakeLogStore(t)
 	a := newTestAnchor(t)
 	s := newTestRecordSigner(t, a, testInstallID, 1)
-	l, err := NewObjectLog(ObjectLogConfig{Store: st, Prefix: testLogPrefix, InstallID: testInstallID, Signer: s,
+	l, err := NewObjectLog(ObjectLogConfig{Store: st, Prefix: testLogPrefix, TrustDomain: testAuthorityTD, InstallID: testInstallID, Signer: s,
 		Anchors: []*x509.Certificate{a.cert}, Retention: MinLogRetention, Now: srv.Now})
 	require.NoError(t, err)
 	ctx := context.Background()
@@ -422,7 +422,7 @@ func TestObjectLog_Outage(t *testing.T) {
 func TestObjectLog_QualifyBackoff(t *testing.T) {
 	srv, st := newFakeLogStore(t)
 	a := newTestAnchor(t)
-	l, err := NewObjectLog(ObjectLogConfig{Store: st, Prefix: testLogPrefix, InstallID: testInstallID,
+	l, err := NewObjectLog(ObjectLogConfig{Store: st, Prefix: testLogPrefix, TrustDomain: testAuthorityTD, InstallID: testInstallID,
 		Signer: newTestRecordSigner(t, a, testInstallID, 1), Anchors: anchorsOf(a), Retention: MinLogRetention, Now: srv.Now})
 	require.NoError(t, err)
 	srv.UnversionedListing(true) // fails after writing its probe

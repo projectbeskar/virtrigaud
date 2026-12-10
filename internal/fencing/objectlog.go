@@ -62,6 +62,9 @@ type ObjectLogConfig struct {
 	Prefix string
 	// InstallID is the install's 16-byte id.
 	InstallID []byte
+	// TrustDomain is the trust domain of the install's authority: a
+	// record's signer must name it.
+	TrustDomain string
 	// Signer signs records with the generation issuer's record role.
 	Signer operation.AuthorityRecordSigner
 	// Anchors are the authority anchors a record's issuer must be signed
@@ -117,6 +120,9 @@ type ObjectLog struct {
 	// content was checked: true when verified against the records before
 	// them, false when those records had expired.
 	checkedCheckpoints map[string]bool
+	// restoreHeads are, by Provider uid and incarnation, the old heads the
+	// restore records that opened incarnations chained to.
+	restoreHeads map[string]map[uint64]LogPosition
 	// requalify is the current back-off after a failed qualification.
 	requalify time.Duration
 }
@@ -137,6 +143,8 @@ func NewObjectLog(cfg ObjectLogConfig) (*ObjectLog, error) {
 		return nil, errors.New("authority log: the record signer names another install")
 	case len(cfg.Anchors) == 0:
 		return nil, errors.New("authority log: no authority anchor")
+	case cfg.TrustDomain == "":
+		return nil, errors.New("authority log: no trust domain")
 	case cfg.Prefix == "" || strings.HasSuffix(cfg.Prefix, "/") || strings.HasPrefix(cfg.Prefix, "/"):
 		return nil, errors.New("authority log: the key prefix must be non-empty, without a leading or trailing slash")
 	}
@@ -151,7 +159,7 @@ func NewObjectLog(cfg ObjectLogConfig) (*ObjectLog, error) {
 		now = time.Now
 	}
 	return &ObjectLog{cfg: cfg, installHex: hex.EncodeToString(cfg.InstallID), now: now, cache: map[string]*providerCache{},
-		checkedCheckpoints: map[string]bool{}}, nil
+		checkedCheckpoints: map[string]bool{}, restoreHeads: map[string]map[uint64]LogPosition{}}, nil
 }
 
 // probePrefix is where qualification probes are written.
@@ -247,6 +255,10 @@ type LogJamError struct {
 	// "jammed but consistent", and a recovery must treat the log as
 	// possibly restored.
 	MaskedValidRecord bool
+	// RevokedEnrolments are the enrolment ids of valid revocations found
+	// where the anomaly is (for example after an old incarnation's head):
+	// they are effective although the log is jammed.
+	RevokedEnrolments []string
 }
 
 // Error implements error.
@@ -391,6 +403,11 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 		}
 		return nil, nil
 	}
+	if startAfter == "" {
+		if err := l.checkTails(ctx, providerUID, keys); err != nil {
+			return nil, err
+		}
+	}
 	var back []openedAt
 	start := -1
 	for i := len(keys) - 1; i >= 0; i-- {
@@ -432,6 +449,9 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 		return nil, err
 	}
 	out[0].rec.Unverified = out[0].rec.Kind == LogRecordCheckpoint && !verified
+	if err := l.checkNewestBoundary(ctx, providerUID, pp, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -460,6 +480,9 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 	}
 	keys, err := groupVersions(pp, listing)
 	if err != nil {
+		return false, err
+	}
+	if err := l.checkTails(ctx, providerUID, keys); err != nil {
 		return false, err
 	}
 	idx := -1
@@ -573,7 +596,7 @@ func (l *ObjectLog) maskedValid(ctx context.Context, keys []keyVersions) bool {
 			if err != nil {
 				continue
 			}
-			if o, err := openRecord(blob, l.cfg.Anchors, l.cfg.InstallID); err == nil && o.rec.Position == kv.pos {
+			if o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID); err == nil && o.rec.Position == kv.pos {
 				return true
 			}
 		}
@@ -591,7 +614,7 @@ func (l *ObjectLog) openVersion(ctx context.Context, providerUID string, kv keyV
 	if err != nil {
 		return openedAt{}, err
 	}
-	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.InstallID)
+	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID)
 	if err != nil {
 		return openedAt{}, &LogJamError{Position: kv.pos, Reason: err.Error()}
 	}
@@ -681,6 +704,8 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 			l.cfg.Signer.AuthorityGeneration())
 	case rec.Position.Incarnation == 0 || rec.Position.Seq == 0 || rec.ProviderUID == "":
 		return LogRecord{}, errors.New("authority log: the record has no position or Provider")
+	case rec.Generation < rec.Position.Incarnation:
+		return LogRecord{}, errors.New("authority log: the record's generation is below its incarnation")
 	case rec.Position.Seq == 1 && rec.Kind != LogRecordGenesis && rec.Kind != LogRecordCeremony:
 		return LogRecord{}, errors.New("authority log: only a genesis or a restore opens an incarnation")
 	case (rec.Kind == LogRecordGenesis || rec.Kind == LogRecordCeremony) && rec.Position.Seq != 1:
@@ -736,7 +761,7 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 	if err != nil {
 		return LogRecord{}, err
 	}
-	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.InstallID)
+	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID)
 	if err != nil {
 		return LogRecord{}, fmt.Errorf("authority log: the signed record does not verify: %w", err)
 	}
@@ -771,7 +796,7 @@ func (l *ObjectLog) digestAt(ctx context.Context, providerUID string, before Log
 	if err != nil {
 		return nil, err
 	}
-	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.InstallID)
+	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID)
 	if err != nil || o.rec.Position != before || o.rec.ProviderUID != providerUID {
 		return nil, &LogJamError{Position: before, Reason: "the record before an append does not verify"}
 	}

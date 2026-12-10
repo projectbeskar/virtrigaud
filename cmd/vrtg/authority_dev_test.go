@@ -188,7 +188,7 @@ func (f *certifyFixture) run() (string, error) {
 	}
 	var out bytes.Buffer
 	env := certifyEnv{c: f.c, sar: f.sar, custody: cust, now: func() time.Time { return f.now }, in: strings.NewReader(f.in), out: &out,
-		logs: func([]byte, *x509.Certificate) (recordReader, error) { return f.logs, nil }}
+		logs: func(string, []byte, *x509.Certificate) (recordReader, error) { return f.logs, nil }}
 	err = runCertifyIssuer(ctx, env, f.co)
 	return out.String(), err
 }
