@@ -267,10 +267,11 @@ func TestAuthority_RecordRecoveryPolicy(t *testing.T) {
 	requireEpoch(t, a, uid)
 
 	t0 := time.Unix(1_800_000_000, 0).UTC()
-	got, err := a.RecordRecoveryPolicy(ctx, uid, testPolicy(1, t0))
+	// The first record takes force at its objects' own times.
+	got, err := a.RecordRecoveryPolicy(ctx, uid, testPolicy(1, t0), t0.Add(10*time.Hour))
 	require.NoError(t, err)
 	assert.True(t, got.EffectiveSince.Equal(t0))
-	got, err = a.RecordRecoveryPolicy(ctx, uid, testPolicy(1, t0.Add(time.Hour)))
+	got, err = a.RecordRecoveryPolicy(ctx, uid, testPolicy(1, t0.Add(time.Hour)), t0.Add(11*time.Hour))
 	require.NoError(t, err)
 	assert.True(t, got.EffectiveSince.Equal(t0), "unchanged objects keep the recorded time")
 	n := 0
@@ -281,10 +282,20 @@ func TestAuthority_RecordRecoveryPolicy(t *testing.T) {
 	}
 	assert.Equal(t, 1, n, "recorded once")
 
-	got, err = a.RecordRecoveryPolicy(ctx, uid, testPolicy(2, t0.Add(-time.Hour)))
+	// A change takes force no earlier than its observation (rounded up to
+	// the second), whatever the objects' times say.
+	seen := t0.Add(5*time.Minute + 500*time.Millisecond)
+	got, err = a.RecordRecoveryPolicy(ctx, uid, testPolicy(2, t0.Add(-time.Hour)), seen)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), got.Objects[1].Generation)
-	assert.True(t, got.EffectiveSince.Equal(t0), "an earlier clock does not move the effective time back")
+	changed := t0.Add(5*time.Minute + time.Second)
+	assert.True(t, got.EffectiveSince.Equal(changed), "%s", got.EffectiveSince)
+
+	// A clock behind the last writer's does not move it back.
+	got, err = a.RecordRecoveryPolicy(ctx, uid, testPolicy(3, t0.Add(-3*time.Hour)), t0.Add(-2*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), got.Objects[1].Generation)
+	assert.True(t, got.EffectiveSince.Equal(changed), "%s", got.EffectiveSince)
 	requireEpoch(t, a, uid)
 
 	for i := 0; i < 3; i++ {
@@ -293,9 +304,9 @@ func TestAuthority_RecordRecoveryPolicy(t *testing.T) {
 	}
 	require.Equal(t, LogRecordCheckpoint, kinds(t, f, uid)[0])
 	_, z := logTerm(t, cs, ns, f.log, nil, tune)
-	got, err = z.RecordRecoveryPolicy(ctx, uid, testPolicy(2, t0.Add(48*time.Hour)))
+	got, err = z.RecordRecoveryPolicy(ctx, uid, testPolicy(3, t0.Add(48*time.Hour)), t0.Add(49*time.Hour))
 	require.NoError(t, err)
-	assert.True(t, got.EffectiveSince.Equal(t0), "kept by the checkpoint")
+	assert.True(t, got.EffectiveSince.Equal(changed), "kept by the checkpoint")
 }
 
 // The recovery history fails closed: without a log, before the Provider's

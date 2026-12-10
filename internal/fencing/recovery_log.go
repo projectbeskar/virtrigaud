@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // Recovery requests leave two kinds of authority history in a Provider's
@@ -173,11 +174,18 @@ func (a *Authority) ConsumeRequest(ctx context.Context, providerUID string, c Co
 // RecordRecoveryPolicy returns the recovery policy in force for
 // providerUID: the newest one its authority log records when observed names
 // the same objects at the same generations, or else observed, appended to
-// the log first (log, then floor record, as ConsumeRequest). The appended
-// policy's effective time is never earlier than the previous record's, so a
-// clock behind the last writer's cannot reopen a window. It fails closed as
-// ConsumeRequest does and needs a current term.
-func (a *Authority) RecordRecoveryPolicy(ctx context.Context, providerUID string, observed RecoveryPolicy) (RecoveryPolicy, error) {
+// the log first (log, then floor record, as ConsumeRequest).
+//
+// observed.EffectiveSince is the newest creation or change of its objects as
+// the cluster recorded them. The first policy a Provider's log records takes
+// force then. A policy that differs from a recorded one changed at some time
+// the cluster's object times may not show (an object's change history can be
+// rewritten by whoever can change the object), so it takes force no earlier
+// than now, the manager's observation; and never earlier than the previous
+// record, so a clock behind the last writer's cannot reopen a window. It
+// fails closed as ConsumeRequest does and needs a current term.
+func (a *Authority) RecordRecoveryPolicy(ctx context.Context, providerUID string, observed RecoveryPolicy,
+	now time.Time) (RecoveryPolicy, error) {
 	if err := checkPolicy(observed); err != nil {
 		return RecoveryPolicy{}, fmt.Errorf("record recovery policy: %w", err)
 	}
@@ -188,8 +196,8 @@ func (a *Authority) RecordRecoveryPolicy(ctx context.Context, providerUID string
 			return nil, nil
 		}
 		p := clonePolicy(&observed)
-		if h.Policy != nil && p.EffectiveSince.Before(h.Policy.EffectiveSince) && !mutationOff(guardPolicyMonotone) {
-			p.EffectiveSince = h.Policy.EffectiveSince
+		if h.Policy != nil && !mutationOff(guardPolicyMonotone) {
+			p.EffectiveSince = latest(p.EffectiveSince, now, h.Policy.EffectiveSince)
 		}
 		return &LogRecord{Kind: LogRecordRecoveryPolicy, Policy: p}, nil
 	})
@@ -200,6 +208,22 @@ func (a *Authority) RecordRecoveryPolicy(ctx context.Context, providerUID string
 		return *clonePolicy(rec.Policy), nil
 	}
 	return kept, nil
+}
+
+// latest is the latest of ts, truncated to whole seconds upwards (the
+// precision of a Kubernetes creation time), so that a request created in the
+// same second is not taken as created after it.
+func latest(ts ...time.Time) time.Time {
+	var out time.Time
+	for _, t := range ts {
+		if t.After(out) {
+			out = t
+		}
+	}
+	if r := out.Truncate(time.Second); r.Before(out) {
+		out = r.Add(time.Second)
+	}
+	return out.UTC()
 }
 
 // appendHistory reads providerUID's recovery history (failing closed) and

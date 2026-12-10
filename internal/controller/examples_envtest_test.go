@@ -88,7 +88,10 @@ func loadExampleObjects(dir string) ([]exampleObject, []error, error) {
 				continue
 			}
 			obj := &unstructured.Unstructured{Object: doc}
-			if obj.GroupVersionKind().Group != infravirtrigaudiov1beta1.GroupVersion.Group {
+			// Only the v1beta1 kinds: the development-only v1alpha1 kinds are
+			// not installed here (internal/fencing's TestRecoveryExample checks
+			// their example).
+			if obj.GroupVersionKind().GroupVersion() != infravirtrigaudiov1beta1.GroupVersion {
 				continue
 			}
 			out = append(out, exampleObject{source: fmt.Sprintf("%s#%d", path, i), obj: obj})

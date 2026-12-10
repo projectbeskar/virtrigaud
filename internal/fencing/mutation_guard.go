@@ -257,6 +257,45 @@ const (
 	// guardHistoryCaughtUp: the recovery history is read only from a log
 	// whose head is at or after the floor record's applied position.
 	guardHistoryCaughtUp mutationGuard = "fencing-history-caught-up"
+
+	// Recovery request evaluation.
+
+	// guardRecoverySealCheck: no request is acted on while the seal policy
+	// or its binding is missing or not as expected.
+	guardRecoverySealCheck mutationGuard = "fencing-recovery-seal-check"
+	// guardRecoveryNoSystemIdentity: the manager refuses a system identity
+	// as requester or approver, and a system:masters member as approver,
+	// whatever admission let through.
+	guardRecoveryNoSystemIdentity mutationGuard = "fencing-recovery-no-system-identity"
+	// guardRecoveryNotAfter: a request past its notAfter, or whose notAfter
+	// is not within 24 hours after its creation, is never approved.
+	guardRecoveryNotAfter mutationGuard = "fencing-recovery-not-after"
+	// guardRecoveryProviderUID: every covered Provider must carry the uid
+	// the request names.
+	guardRecoveryProviderUID mutationGuard = "fencing-recovery-provider-uid"
+	// guardRecoveryCreatedAfterPolicy: a request or approval created at or
+	// before the recovery policy in force took force does not count.
+	guardRecoveryCreatedAfterPolicy mutationGuard = "fencing-recovery-created-after-policy"
+	// guardRecoveryConsumedCheck: a request any covered Provider's log
+	// records as consumed is rejected.
+	guardRecoveryConsumedCheck mutationGuard = "fencing-recovery-consumed-check"
+	// guardRecoverySARVerb: an authorisation asks for the action's own verb
+	// (approve for an approver), not a read.
+	guardRecoverySARVerb mutationGuard = "fencing-recovery-sar-verb"
+	// guardRecoverySAREveryProvider: the requester and each approver are
+	// authorised for every covered Provider, not only the first.
+	guardRecoverySAREveryProvider mutationGuard = "fencing-recovery-sar-every-provider"
+	// guardRecoveryApprovalBinding: an approval counts only for the request
+	// uid and spec digest it names.
+	guardRecoveryApprovalBinding mutationGuard = "fencing-recovery-approval-binding"
+	// guardRecoveryApproverDistinct: an approver is neither the requester
+	// nor an approver already counted (by user name or uid).
+	guardRecoveryApproverDistinct mutationGuard = "fencing-recovery-approver-distinct"
+	// guardRecoveryApprovalCount: a request needs the profile's number of
+	// approvals.
+	guardRecoveryApprovalCount mutationGuard = "fencing-recovery-approval-count"
+	// guardRecoveryRejectFinal: an authorised rejection rejects the request.
+	guardRecoveryRejectFinal mutationGuard = "fencing-recovery-reject-final"
 )
 
 // mutationGuards lists every fencing mutation guard.
@@ -277,5 +316,8 @@ func mutationGuards() []mutationGuard {
 		guardLogCheckpointHead, guardRevokedHeadCaughtUp, guardPositionAheadBound,
 		guardLogNoInstanceRole, guardQualifyBackoff, guardUnverifiedCheckpoint,
 		guardRecordApproverList, guardConsumedOnce, guardConsumedFromCheckpoint, guardPolicyContinuity,
-		guardPolicyMonotone, guardHistoryCaughtUp}
+		guardPolicyMonotone, guardHistoryCaughtUp,
+		guardRecoverySealCheck, guardRecoveryNoSystemIdentity, guardRecoveryNotAfter, guardRecoveryProviderUID,
+		guardRecoveryCreatedAfterPolicy, guardRecoveryConsumedCheck, guardRecoverySARVerb, guardRecoverySAREveryProvider,
+		guardRecoveryApprovalBinding, guardRecoveryApproverDistinct, guardRecoveryApprovalCount, guardRecoveryRejectFinal}
 }

@@ -81,7 +81,21 @@ func recoveryEnv(t *testing.T) *rest.Config {
 			metav1.CreateOptions{}); recoveryErr != nil {
 			return
 		}
-		_, recoveryErr = cs.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Create(ctx, binding, metav1.CreateOptions{})
+		if _, recoveryErr = cs.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Create(ctx, binding,
+			metav1.CreateOptions{}); recoveryErr != nil {
+			return
+		}
+		// The authority objects policy under its own name (part of the
+		// recovery policy), for a namespace no test uses. TestCheckPolicy
+		// (policy_test.go, which runs before this file's tests) creates and
+		// deletes objects of the same names.
+		ap, ab := AuthorityPolicy("virtrigaud-recovery-tests", "system:serviceaccount:virtrigaud-recovery-tests:manager",
+			LeaderElectionID)
+		if _, recoveryErr = cs.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(ctx, ap,
+			metav1.CreateOptions{}); recoveryErr != nil {
+			return
+		}
+		_, recoveryErr = cs.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Create(ctx, ab, metav1.CreateOptions{})
 	})
 	require.NoError(t, recoveryErr)
 	return cfg

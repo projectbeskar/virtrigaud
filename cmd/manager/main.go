@@ -44,6 +44,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/controller"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
@@ -642,6 +643,9 @@ func main() {
 			os.Exit(1)
 		}
 		fencingManagerOptions(&mgrOptions, fencingLock)
+		// The recovery request kinds (v1alpha1) exist only with the fencing
+		// authority.
+		utilruntime.Must(infrav1alpha1.AddToScheme(scheme))
 		setupLog.Info("WARNING: the development fencing authority is enabled; this manager is not for production use",
 			"lease", fencingLock.Describe(), "identity", fencingLock.Identity())
 	}
@@ -763,6 +767,12 @@ func main() {
 			if pins, ok := hostAnswers.Trust.(*controller.PinsHostTrust); ok {
 				pins.Fencing = authority
 			}
+		}
+		// Recovery requests are evaluated (never carried out yet) when their
+		// CRDs are installed (the chart's fencing values install them).
+		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID()); err != nil {
+			setupLog.Error(err, "unable to set up fencing recovery requests")
+			os.Exit(1)
 		}
 	}
 

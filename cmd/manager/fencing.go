@@ -26,13 +26,16 @@ import (
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	"github.com/projectbeskar/virtrigaud/internal/controller"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
 )
@@ -196,6 +199,34 @@ func grantAnchorsOf(signer any) []*x509.Certificate {
 
 // fencingRevocationsOf returns a as the Host controllers' revocation
 // recorder, or an untyped nil without one.
+// setupRecoveryRequests registers the fencing recovery request reconciler
+// (development builds with the fencing authority) when the recovery request
+// CRDs are served. Without them it logs and registers nothing: no request
+// can exist, so none is acted on.
+func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte) error {
+	gk := schema.GroupKind{Group: infrav1alpha1.GroupVersion.Group, Kind: "FencingRecoveryRequest"}
+	if _, err := mgr.GetRESTMapper().RESTMapping(gk, infrav1alpha1.GroupVersion.Version); err != nil {
+		if meta.IsNoMatchError(err) {
+			setupLog.Info("The fencing recovery request CRDs are not installed; recovery requests are not evaluated")
+			return nil
+		}
+		return fmt.Errorf("look up the fencing recovery request kind: %w", err)
+	}
+	cs, err := kubernetes.NewForConfig(timeoutConfig(restConfig))
+	if err != nil {
+		return fmt.Errorf("build the SubjectAccessReview client: %w", err)
+	}
+	return (&fencing.RecoveryReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		SAR:       cs.AuthorizationV1().SubjectAccessReviews(),
+		Log:       authority,
+		InstallID: installID,
+		Profile:   fencing.RecoveryProfileStandard,
+		Recorder:  mgr.GetEventRecorderFor("fencing-recovery-controller"),
+	}).SetupWithManager(mgr)
+}
+
 func fencingRevocationsOf(a *fencing.Authority) controller.FencingRevocations {
 	if a == nil {
 		return nil

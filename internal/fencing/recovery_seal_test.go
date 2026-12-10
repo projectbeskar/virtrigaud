@@ -18,6 +18,9 @@ package fencing
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,8 +28,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 )
@@ -207,6 +213,57 @@ func TestCheckRecoverySealPolicy(t *testing.T) {
 		assert.Error(t, CheckRecoverySealPolicy(ctx, r), name)
 	}
 	assert.Error(t, CheckRecoverySealPolicy(ctx, fakeReader(t)), "missing")
+}
+
+// The example in examples/fencing-recovery-request.yaml decodes strictly and
+// passes the CRD schema and the seal policy when filed by the identity it
+// names (with notAfter moved to within 24 hours, as its comment says), on a
+// server-side dry run.
+func TestRecoveryExample(t *testing.T) {
+	cfg := recoveryEnv(t)
+	admin, _ := testClient(t)
+	ctx := context.Background()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "fencing-recovery-request.yaml"))
+	require.NoError(t, err)
+	n := 0
+	for _, doc := range strings.Split(string(raw), "\n---\n") {
+		var head struct {
+			Kind string `json:"kind"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(doc), &head))
+		var obj client.Object
+		var id infrav1alpha1.RecoveryIdentity
+		switch head.Kind {
+		case "FencingRecoveryRequest":
+			r := &infrav1alpha1.FencingRecoveryRequest{}
+			require.NoError(t, yaml.UnmarshalStrict([]byte(doc), r))
+			r.Spec.NotAfter = metav1.NewTime(time.Now().Add(time.Hour))
+			obj, id = r, r.Spec.Requester
+		case "FencingRecoveryApproval":
+			a := &infrav1alpha1.FencingRecoveryApproval{}
+			require.NoError(t, yaml.UnmarshalStrict([]byte(doc), a))
+			obj, id = a, a.Spec.Approver
+		default:
+			continue
+		}
+		n++
+		ns := obj.GetNamespace()
+		if _, err := admin.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{}); err != nil {
+			_, err = admin.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}},
+				metav1.CreateOptions{})
+			require.NoError(t, err)
+		}
+		_, _ = admin.RbacV1().Roles(ns).Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "example"},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{infrav1alpha1.GroupVersion.Group},
+				Resources: []string{RecoveryRequestResource, RecoveryApprovalResource}, Verbs: []string{"create"}}}},
+			metav1.CreateOptions{})
+		_, _ = admin.RbacV1().RoleBindings(ns).Create(ctx, roleBindingFor("example-"+strings.ReplaceAll(id.Username, "@", "-"),
+			"example", id.Username), metav1.CreateOptions{})
+		groups := slices.DeleteFunc(slices.Clone(id.Groups), func(g string) bool { return g == "system:authenticated" })
+		cl, _ := as(t, cfg, testUser{name: id.Username, uid: id.UID, groups: groups})
+		require.NoError(t, cl.Create(ctx, obj, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict)), head.Kind)
+	}
+	assert.Equal(t, 2, n, "a request and an approval")
 }
 
 // newApproval returns an approval of req by id.
