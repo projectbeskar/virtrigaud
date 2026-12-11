@@ -16,6 +16,16 @@
 # the same launcher (cloud-hypervisor profile); a VMM lives in the VM scope,
 # not in this unit, and outlives a restart of this helper, which adopts it.
 #
+# A VMM and a helper workload (qemu-img) inherit this unit's mount
+# namespace, where ProtectSystem=strict leaves every pool read-only: a VMM
+# could not write its disks, nor qemu-img its output. A drop-in (for example
+# /etc/systemd/system/vrtg-helper-vmm.service.d/pools.conf) adds each pool's
+# mount point to ReadWritePaths= and orders the helper after each pool's
+# mount (After=) and restarts it with it (PartOf=), never requiring a pool:
+# the writable paths are bound when the helper starts, so a pool mounted
+# later is seen after the next restart. Running VMMs keep the namespace they
+# were started in (see docs/per-host-agent-development.md).
+#
 # It starts workloads only through the launcher whose digest its build
 # pins. When its own binary or the launcher changes on disk after it
 # verified them, it drains its running workloads and exits with status 3;

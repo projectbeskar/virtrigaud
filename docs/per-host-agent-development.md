@@ -4225,6 +4225,30 @@ uid through the kvm group. The VMM inherits the helper's mount namespace
 (the read-only file system, the private `/dev`, `/tmp` and network) and its
 system call filter, beneath its own.
 
+**The pools in the unit.** `ProtectSystem=strict` leaves every pool
+read-only in the `vmm` helper's namespace, which its VMMs and helper
+workloads inherit: a VMM could not write its disks, nor `qemu-img` its
+output. As for the `fs` role, a drop-in adds each pool's mount point to
+`ReadWritePaths=`, orders the helper after the pool's mount and restarts it
+with the mount, and never requires a pool. For a pool at `/srv/vrtg/default`,
+`/etc/systemd/system/vrtg-helper-vmm.service.d/pools.conf`:
+
+```ini
+[Unit]
+After=srv-vrtg-default.mount
+PartOf=srv-vrtg-default.mount
+
+[Service]
+ReadWritePaths=/srv/vrtg/default
+```
+
+The writable paths are bound when the helper starts: a pool mounted later is
+seen after the helper's next restart (the `PartOf=` restart does it for a
+pool's own mount unit). A restart does not touch running VMMs, which keep
+the namespace they were started in; a pool remounted under a running VMM is
+not seen by it. Restarts count towards the unit's start limit (10 in 5
+minutes).
+
 ### The cloud-hypervisor profile (development builds)
 
 The `cloud-hypervisor` profile (id 4, `PROFILE_CLOUD_HYPERVISOR`) runs the
