@@ -356,7 +356,7 @@ func TestSpawnLeafAtomic(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c, leaf, o := h.b.startInLeaf(context.Background(), h.gen, name, nil, nil, func(fd int) (child, error) {
+			c, leaf, o := h.b.startInLeaf(context.Background(), h.gen, pb.LeafKind_LEAF_KIND_HELPER, name, nil, nil, func(fd int) (child, error) {
 				return h.l.start(&startSpec{argv: []string{"--uid=3000000"}, files: make([]*os.File, 4), cgroupFD: fd})
 			})
 			if leaf != nil {

@@ -73,6 +73,8 @@ func encodeRecord(r report.Record) []byte {
 	le.PutUint32(b[76:], r.CapLastCap)
 	le.PutUint32(b[80:], r.NFDs)
 	le.PutUint32(b[84:], r.Flags)
+	le.PutUint32(b[88:], r.SGID)
+	le.PutUint32(b[92:], r.NAssets)
 	return b
 }
 
@@ -98,6 +100,61 @@ func readyRecord(t *testing.T, uid uint32) report.Record {
 		Kind: report.KindReady, Step: report.StepReport, LauncherVersion: 1, ProfileID: profile.IDSelftest,
 		ProfileVersion: 1, FilterSHA256: selftestFilter(t), LandlockABI: 6, UID: uid, GID: uid, NFDs: 2,
 	}
+}
+
+// fakeProfile returns the compiled-in profile called name.
+func fakeProfile(t *testing.T, name string) profile.Profile {
+	if name == "" {
+		name = "selftest" // a start the test made itself
+	}
+	for _, p := range profile.All() {
+		if p.Name == name {
+			return p
+		}
+	}
+	t.Errorf("the fake launcher was asked for profile %q", name)
+	return profile.Profile{}
+}
+
+// readyRecordFor is a profile's ready record for uid, with the
+// supplementary group sgid ("" for none).
+func readyRecordFor(t *testing.T, p profile.Profile, uid uint32, sgid string) report.Record {
+	r := readyRecord(t, uid)
+	r.ProfileID, r.ProfileVersion, r.NFDs, r.NAssets = p.ID, p.Version, uint32(len(p.FDs)), uint32(len(p.Assets)) // #nosec G115 -- test counts
+	if p.Name != "selftest" {
+		f, err := golden.Load(strings.TrimSuffix(golden.FileName(p.Name, p.Version), ".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := hex.DecodeString(f.SHA256)
+		copy(r.FilterSHA256[:], b)
+	}
+	if sgid != "" {
+		g, _ := strconv.ParseUint(sgid, 10, 32)
+		r.NGroups, r.SGID = 1, uint32(g)
+	}
+	return r
+}
+
+// fakeLimits are the limits a profile's launcher would set for argv's
+// parameters.
+func fakeLimits(t *testing.T, p profile.Profile, argv []string) map[profile.Resource]uint64 {
+	out := map[profile.Resource]uint64{}
+	for _, r := range p.Rlimits {
+		var slot uint64
+		if r.Slot != "" {
+			// A start the test made itself names no parameter: the
+			// selftest profile's fsize then.
+			v, err := strconv.ParseUint(argValue(argv, "p-"+r.Slot), 10, 64)
+			if err != nil {
+				v = testFSize
+			}
+			slot = v
+		}
+		v, _ := profile.RlimitValue(r, slot)
+		out[r.Resource] = v
+	}
+	return out
 }
 
 // fakeChild is a started launcher.
@@ -254,8 +311,9 @@ func (l *fakeLauncher) start(s *startSpec) (child, error) {
 	l.mu.Unlock()
 	uid64, _ := strconv.ParseUint(argValue(s.argv, "uid"), 10, 32)
 	uid := uint32(uid64)
+	prof := fakeProfile(l.t, argValue(s.argv, "profile"))
 	if recs == nil {
-		recs = [][]byte{encodeRecord(readyRecord(l.t, uid))}
+		recs = [][]byte{encodeRecord(readyRecordFor(l.t, prof, uid, argValue(s.argv, "sgid")))}
 	}
 	for _, r := range recs {
 		if _, err := s.files[3].Write(r); err != nil {
@@ -275,15 +333,14 @@ func (l *fakeLauncher) start(s *startSpec) (child, error) {
 	}
 	leaf := filepath.Base(dir)
 	st := &procState{
-		uid: fmt.Sprint(uid), gid: fmt.Sprint(uid), caps: map[string]string{}, nnp: "1", seccomp: "2", filters: "2",
-		cgroup: layout.ScopeCgroupPath + "/" + layout.HelpersDir + "/" + leaf, startTime: 777,
-		limits: map[string][2]string{},
+		uid: fmt.Sprint(uid), gid: fmt.Sprint(uid), groups: argValue(s.argv, "sgid"), caps: map[string]string{}, nnp: "1",
+		seccomp: "2", filters: "2", cgroup: layout.ScopeCgroupPath + "/" + filepath.Base(filepath.Dir(dir)) + "/" + leaf,
+		startTime: 777, limits: map[string][2]string{},
 	}
 	for _, f := range capFields {
 		st.caps[f] = "0000000000000000"
 	}
-	for res, v := range map[profile.Resource]uint64{profile.RlimitCPU: 30, profile.RlimitFSIZE: testFSize, profile.RlimitCORE: 0,
-		profile.RlimitNPROC: 64, profile.RlimitNOFILE: 64, profile.RlimitMEMLOCK: 0, profile.RlimitAS: 256 << 20} {
+	for res, v := range fakeLimits(l.t, prof, s.argv) {
 		st.limits[limitNames[res]] = [2]string{fmt.Sprint(v), fmt.Sprint(v)}
 	}
 	if state != nil {

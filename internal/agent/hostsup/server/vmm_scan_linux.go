@@ -42,7 +42,9 @@ import (
 
 // The host-wide VMM scan (SCAN_VMM) is corroboration only: a process it
 // reports is evidence that a VMM may run outside its leaf, never proof that
-// none runs. It reads, per process, only stat, status and cgroup (never exe
+// none runs. Its second list (vmms) is the processes inside VM leaves, for
+// an agent to adopt a VMM it lost track of (its pid and start time, to
+// pin with a pidfd and check again). It reads, per process, only stat, status and cgroup (never exe
 // or fd, which need ptrace access), skips kernel threads, and reports a
 // process when its uid is in the VM or slot range, or when it runs as root
 // under a known workload name, and it is not in the leaf such a process
@@ -123,10 +125,16 @@ func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 			res.Unknown = true
 			continue
 		}
-		if p.kernel || !reportable(p, cfg) {
+		if p.kernel {
 			continue
 		}
-		if len(res.Entries) == maxScanEntries {
+		// A process that is reportable (outside the leaf it belongs in) is
+		// an entry; any other process inside a VM leaf is a VMM to adopt.
+		inVMLeaf := !reportable(p, cfg) && inLeaf(p.cgroup, layout.VMsDir)
+		if !inVMLeaf && !reportable(p, cfg) {
+			continue
+		}
+		if len(res.Entries)+len(res.Vmms) == maxScanEntries {
 			res.Overflow = true
 			break
 		}
@@ -142,6 +150,10 @@ func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 			break
 		}
 		size += n
+		if inVMLeaf {
+			res.Vmms = append(res.Vmms, e)
+			continue
+		}
 		res.Entries = append(res.Entries, e)
 	}
 	return res

@@ -45,9 +45,9 @@ import (
 // only, through layout.LeafPath, and carries the scope generation (the
 // scope's cgroup id) the agent expects: the scope directory is opened once
 // per request, its inode compared with that generation, and every leaf is
-// reached from that one descriptor. A VM leaf cannot be created yet; it
-// can be killed and removed (none exists until VMs run through the
-// helpers). The anchor is never addressable.
+// reached from that one descriptor. A VM leaf is created only on a host
+// whose configuration enables VM leaves (vm_linux.go). The anchor is never
+// addressable.
 
 // VMMOptions are the vmm role's dependencies. Every field has a host
 // default.
@@ -79,6 +79,8 @@ type VMMOptions struct {
 	// SelfExe is the link to the helper's own executable (default
 	// /proc/self/exe).
 	SelfExe string
+	// StateDir holds the VM uid record (default DefaultStateDir).
+	StateDir string
 
 	// start starts a launcher (default processStarter{}.start).
 	start starter
@@ -90,6 +92,8 @@ type VMMOptions struct {
 	// seccompFilters is the helper's own seccomp filter count
 	// (Options.SeccompFilters).
 	seccompFilters int
+	// watchPidfd opens a pidfd of a VMM to adopt (default openPidfdWatch).
+	watchPidfd pidfdWatch
 }
 
 // vmmBackend serves the vmm role's leaf, slot, spawn, wait and scan verbs.
@@ -128,6 +132,9 @@ type vmmBackend struct {
 	// exclusively by KILL_HELPERS of every operation, so that no workload
 	// starts while all of them are killed.
 	startGate sync.RWMutex
+	// vmUIDs binds VM leaves to VM uids; vms are the running VMMs.
+	vmUIDs *vmUIDTable
+	vms    vmTable
 }
 
 // newVMMBackend fills in the defaults.
@@ -176,6 +183,12 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 	if o.getACL == nil {
 		o.getACL = getACL
 	}
+	if o.StateDir == "" {
+		o.StateDir = DefaultStateDir
+	}
+	if o.watchPidfd == nil {
+		o.watchPidfd = openPidfdWatch
+	}
 	v := &vmmBackend{o: o, cfg: cfg, drain: make(chan struct{})}
 	v.filters, v.filterIDs, v.filterErr = profileFilters()
 	if self, err := readSelf(o.SelfExe); err != nil {
@@ -197,6 +210,8 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 	slots := min(int(cfg.Slots), int(cfg.SlotUIDs.Count))
 	v.slots = newSlotTable(cfg.SlotUIDs.Base, cfg.SlotUIDs.Count, slots, o.Now,
 		func(uid uint32) error { return sweepOwned(o.SweepDirs, uid) }, v.slotsInUse)
+	v.vmUIDs = newVMUIDTable(o.StateDir, cfg.VMUIDs, cfg.VMLeafCapacity())
+	v.adoptVMs()
 	return v
 }
 
@@ -277,8 +292,8 @@ func leafArgs(k pb.LeafKind, name string) (parent, leaf string, out *leafOutcome
 
 // createLeaf serves CREATE_LEAF.
 func (v *vmmBackend) createLeaf(gen uint64, req *pb.CreateLeaf) leafOutcome {
-	if kindOf(req.GetKind()) == layout.KindVM && !guard.Off(guard.VMMLeafKindVM) {
-		return leafFail(pb.Status_NOT_YET, role.ReasonLeafKindVM, nil)
+	if kindOf(req.GetKind()) == layout.KindVM {
+		return v.createVMLeaf(gen, req)
 	}
 	parentName, name, bad := leafArgs(req.GetKind(), req.GetName())
 	if bad != nil {
@@ -399,6 +414,11 @@ func (v *vmmBackend) killLeaf(ctx context.Context, gen uint64, req *pb.KillLeaf)
 		return *bad
 	}
 	target := parentName + "/" + name
+	if kindOf(req.GetKind()) == layout.KindVM && !guard.Off(guard.VMMVMKillSerialised) {
+		// Serialised with a SPAWN of the VM: a start in flight finishes
+		// first and is killed here.
+		defer v.leafLocks.lock(vmLockKey(name))()
+	}
 	return v.withLeaf(gen, parentName, name, func(leaf cgroupfs.Dir) leafOutcome {
 		if leaf == nil {
 			return leafOutcome{status: pb.Status_OK, reason: role.ReasonNone, leaf: &pb.LeafInfo{}, target: target}
@@ -510,6 +530,23 @@ func (v *vmmBackend) removeLeaf(gen uint64, req *pb.RemoveLeaf) (out leafOutcome
 		return *bad
 	}
 	target := parentName + "/" + name
+	vm := kindOf(req.GetKind()) == layout.KindVM
+	if vm && !guard.Off(guard.VMMVMKillSerialised) {
+		// Serialised with a SPAWN of the VM; a removed (or absent) VM leaf
+		// releases the VM's uid.
+		defer v.leafLocks.lock(vmLockKey(name))()
+	}
+	if vm {
+		if r := v.vms.live(name); r != nil {
+			return leafOutcome{status: pb.Status_LEAF_BUSY, reason: role.ReasonLeafPopulated,
+				err: fmt.Errorf("the VM's VMM runs (pid %d)", r.pid), target: target}
+		}
+		defer func() {
+			if out.status == pb.Status_OK {
+				out = v.releaseVMUID(name, target)
+			}
+		}()
+	}
 	if kindOf(req.GetKind()) == layout.KindHelper && !guard.Off(guard.HelperSpawnLeafAtomic) {
 		// Serialised with SPAWN; a removed (or absent) helper leaf kills
 		// its operation's reservation.

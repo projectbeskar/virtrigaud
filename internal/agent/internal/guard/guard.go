@@ -1416,7 +1416,7 @@ const (
 	ScopeUnitExistsReread Name = "scope-unit-exists-reread"
 	// VMMScopeGeneration: every vmm verb that touches the scope refuses when the live scope is not the generation the agent named.
 	VMMScopeGeneration Name = "vmm-scope-generation"
-	// VMMLeafKindVM: a VM leaf cannot be created yet.
+	// VMMLeafKindVM: a VM leaf is created, and a VMM spawned, only on a host whose configuration enables VM leaves.
 	VMMLeafKindVM Name = "vmm-leaf-kind-vm"
 	// VMMLeafCountCap: the number of helper leaves is capped.
 	VMMLeafCountCap Name = "vmm-leaf-count-cap"
@@ -1462,6 +1462,34 @@ const (
 	HelperWaitKeepsStatus Name = "helper-wait-keeps-status"
 	// RunnerACLRemovedBeforePublish: before a helper runner returns a workload's files, it removes their access ACL, resets the mode to 0600 and verifies both, so nothing is hashed or published while the slot uid can reach it.
 	RunnerACLRemovedBeforePublish Name = "runner-acl-removed-before-publish"
+)
+
+// The guards of VM leaves and VMM spawns (development builds only).
+const (
+	// VMMVMUIDRecordStrict: the VM uid record is refused whole when a binding names an invalid leaf, a uid outside the VM range, or a uid bound twice.
+	VMMVMUIDRecordStrict Name = "vmm-vm-uid-record-strict"
+	// VMMVMUIDUnique: a VM uid bound to one VM, or run by a process in a VM leaf, is never bound to another VM.
+	VMMVMUIDUnique Name = "vmm-vm-uid-unique"
+	// VMMVMUIDPersistFirst: a VM uid is answered only once its binding is written durably; a failed write binds nothing.
+	VMMVMUIDPersistFirst Name = "vmm-vm-uid-persist-first"
+	// VMMVMUIDMatch: a VMM spawn runs as the uid bound to its VM leaf, and refuses a request naming another.
+	VMMVMUIDMatch Name = "vmm-vm-uid-match"
+	// VMMSpawnProfileKind: a VM spawn runs only a VM-uid profile, and a helper spawn only a slot-uid profile.
+	VMMSpawnProfileKind Name = "vmm-spawn-profile-kind"
+	// VMMVMSpawnShape: a VMM spawn carries no slot reservation and no limits of its own.
+	VMMVMSpawnShape Name = "vmm-vm-spawn-shape"
+	// VMMVMOneVMM: a VMM spawn is refused while the helper knows the VM's VMM to run, even when its leaf reads empty.
+	VMMVMOneVMM Name = "vmm-vm-one-vmm"
+	// VMMVMLeafExists: a VMM spawn never creates the VM's leaf; it must exist.
+	VMMVMLeafExists Name = "vmm-vm-leaf-exists"
+	// VMMVMKillSerialised: a kill or removal of a VM leaf holds the VM's lock, so it never interleaves with a VMM start.
+	VMMVMKillSerialised Name = "vmm-vm-kill-serialised"
+	// VMMVMReportGroups: the launcher's ready record must name the expected supplementary group and asset count.
+	VMMVMReportGroups Name = "vmm-vm-report-groups"
+	// VMMVMReadinessGroups: the readiness sample requires exactly the expected supplementary groups on every thread.
+	VMMVMReadinessGroups Name = "vmm-vm-readiness-groups"
+	// VMMVMSocketListener: a socket descriptor of a spawn must be a listening AF_UNIX stream socket.
+	VMMVMSocketListener Name = "vmm-vm-socket-listener"
 )
 
 // All lists every guard, in a fixed order.
@@ -1654,6 +1682,8 @@ func All() []Name {
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
+		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
+		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,

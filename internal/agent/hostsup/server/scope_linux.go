@@ -157,11 +157,6 @@ func openPidRef(pid int) (PidRef, error) {
 	return pidfdRef{fd: fd}, nil
 }
 
-// VMLeafCapacity is the room for VM leaves: the descendant bound of vms/,
-// and its share of the scope's. It is 0 until VMs run through the helpers;
-// allowing VM leaves needs it raised (a test ties the two together).
-const VMLeafCapacity = 0
-
 // PlaceholderUUID is the UUID the shipped configuration carries until the
 // operator fills in the real one; the scope is never created over it.
 const PlaceholderUUID = "00000000-0000-0000-0000-000000000000"
@@ -627,7 +622,7 @@ func (b *scopeBackend) completeLayout(sd cgroupfs.Dir, repair bool) (bool, error
 		max   int
 	}{
 		{layout.HelpersDir, []string{"memory", "pids"}, helpersMax},
-		{layout.VMsDir, []string{"cpu", "memory", "pids"}, VMLeafCapacity},
+		{layout.VMsDir, []string{"cpu", "memory", "pids"}, b.cfg.VMLeafCapacity()},
 	} {
 		c, err := sd.Open(d.name)
 		if errors.Is(err, fs.ErrNotExist) && repair {
@@ -655,7 +650,10 @@ func (b *scopeBackend) completeLayout(sd cgroupfs.Dir, repair bool) (bool, error
 		}
 		complete = complete && ok
 	}
-	ok, err = ensureMax(sd, scopeFixedDirs+helpersMax+VMLeafCapacity, repair)
+	// The room for VM leaves is the configuration's (Config.VMLeafCapacity:
+	// 0 unless VM leaves are configured), so a scope made before they were
+	// is repaired to it.
+	ok, err = ensureMax(sd, scopeFixedDirs+helpersMax+b.cfg.VMLeafCapacity(), repair)
 	if err != nil {
 		return false, err
 	}

@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
@@ -137,23 +139,30 @@ func TestEnsureScopeRequiresIdentity(t *testing.T) {
 	}
 }
 
-// TestVMLeavesNeedRoom: VM leaves may be created only when the scope and
-// vms/ have room for them: enabling them without raising VMLeafCapacity
-// (both descendant bounds) fails here.
+// TestVMLeavesNeedRoom: VM leaves may be created only when the configuration
+// enables them, and the scope then gives vms/ (and its own bound) room for
+// exactly the configured number; without them vms/ has none.
 func TestVMLeavesNeedRoom(t *testing.T) {
 	vh := newVMMHarness(t)
 	o := vh.b.createLeaf(vh.gen, &pb.CreateLeaf{Kind: pb.LeafKind_LEAF_KIND_VM, Name: "vm-1"})
-	allowed := o.status != pb.Status_NOT_YET
-	if allowed && VMLeafCapacity == 0 {
-		t.Error("VM leaves are allowed while VMLeafCapacity is 0: the scope and vms/ bounds leave no room")
-	}
-	if !allowed && VMLeafCapacity != 0 {
-		t.Error("VMLeafCapacity is raised while VM leaves are refused")
-	}
-	h := newScopeHarness(t)
-	expectOutcome(t, "create", h.ensure(t), pb.Status_OK, "")
-	if got := h.k.read(t, layout.ScopeUnit+"/"+layout.VMsDir+"/"+layout.FileMaxDescendants); got != fmt.Sprint(VMLeafCapacity) {
-		t.Errorf("vms/ bound %s", got)
+	expectLeaf(t, "VM leaf without VM leaves configured", o, pb.Status_NOT_YET, role.ReasonLeafKindVM)
+	for _, enabled := range []bool{false, true} {
+		h := newScopeHarness(t)
+		if enabled {
+			enableVMs(h.cfg)
+			h.b = newScopeBackend(h.options(), h.cfg, logr.Discard())
+		}
+		expectOutcome(t, "create", h.ensure(t), pb.Status_OK, "")
+		want := 0
+		if enabled {
+			want = int(h.cfg.VMLeaves.MaxVMLeaves)
+		}
+		if got := h.k.read(t, layout.ScopeUnit+"/"+layout.VMsDir+"/"+layout.FileMaxDescendants); got != fmt.Sprint(want) {
+			t.Errorf("enabled %v: vms/ bound %s, want %d", enabled, got, want)
+		}
+		if h.cfg.VMLeafCapacity() != want {
+			t.Errorf("enabled %v: capacity %d", enabled, h.cfg.VMLeafCapacity())
+		}
 	}
 }
 
