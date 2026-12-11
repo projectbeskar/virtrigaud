@@ -43,7 +43,7 @@ func TestCloudHypervisorExecutorConfig(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(runtime) })
 	good := filepath.Join(dir, "storage.json")
-	if err := os.WriteFile(good, []byte(withCH(`{"firmware":"/usr/share/ch/fw.bin","runtimeDir":"`+runtime+`","maxVCPUs":4}`)), 0o600); err != nil {
+	if err := os.WriteFile(good, []byte(withCH(`{"firmware":"/etc/passwd","runtimeDir":"`+runtime+`","maxVCPUs":4}`)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for name, args := range map[string][]string{

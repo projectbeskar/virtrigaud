@@ -1480,6 +1480,8 @@ const (
 	CHHeldBootUnknown Name = "ch-held-boot-unknown"
 	// CHAPIPeerChecked: every cloudhypervisor API connection is refused unless its peer credentials are the expected listener's (the agent, which binds and listens on the socket itself).
 	CHAPIPeerChecked Name = "ch-api-peer-checked"
+	// CHFirmwareRootOwned: the cloudhypervisor executor refuses a firmware that is not a regular file owned by root and unwritable by group and others.
+	CHFirmwareRootOwned Name = "ch-firmware-root-owned"
 )
 
 // All lists every guard, in a fixed order.
@@ -1673,7 +1675,7 @@ func All() []Name {
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
-		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked,
+		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,

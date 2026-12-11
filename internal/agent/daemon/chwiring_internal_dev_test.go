@@ -52,7 +52,7 @@ func newCHExecutor(t *testing.T) *chexec.Executor {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(rt) })
 	e, err := chexec.New(chexec.Options{StateDir: t.TempDir(), RuntimeDir: rt, Pool: "pool-a", UIDBase: 300000, UIDCount: 10,
-		Firmware: "/usr/share/ch/fw.bin"})
+		Firmware: "/etc/passwd"})
 	require.NoError(t, err)
 	return e
 }

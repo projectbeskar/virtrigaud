@@ -209,6 +209,9 @@ func New(o Options) (*Executor, error) {
 	case o.Pool == "" || o.UIDCount == 0 || o.UIDBase == 0 || uint64(o.UIDBase)+uint64(o.UIDCount) > 1<<32-2:
 		return nil, errors.New("cloudhypervisor: a pool and a non-empty VM uid range above 0 are required")
 	}
+	if err := checkFirmware(o.Firmware); err != nil {
+		return nil, err
+	}
 	rec, err := newRecords(o.StateDir, o.UIDBase, o.UIDCount)
 	if err != nil {
 		return nil, err
@@ -217,6 +220,19 @@ func New(o Options) (*Executor, error) {
 		return nil, fmt.Errorf("cloudhypervisor: create the runtime directory: %w", err)
 	}
 	return &Executor{o: o, rec: rec, held: map[string]*held{}}, nil
+}
+
+// checkFirmware refuses a firmware that is not a regular file owned by root
+// and writable by no one else: every VM boots it.
+func checkFirmware(path string) error {
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		return fmt.Errorf("cloudhypervisor: the firmware: %w", err)
+	}
+	if (st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != 0 || st.Mode&0o022 != 0) && !guard.Off(guard.CHFirmwareRootOwned) {
+		return errors.New("cloudhypervisor: the firmware must be a regular file owned by root and not writable by group or others")
+	}
+	return nil
 }
 
 // Attach gives the executor the storage and the store it reads step

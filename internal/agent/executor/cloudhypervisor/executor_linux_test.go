@@ -53,7 +53,9 @@ var (
 	kShutdown = providerv1.OperationKind_OPERATION_KIND_SHUTDOWN_GRACEFUL
 )
 
-const firmware = "/usr/share/cloud-hypervisor/CLOUDHV.fd"
+// firmware is a regular file owned by root and writable by no one else on
+// any Linux host; the fake VMM never reads it.
+const firmware = "/etc/passwd"
 
 func rid() []byte {
 	b := make([]byte, 16)
@@ -731,6 +733,22 @@ func TestSocketPaths(t *testing.T) {
 	assert.Error(t, err)
 	_, err = e.SerialTail(strings.Repeat("a", 100), 10)
 	assert.ErrorIs(t, err, ch.ErrSocketPath, "a VM UID whose socket path does not fit")
+}
+
+// The firmware must be a regular file owned by root and writable by no one
+// else: a file the agent's user owns, a directory and a missing file are
+// refused.
+func TestFirmwareChecked(t *testing.T) {
+	mine := filepath.Join(t.TempDir(), "fw.bin")
+	require.NoError(t, os.WriteFile(mine, []byte("fw"), 0o600))
+	for name, fw := range map[string]string{"not root's": mine, "a directory": "/etc", "missing": "/nonexistent/fw.bin"} {
+		o := testOptions(t)
+		o.Firmware = fw
+		_, err := ch.New(o)
+		assert.ErrorContains(t, err, "firmware", name)
+	}
+	_, err := ch.New(testOptions(t))
+	assert.NoError(t, err)
 }
 
 // A boot whose lock confirmation fails and whose VMM cannot then be

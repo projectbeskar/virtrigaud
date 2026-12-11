@@ -2370,7 +2370,9 @@ development fence).
 }
 ```
 
-`firmware` is required (a clean absolute path); the other members are
+`firmware` is required: a clean absolute path to a regular file owned by
+root and not writable by group or others (the executor refuses to start
+otherwise). The other members are
 optional and show their defaults. The section sits beside the other members
 of the storage configuration file.
 
