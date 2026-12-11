@@ -362,7 +362,7 @@ func (v *vmmBackend) vmUIDsRunning(skip string) (map[uint32]bool, error) {
 			return nil, errors.New("the process walk ran out of time")
 		}
 		p, err := readProc(v.o.Proc, pid)
-		if errors.Is(err, fs.ErrNotExist) {
+		if procGone(err) {
 			continue
 		}
 		if err != nil {

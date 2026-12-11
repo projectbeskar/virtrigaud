@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1433,4 +1435,21 @@ func TestScanPerVM(t *testing.T) {
 			t.Fatalf("an answer from an incomplete per-VM view: %+v", res)
 		}
 	})
+}
+
+// TestProcGone: a process that exited during a /proc read (its directory
+// gone, or ESRCH from a file of a process being reaped) is skipped; any
+// other read error is not.
+func TestProcGone(t *testing.T) {
+	for _, err := range []error{fs.ErrNotExist, &fs.PathError{Op: "open", Path: "/proc/1/status", Err: syscall.ENOENT},
+		&fs.PathError{Op: "read", Path: "/proc/1/cgroup", Err: syscall.ESRCH}, fmt.Errorf("status: %w", syscall.ESRCH)} {
+		if !procGone(err) {
+			t.Errorf("%v: not gone", err)
+		}
+	}
+	for _, err := range []error{nil, syscall.EACCES, errors.New("short read")} {
+		if procGone(err) {
+			t.Errorf("%v: gone", err)
+		}
+	}
 }

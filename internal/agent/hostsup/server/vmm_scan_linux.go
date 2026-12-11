@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -215,7 +216,7 @@ func walkProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 			return w
 		}
 		p, err := readProc(proc, pid)
-		if errors.Is(err, fs.ErrNotExist) {
+		if procGone(err) {
 			continue // the process exited
 		}
 		if err != nil {
@@ -361,6 +362,13 @@ func reportable(p procInfo, cfg *config.Config) bool {
 		return !helperLeaf
 	}
 	return !vmLeaf && !helperLeaf
+}
+
+// procGone reports whether a read of a process's /proc files failed because
+// the process exited during the read: its directory is gone (ENOENT), or a
+// file of a process being reaped answers ESRCH.
+func procGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
 // inLeaf reports whether a cgroup path is a leaf (or below one) of the
