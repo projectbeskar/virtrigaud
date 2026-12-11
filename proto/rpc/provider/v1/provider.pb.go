@@ -6003,7 +6003,9 @@ type GrantBody struct {
 	// reset_floor is the new clock floor that a clock-floor reset sets.
 	ResetFloor *timestamppb.Timestamp `protobuf:"bytes,28,opt,name=reset_floor,json=resetFloor,proto3" json:"reset_floor,omitempty"`
 	// ceremony_record_digest is the SHA-256 digest of the signed record of the
-	// ceremony that this grant executes.
+	// ceremony that this grant executes: at grant_version 3, the body of the
+	// authority log record an attestation or activation request carries
+	// beside the grant (AttestRequest.authority_record).
 	CeremonyRecordDigest []byte `protobuf:"bytes,29,opt,name=ceremony_record_digest,json=ceremonyRecordDigest,proto3" json:"ceremony_record_digest,omitempty"`
 	// not_after ends the grant's validity. It is defence in depth only and is
 	// never used to raise a clock floor.

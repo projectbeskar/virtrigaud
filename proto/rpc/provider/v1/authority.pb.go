@@ -282,9 +282,15 @@ type AttestRequest struct {
 	// authority_record is a SignedBlob of an EALRecord, signed by the
 	// manager's authority: the record of a generation advance or a ceremony
 	// that lets the host accept a larger authority generation jump. The grant
-	// names it by ceremony_record_digest. Reserved for host-scoped fencing;
-	// not yet implemented: the manager never sets it, and an agent refuses a
-	// request that sets it (INVALID_ARGUMENT). Additive.
+	// names it by ceremony_record_digest (the SHA-256 digest of its body).
+	// Under host-scoped fencing (development builds) the manager sets it on
+	// the attestation of a host at a new authority generation after a restore
+	// ceremony: the stored restore record of the host's Provider's log, or
+	// its generation advance; a host in fencing mode verifies it with the
+	// grant at grant_version 3 (signed by the grant's own issuer in its
+	// authority log role, for the grant's installation, Provider and
+	// generation). A host in identity mode refuses a request that sets it.
+	// Additive.
 	AuthorityRecord *SignedBlob `protobuf:"bytes,4,opt,name=authority_record,json=authorityRecord,proto3" json:"authority_record,omitempty"`
 }
 
