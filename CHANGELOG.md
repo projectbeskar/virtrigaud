@@ -5,6 +5,21 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 18:30] - The scope helper reads an anchor it may not signal as alive (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/hostsup/anchor/anchor_linux.go`, `internal/agent/hostsup/server/scope_linux.go`: The `scope` role runs as root with no effective capability and the anchor runs under the anchor's uid, so a liveness probe by `pidfd_send_signal` with signal 0 answers `EPERM` for a live anchor. The probe took that for a dead anchor, and `ENSURE_SCOPE` failed on a real host with `the anchor did not reach anchor/`. `EPERM` now reads as alive; `ESRCH` and any other error still read as gone.
+
+### Why
+Found in a nested-KVM run of the host helpers: the VM scope could not be created at all.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 09:00] - Per-host attestation at the new authority generation with verified ceremony records (development builds only)
 **Author:** @wrkode (William Rizzo)
 

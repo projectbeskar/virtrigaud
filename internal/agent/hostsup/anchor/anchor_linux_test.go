@@ -180,3 +180,17 @@ func TestSpawnRefusesRoot(t *testing.T) {
 		t.Error("gid 0 accepted")
 	}
 }
+
+// TestProbeAliveEPERM: a pidfd whose process may not be signalled (EPERM:
+// the scope helper has no CAP_KILL and the anchor runs under another uid)
+// is alive; one whose process is gone (ESRCH) or any other error is not.
+func TestProbeAliveEPERM(t *testing.T) {
+	old := pidfdSendSignal
+	t.Cleanup(func() { pidfdSendSignal = old })
+	for errno, want := range map[error]bool{nil: true, unix.EPERM: true, unix.ESRCH: false, unix.EBADF: false} {
+		pidfdSendSignal = func(int, unix.Signal, *unix.Siginfo, int) error { return errno }
+		if got := probeAlive(3); got != want {
+			t.Errorf("signal 0 answered %v: alive %v, want %v", errno, got, want)
+		}
+	}
+}
