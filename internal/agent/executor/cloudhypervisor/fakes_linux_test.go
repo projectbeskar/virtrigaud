@@ -85,6 +85,7 @@ type fakeVMM struct {
 	failCreate   bool // vm.create answers 500
 	noLock       bool // vm.boot takes no disk lock
 	lastSpawn    ch.VMSpawn
+	lastSocket   string
 }
 
 func newFakeVMM(t *testing.T) *fakeVMM {
@@ -120,16 +121,18 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 	}
 	f.nextPID++
 	p := &fakeProc{pid: f.nextPID, vm: s.VMUID, spawn: s, serial: serial}
-	ln, err := net.Listen("unix", filepath.Join(s.APISocketDir, ch.APISocketName))
+	if s.APIListener == nil {
+		_ = serial.Close()
+		return ch.Process{}, errors.New("fake: no API listener")
+	}
+	// The VMM serves the agent's listening socket (--api-socket fd=N),
+	// never listening itself.
+	ln, err := net.FileListener(s.APIListener)
 	if err != nil {
 		_ = serial.Close()
 		return ch.Process{}, err
 	}
-	// A dead VMM's socket file stays (the agent removes a stale one
-	// before a spawn), as it does when cloud-hypervisor is killed.
-	if ul, ok := ln.(*net.UnixListener); ok {
-		ul.SetUnlinkOnClose(false)
-	}
+	f.lastSocket = ln.Addr().String()
 	p.srv = &http.Server{Handler: f.handler(p)} // #nosec G112 -- a test server on a unix socket
 	go func() { _ = p.srv.Serve(ln) }()
 	f.procs[s.VMUID] = p

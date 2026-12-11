@@ -31,6 +31,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 )
 
@@ -182,6 +184,50 @@ type Client struct {
 type ClientOptions struct {
 	RequestTimeout time.Duration
 	BootTimeout    time.Duration
+	// Peer is the identity every connection's peer credentials
+	// (SO_PEERCRED) must carry; a client without one is refused. For a
+	// unix stream socket they are those of the process that called
+	// listen(): the executor binds and listens on each VMM's socket
+	// itself and passes the listening descriptor to the VMM, so the peer
+	// it expects is the agent's own process. A socket anyone else listens
+	// on, put at the path, is refused.
+	Peer *Peer
+}
+
+// Peer is the expected peer credentials of an API connection.
+type Peer struct {
+	PID int32
+	UID uint32
+}
+
+// ErrPeer refuses a connection whose peer is not the expected one, or a
+// client without an expected peer.
+var ErrPeer = errors.New("cloudhypervisor: the API socket's peer is not the expected one")
+
+// checkPeer refuses c unless its peer credentials are want's.
+func checkPeer(c net.Conn, want *Peer) error {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return ErrPeer
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrPeer, err)
+	}
+	var cred *unix.Ucred
+	var serr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, serr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil {
+		return fmt.Errorf("%w: %w", ErrPeer, err)
+	}
+	if serr != nil {
+		return fmt.Errorf("%w: %w", ErrPeer, serr)
+	}
+	if (cred.Pid != want.PID || cred.Uid != want.UID) && !guard.Off(guard.CHAPIPeerChecked) {
+		return fmt.Errorf("%w: pid %d uid %d", ErrPeer, cred.Pid, cred.Uid)
+	}
+	return nil
 }
 
 // checkSocketPath refuses a path that is not clean and absolute or does not
@@ -201,17 +247,29 @@ func NewClient(socketPath string, o ClientOptions) (*Client, error) {
 	if err := checkSocketPath(socketPath); err != nil {
 		return nil, err
 	}
+	if o.Peer == nil {
+		return nil, ErrPeer
+	}
 	if o.RequestTimeout <= 0 {
 		o.RequestTimeout = DefaultRequestTimeout
 	}
 	if o.BootTimeout <= 0 {
 		o.BootTimeout = DefaultBootTimeout
 	}
+	want := *o.Peer
 	tr := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
-			return d.DialContext(ctx, "unix", socketPath)
+			c, err := d.DialContext(ctx, "unix", socketPath)
+			if err != nil {
+				return nil, err
+			}
+			if err := checkPeer(c, &want); err != nil {
+				_ = c.Close()
+				return nil, err
+			}
+			return c, nil
 		},
 		DisableKeepAlives:      true,
 		DisableCompression:     true,

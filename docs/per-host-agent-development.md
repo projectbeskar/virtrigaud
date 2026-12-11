@@ -2388,11 +2388,25 @@ type VMM interface {
 ```
 
 `VMSpawn` carries the VM UID (the leaf name), the VM's unix uid, its vCPUs
-and memory, the API socket directory, the firmware, the root disk, the data
-disks, the seed and the serial output file. No VMM implementation is wired
+and memory, the API listener, the firmware, the root disk, the data disks,
+the seed and the serial output file. No VMM implementation is wired
 in this build yet: the agent refuses to start the executor
 (`StorageConfigInvalid`) rather than run it without one, and the executor
 refuses every step without one.
+
+**The API socket is the agent's.** The agent creates
+`<runtimeDir>/<vm-uid>/` and its `api/` directory (owned by the agent, mode
+0700, checked to be private directories, never symbolic links), binds and
+listens on `api/api.sock` (mode 0600) itself, and hands the listening
+descriptor to the VMM (`cloud-hypervisor --api-socket fd=N`); the VM uid
+needs no access to the directory. The agent connects to the socket it
+created, by path, and refuses every connection whose peer credentials
+(`SO_PEERCRED`) are not its own process: for a unix stream socket they are
+those of the process that called `listen()`, so a socket put at the path by
+anyone else is refused before a request is sent. The VMM must serve the
+inherited descriptor without calling `listen()` on it again. The identity
+of the VMM process itself comes from its leaf (`Find`), not from the
+socket.
 
 **Configuration over the API.** The VMM is started with its API socket
 only. The agent sends the whole VM configuration with `vm.create`: vCPUs
@@ -2471,8 +2485,7 @@ off.
 
 **Not implemented yet.** The VMM implementation over the host helpers (the
 VM leaf, the long-lived VM spawn with its launcher profile, adoption after a
-helper restart); making the API socket the VMM creates connectable by the
-agent; Reconfigure and online grow; networking; a cluster-wide uid
+helper restart); Reconfigure and online grow; networking; a cluster-wide uid
 allocator.
 
 ### Per-binding project quotas and labels (development builds)

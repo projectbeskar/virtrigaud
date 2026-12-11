@@ -57,11 +57,14 @@ type VMSpawn struct {
 	// agent's vm.create request.
 	VCPUs     uint32
 	MemoryMiB uint64
-	// APISocketDir is the directory the VMM creates its API socket in, as
-	// APISocketName (cloud-hypervisor --api-socket path=<dir>/api.sock).
-	// The agent created it and derived its path from VMUID; the agent must
-	// be able to connect to the socket the VMM creates in it.
-	APISocketDir string
+	// APIListener is the VMM's API socket: a unix stream socket the agent
+	// created, bound at <runtimeDir>/<vm-uid>/api/api.sock (a directory
+	// the agent owns, mode 0700, that the VM uid need not write) and
+	// listens on. The implementation passes it to the VMM
+	// (cloud-hypervisor --api-socket fd=N), must not keep it after Spawn,
+	// and the VMM must not listen() on it again: the agent checks that
+	// every connection's peer is the process that listened (itself).
+	APIListener *os.File
 	// Firmware is the firmware file, opened read-only.
 	Firmware string
 	// RootDisk is the root disk (read-write) and Seed the NoCloud seed

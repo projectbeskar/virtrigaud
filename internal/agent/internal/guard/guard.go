@@ -1478,6 +1478,8 @@ const (
 	CHUIDClaimExclusive Name = "ch-uid-claim-exclusive"
 	// CHHeldBootUnknown: while a boot handle of the VM is kept (a lock confirmation not finished, or a failed VMM not confirmed gone), an inspection of a boot, reboot or wait-running step is unknown, never present.
 	CHHeldBootUnknown Name = "ch-held-boot-unknown"
+	// CHAPIPeerChecked: every cloudhypervisor API connection is refused unless its peer credentials are the expected listener's (the agent, which binds and listens on the socket itself).
+	CHAPIPeerChecked Name = "ch-api-peer-checked"
 )
 
 // All lists every guard, in a fixed order.
@@ -1671,7 +1673,7 @@ func All() []Name {
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
-		CHUIDClaimExclusive, CHHeldBootUnknown,
+		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,

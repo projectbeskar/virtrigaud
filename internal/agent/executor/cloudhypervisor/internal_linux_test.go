@@ -127,6 +127,59 @@ func TestSerialNoFollow(t *testing.T) {
 	assert.Error(t, trimSerial(dir, 1))
 }
 
+// self is this process's identity: the peer of a socket it listens on.
+func self() *Peer {
+	return &Peer{PID: int32(os.Getpid()), UID: uint32(os.Geteuid())} // #nosec G115 -- a pid and an euid fit
+}
+
+// Every connection's peer credentials must be the expected listener's: a
+// socket listened on by another process (here: another expected pid or
+// uid) is refused before any request is sent, and a client without an
+// expected peer is refused.
+func TestClientPeerCredentials(t *testing.T) {
+	var calls int
+	sock := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"version":"v"}`))
+	})
+	_, err := NewClient(sock, ClientOptions{})
+	assert.ErrorIs(t, err, ErrPeer)
+	for name, p := range map[string]*Peer{
+		"other pid": {PID: self().PID + 1, UID: self().UID},
+		"other uid": {PID: self().PID, UID: self().UID + 1},
+	} {
+		c, err := NewClient(sock, ClientOptions{Peer: p})
+		require.NoError(t, err)
+		_, err = c.Ping(context.Background())
+		assert.ErrorIs(t, err, ErrPeer, name)
+	}
+	assert.Zero(t, calls, "no request reached a refused peer")
+	c, err := NewClient(sock, ClientOptions{Peer: self()})
+	require.NoError(t, err)
+	_, err = c.Ping(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+}
+
+// The agent's API socket directories are private: a symbolic link, a
+// directory another can reach, or a file in their place is refused.
+func TestOwnDir(t *testing.T) {
+	base := t.TempDir()
+	good := filepath.Join(base, "good")
+	require.NoError(t, ownDir(good))
+	require.NoError(t, ownDir(good), "an existing private directory")
+	open := filepath.Join(base, "open")
+	require.NoError(t, os.Mkdir(open, 0o700))
+	require.NoError(t, os.Chmod(open, 0o750))
+	assert.Error(t, ownDir(open))
+	link := filepath.Join(base, "link")
+	require.NoError(t, os.Symlink(good, link))
+	assert.Error(t, ownDir(link))
+	file := filepath.Join(base, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	assert.Error(t, ownDir(file))
+}
+
 // serve answers every request on a temporary unix socket with h.
 func serve(t *testing.T, h http.HandlerFunc) string {
 	t.Helper()
@@ -152,7 +205,7 @@ func TestClientResponseBound(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"version":"v","x":"` + strings.Repeat("y", pad) + `"}`))
 	})
-	c, err := NewClient(sock, ClientOptions{})
+	c, err := NewClient(sock, ClientOptions{Peer: self()})
 	require.NoError(t, err)
 	p, err := c.Ping(context.Background())
 	require.NoError(t, err, "a response at the bound is read")
@@ -180,7 +233,7 @@ func TestClientTimeoutsAndErrors(t *testing.T) {
 			http.Redirect(w, r, "http://example.com/", http.StatusFound)
 		}
 	})
-	c, err := NewClient(sock, ClientOptions{RequestTimeout: 100 * time.Millisecond, BootTimeout: 150 * time.Millisecond})
+	c, err := NewClient(sock, ClientOptions{RequestTimeout: 100 * time.Millisecond, BootTimeout: 150 * time.Millisecond, Peer: self()})
 	require.NoError(t, err)
 	start := time.Now()
 	assert.Error(t, c.Boot(context.Background()))
@@ -196,7 +249,7 @@ func TestClientTimeoutsAndErrors(t *testing.T) {
 	assert.Equal(t, http.StatusFound, se.Code)
 
 	unknown := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"state":"Weird"}`)) })
-	c2, err := NewClient(unknown, ClientOptions{})
+	c2, err := NewClient(unknown, ClientOptions{Peer: self()})
 	require.NoError(t, err)
 	_, err = c2.Info(context.Background())
 	assert.ErrorContains(t, err, "unknown state")

@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -386,13 +387,57 @@ func (e *Executor) paths(vm string) (dir, apiDir, socket string, err error) {
 	return dir, apiDir, socket, nil
 }
 
-// client returns an API client of vm's VMM.
+// client returns an API client of vm's VMM. Its connections must reach the
+// listener the agent itself created (listenAPI).
 func (e *Executor) client(vm string) (*Client, error) {
 	_, _, socket, err := e.paths(vm)
 	if err != nil {
 		return nil, err
 	}
-	return NewClient(socket, e.o.Client)
+	o := e.o.Client
+	o.Peer = &Peer{PID: int32(os.Getpid()), UID: uint32(os.Geteuid())} // #nosec G115 -- a pid and an euid fit
+	return NewClient(socket, o)
+}
+
+// ownDir creates dir (mode 0700) when it is missing and checks that it is a
+// directory, not a symbolic link, owned by the agent and reachable by no
+// one else.
+func ownDir(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("cloudhypervisor: create %s: %w", filepath.Base(dir), err)
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(dir, &st); err != nil {
+		return fmt.Errorf("cloudhypervisor: stat %s: %w", filepath.Base(dir), err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR || int(st.Uid) != os.Geteuid() || st.Mode&0o077 != 0 {
+		return fmt.Errorf("cloudhypervisor: %s is not a private directory of the agent", filepath.Base(dir))
+	}
+	return nil
+}
+
+// listenAPI binds and listens on the VMM's API socket in apiDir (removing a
+// stale one first) and returns the listening descriptor, for the VMM. The
+// socket file is the agent's, mode 0600.
+func listenAPI(apiDir string) (*os.File, error) {
+	sock := filepath.Join(apiDir, APISocketName)
+	if err := os.Remove(sock); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("cloudhypervisor: remove a stale API socket: %w", err)
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("cloudhypervisor: listen on the API socket: %w", err)
+	}
+	ln.SetUnlinkOnClose(false)
+	defer func() { _ = ln.Close() }()
+	if err := os.Chmod(sock, 0o600); err != nil {
+		return nil, fmt.Errorf("cloudhypervisor: the API socket's mode: %w", err)
+	}
+	f, err := ln.File()
+	if err != nil {
+		return nil, fmt.Errorf("cloudhypervisor: the API socket's descriptor: %w", err)
+	}
+	return f, nil
 }
 
 // state is what the executor reads about vm's VMM: whether it is found and,
@@ -588,16 +633,17 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	for _, d := range []string{dir, apiDir} {
-		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := ownDir(d); err != nil {
 			h.Abort()
-			return fmt.Errorf("%w: create %s: %w", executor.ErrNotPerformed, filepath.Base(d), err)
+			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 		}
 	}
-	// A socket left by an earlier VMM of the VM would answer for nothing.
-	if err := os.Remove(filepath.Join(apiDir, APISocketName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	api, err := listenAPI(apiDir)
+	if err != nil {
 		h.Abort()
-		return fmt.Errorf("%w: remove a stale API socket: %w", executor.ErrNotPerformed, err)
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
+	defer func() { _ = api.Close() }()
 	serial, err := openSerial(dir)
 	if err != nil {
 		h.Abort()
@@ -608,7 +654,7 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 		h.Abort()
 		return fmt.Errorf("%w: the VM leaf: %w", executor.ErrNotPerformed, err)
 	}
-	sp.OpID, sp.APISocketDir, sp.Serial = append([]byte(nil), opID...), apiDir, serial
+	sp.OpID, sp.APIListener, sp.Serial = append([]byte(nil), opID...), api, serial
 	p, err := v.Spawn(ctx, sp)
 	if err != nil {
 		return e.discard(ctx, v, vm, h, fmt.Errorf("spawn the VMM: %w", err))
