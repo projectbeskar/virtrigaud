@@ -195,6 +195,16 @@ func (v *vmmBackend) createVMLeaf(gen uint64, req *pb.CreateLeaf) leafOutcome {
 	return v.createVMLeafLocked(gen, parentName, name, req.GetVmUid(), mem, pids, weight)
 }
 
+// vmUIDAllowed reports whether uid may run a VMM: inside the VM uid range
+// and, whatever the configuration says, never root (the helper's own uid),
+// the agent's, the signer's or the anchor's, nor a slot uid. The
+// configuration already keeps these apart; this does not rely on it.
+func (v *vmmBackend) vmUIDAllowed(uid uint32) bool {
+	c := v.cfg
+	return inRange(uid, c.VMUIDs) && uid != 0 && uid != c.Agent.UID && uid != c.SignerUID && uid != c.AnchorUID &&
+		!inRange(uid, c.SlotUIDs)
+}
+
 // claimOutcome maps a refused VM uid claim.
 func claimOutcome(err error, target string) leafOutcome {
 	switch {
@@ -218,6 +228,10 @@ func (v *vmmBackend) claimIn(vms cgroupfs.Dir, name string, uid uint32, target s
 			return 0, &o
 		}
 		return cur, nil
+	}
+	if !v.vmUIDAllowed(uid) && !guard.Off(guard.VMMVMUIDMatch) {
+		o := leafOutcome{status: pb.Status_OUT_OF_RANGE, reason: role.ReasonRange, err: fmt.Errorf("uid %d is not a VM uid", uid), target: target}
+		return 0, &o
 	}
 	inUse, err := v.vmUIDsInUse(vms, name)
 	if err != nil {
@@ -410,8 +424,8 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	// checked against its binding) under the VM's lock right before the
 	// start.
 	uid := sp.GetVmUid()
-	if !inRange(uid, v.cfg.VMUIDs) && !guard.Off(guard.VMMVMUIDMatch) {
-		return fail(pb.Status_OUT_OF_RANGE, role.ReasonRange, fmt.Errorf("vm_uid %d is outside the VM uid range", uid))
+	if !v.vmUIDAllowed(uid) && !guard.Off(guard.VMMVMUIDMatch) {
+		return fail(pb.Status_OUT_OF_RANGE, role.ReasonRange, fmt.Errorf("vm_uid %d is not a VM uid", uid))
 	}
 	if bo := v.checkFDs(fds, prof, uid); bo != nil {
 		bo.target = target
@@ -426,6 +440,14 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	}
 	v.launcherVerified.Store(true)
 	defer func() { _ = launcher.Close() }()
+	// The agent's listener is non-blocking (a Go listener's): the VMM's API
+	// server expects a blocking one. O_NONBLOCK belongs to the open file
+	// description the agent shares, which it has handed over; it is cleared
+	// on the received descriptor, nothing else about the socket changes (no
+	// bind, no listen).
+	if err := clearNonblock(fds, prof); err != nil {
+		return fail(pb.Status_INTERNAL, role.ReasonInternal, err)
+	}
 	files, rd, closeFiles, err := v.childFiles(launcher, fds)
 	if err != nil {
 		return fail(pb.Status_INTERNAL, role.ReasonInternal, err)
@@ -536,6 +558,24 @@ func peerGone(c interface {
 		return true
 	}
 	return gone
+}
+
+// clearNonblock clears O_NONBLOCK on the socket descriptors of a spawn.
+func clearNonblock(fds []int, p *profile.Profile) error {
+	for i, want := range p.FDs {
+		if want.Kind != profile.FDSocket || guard.Off(guard.VMMVMListenerBlocking) {
+			continue
+		}
+		fd := fds[stdioFDs+i]
+		fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0) // #nosec G115 -- a descriptor number
+		if err == nil && fl&unix.O_NONBLOCK != 0 {
+			_, err = unix.FcntlInt(uintptr(fd), unix.F_SETFL, fl&^unix.O_NONBLOCK) // #nosec G115 -- a descriptor number
+		}
+		if err != nil {
+			return fmt.Errorf("clear O_NONBLOCK on the API socket: %w", err)
+		}
+	}
+	return nil
 }
 
 // reapVMM reaps a started VMM in the background; rec, when set, is

@@ -1494,6 +1494,8 @@ const (
 	VMMVMRequesterGone Name = "vmm-vm-requester-gone"
 	// VMMVMStartInFlight: the VMM scan lists every VMM start in flight, so no agent reads a VM as without a VMM while one is being started.
 	VMMVMStartInFlight Name = "vmm-vm-start-in-flight"
+	// VMMVMListenerBlocking: the API listener a VMM inherits is blocking (O_NONBLOCK cleared after it was received).
+	VMMVMListenerBlocking Name = "vmm-vm-listener-blocking"
 )
 
 // All lists every guard, in a fixed order.
@@ -1688,7 +1690,7 @@ func All() []Name {
 		RunnerACLRemovedBeforePublish,
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
-		VMMVMRequesterGone, VMMVMStartInFlight,
+		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,

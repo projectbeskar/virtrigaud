@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/agent/hostsup/config/config.go`: Optional `vmLeaves` (cap, largest memory and task limits) and `kvmGID`; VM leaves stay off unless both are set, and the VM scope's room for VM leaves follows the cap.
 - `internal/agent/hostsup/client/`: VMM spawn options (`SpawnRequest.VM`, `SpawnRequest.VMUID`), the bound uid in `LeafInfo.VMUID` and `Started.VMUID`, and `ScanResult.VMMs`.
 - `internal/agent/hostsup/doc.go`: The agent's contract for running a VM's VMM, verb by verb.
-- `internal/agent/internal/guard/guard.go`: Fourteen mutation guards for the VM uid record, the VMM spawn checks, the serialisation, a start whose requester hung up, the starts in flight and the readiness of the kvm group.
+- `internal/agent/internal/guard/guard.go`: Fifteen mutation guards for the VM uid record, the VMM spawn checks, the serialisation, a start whose requester hung up, the starts in flight, the blocking API listener and the readiness of the kvm group.
 
 ### Changed
 - `packaging/systemd/vrtg-helper-vmm.service`: A state directory for the VM uid record, and `/dev/kvm` bound read-only into the helper's private `/dev`.

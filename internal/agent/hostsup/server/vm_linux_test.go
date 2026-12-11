@@ -913,3 +913,58 @@ func TestScanListsStartInFlight(t *testing.T) {
 		t.Fatalf("vmms after the start %+v", after.GetVmms())
 	}
 }
+
+// TestVMSpawnClearsListenerNonblock: the agent's non-blocking listener is
+// handed to the VMM blocking, still listening, with nothing else changed.
+func TestVMSpawnClearsListenerNonblock(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	fds := h.vmFDs()
+	if err := unix.SetNonblock(fds[2], true); err != nil {
+		t.Fatal(err)
+	}
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	fl, err := unix.FcntlInt(uintptr(fds[2]), unix.F_GETFL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fl&unix.O_NONBLOCK != 0 {
+		t.Fatal("the VMM's API listener is non-blocking")
+	}
+	if v, err := unix.GetsockoptInt(fds[2], unix.SOL_SOCKET, unix.SO_ACCEPTCONN); err != nil || v != 1 {
+		t.Fatalf("the listener no longer listens (%d, %v)", v, err)
+	}
+}
+
+// TestVMUIDNeverPrivilegedOrAgent: even with a configuration whose VM range
+// covers root, the agent, the signer, the anchor or a slot uid, none of them
+// is bound to a VM or runs a VMM.
+func TestVMUIDNeverPrivilegedOrAgent(t *testing.T) {
+	for name, pick := range map[string]func(c *config.Config) uint32{
+		"root":   func(c *config.Config) uint32 { return 0 },
+		"agent":  func(c *config.Config) uint32 { return c.Agent.UID },
+		"signer": func(c *config.Config) uint32 { return c.SignerUID },
+		"anchor": func(c *config.Config) uint32 { return c.AnchorUID },
+		"slot":   func(c *config.Config) uint32 { return c.SlotUIDs.Base },
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A range from 0 that covers every identity (never valid on disk).
+			h, _ := newVMHarness(t, func(c *config.Config) { c.VMUIDs = config.Range{Base: 0, Count: 1<<32 - 1} }, nil)
+			uid := pick(h.cfg)
+			if uid != 0 {
+				expectLeaf(t, "claim", h.createVM("vm-a", uid, nil), pb.Status_OUT_OF_RANGE, role.ReasonRange)
+			}
+			expectLeaf(t, "create", h.createVM("vm-a", 0, nil), pb.Status_OK, "")
+			h.aclDirFor(uid)
+			fds := h.vmFDs()
+			expectSpawn(t, "spawn", h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds),
+				pb.Status_OUT_OF_RANGE, role.ReasonRange)
+			if h.l.starts() != 0 {
+				t.Fatal("started")
+			}
+		})
+	}
+}
