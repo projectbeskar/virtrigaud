@@ -5,6 +5,36 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 10:00] - Cloud Hypervisor VMM hardening of the host helpers and the launcher (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostsup/server/vmhost_linux.go`: VM verbs run only where `/dev/kvm` is the KVM character device (10:232) of the configured kvm group with group read and write, no local account (`/etc/passwd`, `/etc/group`) falls in the VM uid range, and the kvm group is no service user's group; otherwise `UNSUPPORTED_HOST` (`probe`).
+- `internal/agent/hostsup/server/scope_props_linux.go`, `internal/agent/hostsup/sysdbus/sysdbus_linux.go`: The VM scope is created with `DevicePolicy=closed` and `DeviceAllow` of `/dev/kvm`, `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random` and `/dev/urandom` (each `rw`), read back exactly (no other device, no other right).
+- `internal/agent/hostsup/server/vm_linux.go`, `internal/agent/hostsup/server/scope_linux.go`: Each VM leaf gets `memory.swap.max` 0 and a `cpu.max` of its vCPUs plus half a CPU; `vms/` gets a `memory.max` of the configured host budget for every VM together.
+- `internal/agent/hostsup/config/config.go`: `vmLeaves.hostMemoryBytes` is required; the per-leaf memory cap times the leaf count must fit in it, and the kvm gid may not be the agent's, the signer's or the anchor's.
+- `internal/agent/hostsup/hostsuppb/hostsup.proto`: `vmms_overflow` (the VMM list is bounded on its own and says when it was cut short).
+
+### Changed
+- `internal/agent/hostsup/server/vm_linux.go`, `internal/agent/hostsup/server/vmm_scan_linux.go`: A VM start is in flight under a per-start token until its process is in the leaf and the shared scan result has been dropped; a scan unions the starts in flight before and after its walk, so it lists a start, its process, or both, never neither.
+- `internal/agent/hostsup/server/vm_linux.go`: The VM's lock is held from before the start until the VMM is recorded or, refused, killed and its leaf seen empty, so a refused start's cleanup never reaches a later VMM.
+- `internal/agent/hostsup/server/spawn_linux.go`, `internal/agent/executor/cloudhypervisor/`: A VMM's serial console and log are pipes the agent drains, never regular files; the executor drains each pipe into its own bounded file (`serial.log`, `vmm.log`). While nothing drains a pipe, the VMM's writes block; nothing grows on disk.
+- `internal/agent/hostsup/server/vmm_scan_linux.go`: The VMM list has a budget and an entry bound of its own; filling it sets the overflow flag and never stops the walk for processes outside their leaves.
+- `internal/agent/hostsup/server/vm_linux.go`, `internal/agent/hostsup/server/vmuid_linux.go`: A VM uid claim is refused while any process on the host runs as the uid (outside the VM's own leaf); the VM uid record (version 2) keeps bindings only, and a version 1 record is read with its unused release order ignored.
+- `internal/agent/launcher/profile/policy.go`: `clone` is allowed only with `CLONE_THREAD` and with no `CLONE_NEW*` flag and no `CLONE_PIDFD`.
+- `internal/agent/hostsup/server/spawn_linux.go`: A profile that requires Landlock is refused when the launcher reports an ABI below 3 (the first that governs truncation).
+- `internal/agent/hostsup/server/vm_linux.go`: `O_NONBLOCK` is cleared on the agent's API listener only past every check of a VM spawn; a restarted helper adopts only a VMM whose every uid is its VM's bound uid and that is still in its leaf once pinned by its pidfd.
+- `docs/per-host-agent-development.md`: The VM scope's device policy, the VM leaf and `vms/` limits, the host checks, the serial pipes and the firmware read (the VMM opens the verified file again by path; the Landlock rule on its inode keeps it to that file).
+
+### Why
+These close ordering, cleanup, resource-exhaustion and identity gaps in the VMM path before its security qualification: a scan that could miss a starting VMM, a refused start whose cleanup could kill a later VMM, guest output that could fill a file system, unbounded swap and CPU per VM, and device and uid checks the host did not enforce.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 20:00] - Owner-filtered ListVMs on the cloudhypervisor Provider and its per-host agents (development builds only)
 **Author:** @wrkode (William Rizzo)
 
