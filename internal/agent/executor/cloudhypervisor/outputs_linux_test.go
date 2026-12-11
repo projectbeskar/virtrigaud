@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -79,7 +80,7 @@ func (s *fakeOutputStore) snapshot() (map[string]uint32, []string) {
 func TestOutputsKeptInStore(t *testing.T) {
 	x := newHx(t)
 	store := &fakeOutputStore{}
-	kept, dropped := x.exec.AttachOutputs(store, nil)
+	kept, dropped := x.exec.AttachOutputs(store, nil, logr.Discard())
 	require.Zero(t, kept+dropped)
 	vm, b := "vm-a", rid()
 	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, payload(t, smallClass)).State)
@@ -120,7 +121,7 @@ func TestHeldOutputsChecked(t *testing.T) {
 		{Name: "vm-a-log", File: writeEnd},
 		{Name: "vm-a-console", File: badNameR},
 		{Name: "vm-a-log", File: regular},
-	})
+	}, logr.Discard())
 	assert.Equal(t, 1, kept)
 	assert.Equal(t, 4, dropped)
 	_, removed := store.snapshot()

@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -369,14 +370,6 @@ func TestSerialPipeDrained(t *testing.T) {
 	}, 5*time.Second, 5*time.Millisecond)
 }
 
-// pipeEmpty reports whether nothing is left unread in the pipe read end r.
-func pipeEmpty(t *testing.T, r *os.File) bool {
-	t.Helper()
-	n, err := unix.IoctlGetInt(int(r.Fd()), unix.TIOCINQ) // FIONREAD
-	require.NoError(t, err)
-	return n == 0
-}
-
 // The drain keeps the file to its bound by itself, with no periodic trim:
 // after megabytes through the pipe the space held stays near the bound, and
 // the newest bytes are kept.
@@ -405,52 +398,131 @@ func TestDrainBoundsWithoutTrim(t *testing.T) {
 	assert.Equal(t, "last line\n", string(tail))
 }
 
-// The drain writes at most its rate: past the burst, with no time passing,
-// everything is read (the writer never waits) and dropped.
-func TestDrainRateLimited(t *testing.T) {
-	dir := t.TempDir()
-	frozen := time.Unix(1000, 0)
-	w, err := startSerial(dir, outputLimits{max: 1 << 20, rate: 1000, burst: 4000, now: func() time.Time { return frozen }}, nil)
-	require.NoError(t, err)
-	_, err = w.Write(make([]byte, 200<<10)) // more than a pipe holds: returns only if the drain keeps reading
-	require.NoError(t, err)
-	require.NoError(t, w.Close())
-	path := filepath.Join(dir, SerialFileName)
-	require.Eventually(t, func() bool {
-		fi, err := os.Stat(path)
-		return err == nil && fi.Size() == 4000
-	}, 5*time.Second, 5*time.Millisecond)
-	require.Never(t, func() bool {
-		fi, err := os.Stat(path)
-		return err != nil || fi.Size() != 4000
-	}, 100*time.Millisecond, 10*time.Millisecond)
+// testClock is a clock that moves only when the drain waits; release ends
+// the waits that block.
+type testClock struct {
+	mu      sync.Mutex
+	t       time.Time
+	waits   int
+	block   chan struct{}
+	waiting chan struct{}
 }
 
-// Once the rate allows writing again, a marker records how many bytes were
-// dropped.
-func TestDrainDropMarker(t *testing.T) {
+func newTestClock(blocking bool) *testClock {
+	c := &testClock{t: time.Unix(1000, 0), waiting: make(chan struct{}, 1)}
+	if blocking {
+		c.block = make(chan struct{})
+	}
+	return c
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) wait(d time.Duration) {
+	c.mu.Lock()
+	c.waits++
+	c.mu.Unlock()
+	if c.block != nil {
+		select {
+		case c.waiting <- struct{}{}:
+		default:
+		}
+		<-c.block
+	}
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// Out of tokens the drain stops reading: the VMM's output stays in its pipe,
+// the pipe fills, and the VMM's non-blocking writes fail with EAGAIN (the
+// writer never blocks, and the agent spends nothing on the flood). Only the
+// burst reaches the file until tokens come back; the drain then resumes
+// with a marker that output was limited.
+func TestDrainPausesAtRate(t *testing.T) {
+	dir := t.TempDir()
+	clock := newTestClock(true)
+	w, err := startSerial(dir, outputLimits{max: 1 << 20, rate: 4096, burst: 8192, now: clock.now, wait: clock.wait}, nil)
+	require.NoError(t, err)
+	defer func() { _ = w.Close() }()
+	raw, err := w.SyscallConn()
+	require.NoError(t, err)
+	var fd int
+	require.NoError(t, raw.Control(func(u uintptr) { fd = int(u) }))
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		for i := 0; i < 4096; i++ { // 16 MiB: far more than the pipe holds
+			if _, err := unix.Write(fd, buf); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, unix.EAGAIN, "the full pipe fails the VMM's write")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the writer blocked")
+	}
+	select {
+	case <-clock.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the drain never paused")
+	}
+	path := filepath.Join(dir, SerialFileName)
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, int64(8192), fi.Size(), "only the burst is read while out of tokens")
+
+	close(clock.block) // tokens come back
+	require.NoError(t, w.Close())
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(path)
+		return err == nil && strings.Contains(string(b), "[virtrigaud: output paused, limited to 4096 bytes/s")
+	}, 10*time.Second, 5*time.Millisecond, "the drain resumes with a marker")
+}
+
+// eagainReader answers EAGAIN before its data, as a descriptor the poller
+// does not wait on can.
+type eagainReader struct {
+	n    int
+	data []byte
+}
+
+func (r *eagainReader) Read(p []byte) (int, error) {
+	if r.n > 0 {
+		r.n--
+		return 0, &os.PathError{Op: "read", Path: "pipe", Err: unix.EAGAIN}
+	}
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func (r *eagainReader) Close() error { return nil }
+
+// A read that answers EAGAIN is retried after a wait, never taken for the
+// pipe's end: the data behind it still reaches the file.
+func TestDrainRetriesEAGAIN(t *testing.T) {
 	dir := t.TempDir()
 	out, err := openOutput(dir, SerialFileName)
 	require.NoError(t, err)
-	r, w, err := os.Pipe()
-	require.NoError(t, err)
-	tick := time.Unix(1000, 0)
-	clock := func() time.Time { tick = tick.Add(time.Second); return tick } // only the drain calls it
-	done := make(chan struct{})
-	go func() {
-		drainOutput(r, out, outputLimits{max: 1 << 20, rate: 1000, burst: 1000, now: clock})
-		close(done)
-	}()
-	_, err = w.Write(bytes.Repeat([]byte("a"), 3000)) // one atomic write, one read
-	require.NoError(t, err)
-	require.Eventually(t, func() bool { return pipeEmpty(t, r) }, 5*time.Second, time.Millisecond)
-	_, err = w.WriteString("tail\n")
-	require.NoError(t, err)
-	require.NoError(t, w.Close())
-	<-done
+	clock := newTestClock(false)
+	drainOutput(&eagainReader{n: 3, data: []byte("still here\n")}, out,
+		outputLimits{max: 1 << 20, rate: 1 << 20, burst: 1 << 20, now: clock.now, wait: clock.wait, name: "test"})
 	b, err := os.ReadFile(filepath.Join(dir, SerialFileName))
 	require.NoError(t, err)
-	assert.Equal(t, strings.Repeat("a", 1000)+"\n[virtrigaud: 2000 bytes dropped over the output rate]\ntail\n", string(b))
+	assert.Equal(t, "still here\n", string(b))
+	assert.Equal(t, 3, clock.waits, "one wait per EAGAIN")
 }
 
 // The VMM's write end is non-blocking: with the pipe full (nothing drains

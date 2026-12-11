@@ -178,7 +178,7 @@ func (d *daemon) newStorage(helpers *hostHelpers) (*agentStorage, error) {
 // outputExecutor is an executor whose VMs' output pipes outlive an agent
 // restart in systemd's file descriptor store (the cloudhypervisor executor).
 type outputExecutor interface {
-	AttachOutputs(store chexec.OutputStore, held []chexec.HeldOutput) (kept, dropped int)
+	AttachOutputs(store chexec.OutputStore, held []chexec.HeldOutput, log logr.Logger) (kept, dropped int)
 }
 
 // attachOutputs gives an output executor the file descriptor store (the
@@ -197,7 +197,7 @@ func (d *daemon) attachOutputs(exec any) {
 		held = append(held, chexec.HeldOutput{Name: h.Name, File: h.File})
 	}
 	d.o.HeldFDs = nil
-	kept, dropped := ox.AttachOutputs(store, held)
+	kept, dropped := ox.AttachOutputs(store, held, d.log)
 	d.log.Info("VM output pipes", "fdStore", store != nil, "kept", kept, "dropped", dropped)
 }
 

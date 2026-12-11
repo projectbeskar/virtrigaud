@@ -1721,12 +1721,14 @@ const (
 	VMMScanPerVM Name = "vmm-scan-per-vm"
 	// CHOutputBoundInDrain: the drain of a VMM's serial output or log keeps its file to the bound itself, whatever the periodic trim does.
 	CHOutputBoundInDrain Name = "ch-output-bound-in-drain"
-	// CHOutputRateLimited: the drain writes a VMM's serial output or log at most at its rate, dropping (never holding) the rest.
+	// CHOutputRateLimited: the drain reads a VMM's serial output or log at most at its rate, pausing (the rest waits in the pipe) when out of tokens.
 	CHOutputRateLimited Name = "ch-output-rate-limited"
 	// CHHeldOutputChecked: an output pipe given back by the file descriptor store is drained again only when it is a pipe's read end of a VM with a record here.
 	CHHeldOutputChecked Name = "ch-held-output-checked"
 	// CHOutputNonblocking: the pipe write ends the agent hands a VMM for its serial console and log are non-blocking.
 	CHOutputNonblocking Name = "ch-output-nonblocking"
+	// CHDrainEAGAINRetried: a read of an output pipe that answers EAGAIN is retried after a wait, never taken for the pipe's end.
+	CHDrainEAGAINRetried Name = "ch-drain-eagain-retried"
 )
 
 // All lists every guard, in a fixed order.
@@ -1926,7 +1928,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked, CHOutputNonblocking,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked, CHOutputNonblocking, CHDrainEAGAINRetried,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

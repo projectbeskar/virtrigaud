@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
@@ -192,6 +193,9 @@ type Executor struct {
 	held    map[string]*held
 	// outputs keeps the VMs' output pipes outside the agent (nil: none).
 	outputs OutputStore
+	// log reports the output drains' waits and ends (discards before
+	// AttachOutputs).
+	log logr.Logger
 }
 
 var (
@@ -718,7 +722,7 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = api.Close() }()
-	lim := limitsFor(e.o.SerialMaxBytes, e.o.SerialRateBytes)
+	lim := e.outputLimits()
 	serial, err := startSerial(dir, lim, e.keepOutput(vm, serialFDSuffix))
 	if err != nil {
 		h.Abort()

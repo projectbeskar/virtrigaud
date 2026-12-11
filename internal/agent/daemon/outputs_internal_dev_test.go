@@ -51,7 +51,7 @@ type outputsExec struct {
 	held  []chexec.HeldOutput
 }
 
-func (o *outputsExec) AttachOutputs(store chexec.OutputStore, held []chexec.HeldOutput) (int, int) {
+func (o *outputsExec) AttachOutputs(store chexec.OutputStore, held []chexec.HeldOutput, _ logr.Logger) (int, int) {
 	o.store, o.held = store, held
 	return len(held), 0
 }

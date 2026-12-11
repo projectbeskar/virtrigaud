@@ -62,11 +62,12 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2
 # The read ends of the VMs' serial and log pipes (development builds, the
-# cloudhypervisor executor) are kept here across agent restarts and stops,
-# so a running VMM's output never meets a pipe without a reader; systemd
+# cloudhypervisor executor) are kept here across the unit's automatic
+# restarts (Restart=), so a running VMM's output keeps a reader; systemd
 # drops each one once its VMM has exited (the pipe hangs up). Two per VM.
+# An explicit stop or restart empties the store; on systemd 254 or later a
+# drop-in with FileDescriptorStorePreserve=yes keeps it across those too.
 FileDescriptorStoreMax=512
-FileDescriptorStorePreserve=yes
 # Exit status 2 is a configuration error: restarting cannot fix it.
 RestartPreventExitStatus=2
 KillMode=process

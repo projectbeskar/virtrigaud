@@ -22,6 +22,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
@@ -58,13 +59,13 @@ type HeldOutput struct {
 // output pipes the store gave back at start. Each one is checked: its name
 // is a VM's serial or log pipe, it is the read end of a pipe, and the VM
 // has a record here; it is then drained into its file again. Any other is
-// closed and dropped from the store. It returns how many were kept and how
-// many dropped.
-func (e *Executor) AttachOutputs(store OutputStore, held []HeldOutput) (kept, dropped int) {
+// closed and dropped from the store. log reports the drains' waits and
+// ends. It returns how many were kept and how many dropped.
+func (e *Executor) AttachOutputs(store OutputStore, held []HeldOutput, log logr.Logger) (kept, dropped int) {
 	e.mu.Lock()
-	e.outputs = store
+	e.outputs, e.log = store, log
 	e.mu.Unlock()
-	lim := limitsFor(e.o.SerialMaxBytes, e.o.SerialRateBytes)
+	lim := e.outputLimits()
 	for _, h := range held {
 		if e.adoptOutput(h, lim) {
 			kept++
@@ -114,8 +115,19 @@ func (e *Executor) adoptOutput(h HeldOutput, lim outputLimits) bool {
 	if err != nil {
 		return false
 	}
+	lim.name = h.Name
 	go drainOutput(h.File, out, lim)
 	return true
+}
+
+// outputLimits returns the drain limits of the VMs' outputs, with the
+// executor's logger.
+func (e *Executor) outputLimits() outputLimits {
+	lim := limitsFor(e.o.SerialMaxBytes, e.o.SerialRateBytes)
+	e.mu.Lock()
+	lim.log = e.log
+	e.mu.Unlock()
+	return lim
 }
 
 // outputOf returns the VM and the output file a held descriptor's name

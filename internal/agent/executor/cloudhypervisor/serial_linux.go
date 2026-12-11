@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
@@ -42,31 +43,47 @@ const LogFileName = "vmm.log"
 const DefaultSerialMaxBytes = 1 << 20
 
 // DefaultSerialRateBytes is the default rate (bytes per second) at which a
-// VM's serial output, and apart from it its VMM log, is written to disk;
-// a burst of four seconds' worth is allowed. Bytes beyond the rate are read
-// from the pipe (the VMM never waits) and dropped, and a marker line says
-// how many.
+// VM's serial output, and apart from it its VMM log, is read and written to
+// disk; a burst of four seconds' worth is allowed. Past the rate the drain
+// stops reading: the rest waits in the pipe, and once that is full the
+// VMM's non-blocking writes fail and it drops them.
 const DefaultSerialRateBytes = 64 << 10
 
-// drainBuf is the drain's read size, and drainStep the bytes written
-// between two deallocation passes of the drain.
+// drainBuf is the drain's read size, drainStep the bytes written between
+// two deallocation passes of the drain, drainMinRead the tokens a paused
+// drain waits for before it reads again, and eagainWait its wait after a
+// read that answered EAGAIN.
 const (
-	drainBuf  = 32 << 10
-	drainStep = 64 << 10
+	drainBuf     = 32 << 10
+	drainStep    = 64 << 10
+	drainMinRead = 4 << 10
+	eagainWait   = 50 * time.Millisecond
 )
 
 // outputLimits bound one drained output: the space its file holds (max) and
-// the rate it is written at (rate bytes per second, burst bytes at once).
+// the rate it is read at (rate bytes per second, burst bytes at once).
 type outputLimits struct {
 	max, rate, burst int64
-	// now is the clock (time.Now outside tests).
-	now func() time.Time
+	// now is the clock and wait waits for a duration (time.Now and a timer
+	// outside tests).
+	now  func() time.Time
+	wait func(time.Duration)
+	// log and name report the drain's waits and its end.
+	log  logr.Logger
+	name string
 }
 
 // limitsFor returns the drain limits of a VM output for a bound of max
 // bytes and rate bytes per second.
 func limitsFor(max, rate int64) outputLimits {
-	return outputLimits{max: max, rate: rate, burst: 4 * rate, now: time.Now}
+	return outputLimits{max: max, rate: rate, burst: 4 * rate, now: time.Now, wait: waitFor}
+}
+
+// waitFor waits for d.
+func waitFor(d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	<-t.C
 }
 
 // trimAlign is the alignment of the deallocated range (a page).
@@ -148,6 +165,7 @@ func startOutput(dir, name string, lim outputLimits, keep func(*os.File)) (*os.F
 	if keep != nil {
 		keep(r)
 	}
+	lim.name = name
 	go drainOutput(r, out, lim)
 	return w, nil
 }
@@ -183,42 +201,57 @@ const pipeCapacity = 1 << 20
 // (rounded down to a page) is deallocated (a hole is punched; a file system
 // without holes gets the file truncated to zero). So the space the file
 // holds never exceeds lim.max plus drainStep, one read and a page, whatever
-// the VMM writes and however often the periodic trim runs. It writes at most lim.rate bytes per second (bursts of
-// lim.burst); the rest is read and dropped, never left in the pipe for the
-// VMM to wait on, and a marker line records how many bytes were dropped.
-func drainOutput(r, out *os.File, lim outputLimits) {
+// the VMM writes and however often the periodic trim runs.
+//
+// It reads at most lim.rate bytes per second (bursts of lim.burst). Out of
+// tokens, it stops reading until enough have come back (drainMinRead): a
+// flooding VMM's output waits in its own pipe, and once that is full the
+// VMM's writes fail (EAGAIN, its write end is non-blocking) and it drops
+// them, at no CPU cost to the agent. When the drain resumes after such a
+// pause, a marker line says the output was limited (at most one a second).
+// A read that answers EAGAIN (a descriptor the poller does not wait on) is
+// retried after a short wait, never taken for the pipe's end; it is logged
+// once per drain.
+func drainOutput(r io.ReadCloser, out *os.File, lim outputLimits) {
 	defer func() { _ = r.Close(); _ = out.Close() }()
 	buf := make([]byte, drainBuf)
 	tokens, last := lim.burst, lim.now()
-	var dropped, since int64
+	var since int64
+	var lastMark time.Time
+	limited, eagainLogged := false, false
+	floor := min(drainMinRead, lim.burst)
 	for {
-		n, err := r.Read(buf)
-		if n > 0 {
-			now := lim.now()
-			if el := now.Sub(last); el > 0 {
-				tokens = min(lim.burst, tokens+int64(el.Seconds()*float64(lim.rate)))
+		want := int64(len(buf))
+		if !guard.Off(guard.CHOutputRateLimited) {
+			if now := lim.now(); now.After(last) {
+				tokens = min(lim.burst, tokens+int64(now.Sub(last).Seconds()*float64(lim.rate)))
 				last = now
 			}
-			allow := int64(n)
-			if !guard.Off(guard.CHOutputRateLimited) {
-				allow = min(allow, max(tokens, 0))
+			if tokens < floor {
+				limited = true
+				lim.wait(time.Duration(float64(floor-tokens) / float64(lim.rate) * float64(time.Second)))
+				continue
 			}
-			if dropped > 0 && allow > 0 {
-				m := fmt.Sprintf("\n[virtrigaud: %d bytes dropped over the output rate]\n", dropped)
-				if _, werr := out.WriteString(m); werr != nil {
-					return
+			want = min(want, tokens)
+		}
+		n, err := r.Read(buf[:want])
+		if n > 0 {
+			if limited {
+				if now := lim.now(); lastMark.IsZero() || now.Sub(lastMark) >= time.Second {
+					m := fmt.Sprintf("\n[virtrigaud: output paused, limited to %d bytes/s; the VMM may have dropped output meanwhile]\n", lim.rate)
+					if _, werr := out.WriteString(m); werr != nil {
+						return
+					}
+					since += int64(len(m))
+					lastMark = now
 				}
-				since += int64(len(m))
-				dropped = 0
+				limited = false
 			}
-			if allow > 0 {
-				if _, werr := out.Write(buf[:allow]); werr != nil {
-					return
-				}
-				tokens -= allow
-				since += allow
+			if _, werr := out.Write(buf[:n]); werr != nil {
+				return
 			}
-			dropped += int64(n) - allow
+			tokens -= int64(n)
+			since += int64(n)
 			if since >= drainStep && !guard.Off(guard.CHOutputBoundInDrain) {
 				if bound(out, lim.max) != nil {
 					return
@@ -226,9 +259,21 @@ func drainOutput(r, out *os.File, lim outputLimits) {
 				since = 0
 			}
 		}
-		if err != nil {
-			return
+		if err == nil {
+			continue
 		}
+		if errors.Is(err, unix.EAGAIN) && !guard.Off(guard.CHDrainEAGAINRetried) {
+			if !eagainLogged {
+				lim.log.Info("an output pipe answered EAGAIN; the drain waits and reads again", "output", lim.name)
+				eagainLogged = true
+			}
+			lim.wait(eagainWait)
+			continue
+		}
+		if !errors.Is(err, io.EOF) {
+			lim.log.Info("the drain of an output pipe ended", "output", lim.name, "error", err.Error())
+		}
+		return
 	}
 }
 

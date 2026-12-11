@@ -2700,11 +2700,16 @@ than the newest `serialMaxBytes` (rounded down to a page) is deallocated (a
 hole is punched; a file system without holes gets the file truncated to
 zero), so the space the file holds never exceeds `serialMaxBytes` plus about
 100 KiB, whatever the guest writes. (A periodic trim once a second does the
-same, but it is not what bounds the file.) The drain also writes at most
-64 KiB a second per output (bursts of 256 KiB): bytes beyond that rate are
-read from the pipe, so the VMM never waits on them, and dropped, and a
-marker line `[virtrigaud: N bytes dropped over the output rate]` records how
-many once writing resumes. Nothing grows while the agent is down.
+same, but it is not what bounds the file.) The drain also reads at most
+64 KiB a second per output (bursts of 256 KiB). Out of that budget it stops
+reading until the budget refills: a flooding VMM's output waits in its own
+pipe, and once the pipe is full the VMM's writes fail (below) and it drops
+them, so a flood costs the agent no CPU. When the drain resumes after such
+a pause it writes a marker line, `[virtrigaud: output paused, limited to N
+bytes/s; the VMM may have dropped output meanwhile]` (at most one a
+second). A read that answers `EAGAIN` is retried after a short wait (and
+logged once), never taken for the pipe's end. Nothing grows while the agent
+is down.
 
 The write ends the VMM gets are non-blocking (`O_NONBLOCK`, set by the agent
 before it hands them over, without ever putting them in blocking mode; the
@@ -2713,11 +2718,11 @@ without changing the flag). A serial write therefore never stalls the vCPU
 that makes it. Three cases:
 
 - **With the file descriptor store** (the packaged unit sets
-  `FileDescriptorStoreMax=512` and `FileDescriptorStorePreserve=yes`), the
-  agent keeps the read end of each pipe in systemd's store when it launches
-  the VMM, named `<vm-uid>-serial` and `<vm-uid>-log`. The pipe keeps a
-  reader across agent restarts and stops, and while the agent is down the
-  VMM's output waits in the pipe (its capacity is raised to 1 MiB where the
+  `FileDescriptorStoreMax=512`), the agent keeps the read end of each pipe
+  in systemd's store when it launches the VMM, named `<vm-uid>-serial` and
+  `<vm-uid>-log`. systemd keeps the store across the unit's automatic
+  restarts (`Restart=`, after the agent exits or fails), so the pipe keeps a
+  reader and, while the agent is down, the VMM's output waits in the pipe (its capacity is raised to 1 MiB where the
   host allows it). At start, the agent takes the descriptors systemd gives
   back (`LISTEN_FDS`, `LISTEN_FDNAMES`) and drains each one into its file
   again, but only when its name is a VM's serial or log pipe, it is the read
@@ -2738,9 +2743,20 @@ The flag belongs to the open file description the VMM holds, so a VMM could
 clear it; that only lets its own writes block on a full pipe, stalling
 itself and no one else.
 
-`FileDescriptorStorePreserve=` needs systemd 254 or later; an older systemd
-ignores it (with a warning) and keeps the store across restarts only, not
-across a stop and start.
+An explicit `systemctl stop` or `systemctl restart` of the agent empties the
+store, and the running VMMs' writes then fail with `EPIPE` as without it.
+The packaged unit supports systemd 252 and later, so it does not set
+`FileDescriptorStorePreserve=`, which systemd 254 added. On a host with
+systemd 254 or later, a drop-in keeps the store across explicit stops and
+restarts too:
+
+```ini
+# /etc/systemd/system/vrtg-agent.service.d/fdstore-preserve.conf
+[Service]
+FileDescriptorStorePreserve=yes
+```
+
+followed by `systemctl daemon-reload`.
 
 The tail is available to the agent
 for debugging and evidence; it is never put into a Kubernetes status. The
