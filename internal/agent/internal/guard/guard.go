@@ -155,6 +155,18 @@ const (
 	// OwnerListRefusesQuarantined: the agent answers no owner-filtered
 	// listing while its store is quarantined (its records may be lost).
 	OwnerListRefusesQuarantined Name = "owner-list-refuses-quarantined"
+	// OwnerListRequiresReady: the agent answers an owner-filtered listing
+	// only while it is READY (attested, its store recovered and in
+	// continuity); otherwise it refuses UNATTESTED.
+	OwnerListRequiresReady Name = "owner-list-requires-ready"
+	// OwnerListStateBeforeRead: the store's owner listing refuses before it
+	// reads while its journal is lost or not ready, its recovery has not
+	// run, or a re-enrolment freeze is incomplete.
+	OwnerListStateBeforeRead Name = "owner-list-state-before-read"
+	// OwnerListStateAfterRead: the store's owner listing checks its state
+	// again after the read, so a quarantine that landed meanwhile voids the
+	// answer.
+	OwnerListStateAfterRead Name = "owner-list-state-after-read"
 	// LookupBeforeEnrolment: the agent's operation path answers a known op_id
 	// from the store before it refuses a grant naming another Provider or
 	// enrolment, and never refuses an enrolment the store has no record of as
@@ -1860,6 +1872,7 @@ func All() []Name {
 		FsxWalkXdevStep, FsxWalkXdevFinal, FsxWalkXdevExisting, FsxWalkMountIDRequired,
 		FsxWalkCloseIntermediate, FsxWalkCloseOnError, FsxWalkModeChecked, FsxOpenat2ResolveSupported,
 		OwnerRecordedOnCreate, OwnerListProviderFilter, OwnerListNameFilter, OwnerListUnreadableReported, OwnerListBounded,
-		OwnerListEnrolmentProvider, OwnerListRefusesQuarantined,
+		OwnerListEnrolmentProvider, OwnerListRefusesQuarantined, OwnerListRequiresReady, OwnerListStateBeforeRead,
+		OwnerListStateAfterRead,
 	}
 }

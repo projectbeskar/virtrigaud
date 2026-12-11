@@ -23,8 +23,63 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 )
+
+// TestListOwnerVMs_RefusedFromAQuarantinedStore: a store whose journal is
+// lost lists nothing (ErrStoreQuarantined), whatever it records, and does
+// not read its records at all.
+func TestListOwnerVMs_RefusedFromAQuarantinedStore(t *testing.T) {
+	h := newHarness(t)
+	h.fresh()
+	h.mustAccept(h.ownedCreate("uid-web", "team-a", "web"))
+	h.s.Journal().Quarantine(journal.LostLedgerAhead, "test")
+	reads := 0
+	opstore.SetOwnerListAfterRead(func() { reads++ })
+	t.Cleanup(func() { opstore.SetOwnerListAfterRead(nil) })
+	if _, err := h.s.ListOwnerVMs(context.Background(), h.provider, "team-a", "web"); !errors.Is(err, opstore.ErrStoreQuarantined) {
+		t.Fatalf("%v, want ErrStoreQuarantined", err)
+	}
+	if reads != 0 {
+		t.Fatalf("a quarantined store's records were read %d times", reads)
+	}
+}
+
+// TestListOwnerVMs_RefusedBeforeRecovery: a store whose recovery has not run
+// lists nothing (ErrNotReady); once it has, it lists again.
+func TestListOwnerVMs_RefusedBeforeRecovery(t *testing.T) {
+	h := newHarness(t)
+	h.fresh()
+	h.mustAccept(h.ownedCreate("uid-web", "team-a", "web"))
+	_ = h.s.Close()
+	s := h.open()
+	if err := s.EstablishContinuity(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ListOwnerVMs(context.Background(), h.provider, "team-a", "web"); !errors.Is(err, opstore.ErrNotReady) {
+		t.Fatalf("before recovery: %v, want ErrNotReady", err)
+	}
+	if _, err := s.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if l := h.listOwner("team-a", "web"); len(l.VMs) != 1 {
+		t.Fatalf("after recovery: %+v", l)
+	}
+}
+
+// TestListOwnerVMs_QuarantineDuringTheReadVoidsTheAnswer: a quarantine that
+// lands while the records are read voids the answer.
+func TestListOwnerVMs_QuarantineDuringTheReadVoidsTheAnswer(t *testing.T) {
+	h := newHarness(t)
+	h.fresh()
+	h.mustAccept(h.ownedCreate("uid-web", "team-a", "web"))
+	opstore.SetOwnerListAfterRead(func() { h.s.Journal().Quarantine(journal.LostLedgerAhead, "test") })
+	t.Cleanup(func() { opstore.SetOwnerListAfterRead(nil) })
+	if _, err := h.s.ListOwnerVMs(context.Background(), h.provider, "team-a", "web"); !errors.Is(err, opstore.ErrStoreQuarantined) {
+		t.Fatalf("%v, want ErrStoreQuarantined", err)
+	}
+}
 
 // ownedCreate is a Create of vm for the VirtualMachine namespace/name.
 func (h *harness) ownedCreate(vm, namespace, name string) opstore.Request {

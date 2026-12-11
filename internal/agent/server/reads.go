@@ -18,6 +18,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"regexp"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -306,9 +307,10 @@ func checkListVMs(req *providerv1.ListVMsRequest) error {
 // owner_stamp_state "unreadable" (whose VM it is cannot be told, so the
 // manager must hold rather than create a second one). The answer is marked
 // owner_filter_applied and carries at most opstore.MaxOwnerListVMs VMs. It is
-// refused, so that the Provider reports the host unknown rather than empty,
-// while the store is quarantined, cannot be read, or its active enrolment is
-// not of that Provider. An unfiltered listing is Unimplemented.
+// refused, so that the Provider never reads it as an empty answer, while the
+// agent is not READY (ownerListReadiness), while the store is quarantined,
+// not ready or cannot be read when it is read, and while its active
+// enrolment is not of that Provider. An unfiltered listing is Unimplemented.
 func (p *providerService) ListVMs(ctx context.Context, req *providerv1.ListVMsRequest) (*providerv1.ListVMsResponse, error) {
 	s := p.s
 	if err := checkListVMs(req); err != nil {
@@ -317,14 +319,19 @@ func (p *providerService) ListVMs(ctx context.Context, req *providerv1.ListVMsRe
 	if s.opts.Operations == nil {
 		return nil, status.Error(codes.Unavailable, "this agent executes no operations; it holds no VM records to list")
 	}
-	if state, reason := s.opts.Agent.TrustState(); state == providerv1.AgentState_AGENT_STATE_QUARANTINED &&
-		!guard.Off(guard.OwnerListRefusesQuarantined) {
-		return nil, refusal(codes.FailedPrecondition, opstore.ReasonQuarantined, "the host's operation store is quarantined ("+reason+")")
+	if err := s.ownerListReadiness(); err != nil {
+		return nil, err
 	}
 	c := s.opts.Credentials.Load()
 	providerUID := c.Identity.Record.ProviderUID
 	l, err := s.opts.Operations.ListOwnerVMs(ctx, providerUID, req.GetOwnerNamespace(), req.GetOwnerName())
-	if err != nil {
+	switch {
+	case errors.Is(err, opstore.ErrStoreQuarantined):
+		// The store was quarantined after the readiness check.
+		return nil, refusal(codes.FailedPrecondition, opstore.ReasonQuarantined, "the host's operation store is quarantined")
+	case errors.Is(err, opstore.ErrNotReady):
+		return nil, unattestedListing(CauseStoreNotReady)
+	case err != nil:
 		s.logNoAnswer(err, "the operation store cannot be read")
 		return nil, status.Error(codes.Unavailable, "the host's operation store cannot be read")
 	}
@@ -348,4 +355,39 @@ func (p *providerService) ListVMs(ctx context.Context, req *providerv1.ListVMsRe
 		resp.Vms = append(resp.Vms, info)
 	}
 	return resp, nil
+}
+
+// ownerListReadiness refuses an owner-filtered listing by an agent that is
+// not READY: QUARANTINED while its store is quarantined, otherwise
+// UNATTESTED with the cause the readiness gate would name (the agent was not
+// attested since it started, its clock floor, an incomplete freeze, ...),
+// or CauseStoreNotReady while its store has not established continuity. A
+// listing is answered only from a store that would admit operations, so
+// that what it reports is what the host holds.
+func (s *Server) ownerListReadiness() error {
+	state, reason := s.opts.Agent.TrustState()
+	if state == providerv1.AgentState_AGENT_STATE_QUARANTINED && !guard.Off(guard.OwnerListRefusesQuarantined) {
+		return refusal(codes.FailedPrecondition, opstore.ReasonQuarantined, "the host's operation store is quarantined ("+reason+")")
+	}
+	if guard.Off(guard.OwnerListRequiresReady) {
+		return nil
+	}
+	cause := s.opts.Agent.UnattestedCause()
+	if cause == "" && !s.attested() {
+		cause = CauseAwaitingAttestation
+	}
+	if state == providerv1.AgentState_AGENT_STATE_READY && cause == "" {
+		return nil
+	}
+	if cause == "" {
+		cause = CauseStoreNotReady
+	}
+	return unattestedListing(cause)
+}
+
+// unattestedListing is the UNATTESTED refusal of an owner-filtered listing
+// with cause.
+func unattestedListing(cause string) error {
+	return refusalWith(codes.Unavailable, opstore.ReasonUnattested, "the host lists no VMs: "+cause,
+		map[string]string{MetadataCause: cause})
 }

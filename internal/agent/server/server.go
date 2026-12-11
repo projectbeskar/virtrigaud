@@ -236,6 +236,10 @@ const (
 	// host certificate names; new operations are refused until the host is
 	// enrolled again.
 	CauseEnrolmentMismatch = "enrolment_mismatch"
+	// CauseStoreNotReady: the agent's operation store has not established
+	// its continuity, its recovery has not run, or a re-enrolment freeze is
+	// incomplete; it answers no owner-filtered listing.
+	CauseStoreNotReady = "store_not_ready"
 	// CauseAwaitingAttestation: the agent has not been attested against the
 	// manager's host ledger since it started (development builds).
 	CauseAwaitingAttestation = "awaiting_attestation"

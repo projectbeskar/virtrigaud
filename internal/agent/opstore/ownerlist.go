@@ -18,6 +18,7 @@ package opstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 
@@ -133,6 +134,9 @@ func (s *Store) ListOwnerVMs(ctx context.Context, providerUID, namespace, name s
 	if providerUID == "" || !ValidOwnerName(namespace, name) {
 		return OwnerListing{}, fmt.Errorf("%w: owner filter malformed", ErrInvalidRequest)
 	}
+	if err := s.ownerListState(); err != nil && !guard.Off(guard.OwnerListStateBeforeRead) {
+		return OwnerListing{}, err
+	}
 	var out OwnerListing
 	err := s.j.View(ctx, func(tx *journal.Tx) error {
 		out = OwnerListing{}
@@ -169,7 +173,38 @@ func (s *Store) ListOwnerVMs(ctx context.Context, providerUID, namespace, name s
 	if err != nil {
 		return OwnerListing{}, fmt.Errorf("list VMs of owner %s/%s: %w", namespace, name, err)
 	}
+	if ownerListAfterRead != nil {
+		ownerListAfterRead()
+	}
+	// A quarantine or loss that landed while the records were read voids
+	// the answer: the records may be what was lost.
+	if err := s.ownerListState(); err != nil && !guard.Off(guard.OwnerListStateAfterRead) {
+		return OwnerListing{}, err
+	}
 	return out, nil
+}
+
+// ErrStoreQuarantined is returned by ListOwnerVMs while the journal is lost
+// (quarantined): what it records may not be what the host holds.
+var ErrStoreQuarantined = errors.New("operation store quarantined")
+
+// ownerListAfterRead, when set (tests only), runs after ListOwnerVMs read
+// the records and before it checks the store's state again.
+var ownerListAfterRead func()
+
+// ownerListState applies the first rule of admission to a listing: a lost
+// journal is ErrStoreQuarantined; a journal that is not ready, a store whose
+// recovery has not run, or one whose re-enrolment freeze is incomplete is
+// ErrNotReady. The listing answers only from a store that would admit
+// operations.
+func (s *Store) ownerListState() error {
+	switch st, _ := s.j.State(); {
+	case st == journal.StateLost:
+		return ErrStoreQuarantined
+	case st != journal.StateReady || !s.recovered.Load() || s.freezing.Load():
+		return ErrNotReady
+	}
+	return nil
 }
 
 // ownerCandidate reports whether vm is a candidate of the VirtualMachine
