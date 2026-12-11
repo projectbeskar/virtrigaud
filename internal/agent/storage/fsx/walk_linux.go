@@ -33,6 +33,14 @@ import (
 // trying openat2. Only tests set it.
 var forceWalk atomic.Bool
 
+// ForceWalk makes every Root opened afterwards, and every NewOpenat2
+// function made afterwards, resolve with the component walk from the start
+// instead of trying openat2 first, and returns the previous setting. It is
+// for tests of packages that use fsx, which run their suites a second time
+// with the resolver the packaged unit gets from its seccomp filter. The walk
+// enforces the same refusals as openat2, so forcing it weakens nothing.
+func ForceWalk(on bool) (previous bool) { return forceWalk.Swap(on) }
+
 // resolver opens a relative path under a directory descriptor: with openat2
 // while the kernel call works, and with the equivalent component walk once
 // openat2 has answered ENOSYS. ENOSYS is what a seccomp filter such as
