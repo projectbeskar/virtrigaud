@@ -705,11 +705,17 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = serial.Close() }()
-	if err := v.EnsureLeaf(ctx, vm, rec.MemoryMiB); err != nil {
+	vlog, err := openLog(dir)
+	if err != nil {
+		h.Abort()
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+	}
+	defer func() { _ = vlog.Close() }()
+	if err := v.EnsureLeaf(ctx, vm, rec.UnixUID, rec.MemoryMiB); err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: the VM leaf: %w", executor.ErrNotPerformed, err)
 	}
-	sp.OpID, sp.APIListener, sp.Serial = append([]byte(nil), opID...), api, serial
+	sp.OpID, sp.APIListener, sp.Serial, sp.Log = append([]byte(nil), opID...), api, serial, vlog
 	p, err := v.Spawn(ctx, sp)
 	if err != nil {
 		return e.discard(ctx, v, vm, h, fmt.Errorf("spawn the VMM: %w", err))
@@ -1339,7 +1345,8 @@ func (e *Executor) SerialTail(vm string, n int64) ([]byte, error) {
 	return serialTail(dir, n, e.o.SerialMaxBytes)
 }
 
-// TrimSerial trims every VM's serial output to the serial bound.
+// TrimSerial trims every VM's serial output and VMM log to the serial
+// bound.
 func (e *Executor) TrimSerial() error {
 	entries, err := os.ReadDir(e.o.RuntimeDir)
 	if err != nil {
@@ -1350,7 +1357,8 @@ func (e *Executor) TrimSerial() error {
 		if !en.IsDir() || !vmUIDRE.MatchString(en.Name()) {
 			continue
 		}
-		errs = append(errs, trimSerial(filepath.Join(e.o.RuntimeDir, en.Name()), e.o.SerialMaxBytes))
+		dir := filepath.Join(e.o.RuntimeDir, en.Name())
+		errs = append(errs, trimSerial(dir, e.o.SerialMaxBytes), trimOutput(dir, LogFileName, e.o.SerialMaxBytes))
 	}
 	return errors.Join(errs...)
 }

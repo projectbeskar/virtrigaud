@@ -94,9 +94,12 @@ func newFakeVMM(t *testing.T) *fakeVMM {
 
 var _ ch.VMM = (*fakeVMM)(nil)
 
-func (f *fakeVMM) EnsureLeaf(_ context.Context, vm string, mem uint64) error {
+func (f *fakeVMM) EnsureLeaf(_ context.Context, vm string, uid uint32, mem uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if uid == 0 {
+		return errors.New("fake: no VM uid")
+	}
 	f.leaves[vm] = mem
 	return nil
 }
@@ -112,8 +115,8 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 		f.populated++
 		return ch.Process{}, errors.New("fake: the leaf is populated")
 	}
-	if s.Serial == nil {
-		return ch.Process{}, errors.New("fake: no serial file")
+	if s.Serial == nil || s.Log == nil {
+		return ch.Process{}, errors.New("fake: no serial or log file")
 	}
 	serial, err := dupFile(s.Serial)
 	if err != nil {

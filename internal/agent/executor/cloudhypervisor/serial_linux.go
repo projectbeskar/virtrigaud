@@ -33,6 +33,10 @@ import (
 // SerialFileName is the serial output file in a VM's runtime directory.
 const SerialFileName = "serial.log"
 
+// LogFileName is the VMM's own log (its standard error) in a VM's runtime
+// directory, bounded like the serial output.
+const LogFileName = "vmm.log"
+
 // DefaultSerialMaxBytes is the default bound of a VM's serial output.
 const DefaultSerialMaxBytes = 1 << 20
 
@@ -45,44 +49,60 @@ const trimAlign = 4096
 // refuses anything but a regular file. The VMM writes it as its standard
 // output.
 func openSerial(dir string) (*os.File, error) {
-	fd, err := unix.Open(filepath.Join(dir, SerialFileName),
+	return openOutput(dir, SerialFileName)
+}
+
+// openLog opens the VMM log file of dir as openSerial opens the serial
+// output; the VMM writes it as its standard error.
+func openLog(dir string) (*os.File, error) {
+	return openOutput(dir, LogFileName)
+}
+
+// openOutput opens the output file name of dir (see openSerial).
+func openOutput(dir, name string) (*os.File, error) {
+	fd, err := unix.Open(filepath.Join(dir, name),
 		unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("cloudhypervisor: open the serial output: %w", err)
+		return nil, fmt.Errorf("cloudhypervisor: open %s: %w", name, err)
 	}
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
 		_ = unix.Close(fd)
-		return nil, errors.Join(errors.New("cloudhypervisor: the serial output is not a regular file"), err)
+		return nil, errors.Join(fmt.Errorf("cloudhypervisor: %s is not a regular file", name), err)
 	}
 	// The VMM gets an ordinary blocking descriptor.
 	if err := unix.SetNonblock(fd, false); err != nil {
 		_ = unix.Close(fd)
-		return nil, fmt.Errorf("cloudhypervisor: the serial output: %w", err)
+		return nil, fmt.Errorf("cloudhypervisor: %s: %w", name, err)
 	}
-	return os.NewFile(uintptr(fd), SerialFileName), nil
+	return os.NewFile(uintptr(fd), name), nil
 }
 
 // openSerialRead opens the serial output file of dir for reading and
 // writing (the trim deallocates through it), without following a symbolic
 // link; a missing file is (nil, nil).
 func openSerialRead(dir string, write bool) (*os.File, error) {
+	return openOutputRead(dir, SerialFileName, write)
+}
+
+// openOutputRead opens the output file name of dir (see openSerialRead).
+func openOutputRead(dir, name string, write bool) (*os.File, error) {
 	flags := unix.O_RDONLY
 	if write {
 		flags = unix.O_RDWR
 	}
-	fd, err := unix.Open(filepath.Join(dir, SerialFileName), flags|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	fd, err := unix.Open(filepath.Join(dir, name), flags|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("cloudhypervisor: open the serial output: %w", err)
+		return nil, fmt.Errorf("cloudhypervisor: open %s: %w", name, err)
 	}
-	f := os.NewFile(uintptr(fd), SerialFileName)
+	f := os.NewFile(uintptr(fd), name)
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, errors.Join(errors.New("cloudhypervisor: the serial output is not a regular file"), err)
+		return nil, errors.Join(fmt.Errorf("cloudhypervisor: %s is not a regular file", name), err)
 	}
 	return f, nil
 }
@@ -94,17 +114,23 @@ func openSerialRead(dir string, write bool) (*os.File, error) {
 // A file system that cannot punch holes gets the file truncated to zero,
 // which loses the history but keeps the bound.
 func trimSerial(dir string, max int64) error {
+	return trimOutput(dir, SerialFileName, max)
+}
+
+// trimOutput keeps the output file name of dir to max bytes (see
+// trimSerial).
+func trimOutput(dir, name string, max int64) error {
 	if guard.Off(guard.CHSerialBounded) {
 		return nil
 	}
-	f, err := openSerialRead(dir, true)
+	f, err := openOutputRead(dir, name, true)
 	if err != nil || f == nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("cloudhypervisor: stat the serial output: %w", err)
+		return fmt.Errorf("cloudhypervisor: stat %s: %w", name, err)
 	}
 	end := st.Size() - max
 	end -= end % trimAlign
@@ -116,7 +142,7 @@ func trimSerial(dir string, max int64) error {
 		err = f.Truncate(0)
 	}
 	if err != nil {
-		return fmt.Errorf("cloudhypervisor: trim the serial output: %w", err)
+		return fmt.Errorf("cloudhypervisor: trim %s: %w", name, err)
 	}
 	return nil
 }

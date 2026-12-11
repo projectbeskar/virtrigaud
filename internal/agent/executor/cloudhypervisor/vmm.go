@@ -85,6 +85,11 @@ type VMSpawn struct {
 	// The agent owns the file and bounds its size; the implementation
 	// passes the descriptor and must not keep it open after Spawn.
 	Serial *os.File
+	// Log is the file the VMM writes its own log to: the process's
+	// standard error. The agent owns the file (in the VM's runtime
+	// directory, mode 0600); the implementation passes the descriptor and
+	// must not keep it open after Spawn.
+	Log *os.File
 }
 
 // VMM starts, finds and kills the cloud-hypervisor processes of VMs. Every
@@ -98,8 +103,10 @@ type VMSpawn struct {
 // from it.
 type VMM interface {
 	// EnsureLeaf creates the VM's leaf, or re-limits an existing one, for
-	// a VM of memoryMiB. It starts nothing.
-	EnsureLeaf(ctx context.Context, vmUID string, memoryMiB uint64) error
+	// a VM of memoryMiB, and binds unixUID (the VM record's uid, inside the
+	// VM uid range) to it; a leaf bound to another uid is refused. It
+	// starts nothing.
+	EnsureLeaf(ctx context.Context, vmUID string, unixUID uint32, memoryMiB uint64) error
 	// Spawn starts the VM's VMM in its leaf, running as s.UnixUID. It
 	// refuses when a process already lives in the leaf: at most one VMM
 	// per VM.
