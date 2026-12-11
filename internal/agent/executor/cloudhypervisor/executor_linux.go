@@ -1062,7 +1062,8 @@ func (e *Executor) reboot(ctx context.Context, op executor.Operation) error {
 	return c.Reboot(ctx)
 }
 
-// forget removes the runtime directory, record and uid claim of op's VM. It
+// forget removes the runtime directory, the VM leaf, the record and the uid
+// claim of op's VM. It
 // refuses while a VMM of the VM is found, and, removing nothing, when the
 // record or the claim is another placement's.
 func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
@@ -1090,6 +1091,11 @@ func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("cloudhypervisor: remove the runtime directory: %w", err)
+	}
+	// The leaf goes before the uid claim: the helper's binding of the uid
+	// to this VM is released only once nothing of the VM is left.
+	if err := v.Remove(ctx, vm); err != nil {
+		return fmt.Errorf("cloudhypervisor: remove the VM leaf: %w", err)
 	}
 	if err := e.rec.remove(vm); err != nil {
 		return err

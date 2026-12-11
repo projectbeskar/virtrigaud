@@ -118,4 +118,9 @@ type VMM interface {
 	// Kill kills every process in the VM's leaf and returns once the leaf
 	// is empty. An absent leaf is already dead.
 	Kill(ctx context.Context, vmUID string) error
+	// Remove removes the VM's empty leaf, which releases the leaf's uid
+	// binding; an absent leaf is already removed. It is refused while a
+	// process lives in the leaf. The executor calls it only once the VM's
+	// files are gone, before it releases the VM's uid claim.
+	Remove(ctx context.Context, vmUID string) error
 }

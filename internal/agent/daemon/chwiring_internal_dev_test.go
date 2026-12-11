@@ -37,14 +37,15 @@ import (
 // stubVMM is a VMM that finds nothing.
 type stubVMM struct{}
 
-func (stubVMM) EnsureLeaf(context.Context, string, uint64) error { return nil }
+func (stubVMM) EnsureLeaf(context.Context, string, uint32, uint64) error { return nil }
 func (stubVMM) Spawn(context.Context, chexec.VMSpawn) (chexec.Process, error) {
 	return chexec.Process{}, errors.New("stub")
 }
 func (stubVMM) Find(context.Context, string) (chexec.Process, bool, error) {
 	return chexec.Process{}, false, nil
 }
-func (stubVMM) Kill(context.Context, string) error { return nil }
+func (stubVMM) Kill(context.Context, string) error   { return nil }
+func (stubVMM) Remove(context.Context, string) error { return nil }
 
 func newCHExecutor(t *testing.T) *chexec.Executor {
 	t.Helper()

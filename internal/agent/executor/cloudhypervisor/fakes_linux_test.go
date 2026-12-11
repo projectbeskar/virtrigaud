@@ -72,11 +72,13 @@ type fakeVMM struct {
 	spawns   int // successful spawns
 	attempts int // spawn calls
 	kills    int
+	removes  int
 	// populated counts spawns refused because a VMM of the VM lived.
 	populated int
 
 	// Faults.
 	findErr      error
+	removeErr    error
 	killNoop     bool // Kill answers nil and kills nothing
 	ignoreButton bool // the guest ignores the power button
 	infoHang     bool // vm.info never answers
@@ -164,6 +166,26 @@ func (f *fakeVMM) Find(_ context.Context, vm string) (ch.Process, bool, error) {
 		return ch.Process{}, false, nil
 	}
 	return ch.Process{PID: p.pid, StartTime: uint64(p.pid) * 7}, true, nil
+}
+
+func (f *fakeVMM) Remove(_ context.Context, vm string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	if _, ok := f.procs[vm]; ok {
+		return errors.New("fake: the leaf is populated")
+	}
+	delete(f.leaves, vm)
+	f.removes++
+	return nil
+}
+
+func (f *fakeVMM) removeCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.removes
 }
 
 func (f *fakeVMM) Kill(ctx context.Context, vm string) error {
