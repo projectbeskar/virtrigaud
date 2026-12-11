@@ -2507,8 +2507,13 @@ contract in the GoDoc of `internal/agent/hostsup`:
   identified by its pid and start time and found through its leaf.
 - `Find` reads the leaf through the real fence: an empty or absent leaf is
   not found. A populated leaf is found with the one process `SCAN_VMM` lists
-  in it (its pid and start time); a start in flight (pid 0), no listed
-  process, several, or an incomplete scan is an error, never not found.
+  in it (its pid and start time), running as the uid the VM claims (the
+  executor passes it; the helper bound it to the leaf). A start in flight
+  (pid 0), no listed process, several, a process of another uid (or any
+  process, for a VM that claims no uid), an incomplete scan, or an
+  overflowed one (`overflow` or `vmms_overflow`, even with exactly one
+  match: another process may have been cut off) is an error, never not
+  found.
 - `Kill` is the real fence's kill (`KILL_LEAF`, then the agent's own read of
   the leaf); `Remove` is `REMOVE_LEAF`, which releases the helper's binding
   of the uid to the leaf.
@@ -3494,12 +3499,20 @@ scope, `vrtg-vms.scope`, in the static slice `vrtg.slice`:
    read the root (a pool not registered yet, the state mount), a descriptor
    reopened for reading, checked to be the same inode, takes the whole chain:
    `FS_IOC_GETFSUUID`, else on XFS the file system geometry's UUID, else on
-   ext4 the `f_fsid` ext4 derives from its UUID. Where it may not (`EACCES`:
+   ext4 the `f_fsid` ext4 derives from its UUID (a 64-bit fold of it, see
+   below). Where it may not (`EACCES`:
    a registered pool), the path descriptor alone can only take `fstatfs`, so
    an ext4 pool is proved by its `f_fsid` and **an XFS pool is refused**:
    its UUID is readable only by an ioctl, which needs a readable descriptor,
    and XFS derives its `f_fsid` from the device, not the UUID. Any other file
-   system, or one these routes cannot read, is refused. Never a userspace
+   system, or one these routes cannot read, is refused. The ext4 `f_fsid` is
+   not the full UUID: ext4 folds the 128-bit UUID into a 64-bit value (the
+   XOR of its two 64-bit halves, as two 32-bit words), and the check compares
+   that fold of the configured UUID. Another file system with the same fold
+   would pass; making one, and mounting it at the configured path, needs
+   mount privilege, which this proof assumes an attacker does not have. A
+   descriptor that can be read (the whole chain above) compares the full
+   UUID. Never a userspace
    cache such as udev's database. Otherwise `UNSUPPORTED_HOST` (`mount`).
    Guard: `scope-mount-root-pinned`. A btrfs subvolume
    is refused too: its device number differs from the mount's. After a

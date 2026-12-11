@@ -78,6 +78,7 @@ type fakeVMM struct {
 
 	// Faults.
 	findErr      error
+	findUIDs     []uint32
 	removeErr    error
 	killNoop     bool // Kill answers nil and kills nothing
 	ignoreButton bool // the guest ignores the power button
@@ -161,9 +162,10 @@ func dupFile(f *os.File) (*os.File, error) {
 	return os.NewFile(uintptr(fd), f.Name()), nil
 }
 
-func (f *fakeVMM) Find(_ context.Context, vm string) (ch.Process, bool, error) {
+func (f *fakeVMM) Find(_ context.Context, vm string, uid uint32) (ch.Process, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.findUIDs = append(f.findUIDs, uid)
 	if f.findErr != nil {
 		return ch.Process{}, false, f.findErr
 	}
@@ -171,7 +173,20 @@ func (f *fakeVMM) Find(_ context.Context, vm string) (ch.Process, bool, error) {
 	if !ok {
 		return ch.Process{}, false, nil
 	}
+	// Like the real adapter: a process of another uid is unknown.
+	if p.spawn.UnixUID != uid {
+		return ch.Process{}, false, fmt.Errorf("fake: the VMM of %s runs as %d, not %d", vm, p.spawn.UnixUID, uid)
+	}
 	return ch.Process{PID: p.pid, StartTime: uint64(p.pid) * 7}, true, nil
+}
+
+// present reports whether a process lives in vm's leaf, whatever its uid
+// (the fake storage's own view).
+func (f *fakeVMM) present(vm string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.procs[vm]
+	return ok
 }
 
 func (f *fakeVMM) Remove(_ context.Context, vm string) error {
@@ -471,7 +486,7 @@ func (s *fakeStorage) ResolvePrepare(_ context.Context, ref binding.StepRef) (ex
 }
 
 func (s *fakeStorage) DeleteBinding(_ context.Context, _ binding.StepRef, vm string, _ []byte) error {
-	if _, found, _ := s.vmm.Find(context.Background(), vm); found {
+	if s.vmm.present(vm) {
 		return errors.New("fake storage: a VMM runs")
 	}
 	s.mu.Lock()
@@ -505,7 +520,7 @@ func (s *fakeStorage) Boot(_ context.Context, vm string, b []byte, uid uint32) (
 	case fb.uid != uid:
 		return nil, fmt.Errorf("%w: fake storage: another VM uid", executor.ErrNotPerformed)
 	}
-	if _, found, err := s.vmm.Find(context.Background(), vm); err != nil || found {
+	if s.vmm.present(vm) {
 		return nil, fmt.Errorf("%w: fake storage: a VMM of the VM is present", executor.ErrNotPerformed)
 	}
 	h := &fakeHandle{s: s, disks: []binding.Attachment{

@@ -114,8 +114,10 @@ type VMM interface {
 	Spawn(ctx context.Context, s VMSpawn) (Process, error)
 	// Find reports the VM's VMM process, also after an agent or helper
 	// restart (adoption). found is false only when the leaf is positively
-	// empty or absent.
-	Find(ctx context.Context, vmUID string) (p Process, found bool, err error)
+	// empty or absent. unixUID is the uid the VM claims (0: none): a
+	// process in the leaf running as any other uid is not the VM's VMM, and
+	// the answer is then unknown (an error), never found.
+	Find(ctx context.Context, vmUID string, unixUID uint32) (p Process, found bool, err error)
 	// Kill kills every process in the VM's leaf and returns once the leaf
 	// is empty. An absent leaf is already dead.
 	Kill(ctx context.Context, vmUID string) error

@@ -283,15 +283,16 @@ func TestCHVMMSpawnRefused(t *testing.T) {
 }
 
 // Find: an empty or absent leaf is not found (no scan); a populated leaf is
-// found with the one process the scan lists in it; a start in flight, no
-// listed process, several, or an incomplete scan is an error, never not
-// found.
+// found with the one process the scan lists in it, running as the VM's uid;
+// a start in flight, no listed process, several, a process of another uid,
+// or an incomplete or overflowed scan (even with one match) is an error,
+// never not found.
 func TestCHVMMFind(t *testing.T) {
 	x := newCHHarness(t)
 	ctx := context.Background()
 
 	x.f.absent = true
-	_, found, err := x.v.Find(ctx, "vm-a")
+	_, found, err := x.v.Find(ctx, "vm-a", 300001)
 	require.NoError(t, err)
 	assert.False(t, found)
 	assert.Zero(t, x.h.scans, "an empty leaf needs no scan")
@@ -300,30 +301,40 @@ func TestCHVMMFind(t *testing.T) {
 	other := client.ScanEntry{PID: 10, StartTime: 1, Cgroup: chVMCgroup("vm-b")}
 	own := client.ScanEntry{PID: 4711, StartTime: 99, UID: 300001, Cgroup: chVMCgroup("vm-a")}
 	x.h.scan = client.ScanResult{VMMs: []client.ScanEntry{other, own}}
-	p, found, err := x.v.Find(ctx, "vm-a")
+	p, found, err := x.v.Find(ctx, "vm-a", 300001)
 	require.NoError(t, err)
 	assert.True(t, found)
 	assert.Equal(t, chexec.Process{PID: 4711, StartTime: 99}, p)
 
 	for name, scan := range map[string]client.ScanResult{
-		"start in flight": {VMMs: []client.ScanEntry{{Cgroup: chVMCgroup("vm-a")}}},
-		"no entry":        {VMMs: []client.ScanEntry{other}},
-		"overflow":        {VMMs: []client.ScanEntry{other}, Overflow: true},
-		"two processes":   {VMMs: []client.ScanEntry{own, {PID: 4712, StartTime: 100, Cgroup: chVMCgroup("vm-a")}}},
-		"unknown":         {VMMs: []client.ScanEntry{own}, Unknown: true},
-		"prefix only":     {VMMs: []client.ScanEntry{{PID: 5, StartTime: 5, Cgroup: chVMCgroup("vm-a") + "x"}}},
+		"start in flight":         {VMMs: []client.ScanEntry{{Cgroup: chVMCgroup("vm-a")}}},
+		"no entry":                {VMMs: []client.ScanEntry{other}},
+		"overflow":                {VMMs: []client.ScanEntry{other}, Overflow: true},
+		"overflow, one match":     {VMMs: []client.ScanEntry{own}, Overflow: true},
+		"VMM overflow, one match": {VMMs: []client.ScanEntry{own}, VMMsOverflow: true},
+		"another uid":             {VMMs: []client.ScanEntry{{PID: 4711, StartTime: 99, UID: 300002, Cgroup: chVMCgroup("vm-a")}}},
+		"root":                    {VMMs: []client.ScanEntry{{PID: 4711, StartTime: 99, UID: 0, Cgroup: chVMCgroup("vm-a")}}},
+		"two processes":           {VMMs: []client.ScanEntry{own, {PID: 4712, StartTime: 100, Cgroup: chVMCgroup("vm-a")}}},
+		"unknown":                 {VMMs: []client.ScanEntry{own}, Unknown: true},
+		"prefix only":             {VMMs: []client.ScanEntry{{PID: 5, StartTime: 5, Cgroup: chVMCgroup("vm-a") + "x"}}},
 	} {
 		x.h.scan = scan
-		_, found, err := x.v.Find(ctx, "vm-a")
+		_, found, err := x.v.Find(ctx, "vm-a", 300001)
 		assert.Error(t, err, name)
 		assert.False(t, found, name)
 	}
+	// A VM that claims no uid (0) has no VMM: a process in its leaf is
+	// unknown.
+	x.h.scan = client.ScanResult{VMMs: []client.ScanEntry{own}}
+	_, found, err = x.v.Find(ctx, "vm-a", 0)
+	assert.Error(t, err)
+	assert.False(t, found)
 	x.h.scan, x.h.scanErr = client.ScanResult{VMMs: []client.ScanEntry{own}}, errors.New("helper down")
-	_, _, err = x.v.Find(ctx, "vm-a")
+	_, _, err = x.v.Find(ctx, "vm-a", 300001)
 	assert.ErrorIs(t, err, x.h.scanErr)
 	x.h.scanErr = nil
 	x.f.absErr = vmmfence.ErrUnknown
-	_, _, err = x.v.Find(ctx, "vm-a")
+	_, _, err = x.v.Find(ctx, "vm-a", 300001)
 	assert.ErrorIs(t, err, vmmfence.ErrUnknown)
 }
 
