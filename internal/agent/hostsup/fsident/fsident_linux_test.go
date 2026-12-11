@@ -63,3 +63,35 @@ func TestKernelLayouts(t *testing.T) {
 		t.Errorf("xfs geometry UUID offset %d, want 64", xfsGeomUUIDOffset)
 	}
 }
+
+// TestPathOps: the path descriptor's reads carry no ioctl route (an ioctl
+// needs a readable descriptor), so only ext4's f_fsid can prove an identity
+// through them; an XFS mount is unprovable, never accepted.
+func TestPathOps(t *testing.T) {
+	ops := PathOps()
+	if ops.GetFSUUID != nil || ops.XFSGeometryUUID != nil || ops.Statfs == nil {
+		t.Fatal("the path descriptor's reads include an ioctl route, or no statfs")
+	}
+	const want = "0123abcd-0000-0000-0000-0000000000f5"
+	u, err := ParseUUID(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.Statfs = func(int) (int64, [2]int32, error) { return MagicXFS, [2]int32{1, 2}, nil }
+	if _, err := Verify(3, FSTypeXFS, want, ops); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("xfs through a path descriptor: %v", err)
+	}
+	ops.Statfs = func(int) (int64, [2]int32, error) { return MagicExt4, Ext4Fsid(u), nil }
+	if m, err := Verify(3, FSTypeExt4, want, ops); err != nil || m != MethodExt4Fsid {
+		t.Errorf("ext4 through a path descriptor: %v, %v", m, err)
+	}
+	// The real statfs works on a path descriptor.
+	fd, err := unix.Open(t.TempDir(), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if _, _, err := PathOps().Statfs(fd); err != nil {
+		t.Errorf("statfs of a path descriptor: %v", err)
+	}
+}

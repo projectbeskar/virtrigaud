@@ -1517,6 +1517,8 @@ const (
 	VMMScanEscapeUnambiguous Name = "vmm-scan-escape-unambiguous"
 	// MountIdentityPinned: the mount identity is read through the descriptor whose device was checked against the mount table, on a mount of a file system root.
 	MountIdentityPinned Name = "mount-identity-pinned"
+	// ScopeMountRootPinned: the scope role's path descriptor of a mount point must be the root of the mount the table names (statx mount root and mount id), and a readable descriptor it proves the UUID through must be the same inode.
+	ScopeMountRootPinned Name = "scope-mount-root-pinned"
 	// HelperSpawnLeafAtomic: a spawn checks its leaf is unpopulated and starts into it under the leaf's lock, then refuses (and kills) unless the leaf holds only the new process.
 	HelperSpawnLeafAtomic Name = "helper-spawn-leaf-atomic"
 	// SlotACLRequired: every pool file a spawn passes carries exactly one named-user access entry, for the reserved slot uid.
@@ -1549,6 +1551,14 @@ const (
 	CHRebootConfirmsHeld Name = "ch-reboot-confirms-held"
 	// CHPathParentsPrivate: every directory above the cloudhypervisor executor's runtime directory and firmware, as written and resolved, is owned by root or the agent and not writable by group or others.
 	CHPathParentsPrivate Name = "ch-path-parents-private"
+	// CHLeafUIDBound: the cloudhypervisor VMM adapter refuses a VM leaf whose answer does not bind the VM record's uid.
+	CHLeafUIDBound Name = "ch-leaf-uid-bound"
+	// CHSpawnPoolGated: a VMM is spawned only when its binding directory is on the pool's mount and the VM scope's spawn gate allows the pool.
+	CHSpawnPoolGated Name = "ch-spawn-pool-gated"
+	// CHFindPopulatedUnknown: a populated VM leaf whose VMM the scan does not list as exactly one started process (a start in flight, none, several) is unknown, never not found.
+	CHFindPopulatedUnknown Name = "ch-find-populated-unknown"
+	// CHFirmwareProfilePath: the cloudhypervisor executor's firmware must be the launcher profile's firmware path, the only one Landlock lets the VMM read.
+	CHFirmwareProfilePath Name = "ch-firmware-profile-path"
 )
 
 // The guards of VM leaves and VMM spawns (development builds only).
@@ -1774,13 +1784,14 @@ func All() []Name {
 		VMMScopeGeneration, VMMLeafKindVM, VMMLeafCountCap, VMMLeafLimits, VMMKillWait, VMMScanMatchRule, ScopeJournalMinReader,
 		WatcherTwoSignalMissing, FenceScopeVerified, FenceAgentReread, RunnerRequiresFence, ScopeMountOrderReported, MountIdentityExt4Only,
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
-		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
+		VMMScanEscapeUnambiguous, MountIdentityPinned, ScopeMountRootPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
+		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,

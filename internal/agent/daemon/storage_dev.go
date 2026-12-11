@@ -34,11 +34,13 @@ import (
 	chexec "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/cache"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/helper"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/pool"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -80,9 +82,47 @@ type maintainer interface {
 }
 
 // newCHVMM returns the cloudhypervisor executor's VMM implementation over
-// the host helpers. None is wired yet: the agent refuses to start that
-// executor rather than run it without one.
-var newCHVMM = func(*hostHelpers) (chexec.VMM, error) { return nil, chexec.ErrNoVMM }
+// the host helpers: the vmm helper's VM leaves and VMM spawns, the VMM scan,
+// and the real fence f for the leaf's emptiness and its confirmed kills.
+// A VMM is spawned only onto the default pool, through the VM scope's spawn
+// gate (the scope watcher's, once it runs).
+var newCHVMM = func(h *hostHelpers, f *vmmfence.Scope, sc *config.StorageConfig) (chexec.VMM, error) {
+	if h == nil || f == nil || sc == nil {
+		return nil, chexec.ErrNoVMM
+	}
+	if err := checkCHFirmware(sc); err != nil {
+		return nil, err
+	}
+	ch, ok := h.vmm.(chHelper)
+	if !ok {
+		return nil, fmt.Errorf("%w: the vmm helper cannot create VM leaves or spawn VMMs", chexec.ErrNoVMM)
+	}
+	mounts := map[string]string{}
+	for _, p := range sc.Pools {
+		mounts[p.Name] = p.Path
+	}
+	gate := func() helper.PoolGate {
+		if h.watcher == nil {
+			return nil
+		}
+		return spawnGate{w: h.watcher, mounts: mounts}
+	}
+	return newCHVMMOver(ch, f, gate, sc.DefaultPool)
+}
+
+// checkCHFirmware refuses a cloudhypervisor executor whose firmware is not
+// the launcher profile's firmware path: the launcher verifies that file and
+// Landlock lets the VMM read no other, so a vm.create naming another would
+// only fail at boot.
+func checkCHFirmware(sc *config.StorageConfig) error {
+	if guard.Off(guard.CHFirmwareProfilePath) {
+		return nil
+	}
+	if sc.CloudHypervisor == nil || sc.CloudHypervisor.Firmware != profile.CloudHypervisorFirmwarePath {
+		return fmt.Errorf("cloudHypervisor.firmware must be %s, the launcher profile's firmware", profile.CloudHypervisorFirmwarePath)
+	}
+	return nil
+}
 
 // agentStorage is the local storage of a development agent that runs a
 // storage executor: the pools, the image cache and the disk bindings,
@@ -127,7 +167,7 @@ func (d *daemon) newStorage(helpers *hostHelpers) (*agentStorage, error) {
 	if err != nil {
 		return nil, err
 	}
-	fence, err := storageFence(d.o.Config.Executor, exec, helpers)
+	fence, err := storageFence(d.o.Config.Executor, exec, helpers, sc)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +181,7 @@ func (d *daemon) newStorage(helpers *hostHelpers) (*agentStorage, error) {
 // It refuses an executor of real VMMs without the host helpers or without a
 // VMM implementation: such an executor never runs on a fence that cannot
 // see its VMMs, nor without its VMMs.
-func storageFence(name string, exec storageExecutor, helpers *hostHelpers) (vmmfence.Fence, error) {
+func storageFence(name string, exec storageExecutor, helpers *hostHelpers, sc *config.StorageConfig) (vmmfence.Fence, error) {
 	vx, real := exec.(vmmExecutor)
 	if !real {
 		return vmmfence.NewDev(name)
@@ -149,14 +189,18 @@ func storageFence(name string, exec storageExecutor, helpers *hostHelpers) (vmmf
 	if helpers == nil || helpers.vmm == nil {
 		return nil, fmt.Errorf("the %s executor needs the host helpers (--%s=%s)", name, config.FlagDevHostHelper, config.HostHelperStorage)
 	}
-	v, err := newCHVMM(helpers)
+	f, err := vmmfence.NewScope(vmmfence.ScopeOptions{VMM: helpers.vmm, Source: watcherSource{h: helpers}})
+	if err != nil {
+		return nil, err
+	}
+	v, err := newCHVMM(helpers, f, sc)
 	if err != nil {
 		return nil, fmt.Errorf("the %s executor's VMM: %w", name, err)
 	}
 	if err := vx.AttachVMM(v); err != nil {
 		return nil, fmt.Errorf("the %s executor's VMM: %w", name, err)
 	}
-	return vmmfence.NewScope(vmmfence.ScopeOptions{VMM: helpers.vmm, Source: watcherSource{h: helpers}})
+	return f, nil
 }
 
 // watcherSource is the VM scope watcher's verified scope, read when the

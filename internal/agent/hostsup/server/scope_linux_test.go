@@ -693,7 +693,12 @@ func TestMountInfoChecker(t *testing.T) {
 	devs := map[int]uint64{10: unix.Mkdev(8, 1), 11: unix.Mkdev(8, 48), 12: unix.Mkdev(0, 40), 13: unix.Mkdev(8, 32), 14: unix.Mkdev(8, 1), 15: unix.Mkdev(8, 1)}
 	ids := map[string]string{"10 ext4": "11111111-2222-3333-4444-555555555555", "11 xfs": "0123abcd-0000-0000-0000-000000000001",
 		"15 ext4": "11111111-2222-3333-4444-555555555555"}
+	// The mount ids of the path descriptors (statx), and which readable
+	// descriptor each one reopens to (fd+100, the same inode).
+	mounts := map[int]uint64{10: 22, 11: 33, 12: 31, 13: 32, 14: 22, 15: 34}
+	notRoot := map[int]bool{14: true}
 	var open, closed []int
+	lastRead := -1
 	c := MountInfoChecker{MountInfo: mi,
 		Open: func(p string) (int, error) {
 			fd, ok := fds[p]
@@ -704,14 +709,26 @@ func TestMountInfoChecker(t *testing.T) {
 			return fd, nil
 		},
 		Fstat: func(fd int, st *unix.Stat_t) error {
-			st.Dev = devs[fd]
+			if fd >= 100 {
+				fd -= 100
+			}
+			st.Dev, st.Ino = devs[fd], uint64(fd)
 			return nil
 		},
-		Identity: func(fd int, fsType, want string) error {
+		Statx: func(fd int) (bool, uint64, error) { return !notRoot[fd], mounts[fd], nil },
+		Reopen: func(fd int) (int, error) {
 			if len(open) == 0 || open[len(open)-1] != fd {
-				t.Errorf("the identity was read from descriptor %d, not the one just checked", fd)
+				t.Errorf("descriptor %d reopened, not the one just checked", fd)
 			}
-			got, ok := ids[fmt.Sprintf("%d %s", fd, fsType)]
+			open = append(open, fd+100)
+			lastRead = fd + 100
+			return fd + 100, nil
+		},
+		Identity: func(fd int, fsType, want string) error {
+			if fd != lastRead {
+				t.Errorf("the identity was read from descriptor %d, not the reopened %d", fd, lastRead)
+			}
+			got, ok := ids[fmt.Sprintf("%d %s", fd-100, fsType)]
 			if !ok {
 				return fsident.ErrUnsupported
 			}
@@ -719,6 +736,10 @@ func TestMountInfoChecker(t *testing.T) {
 				return fsident.ErrMismatch
 			}
 			return nil
+		},
+		PathIdentity: func(int, string, string) error {
+			t.Error("the path descriptor proved an identity while a readable one was available")
+			return fsident.ErrUnsupported
 		},
 		Close: func(fd int) error { closed = append(closed, fd); return nil },
 	}
@@ -756,6 +777,142 @@ func TestMountInfoChecker(t *testing.T) {
 	}
 	if len(open) != len(closed) {
 		t.Errorf("%d descriptors opened, %d closed", len(open), len(closed))
+	}
+}
+
+// TestMountInfoCheckerUnreadableRoot: a registered pool's mount root is the
+// agent's, mode 0711, which the scope role may search but not read. The
+// check pins the path descriptor (the root of the table's mount), and when
+// the readable reopen is refused (EACCES) proves the UUID through the path
+// descriptor alone: an ext4 pool passes (so the scope is created again after
+// the pool was registered), a file system no path route can identify is
+// refused. A path descriptor that is not its mount's root, or a readable
+// descriptor of another inode, is refused.
+func TestMountInfoCheckerUnreadableRoot(t *testing.T) {
+	dir := t.TempDir()
+	mi := filepath.Join(dir, "mountinfo")
+	if err := os.WriteFile(mi, []byte(strings.Join([]string{
+		"22 1 8:1 / / rw - ext4 /dev/sda1 rw",
+		"40 22 8:16 / /srv/vrtg/ext rw - ext4 /dev/sdb rw",
+		"41 22 8:32 / /srv/vrtg/xfs rw - xfs /dev/sdc rw",
+	}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const extUUID, xfsUUID = "0123abcd-0000-0000-0000-0000000000e4", "0123abcd-0000-0000-0000-0000000000f5"
+	fds := map[string]int{"/srv/vrtg/ext": 11, "/srv/vrtg/xfs": 12}
+	devs := map[int]uint64{11: unix.Mkdev(8, 16), 12: unix.Mkdev(8, 32)}
+	mounts := map[int]uint64{11: 40, 12: 41}
+	root, readable, otherInode := true, true, false
+	var pathProved []int
+	c := MountInfoChecker{MountInfo: mi,
+		Open: func(p string) (int, error) { return fds[p], nil },
+		Fstat: func(fd int, st *unix.Stat_t) error {
+			ino := uint64(fd % 100)
+			if fd >= 100 && otherInode {
+				ino++
+			}
+			st.Dev, st.Ino = devs[fd%100], ino
+			return nil
+		},
+		Statx: func(fd int) (bool, uint64, error) { return root, mounts[fd], nil },
+		Reopen: func(fd int) (int, error) {
+			if !readable {
+				return -1, unix.EACCES
+			}
+			return fd + 100, nil
+		},
+		Identity: func(fd int, fsType, want string) error {
+			if (fsType == "ext4" && want == extUUID) || (fsType == "xfs" && want == xfsUUID) {
+				return nil
+			}
+			return fsident.ErrMismatch
+		},
+		PathIdentity: func(fd int, fsType, want string) error {
+			pathProved = append(pathProved, fd)
+			if fsType == "ext4" && want == extUUID {
+				return nil
+			}
+			return fsident.ErrUnsupported
+		},
+		Close: func(int) error { return nil },
+	}
+	ext := []MountSpec{{Path: "/srv/vrtg/ext", FSUUID: extUUID}}
+	xfs := []MountSpec{{Path: "/srv/vrtg/xfs", FSUUID: xfsUUID}}
+
+	// Before the pool is registered its root is readable: the whole chain.
+	if err := c.Check(append(ext, xfs...)); err != nil || len(pathProved) != 0 {
+		t.Fatalf("readable roots: %v (path proofs %v)", err, pathProved)
+	}
+	// Registered: the roots are the agent's, mode 0711.
+	readable = false
+	if err := c.Check(ext); err != nil {
+		t.Errorf("an unreadable ext4 pool root: %v", err)
+	}
+	if len(pathProved) != 1 || pathProved[0] != 11 {
+		t.Errorf("the identity was not proved through the path descriptor: %v", pathProved)
+	}
+	if err := c.Check(xfs); !errors.Is(err, errNotMounted) || !errors.Is(err, fsident.ErrUnsupported) {
+		t.Errorf("an unreadable xfs pool root is not refused as unprovable: %v", err)
+	}
+	if err := c.Check([]MountSpec{{Path: "/srv/vrtg/ext", FSUUID: xfsUUID}}); !errors.Is(err, errNotMounted) {
+		t.Errorf("another UUID accepted: %v", err)
+	}
+	// Not the root of the table's mount (a directory below one, or another
+	// mount).
+	root = false
+	if err := c.Check(ext); !errors.Is(err, errNotMounted) {
+		t.Errorf("a path descriptor that is not a mount root accepted: %v", err)
+	}
+	root = true
+	mounts[11] = 99
+	if err := c.Check(ext); !errors.Is(err, errNotMounted) {
+		t.Errorf("a path descriptor of another mount accepted: %v", err)
+	}
+	mounts[11] = 40
+	// The readable descriptor must be the checked inode.
+	readable, otherInode = true, true
+	if err := c.Check(ext); !errors.Is(err, errNotMounted) {
+		t.Errorf("a readable descriptor of another inode accepted: %v", err)
+	}
+}
+
+// TestMountInfoCheckerKernel: on the real kernel, a path descriptor needs
+// search permission only, the reopen for reading of a directory the caller
+// may not read is EACCES, and statx reports "/" as a mount root and a
+// directory below it as none.
+func TestMountInfoCheckerKernel(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	dir := filepath.Join(t.TempDir(), "pool")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	fd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatalf("a path descriptor of a search-only directory: %v", err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if rfd, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0); err == nil {
+		_ = unix.Close(rfd)
+		t.Error("a search-only directory reopened for reading")
+	} else if !errors.Is(err, unix.EACCES) {
+		t.Errorf("reopen: %v, want EACCES", err)
+	}
+	if r, _, err := statxMount(fd); err != nil || r {
+		t.Errorf("statx of a directory below a mount: root %v, %v", r, err)
+	}
+	slash, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(slash) }()
+	if r, id, err := statxMount(slash); err != nil || !r || id == 0 {
+		t.Errorf("statx of /: root %v, mount %d, %v", r, id, err)
 	}
 }
 

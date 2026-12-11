@@ -46,6 +46,13 @@ func HostOps() Ops {
 	return Ops{GetFSUUID: getFSUUID, XFSGeometryUUID: xfsGeometryUUID, Statfs: statfs}
 }
 
+// PathOps are the real kernel reads that work on a path descriptor
+// (O_PATH): fstatfs only, since an ioctl needs a readable descriptor. Only
+// ext4's UUID-derived f_fsid can prove an identity through them.
+func PathOps() Ops {
+	return Ops{Statfs: statfs}
+}
+
 // ioctl runs one read ioctl into buf.
 func ioctl(fd int, req uintptr, buf []byte) error {
 	// #nosec G103 -- the ioctl writes into buf, which outlives the call.

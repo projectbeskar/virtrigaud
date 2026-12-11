@@ -166,6 +166,9 @@ type fakeChild struct {
 	exit   chan struct{}
 	killed bool
 	reaped bool
+	// killErr, when set, refuses the pidfd kill (as the kernel refuses a
+	// helper without CAP_KILL once the workload runs under its own uid).
+	killErr error
 }
 
 func newFakeChild(t *testing.T, pid int) *fakeChild {
@@ -211,6 +214,10 @@ func (c *fakeChild) Reap() (*pb.WaitResult, error) {
 
 func (c *fakeChild) Kill() error {
 	c.mu.Lock()
+	if c.killErr != nil {
+		defer c.mu.Unlock()
+		return c.killErr
+	}
 	c.killed = true
 	c.mu.Unlock()
 	c.end(&pb.WaitResult{Exited: true, Signal: int32(unix.SIGKILL)})
@@ -264,6 +271,8 @@ type fakeLauncher struct {
 	intruder int
 	// startErr fails the start.
 	startErr error
+	// killErr is every new child's pidfd kill refusal.
+	killErr error
 	// state changes what /proc shows.
 	state func(*procState)
 	// arrive, when set, runs in the start before the child appears.
@@ -307,6 +316,7 @@ func (l *fakeLauncher) start(s *startSpec) (child, error) {
 	l.next++
 	pid := 40000 + l.next
 	c := newFakeChild(l.t, pid)
+	c.killErr = l.killErr
 	l.children[pid] = c
 	l.specs = append(l.specs, s)
 	_ = unix.Fstat(int(s.files[0].Fd()), &l.stdin)  // #nosec G115 -- a descriptor number

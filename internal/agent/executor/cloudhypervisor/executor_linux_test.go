@@ -328,6 +328,11 @@ func TestCreateAndDelete(t *testing.T) {
 	fi, err := os.Stat(filepath.Join(x.opts.RuntimeDir, vm, ch.SerialFileName))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	// The VMM's log is the agent's file too, mode 0600.
+	require.NotNil(t, sp.Log)
+	fi, err = os.Stat(filepath.Join(x.opts.RuntimeDir, vm, ch.LogFileName))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
 
 	v = x.run(vm, b, kDelete, nil)
 	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
@@ -745,6 +750,7 @@ func TestForgetChecksPlacement(t *testing.T) {
 	other := executor.Operation{OpID: rid(), VMUID: vm, BindingID: rid(), Kind: kDelete}
 	err := x.exec.Run(context.Background(), other, executor.Step{Name: ch.StepForget})
 	assert.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.Zero(t, x.vmm.removeCount(), "the leaf of the VM's own placement stays")
 	assert.FileExists(t, filepath.Join(x.opts.StateDir, "vms", vm+".json"))
 	entries, err := os.ReadDir(filepath.Join(x.opts.StateDir, "uids"))
 	require.NoError(t, err)
@@ -752,10 +758,22 @@ func TestForgetChecksPlacement(t *testing.T) {
 	assert.DirExists(t, filepath.Join(x.opts.RuntimeDir, vm))
 
 	own := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kDelete}
+	// A leaf that cannot be removed keeps the record and the uid claim.
+	x.vmm.mu.Lock()
+	x.vmm.removeErr = errors.New("fake: helper down")
+	x.vmm.mu.Unlock()
+	require.Error(t, x.exec.Run(context.Background(), own, executor.Step{Name: ch.StepForget}))
+	entries, err = os.ReadDir(filepath.Join(x.opts.StateDir, "uids"))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "the claim outlives a leaf that was not removed")
+	x.vmm.mu.Lock()
+	x.vmm.removeErr = nil
+	x.vmm.mu.Unlock()
 	require.NoError(t, x.exec.Run(context.Background(), own, executor.Step{Name: ch.StepForget}))
 	entries, err = os.ReadDir(filepath.Join(x.opts.StateDir, "uids"))
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+	assert.Equal(t, 1, x.vmm.removeCount(), "the leaf is removed before the uid claim is released")
 }
 
 // The firmware must be a regular file owned by root and writable by no one

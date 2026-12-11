@@ -681,6 +681,30 @@ func TestVMSpawnReadiness(t *testing.T) {
 	}
 }
 
+// TestVMSpawnRefusedUnsignalled: a refused VMM runs under the VM's uid,
+// which the helper (no CAP_KILL) may not signal through its pidfd (EPERM):
+// the VM leaf's cgroup.kill, which needs no capability, still kills it, and
+// it is reaped.
+func TestVMSpawnRefusedUnsignalled(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	h.mustCreateVM("vm-a")
+	h.l.killErr = unix.EPERM
+	h.l.state = func(st *procState) { st.groups = "" }
+	o, _ := h.spawnVM("vm-a")
+	expectSpawn(t, "refused", o, pb.Status_READINESS_FAILED, role.ReasonReadiness)
+	c := h.l.child(40001)
+	if c == nil || c.wasKilled() {
+		t.Fatal("the pidfd kill was not refused")
+	}
+	if !slices.Contains(h.k.killed, 40001) {
+		t.Fatalf("the leaf's cgroup.kill did not end the VMM: killed %v", h.k.killed)
+	}
+	waitFor(t, "the refused VMM reaped", func() bool { return c.wasReaped() })
+	if h.b.vms.live("vm-a") != nil {
+		t.Fatal("a refused VMM is recorded as running")
+	}
+}
+
 // TestVMKillAndRemove: KILL_LEAF of a VM kills its VMM, which the helper
 // reaps and forgets; REMOVE_LEAF is refused while the VMM runs and releases
 // the uid once the leaf is removed.
