@@ -108,6 +108,19 @@ learns the outcome:
   and the host de-duplicates it. If no such attempt was written yet, nothing
   was sent, and the attempt is started.
 
+The record is also protected against a stale view of the VirtualMachine (an
+informer cache that lags the API server, or a second manager):
+
+- The record is written with the VM's `resourceVersion` as a precondition, so
+  nothing is sent from a stale copy.
+- A record without a task is recorded as `RebootOutcomeUnknown` only after the
+  API server confirms it: the stored VM still has that record, with no task,
+  and a `status.lastRebootRequestedAt` earlier than its request.
+- When the write that records an outcome meets a conflict, the operator reads
+  the VM again and writes the reboot fields only if they are still the ones it
+  decided from. Otherwise it writes nothing and reconciles the VM again.
+  `status.lastRebootRequestedAt` never moves backwards.
+
 ## Admission
 
 When the VirtualMachine validating webhook is installed, it refuses a
