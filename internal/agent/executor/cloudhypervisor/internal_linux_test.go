@@ -33,6 +33,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -353,7 +355,7 @@ func TestClientTimeoutsAndErrors(t *testing.T) {
 // last write end.
 func TestSerialPipeDrained(t *testing.T) {
 	dir := t.TempDir()
-	w, err := startSerial(dir)
+	w, err := startSerial(dir, limitsFor(1<<20, DefaultSerialRateBytes))
 	require.NoError(t, err)
 	var st syscall.Stat_t
 	require.NoError(t, syscall.Fstat(int(w.Fd()), &st))
@@ -365,4 +367,88 @@ func TestSerialPipeDrained(t *testing.T) {
 		tail, err := serialTail(dir, 100, 1<<20)
 		return err == nil && string(tail) == "guest says hello\n"
 	}, 5*time.Second, 5*time.Millisecond)
+}
+
+// pipeEmpty reports whether nothing is left unread in the pipe read end r.
+func pipeEmpty(t *testing.T, r *os.File) bool {
+	t.Helper()
+	n, err := unix.IoctlGetInt(int(r.Fd()), unix.TIOCINQ) // FIONREAD
+	require.NoError(t, err)
+	return n == 0
+}
+
+// The drain keeps the file to its bound by itself, with no periodic trim:
+// after megabytes through the pipe the space held stays near the bound, and
+// the newest bytes are kept.
+func TestDrainBoundsWithoutTrim(t *testing.T) {
+	dir := t.TempDir()
+	const max = 64 << 10
+	w, err := startSerial(dir, outputLimits{max: max, rate: 1 << 40, burst: 1 << 40, now: time.Now})
+	require.NoError(t, err)
+	chunk := bytes.Repeat([]byte("0123456789abcdef"), 1<<10) // 16 KiB
+	const total = 256 * (16 << 10)
+	for i := 0; i < 256; i++ {
+		_, err := w.Write(chunk)
+		require.NoError(t, err)
+	}
+	_, err = w.WriteString("last line\n")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	path := filepath.Join(dir, SerialFileName)
+	var st syscall.Stat_t
+	require.Eventually(t, func() bool {
+		return syscall.Stat(path, &st) == nil && st.Size == total+int64(len("last line\n"))
+	}, 10*time.Second, 5*time.Millisecond)
+	assert.LessOrEqual(t, st.Blocks*512, int64(max+drainStep+drainBuf+2*trimAlign), "the drain alone bounds the space held")
+	tail, err := serialTail(dir, 10, max)
+	require.NoError(t, err)
+	assert.Equal(t, "last line\n", string(tail))
+}
+
+// The drain writes at most its rate: past the burst, with no time passing,
+// everything is read (the writer never waits) and dropped.
+func TestDrainRateLimited(t *testing.T) {
+	dir := t.TempDir()
+	frozen := time.Unix(1000, 0)
+	w, err := startSerial(dir, outputLimits{max: 1 << 20, rate: 1000, burst: 4000, now: func() time.Time { return frozen }})
+	require.NoError(t, err)
+	_, err = w.Write(make([]byte, 200<<10)) // more than a pipe holds: returns only if the drain keeps reading
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	path := filepath.Join(dir, SerialFileName)
+	require.Eventually(t, func() bool {
+		fi, err := os.Stat(path)
+		return err == nil && fi.Size() == 4000
+	}, 5*time.Second, 5*time.Millisecond)
+	require.Never(t, func() bool {
+		fi, err := os.Stat(path)
+		return err != nil || fi.Size() != 4000
+	}, 100*time.Millisecond, 10*time.Millisecond)
+}
+
+// Once the rate allows writing again, a marker records how many bytes were
+// dropped.
+func TestDrainDropMarker(t *testing.T) {
+	dir := t.TempDir()
+	out, err := openOutput(dir, SerialFileName)
+	require.NoError(t, err)
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	tick := time.Unix(1000, 0)
+	clock := func() time.Time { tick = tick.Add(time.Second); return tick } // only the drain calls it
+	done := make(chan struct{})
+	go func() {
+		drainOutput(r, out, outputLimits{max: 1 << 20, rate: 1000, burst: 1000, now: clock})
+		close(done)
+	}()
+	_, err = w.Write(bytes.Repeat([]byte("a"), 3000)) // one atomic write, one read
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return pipeEmpty(t, r) }, 5*time.Second, time.Millisecond)
+	_, err = w.WriteString("tail\n")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	<-done
+	b, err := os.ReadFile(filepath.Join(dir, SerialFileName))
+	require.NoError(t, err)
+	assert.Equal(t, strings.Repeat("a", 1000)+"\n[virtrigaud: 2000 bytes dropped over the output rate]\ntail\n", string(b))
 }

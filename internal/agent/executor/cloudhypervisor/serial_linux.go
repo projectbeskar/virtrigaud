@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -39,6 +40,34 @@ const LogFileName = "vmm.log"
 
 // DefaultSerialMaxBytes is the default bound of a VM's serial output.
 const DefaultSerialMaxBytes = 1 << 20
+
+// DefaultSerialRateBytes is the default rate (bytes per second) at which a
+// VM's serial output, and apart from it its VMM log, is written to disk;
+// a burst of four seconds' worth is allowed. Bytes beyond the rate are read
+// from the pipe (the VMM never waits) and dropped, and a marker line says
+// how many.
+const DefaultSerialRateBytes = 64 << 10
+
+// drainBuf is the drain's read size, and drainStep the bytes written
+// between two deallocation passes of the drain.
+const (
+	drainBuf  = 32 << 10
+	drainStep = 64 << 10
+)
+
+// outputLimits bound one drained output: the space its file holds (max) and
+// the rate it is written at (rate bytes per second, burst bytes at once).
+type outputLimits struct {
+	max, rate, burst int64
+	// now is the clock (time.Now outside tests).
+	now func() time.Time
+}
+
+// limitsFor returns the drain limits of a VM output for a bound of max
+// bytes and rate bytes per second.
+func limitsFor(max, rate int64) outputLimits {
+	return outputLimits{max: max, rate: rate, burst: 4 * rate, now: time.Now}
+}
 
 // trimAlign is the alignment of the deallocated range (a page).
 const trimAlign = 4096
@@ -81,19 +110,19 @@ func openOutput(dir, name string) (*os.File, error) {
 // filling a file system. The drain ends when the last write end closes
 // (the VMM exited, or the spawn failed and the helper closed its copy), or
 // when the file cannot be written.
-func startSerial(dir string) (*os.File, error) {
-	return startOutput(dir, SerialFileName)
+func startSerial(dir string, lim outputLimits) (*os.File, error) {
+	return startOutput(dir, SerialFileName, lim)
 }
 
 // startLog gives the VMM's own log (its standard error) a pipe drained into
 // the log file of dir, as startSerial does for the serial output.
-func startLog(dir string) (*os.File, error) {
-	return startOutput(dir, LogFileName)
+func startLog(dir string, lim outputLimits) (*os.File, error) {
+	return startOutput(dir, LogFileName, lim)
 }
 
 // startOutput gives an output of the VMM a pipe drained into the output
 // file name of dir (see startSerial) and returns the pipe's write end.
-func startOutput(dir, name string) (*os.File, error) {
+func startOutput(dir, name string, lim outputLimits) (*os.File, error) {
 	out, err := openOutput(dir, name)
 	if err != nil {
 		return nil, err
@@ -103,15 +132,83 @@ func startOutput(dir, name string) (*os.File, error) {
 		_ = out.Close()
 		return nil, fmt.Errorf("cloudhypervisor: the %s pipe: %w", name, err)
 	}
-	go drainSerial(r, out)
+	go drainOutput(r, out, lim)
 	return w, nil
 }
 
-// drainSerial copies an output pipe r into its file out until the pipe's
-// end, then closes both.
-func drainSerial(r, out *os.File) {
+// drainOutput copies an output pipe r into its file out until the pipe's
+// end, then closes both. The drain itself keeps the file bounded: after every
+// drainStep bytes it writes, every byte older than the newest lim.max
+// (rounded down to a page) is deallocated (a hole is punched; a file system
+// without holes gets the file truncated to zero). So the space the file
+// holds never exceeds lim.max plus drainStep, one read and a page, whatever
+// the VMM writes and however often the periodic trim runs. It writes at most lim.rate bytes per second (bursts of
+// lim.burst); the rest is read and dropped, never left in the pipe for the
+// VMM to wait on, and a marker line records how many bytes were dropped.
+func drainOutput(r, out *os.File, lim outputLimits) {
 	defer func() { _ = r.Close(); _ = out.Close() }()
-	_, _ = io.Copy(out, r)
+	buf := make([]byte, drainBuf)
+	tokens, last := lim.burst, lim.now()
+	var dropped, since int64
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			now := lim.now()
+			if el := now.Sub(last); el > 0 {
+				tokens = min(lim.burst, tokens+int64(el.Seconds()*float64(lim.rate)))
+				last = now
+			}
+			allow := int64(n)
+			if !guard.Off(guard.CHOutputRateLimited) {
+				allow = min(allow, max(tokens, 0))
+			}
+			if dropped > 0 && allow > 0 {
+				m := fmt.Sprintf("\n[virtrigaud: %d bytes dropped over the output rate]\n", dropped)
+				if _, werr := out.WriteString(m); werr != nil {
+					return
+				}
+				since += int64(len(m))
+				dropped = 0
+			}
+			if allow > 0 {
+				if _, werr := out.Write(buf[:allow]); werr != nil {
+					return
+				}
+				tokens -= allow
+				since += allow
+			}
+			dropped += int64(n) - allow
+			if since >= drainStep && !guard.Off(guard.CHOutputBoundInDrain) {
+				if bound(out, lim.max) != nil {
+					return
+				}
+				since = 0
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// bound deallocates every byte of f older than its newest max bytes
+// (rounded down to a page), or truncates f to zero where holes cannot be
+// punched.
+func bound(f *os.File, max int64) error {
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	end := st.Size() - max
+	end -= end % trimAlign
+	if end <= 0 {
+		return nil
+	}
+	err = unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, 0, end)
+	if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOSYS) {
+		err = f.Truncate(0)
+	}
+	return err
 }
 
 // openSerialRead opens the serial output file of dir for reading and
@@ -164,20 +261,7 @@ func trimOutput(dir, name string, max int64) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("cloudhypervisor: stat %s: %w", name, err)
-	}
-	end := st.Size() - max
-	end -= end % trimAlign
-	if end <= 0 {
-		return nil
-	}
-	err = unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, 0, end)
-	if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOSYS) {
-		err = f.Truncate(0)
-	}
-	if err != nil {
+	if err := bound(f, max); err != nil {
 		return fmt.Errorf("cloudhypervisor: trim %s: %w", name, err)
 	}
 	return nil

@@ -1719,6 +1719,10 @@ const (
 	VMMVMCPUMaxEmptyLeaf Name = "vmm-vm-cpu-max-empty-leaf"
 	// VMMScanPerVM: a SCAN_VMM about one VM answers from that VM's own processes, never crowded out by other VMs.
 	VMMScanPerVM Name = "vmm-scan-per-vm"
+	// CHOutputBoundInDrain: the drain of a VMM's serial output or log keeps its file to the bound itself, whatever the periodic trim does.
+	CHOutputBoundInDrain Name = "ch-output-bound-in-drain"
+	// CHOutputRateLimited: the drain writes a VMM's serial output or log at most at its rate, dropping (never holding) the rest.
+	CHOutputRateLimited Name = "ch-output-rate-limited"
 )
 
 // All lists every guard, in a fixed order.
@@ -1918,7 +1922,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

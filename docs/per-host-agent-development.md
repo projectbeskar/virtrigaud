@@ -2694,11 +2694,18 @@ uid. `forget` releases it.
 **Serial output.** The VMM writes the guest's serial output to a pipe
 (its standard output; the helper refuses a file there) that the agent drains
 into `<runtimeDir>/<vm-uid>/serial.log` (mode 0600, owned by the agent, opened
-without following a symbolic link). The VMM never holds the file. Once a
-second, every byte older than the newest `serialMaxBytes` is deallocated, so
-the space the file holds stays bounded whatever the guest writes; while no
-agent drains the pipe (the agent is down), the VMM's serial writes block or
-fail and nothing grows. The tail is available to the agent
+without following a symbolic link). The VMM never holds the file. The drain
+itself keeps the file bounded: after every 64 KiB it writes, every byte older
+than the newest `serialMaxBytes` (rounded down to a page) is deallocated (a
+hole is punched; a file system without holes gets the file truncated to
+zero), so the space the file holds never exceeds `serialMaxBytes` plus about
+100 KiB, whatever the guest writes. (A periodic trim once a second does the
+same, but it is not what bounds the file.) The drain also writes at most
+64 KiB a second per output (bursts of 256 KiB): bytes beyond that rate are
+read from the pipe, so the VMM never waits on them, and dropped, and a
+marker line `[virtrigaud: N bytes dropped over the output rate]` records how
+many once writing resumes. While no agent drains the pipe (the agent is
+down), the VMM's serial writes block or fail and nothing grows. The tail is available to the agent
 for debugging and evidence; it is never put into a Kubernetes status. The
 VMM's own log (its standard error) is another pipe the agent drains into
 `<runtimeDir>/<vm-uid>/vmm.log`, opened and bounded the same way.

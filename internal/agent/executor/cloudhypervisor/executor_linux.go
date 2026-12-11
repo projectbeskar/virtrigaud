@@ -135,6 +135,10 @@ type Options struct {
 	// SerialMaxBytes bounds a VM's serial output; zero means
 	// DefaultSerialMaxBytes.
 	SerialMaxBytes int64
+	// SerialRateBytes is the rate (bytes per second) a VM's serial output
+	// and its VMM log are each written at; zero means
+	// DefaultSerialRateBytes.
+	SerialRateBytes int64
 	// The bounded waits; zero means the defaults.
 	SocketWait, BootWait, ShutdownWait, PowerOffWait, LockWait, Poll time.Duration
 	// SerialTrimEvery is the period of RunMaintenance's trim.
@@ -164,6 +168,9 @@ func (o *Options) defaults() {
 	}
 	if o.SerialMaxBytes <= 0 {
 		o.SerialMaxBytes = DefaultSerialMaxBytes
+	}
+	if o.SerialRateBytes <= 0 {
+		o.SerialRateBytes = DefaultSerialRateBytes
 	}
 }
 
@@ -709,13 +716,14 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = api.Close() }()
-	serial, err := startSerial(dir)
+	lim := limitsFor(e.o.SerialMaxBytes, e.o.SerialRateBytes)
+	serial, err := startSerial(dir, lim)
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = serial.Close() }()
-	vlog, err := startLog(dir)
+	vlog, err := startLog(dir, lim)
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
