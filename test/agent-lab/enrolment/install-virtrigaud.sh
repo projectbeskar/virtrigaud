@@ -31,6 +31,9 @@ PROVIDER_IMAGE=${PROVIDER_IMAGE:-example.invalid/virtrigaud/provider-cloudhyperv
 # ADMISSION: the optional control on the manager's own requests, from the
 # repository's samples (admission.sh): approver-policy, admission or none.
 ADMISSION=${ADMISSION:-approver-policy}
+# HOST_LEDGER_KEYS=yes gives the manager host ledger keys, so it attests the
+# agents and they run operations (an agent that is never attested runs none).
+HOST_LEDGER_KEYS=${HOST_LEDGER_KEYS:-no}
 
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 K="kubectl"
@@ -52,6 +55,34 @@ resources:
 - ../../repo/config/rbac
 EOF
 $K apply -k "$LAB/overlay/rbac"
+# Per-host agent enrolment needs the manager's Secret access namespaced
+# (docs/manager-secret-access.md#kustomize): the ClusterRole loses its
+# secrets rule, the Provider namespace gets a Role, and the manager runs with
+# --secret-cache-namespaces (below).
+$K get clusterrole virtrigaud-manager-role -o json | python3 -I -c '
+import json, sys
+r = json.load(sys.stdin)
+r["rules"] = [x for x in r["rules"] if not ("secrets" in x.get("resources", []) and x.get("apiGroups") == [""])]
+for k in ("resourceVersion", "uid", "creationTimestamp", "managedFields"):
+    r["metadata"].pop(k, None)
+r["metadata"].get("annotations", {}).pop("kubectl.kubernetes.io/last-applied-configuration", None)
+json.dump(r, sys.stdout)' | $K replace -f -
+$K apply -f - <<EOF
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: virtrigaud-manager-secrets, namespace: $PROVIDER_NS}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "list", "watch", "create", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: virtrigaud-manager-secrets, namespace: $PROVIDER_NS}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: virtrigaud-manager-secrets}
+subjects:
+- {kind: ServiceAccount, name: $MANAGER_SA, namespace: $MANAGER_NS}
+EOF
 # Enrolment RBAC: config/rbac/host-enrolment; its placeholders already name
 # this run's namespace, ClusterIssuer and ServiceAccount (checked here).
 grep -q "namespace: $ENROL_NS" "$LAB/repo/config/rbac/host-enrolment/role.yaml"
@@ -182,6 +213,20 @@ sha256sum "$LAB/run/provider-image.tar" >> "$LAB/versions.txt"
 $K -n "$PROVIDER_NS" create secret generic "$PROVIDER_NAME-tls" --from-file=tls.crt="$LAB/pki/mtls.crt" \
   --from-file=tls.key="$LAB/pki/mtls.key" --from-file=ca.crt="$LAB/pki/mtls-ca.crt" --dry-run=client -o yaml | $K apply -f -
 
+# Host ledger keys (docs/host-agent-enrolment.md#host-ledger-keys): the
+# manager reads them from a root-only directory; the Secret of the same keys
+# exists in the manager's namespace, which the manager may not read.
+LEDGER_FLAGS=
+if [ "$HOST_LEDGER_KEYS" = yes ]; then
+  if [ ! -f "$LAB/ledger-key/current" ]; then
+    install -d -m 0700 "$LAB/ledger-key"
+    ( umask 077; openssl rand -hex 32 | tr -d '\n' > "$LAB/ledger-key/current"; openssl rand -hex 32 | tr -d '\n' > "$LAB/ledger-key/identity" )
+  fi
+  $K -n "$MANAGER_NS" create secret generic host-ledger-key --from-file=current="$LAB/ledger-key/current" \
+    --from-file=identity="$LAB/ledger-key/identity" --dry-run=client -o yaml | $K apply -f -
+  LEDGER_FLAGS="--dev-host-ledger-key-dir=$LAB/ledger-key --dev-host-ledger-key-secret=$MANAGER_NS/host-ledger-key"
+fi
+
 # Manager.
 cat > /etc/systemd/system/virtrigaud-manager.service <<EOF
 [Unit]
@@ -192,13 +237,15 @@ Environment=KUBECONFIG=$LAB/kube/manager.kubeconfig
 ExecStart=$LAB/bin/manager --leader-elect=false \\
   --metrics-bind-address=127.0.0.1:18080 --health-probe-bind-address=127.0.0.1:18081 \\
   --enable-dev-provider-types=cloudhypervisor \\
+  --secret-cache-namespaces=$PROVIDER_NS \\
   --dev-operation-signer-key-file=$LAB/pki/signer.pem \\
   --dev-host-enrolment-namespace=$ENROL_NS \\
   --dev-host-enrolment-issuer=ClusterIssuer/$ISSUER \\
+  --dev-host-enrolment-ca-key-secret=cert-manager/$ISSUER \\
   --dev-host-enrolment-admin-group=$ADMIN_GROUP \\
   --dev-host-enrolment-trust-domain=$TRUST_DOMAIN \\
   --dev-host-enrolment-ca-bundle-file=$LAB/pki/subca.crt \\
-  --dev-agent-provider-inventory-watch=$PROVIDER_NS/$PROVIDER_NAME
+  --dev-agent-provider-inventory-watch=$PROVIDER_NS/$PROVIDER_NAME $LEDGER_FLAGS
 Restart=on-failure
 RestartSec=5
 [Install]
