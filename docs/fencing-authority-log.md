@@ -187,13 +187,19 @@ first; a record naming fewer than two distinct people, or one person twice, does
 verify) and `recovery_policy` (the recovery request policy's objects by uid and
 generation, and when it took force). The building blocks of the restore ceremony add
 `generation_advance`, `issuer_certified` and the restore record (kind `ceremony`) that
-opens an incarnation; nothing in a controller writes them yet. It reads any other
-defined kind as history it cannot absorb.
+opens an incarnation. The host actions of approved recovery requests add `host_action`
+(one host's part of a quarantine, fence, jump approval or re-enrolment: the action, the
+host and the enrolment it held, the request's uid and spec digest, and only the fields
+the action uses: the store for a quarantine and a jump approval, the target counter for
+a jump approval, the forced acquisition's counter for a fence), written after the
+request's `request_consumed` and before anything is done for the host. It reads any
+other defined kind as history it cannot absorb.
 
 **Strict parsing:** every kind-specific field only on its kind: a counter only on a
 reservation, a request uid, spec digest or approver list only on a consumed request
-or a restore record, and each payload (checkpoint, recovery policy, generation
-advance, issuer certification, restore) on its own kind and required there.
+or a restore record (a request uid and spec digest, never an approver list, on a host
+action record), and each payload (checkpoint, recovery policy, generation advance,
+issuer certification, restore, host action) on its own kind and required there.
 
 **Verification on every read:** the `SignedBlob` has no unknown field and the record
 body type; the signer certificate is a path-length-0 CA naming this install's

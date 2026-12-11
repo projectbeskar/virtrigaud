@@ -1084,8 +1084,11 @@ present, even empty, wherever it is not implemented.
   sends a `fencing_version`, never calls the reserved methods, and never mints a grant
   at version 3 or with field 35 or 36. A development build with the fencing authority
   does all of these for hosts in fencing mode ([Fencing activation](fencing-activation.md)),
-  including attestations that carry a ceremony record after a restore, but never calls
-  `Admin`.
+  including attestations that carry a ceremony record after a restore, and calls
+  `Admin` only for an approved and consumed
+  [host action](fencing-recovery-requests.md#host-actions) (a quarantine, or a jump
+  approval carrying its host action record), after the host's record is in the
+  authority log.
 
 `grant_version` 3 is the version reserved for fencing. The field sets each grant kind
 will use at it are documented on `GrantBody` in `provider.proto`: `ACTIVATE` (1–8, 26,

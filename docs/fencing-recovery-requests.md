@@ -26,7 +26,9 @@ authority log, and the **authority restore executor**, which carries out an appr
 `authority_restore` request install-wide up to `Completed`
 ([Carrying out an authority restore](#carrying-out-an-authority-restore)), followed by
 the attestation of every host at the new generation
-([Attestation at the new generation](#attestation-at-the-new-generation)). Every other
+([Attestation at the new generation](#attestation-at-the-new-generation)), and the
+**host action executor**, which carries out approved `quarantine`, `fence`,
+`jump_approval` and `reenrol` requests ([Host actions](#host-actions)). Every other
 action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 [Not implemented yet](#not-implemented-yet).
 
@@ -41,6 +43,7 @@ action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 - [Consumed requests](#consumed-requests)
 - [Carrying out an authority restore](#carrying-out-an-authority-restore)
 - [Attestation at the new generation](#attestation-at-the-new-generation)
+- [Host actions](#host-actions)
 - [Restore runbook](#restore-runbook)
 - [Approvers and impersonation](#approvers-and-impersonation)
 - [Status, conditions and reasons](#status-conditions-and-reasons)
@@ -130,7 +133,7 @@ spec:
 | `action` | One of `authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`. The first four advance the installation's authority generation. |
 | `providerRef`, `providerUID` | The target Provider, in the request's namespace; its uid must match, so a Provider deleted and re-created under the same name is not the target. |
 | `additionalProviders` | `{namespace, name, uid}` of other Providers an installation-wide action covers (generation-advancing actions only, at most 256). |
-| `hosts` | Hosts of a host action; required for `fence`, `quarantine` and `reenrol`. |
+| `hosts` | Hosts of a host action (Host names in the request's namespace, of the target Provider); required for `fence`, `quarantine` and `reenrol`; for `jump_approval` empty or exactly `parameters.jumpApproval.host`. |
 | `excludedHosts` | Hosts an installation-wide action does not wait for (generation-advancing actions only). |
 | `reason`, `ticket` | Free text, at most 1024 and 256 characters. **Never put a secret here.** |
 | `notAfter` | After the creation and at most 24 hours after it (checked on create and again by the manager). |
@@ -555,10 +558,93 @@ refuses the restore.
 | `generation.providers` | per fencing Provider: restored or not, the head the verdict is about, verified current, jammed, the reason |
 | `execution.step` | the last step completed: `Consumed`, `Certified`, `IncarnationsOpened`, `HistoryReplayed`, `AuthorityMoved`, `GrantKeyDelegated`, `MarkersGated` |
 | `hosts`, `hostsOmitted` | every host of every fencing Provider and its step (at most 4096 listed): `pending`, `failed`, `excluded`, then `attested` or `activated`, updated after `Completed` by the generation driver |
-| condition `Execution` | `PreconditionFailed`, `APIServiceSettling`, `AwaitingIssuerCertification`, `Executing`, `ExecutionFailed`, `Completed` |
+| condition `Execution` | `PreconditionFailed`, `APIServiceSettling`, `AwaitingIssuerCertification`, `Executing`, `ExecutionFailed`, `Completed`; for a host action also `HostActionsPending` and `HostActionFailed` |
 
 The status is derived again from the authority log and the authority objects on every
 evaluation: a manager that stops anywhere resumes from them.
+
+## Host actions
+
+The host actions act on named hosts of one Provider. None of them moves the authority
+generation, so each needs one approver besides the requester in the standard profile.
+Each is evaluated up to `Approved` like every other request: the requester's and each
+approver's `SubjectAccessReview` for the action's verb on `providers/fencing`, the seal,
+the recovery policy and its continuity, and distinct people.
+
+| Action | What it does | What the host shows when it took effect |
+|---|---|---|
+| `quarantine` | An administrative grant tells the host to quarantine its operation store. The grant is bound to the store the host's own signed answer named, so a host whose store was replaced since refuses it. A quarantined store refuses every operation until the host is enrolled again. | The host answers the grant `QUARANTINED`. |
+| `fence` | The manager forces a new acquisition of the Provider's epoch, without a ceremony. It reserves the next counter in the authority log, raises the floor record and commits the counter on the Lease with a fresh holder. Every host must activate the new epoch before it runs anything, so a grant issued under the old epoch is refused at every host that did. Use it when a manager term may have leaked or been taken over. | The host has activated the fence's epoch, or a later one. |
+| `jump_approval` | An administrative grant lets the host activate once, at exactly the term's epoch, beyond its activation jump bound (2^20 counters above its activated epoch). It is meant for rebase drills: a host whose activated epoch lies far below the term's refuses the activation with `JUMP_TOO_LARGE`, and the approval lifts that once. `parameters.jumpApproval.targetCounter` must be the term's epoch counter. The grant carries its host action record, which the host verifies like a ceremony record. | The host answers the grant `APPLIED` or `ALREADY_APPLIED`. Its next activation, at that epoch, then succeeds. |
+| `reenrol` | The manager opens the Host's re-key window by setting its `enrolment.virtrigaud.io/rekey-requested` annotation. A new enrolment is then requested and approved as every re-key is (a `HostEnrolmentRequest` by someone allowed the `rekey` verb, with the fencing floor drawn and checked again at approval). Use it for a host that refuses a restore record because it missed an earlier ceremony. | The host answers under another enrolment than the one its record names. |
+
+**Preconditions, checked before anything is consumed:**
+
+- every host is a Host of the target Provider, in the request's namespace (otherwise
+  `Rejected`, reason `PreconditionFailed`);
+- `fence` needs the Provider not held (it waits, `Approved` with `PreconditionFailed`);
+- `jump_approval` names its host in `parameters.jumpApproval.host`. `spec.hosts` must be
+  empty or exactly that host. The term's epoch counter must equal the target counter.
+  While it is below the target the request waits. Once the term is past the target the
+  request is `Rejected`: that epoch will never be the term's again.
+
+**Order, with the authority log first:**
+
+1. **Consumption.** The request is read again uncached and evaluated in full under the
+   Provider's evaluation lock. The v1alpha1 APIService must be unchanged across the read
+   and settled for 30 seconds. A `request_consumed` record is then appended to the
+   Provider's log. From then on the request is `Executing`, and it is never consumed
+   again.
+2. **The fence's acquisition**, for a `fence`. Its reservation record lands in the log
+   before the Lease moves.
+3. **One `host_action` record per host**, written at the host's next verified answer and
+   before anything is sent to the host or done for it. The record names the host, the
+   enrolment from that signed answer, the request's uid and spec digest, and only the
+   fields the action uses:
+   - the store, for a quarantine or a jump approval;
+   - the target counter, for a jump approval;
+   - the forced acquisition's counter, for a fence.
+
+   The first record of a host is the one the action follows: a later answer from
+   another store or enrolment does not replace it, and the grant then names what the
+   record names.
+4. **The effect.** The manager delivers the administrative grant (`quarantine`,
+   `jump_approval`), lets every host activate the new epoch (`fence`), or opens the
+   re-key window (`reenrol`). A host's grant answer counts only when it verifies as
+   signed by that host.
+
+**Status.** `status.hosts` lists each host of the request with its step:
+
+- `pending`: no answer with the effect yet; the reason gives the last failure;
+- `applied`: the effect, as the table above describes it;
+- `failed`: the host refused for good, or had not answered with the effect by the
+  request's `notAfter`.
+
+A refusal is final when the host would refuse the same grant every time: another store
+(`PRECONDITION_FAILED`), a request it already used (`REQUEST_CONSUMED`), a full journal
+of used requests, or a quarantined store asked for a jump approval. Any other failed
+attempt is retried after a back-off per host: 5 seconds at first, doubling up to 5
+minutes.
+
+The request becomes `Completed` (condition `Execution`, reason `Completed`) when every
+host is `applied`. It becomes `Failed` (reason `HostActionFailed`) once no host is
+pending and at least one failed. While hosts are pending it stays `Executing` (reason
+`HostActionsPending`).
+
+**Restarts.** Nothing about a host is kept in status. A restarted manager, or a new
+leader, reads the consumption and the host records from the log again, and every host
+is `pending` again until its next answer:
+
+- a quarantined host answers the grant again with `QUARANTINED`;
+- a host that holds its jump approval answers `ALREADY_APPLIED`;
+- a new term re-activates every host at an epoch above the fence's.
+
+A request the log consumed with another spec digest is `Failed` and never executed.
+
+**Agents.** An agent built before administrative grants answers `Admin` with
+`Unimplemented`. Its host stays `pending` and fails at `notAfter`. Upgrade the agents
+before you rely on `quarantine` or `jump_approval`. What the host checks is described
+under [Administrative grants](per-host-agent-development.md#administrative-grants).
 
 ## Restore runbook
 
@@ -605,7 +691,7 @@ possible; the regulated profile's approver signatures close this.
 
 | Field | Meaning |
 |---|---|
-| `phase` | `Pending`, `Approved`, `Rejected`, `Expired`; for an `authority_restore` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Carrying out an authority restore](#carrying-out-an-authority-restore)) |
+| `phase` | `Pending`, `Approved`, `Rejected`, `Expired`; for an `authority_restore` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Carrying out an authority restore](#carrying-out-an-authority-restore)); for a host action also `Executing`, `Completed`, `Failed` (see [Host actions](#host-actions)) |
 | `specDigest` | the digest approvals must name |
 | `observedProviderUIDs` | the covered Providers, as verified |
 | `approvals` | each approval: name, approver's user name, decision, whether it counts and why not |
@@ -671,17 +757,28 @@ Against envtest's API server (`internal/fencing`):
   (`internal/controller`). The agent's checks of the record and of the jumps are tested
   at the grant verifier (`internal/operation`), the operation store
   (`internal/agent/opstore`) and the agent's server (`internal/agent/server`);
+- the host action executor end to end on envtest with a fake object store: a quarantine
+  consumed only after the APIService settled, its record written from the host's answer
+  before the grant and kept across a restart, a final refusal and the `notAfter`
+  deadline, the back-off, Hosts of another Provider or missing, a fence's forced
+  acquisition and a host applied only at the new epoch, a jump approval only at the
+  target counter (waiting below it, rejected past it, failing once the term moved) with
+  its record carried in the grant, a re-enrolment's re-key window and a host applied
+  under a new enrolment, a request consumed with another spec, and the record's shape
+  and the authority's append rules (`internal/fencing`); the driver's hand-off of
+  answers and its judgement of administrative answers (`internal/controller`);
 - mutation guards (`internal/fencing/mutation_guard.go`,
-  `internal/fencing/mutation_guard_restore.go`, `internal/controller/mutation_guard.go`,
+  `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`, `internal/controller/mutation_guard.go`,
   `internal/operation/grantverify/mutation_guard.go`,
   `internal/agent/internal/guard/guard.go`, `hack/agent-mutation.sh`): each switched off
   must make one of these tests fail.
 
 ## Not implemented yet
 
-- The host actions (`fence`, `quarantine`, `reenrol`, `jump_approval`) and
-  `site_restore`. A host whose store lost its state across the ceremony is quarantined or
-  enrolled again by hand.
+- `site_restore`.
+- A real etcd restore exercised end to end: the restore executor is tested against the
+  authority objects and the log as a restore leaves them, not against an API server
+  started from a restored etcd snapshot.
 - An activation request carrying a ceremony record: the agent verifies one, but the
   manager attests across a ceremony only, never activates across one.
 - A restored Provider whose readable log has revocations queued in its floor record is
