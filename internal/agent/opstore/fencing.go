@@ -516,26 +516,58 @@ func ceremonyEpochAllowed(g AuthorityGrant) bool {
 }
 
 // ceremonyCoversPosition reports whether the host's authority log position
-// pos is consistent with the verified ceremony record c: always without a
-// restore record, or for a position at or above the record's generation;
-// otherwise a position in an incarnation the record acknowledges a tail of
-// must lie at or before the tail's head or on exactly one of its keys, and a
-// position in the old head's incarnation (without a tail) at or before the
-// old head. A position past them names a record the ceremony did not find:
-// the host keeps its evidence and refuses (EAL_BEHIND).
+// pos is consistent with the verified ceremony record c. A position names
+// the authority generation of the grant that set it and a sequence number in
+// the incarnation that was then the newest; a generation advance moves the
+// generation within an incarnation, so the incarnation a position lies in is
+// the highest incarnation the record names (its old head's, or an
+// acknowledged tail's) at or below the position's generation. Without a
+// restore record, at or above the record's generation, or below every
+// incarnation the record names, it cannot be judged: true. Otherwise the
+// position must lie at or before the old head, by sequence and generation,
+// in the old head's incarnation; or at or before an acknowledged tail's
+// head, or on exactly one of its keys within the generations it names, in
+// that tail's incarnation. A position past them names a record the ceremony
+// did not find: the host keeps its evidence and refuses (EAL_BEHIND).
 func ceremonyCoversPosition(c *grantverify.CeremonyRecord, pos EALPosition) bool {
 	if c == nil || c.Kind != grantverify.CeremonyRestore || pos.Generation >= c.Generation {
 		return true
 	}
-	for _, t := range c.Tails {
-		if t.Generation == pos.Generation {
-			return pos.Seq <= t.AfterSeq || t.Acknowledges(pos.Seq)
+	if guard.Off(guard.CeremonyPositionGeneration) {
+		// The mutant reads the position's generation as its incarnation.
+		for _, t := range c.Tails {
+			if t.Generation == pos.Generation {
+				return pos.Seq <= t.AfterSeq || t.Acknowledges(pos.Seq)
+			}
+		}
+		return pos.Generation != c.OldHeadIncarnation || pos.Seq <= c.OldHeadSeq
+	}
+	inc := uint64(0)
+	if c.OldHeadIncarnation <= pos.Generation {
+		inc = c.OldHeadIncarnation
+	}
+	var tail *grantverify.CeremonyTail
+	for i := range c.Tails {
+		if t := &c.Tails[i]; t.Generation <= pos.Generation && t.Generation >= inc {
+			inc, tail = t.Generation, t
 		}
 	}
-	if pos.Generation == c.OldHeadGeneration {
-		return pos.Seq <= c.OldHeadSeq
+	if tail != nil && tail.Generation != inc {
+		tail = nil
 	}
-	return true
+	if inc == 0 {
+		return true
+	}
+	if inc == c.OldHeadIncarnation && pos.Seq <= c.OldHeadSeq && pos.Generation <= c.OldHeadGeneration {
+		return true
+	}
+	if tail == nil {
+		return inc != c.OldHeadIncarnation
+	}
+	if pos.Seq <= tail.AfterSeq && (tail.AfterGeneration == 0 || pos.Generation <= tail.AfterGeneration) {
+		return true
+	}
+	return tail.Acknowledges(pos.Seq) && pos.Generation <= max(tail.AfterGeneration, tail.MaxGeneration)
 }
 
 // checkCeremonyReplay refuses a ceremony record c whose request the

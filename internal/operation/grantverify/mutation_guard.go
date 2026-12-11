@@ -71,6 +71,10 @@ const (
 	// guardCeremonyTailExact: a restore record's acknowledged tail lists
 	// exactly its keys and acknowledges only those, not the gaps between.
 	guardCeremonyTailExact mutationGuard = "verify-ceremony-tail-exact"
+	// guardCeremonyOldHeadGeneration: a restore record names its old head
+	// record's authority generation, within the old head's incarnation and
+	// below the new generation.
+	guardCeremonyOldHeadGeneration mutationGuard = "verify-ceremony-old-head-generation"
 	// guardEpochHolderNonzero: a version 3 grant's epoch has a holder that is
 	// not all zero.
 	guardEpochHolderNonzero mutationGuard = "verify-epoch-holder-nonzero"
@@ -88,5 +92,6 @@ func mutationGuards() []mutationGuard {
 		guardAttestFencingFields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordPaired,
 		guardCeremonyRecordDigest, guardCeremonyRecordProvider, guardCeremonyRecordGeneration, guardCeremonyRecordSigner,
 		guardCeremonyRecordRole, guardCeremonyRecordSignature, guardCeremonyTailExact,
+		guardCeremonyOldHeadGeneration,
 		guardEpochHolderNonzero, guardTimeSyncFields, guardResetChallengeRefused}
 }

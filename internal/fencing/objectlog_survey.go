@@ -242,6 +242,7 @@ func (l *ObjectLog) Survey(ctx context.Context, providerUID string) (LogSurvey, 
 			if o.rec.Kind == LogRecordRevokeHost {
 				info.revoked = append(info.revoked, o.rec.EnrolmentID)
 			}
+			info.maxGen = max(info.maxGen, o.rec.Generation)
 		}
 		valid[kv.key] = n > 0
 		clean[kv.key] = n == 1 && len(kv.versions) == 1
@@ -274,7 +275,7 @@ func (l *ObjectLog) Survey(ctx context.Context, providerUID string) (LogSurvey, 
 	}
 	s.Records = prefix
 	s.Consistent = !slices.ContainsFunc(suffix, func(kv keyVersions) bool { return valid[kv.key] }) || mutationOff(guardSurveyMaskedUnverified)
-	s.Tails = mergeTails(old, suffixTails(s.Head().Position, suffix, byKey))
+	s.Tails = mergeTails(old, suffixTails(s.Head(), suffix, byKey))
 	for _, kv := range append(suffix, tailKeys(keys, old)...) {
 		s.TailIncarnation = max(s.TailIncarnation, kv.pos.Incarnation)
 	}
@@ -284,6 +285,8 @@ func (l *ObjectLog) Survey(ctx context.Context, providerUID string) (LogSurvey, 
 // tailInfo is what a survey found in one key's valid versions.
 type tailInfo struct {
 	revoked []string
+	// maxGen is the highest authority generation of its valid versions.
+	maxGen uint64
 }
 
 // openedRecords returns the records of opened.
@@ -314,12 +317,13 @@ func (l *ObjectLog) oldIncarnationTails(ctx context.Context, providerUID string,
 			continue
 		}
 		head := o.rec.Restore.OldHead
-		t := AcknowledgedTail{Incarnation: head.Incarnation, AfterSeq: head.Seq}
+		t := AcknowledgedTail{Incarnation: head.Incarnation, AfterSeq: head.Seq, AfterGeneration: o.rec.Restore.OldHeadGeneration}
 		for _, k := range keys[:i] {
 			if k.pos.Incarnation == head.Incarnation && k.pos.Seq > head.Seq {
 				t.LastSeq = max(t.LastSeq, k.pos.Seq)
 				t.Seqs = append(t.Seqs, k.pos.Seq)
 				t.RevokedEnrolments = append(t.RevokedEnrolments, byKey[k.key].revoked...)
+				t.MaxGeneration = max(t.MaxGeneration, byKey[k.key].maxGen)
 			}
 		}
 		if t.LastSeq > 0 {
@@ -378,18 +382,20 @@ func (l *ObjectLog) surveyPrefix(ctx context.Context, providerUID, pp string, ke
 
 // suffixTails groups the keys after head (the last valid record) into one
 // range per incarnation, with the revocations their valid versions record.
-func suffixTails(head LogPosition, suffix []keyVersions, byKey map[string]tailInfo) []AcknowledgedTail {
+func suffixTails(headRec LogRecord, suffix []keyVersions, byKey map[string]tailInfo) []AcknowledgedTail {
+	head := headRec.Position
 	var out []AcknowledgedTail
 	for _, kv := range suffix {
 		n := len(out)
 		if n == 0 || out[n-1].Incarnation != kv.pos.Incarnation {
-			after := kv.pos.Seq - 1
+			after, afterGen := kv.pos.Seq-1, uint64(0)
 			if kv.pos.Incarnation == head.Incarnation {
-				after = head.Seq
+				after, afterGen = head.Seq, headRec.Generation
 			}
-			out = append(out, AcknowledgedTail{Incarnation: kv.pos.Incarnation, AfterSeq: after})
+			out = append(out, AcknowledgedTail{Incarnation: kv.pos.Incarnation, AfterSeq: after, AfterGeneration: afterGen})
 			n++
 		}
+		out[n-1].MaxGeneration = max(out[n-1].MaxGeneration, byKey[kv.key].maxGen)
 		out[n-1].LastSeq = max(out[n-1].LastSeq, kv.pos.Seq)
 		out[n-1].Seqs = append(out[n-1].Seqs, kv.pos.Seq)
 		out[n-1].RevokedEnrolments = append(out[n-1].RevokedEnrolments, byKey[kv.key].revoked...)
@@ -411,8 +417,12 @@ func mergeTails(a, b []AcknowledgedTail) []AcknowledgedTail {
 			by[t.Incarnation] = &c
 			continue
 		}
+		if t.AfterSeq < cur.AfterSeq {
+			cur.AfterGeneration = t.AfterGeneration
+		}
 		cur.AfterSeq = min(cur.AfterSeq, t.AfterSeq)
 		cur.LastSeq = max(cur.LastSeq, t.LastSeq)
+		cur.MaxGeneration = max(cur.MaxGeneration, t.MaxGeneration)
 		cur.RevokedEnrolments = append(cur.RevokedEnrolments, t.RevokedEnrolments...)
 		cur.Seqs = append(cur.Seqs, t.Seqs...)
 	}

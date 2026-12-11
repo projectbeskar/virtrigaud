@@ -39,11 +39,12 @@ func advance(gen uint64, uid string, verified bool) *grantverify.CeremonyRecord 
 }
 
 // restore is a verified restore record of request uid opening incarnation
-// gen with counter floor floor and old head (oldGen, oldSeq).
-func restore(gen uint64, uid string, floor, oldGen, oldSeq uint64) *grantverify.CeremonyRecord {
+// gen with counter floor floor and old head (oldInc, oldSeq), signed under
+// generation oldInc (no advance since).
+func restore(gen uint64, uid string, floor, oldInc, oldSeq uint64) *grantverify.CeremonyRecord {
 	return &grantverify.CeremonyRecord{Kind: grantverify.CeremonyRestore, Digest: digestFor(fmt.Sprintf("restore %d %s", gen, uid)),
-		ProviderUID: "provider-uid-1", Generation: gen, RequestUID: uid, CounterFloor: floor, OldHeadGeneration: oldGen,
-		OldHeadSeq: oldSeq}
+		ProviderUID: "provider-uid-1", Generation: gen, RequestUID: uid, CounterFloor: floor, OldHeadIncarnation: oldInc,
+		OldHeadSeq: oldSeq, OldHeadGeneration: oldInc}
 }
 
 // digestFor is a 32-byte digest derived from s.
@@ -203,36 +204,45 @@ func TestFencingCeremony_MinGenerationNeverLowered(t *testing.T) {
 	}
 }
 
-// TestFencingCeremony_HostPosition: the host's log position in an older
-// incarnation must lie at or before the restore record's old head, or on a
-// key the record acknowledges exactly; a position in a gap of an
-// acknowledged tail, or past an old head without a tail, refuses the record
-// (EAL_BEHIND), keeping the host's evidence.
+// TestFencingCeremony_HostPosition: the host's log position names the
+// authority generation of the grant that set it, which generation advances
+// moved past the incarnation (incarnation 3, advanced to generations 5 and
+// 6). In the old head's incarnation it must lie at or before the old head by
+// sequence and generation, or on exactly one key an acknowledged tail lists,
+// within the tail's generations; a position past the old head, in a gap of a
+// tail, or at a generation above the record's knowledge refuses the record
+// (EAL_BEHIND), keeping the host's evidence. A position below every
+// incarnation the record names cannot be judged.
 func TestFencingCeremony_HostPosition(t *testing.T) {
-	floor := uint64(4) << 40
-	tail := grantverify.CeremonyTail{Generation: 3, AfterSeq: 10, LastSeq: 13, Seqs: []uint64{11, 13}}
+	const g = 7
+	floor := uint64(g) << 40
+	tail := grantverify.CeremonyTail{Generation: 3, AfterSeq: 10, LastSeq: 13, Seqs: []uint64{11, 13}, AfterGeneration: 5,
+		MaxGeneration: 5}
 	for name, tc := range map[string]struct {
-		seq     uint64
-		oldSeq  uint64
-		tails   []grantverify.CeremonyTail
-		refused bool
+		gen, seq uint64
+		tails    []grantverify.CeremonyTail
+		refused  bool
 	}{
-		"at the old head":            {seq: 10, oldSeq: 10},
-		"before the old head":        {seq: 7, oldSeq: 10},
-		"past the old head, no tail": {seq: 12, oldSeq: 10, refused: true},
-		"on an acknowledged key":     {seq: 13, oldSeq: 10, tails: []grantverify.CeremonyTail{tail}},
-		"in a gap of the tail":       {seq: 12, oldSeq: 10, tails: []grantverify.CeremonyTail{tail}, refused: true},
-		"past the tail":              {seq: 14, oldSeq: 10, tails: []grantverify.CeremonyTail{tail}, refused: true},
+		"at the old head":                    {gen: 5, seq: 10},
+		"before the old head":                {gen: 4, seq: 7},
+		"past the old head, no tail":         {gen: 5, seq: 12, refused: true},
+		"on an acknowledged key":             {gen: 5, seq: 13, tails: []grantverify.CeremonyTail{tail}},
+		"in a gap of the tail":               {gen: 5, seq: 12, tails: []grantverify.CeremonyTail{tail}, refused: true},
+		"past the tail":                      {gen: 5, seq: 14, tails: []grantverify.CeremonyTail{tail}, refused: true},
+		"an acknowledged key, a later gen":   {gen: 6, seq: 13, tails: []grantverify.CeremonyTail{tail}, refused: true},
+		"before the old head, a later gen":   {gen: 6, seq: 10, refused: true},
+		"an older incarnation than the head": {gen: 2, seq: 50},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, c := fencingHarness(t)
-			atGeneration(t, h, c, 3, tc.seq)
-			r := restore(4, "req-r", floor, 3, tc.oldSeq)
+			atGeneration(t, h, c, tc.gen, tc.seq)
+			r := restore(g, "req-r", floor, 3, 10)
+			r.OldHeadGeneration = 5
 			r.Tails = tc.tails
-			_, err := activate(t, h, c, withCeremony(grant(h, floor+1, holderOf(2), 4, 2), r))
+			_, err := activate(t, h, c, withCeremony(grant(h, floor+1, holderOf(2), g, 2), r))
 			if tc.refused {
 				wantFencingRefusal(t, err, opstore.ReasonEALBehind)
-				if st := fencingState(t, h); st.EALPosition.Seq != tc.seq || st.MinGeneration != 3 {
+				if st := fencingState(t, h); st.EALPosition.Seq != tc.seq || st.MinGeneration != tc.gen {
 					t.Fatalf("a refused record changed the state: %+v", st)
 				}
 				return

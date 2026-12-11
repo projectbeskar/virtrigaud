@@ -343,6 +343,48 @@ func TestRestore_TailJamAcknowledgedExactly(t *testing.T) {
 	require.ErrorIs(t, err, ErrLogJammed, "a key that appears later in the gap is not acknowledged")
 }
 
+// A restore of a log that took a generation advance inside its incarnation:
+// a first ceremony restores ch and advances the other Provider's log to
+// generation 2 inside incarnation 1; then the other log jams and a second
+// ceremony restores it at generation 3. Its restore record names the old
+// head's authority generation (2, not its incarnation 1), and its
+// acknowledged tail the generation of the head it follows, so hosts can
+// judge positions whose generation is past the incarnation (guard
+// fencing-restore-old-head-generation).
+func TestRestore_OldHeadGenerationAfterAdvance(t *testing.T) {
+	ctx := context.Background()
+	f := newRestoreFixture(t)
+	uid, other := string(f.provider.UID), string(f.other.UID)
+	f.log.srv.PutDeleteMarker(f.log.key(uid, floorOf(t, f.admin, f.ns, uid).applied.Next()))
+	first := f.runToAwaitingIssuer(nil)
+	f.principal(first, 2)
+	require.NoError(t, f.reconcile(first))
+	require.Equal(t, infrav1alpha1.PhaseCompleted, f.get(first).Status.Phase)
+	require.NoError(t, renew(ctx, f.lock))
+	requireEpoch(t, f.auth, other)
+
+	head := floorOf(t, f.admin, f.ns, other).applied
+	require.Equal(t, uint64(1), head.Incarnation, "the other log advanced inside incarnation 1")
+	f.log.srv.PutDeleteMarker(f.log.key(other, head.Next()))
+	requireHeld(t, f.auth, other, HeldLogJammed)
+	second := f.runToAwaitingIssuer(func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Spec.ProviderRef.Name, r.Spec.ProviderUID = f.other.Name, other
+	})
+	require.Equal(t, int64(3), second.Status.Generation.Proposed)
+	f.principal(second, 3)
+	require.NoError(t, f.reconcile(second))
+	require.Equal(t, infrav1alpha1.PhaseCompleted, f.get(second).Status.Phase, "%+v", execCondition(f.get(second)))
+
+	blob, err := f.olog.CeremonyRecord(ctx, other, 3, LogPosition{})
+	require.NoError(t, err)
+	r := openCeremony(t, f, blob)
+	require.NotNil(t, r.Restore)
+	assert.Equal(t, head, r.Restore.OldHead)
+	assert.Equal(t, uint64(2), r.Restore.OldHeadGeneration, "the old head was signed under generation 2, past its incarnation")
+	require.Len(t, r.Restore.AcknowledgedTails, 1)
+	assert.Equal(t, uint64(2), r.Restore.AcknowledgedTails[0].AfterGeneration)
+}
+
 // openCeremony verifies blob as a stored record of the fixture's log and
 // returns it.
 func openCeremony(t *testing.T, f *restoreFixture, blob []byte) LogRecord {

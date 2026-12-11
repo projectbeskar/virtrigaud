@@ -107,6 +107,12 @@ type CeremonyTail struct {
 	LastSeq uint64
 	// Seqs are exactly the keys acknowledged, ascending, the last LastSeq.
 	Seqs []uint64
+	// AfterGeneration is the authority generation of the record at
+	// AfterSeq (0: not known).
+	AfterGeneration uint64
+	// MaxGeneration is the highest authority generation a valid record in
+	// the range was signed under (0: none read).
+	MaxGeneration uint64
 	// RevokedEnrolmentIDs are the valid revocations found there.
 	RevokedEnrolmentIDs [][]byte
 }
@@ -130,10 +136,13 @@ type CeremonyRecord struct {
 	VerifiedCurrent bool
 	// CounterFloor is a restore record's counter floor (0 for an advance).
 	CounterFloor uint64
-	// OldHeadGeneration and OldHeadSeq are a restore record's old head: the
-	// last record of the incarnation the new one chains to (0 for an
-	// advance).
-	OldHeadGeneration, OldHeadSeq uint64
+	// OldHeadIncarnation and OldHeadSeq are a restore record's old head:
+	// the position of the last record of the incarnation the new one chains
+	// to (0 for an advance).
+	OldHeadIncarnation, OldHeadSeq uint64
+	// OldHeadGeneration is the authority generation the old head record was
+	// signed under, at least OldHeadIncarnation (0 for an advance).
+	OldHeadGeneration uint64
 	// Tails are a restore record's acknowledged tails.
 	Tails []CeremonyTail
 }
@@ -305,6 +314,9 @@ func ceremonyRestoreOf(m *providerv1.EALRecord, g uint64, out *CeremonyRecord) *
 		return mismatch(RuleCeremonyRecord, "the restore record's old head is not in an older incarnation")
 	case p.GetCounterFloor() < g<<CeremonyCounterRegionShift || p.GetCounterFloor() >= (g+1)<<CeremonyCounterRegionShift-1:
 		return mismatch(RuleCeremonyRecord, "the restore record's counter floor is outside generation %d's counter region", g)
+	case (p.GetOldHeadGeneration() < p.GetOldHead().GetGeneration() || p.GetOldHeadGeneration() >= g) &&
+		!mutationOff(guardCeremonyOldHeadGeneration):
+		return mismatch(RuleCeremonyRecord, "the restore record does not name its old head's authority generation")
 	}
 	tails, r := ceremonyTailsOf(p.GetAcknowledgedTails(), g)
 	if r != nil {
@@ -312,7 +324,8 @@ func ceremonyRestoreOf(m *providerv1.EALRecord, g uint64, out *CeremonyRecord) *
 	}
 	out.Kind, out.RequestUID, out.VerifiedCurrent = CeremonyRestore, m.GetRequestUid(), p.GetVerifiedCurrent()
 	out.CounterFloor, out.Tails = p.GetCounterFloor(), tails
-	out.OldHeadGeneration, out.OldHeadSeq = p.GetOldHead().GetGeneration(), p.GetOldHead().GetSeq()
+	out.OldHeadIncarnation, out.OldHeadSeq = p.GetOldHead().GetGeneration(), p.GetOldHead().GetSeq()
+	out.OldHeadGeneration = p.GetOldHeadGeneration()
 	return nil
 }
 
@@ -335,6 +348,9 @@ func ceremonyTailsOf(ms []*providerv1.EALAcknowledgedTail, g uint64) ([]Ceremony
 			return nil, mismatch(RuleCeremonyRecord, "an acknowledged tail lists too many keys or revocations")
 		case m.GetLastSeq() <= m.GetAfterSeq() && !mutationOff(guardCeremonyTailExact):
 			return nil, mismatch(RuleCeremonyRecord, "an acknowledged tail's range is empty")
+		case (m.GetAfterGeneration() != 0 && m.GetAfterGeneration() < m.GetGeneration()) || m.GetAfterGeneration() >= g ||
+			(m.GetMaxGeneration() != 0 && m.GetMaxGeneration() < m.GetGeneration()) || m.GetMaxGeneration() >= g:
+			return nil, mismatch(RuleCeremonyRecord, "an acknowledged tail's generations are outside its incarnation's")
 		}
 		if !mutationOff(guardCeremonyTailExact) {
 			if n := len(seqs); n == 0 || seqs[0] <= m.GetAfterSeq() || seqs[n-1] != m.GetLastSeq() {
@@ -351,7 +367,8 @@ func ceremonyTailsOf(ms []*providerv1.EALAcknowledgedTail, g uint64) ([]Ceremony
 				return nil, mismatch(RuleCeremonyRecord, "an acknowledged tail's revocations are not distinct enrolment ids in order")
 			}
 		}
-		t := CeremonyTail{Generation: m.GetGeneration(), AfterSeq: m.GetAfterSeq(), LastSeq: m.GetLastSeq(), Seqs: slices.Clone(seqs)}
+		t := CeremonyTail{Generation: m.GetGeneration(), AfterSeq: m.GetAfterSeq(), LastSeq: m.GetLastSeq(), Seqs: slices.Clone(seqs),
+			AfterGeneration: m.GetAfterGeneration(), MaxGeneration: m.GetMaxGeneration()}
 		for _, id := range ids {
 			t.RevokedEnrolmentIDs = append(t.RevokedEnrolmentIDs, bytes.Clone(id))
 		}

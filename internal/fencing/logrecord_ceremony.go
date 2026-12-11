@@ -165,6 +165,9 @@ func checkRestore(r IncarnationRestore, pos LogPosition) error {
 	if r.OldHead.IsZero() || r.OldHead.Seq == 0 || r.OldHead.Incarnation >= pos.Incarnation {
 		return fmt.Errorf("%w: a restore record whose old head is not in an older incarnation", errRecordInvalid)
 	}
+	if r.OldHeadGeneration != 0 && (r.OldHeadGeneration < r.OldHead.Incarnation || r.OldHeadGeneration >= pos.Incarnation) {
+		return fmt.Errorf("%w: a restore record whose old head generation is outside its incarnation's", errRecordInvalid)
+	}
 	if (r.CounterFloor == 0 || r.CounterFloor < pos.Incarnation<<regionShift || r.CounterFloor >= (pos.Incarnation+1)<<regionShift-1) &&
 		!mutationOff(guardRestoreCounterRegion) {
 		return fmt.Errorf("%w: a restore record whose counter floor is outside the new generation's counter region", errRecordInvalid)
@@ -198,6 +201,10 @@ func checkAckTails(tails []AcknowledgedTail, pos LogPosition) error {
 			(i > 0 && tails[i-1].Incarnation >= t.Incarnation) {
 			return fmt.Errorf("%w: a restore record's acknowledged tails are not ranges of older incarnations in order", errRecordInvalid)
 		}
+		if (t.AfterGeneration != 0 && t.AfterGeneration < t.Incarnation) || t.AfterGeneration >= pos.Incarnation ||
+			(t.MaxGeneration != 0 && t.MaxGeneration < t.Incarnation) || t.MaxGeneration >= pos.Incarnation {
+			return fmt.Errorf("%w: an acknowledged tail's generations are outside its incarnation's", errRecordInvalid)
+		}
 		if len(t.RevokedEnrolments) > maxTailRevocations || len(t.Seqs) > maxTailRevocations {
 			return fmt.Errorf("%w: an acknowledged tail carries too many revocations or keys", errRecordInvalid)
 		}
@@ -224,7 +231,7 @@ func tailMessages(tails []AcknowledgedTail) ([]*providerv1.EALAcknowledgedTail, 
 	out := make([]*providerv1.EALAcknowledgedTail, 0, len(tails))
 	for _, t := range tails {
 		m := &providerv1.EALAcknowledgedTail{Generation: t.Incarnation, AfterSeq: t.AfterSeq, LastSeq: t.LastSeq,
-			Seqs: slices.Clone(t.Seqs)}
+			Seqs: slices.Clone(t.Seqs), AfterGeneration: t.AfterGeneration, MaxGeneration: t.MaxGeneration}
 		for _, id := range t.RevokedEnrolments {
 			b, err := decodeHexID("revoked enrolment id", id)
 			if err != nil {
@@ -242,7 +249,7 @@ func tailsOf(ms []*providerv1.EALAcknowledgedTail) []AcknowledgedTail {
 	var out []AcknowledgedTail
 	for _, m := range ms {
 		t := AcknowledgedTail{Incarnation: m.GetGeneration(), AfterSeq: m.GetAfterSeq(), LastSeq: m.GetLastSeq(),
-			Seqs: slices.Clone(m.GetSeqs())}
+			Seqs: slices.Clone(m.GetSeqs()), AfterGeneration: m.GetAfterGeneration(), MaxGeneration: m.GetMaxGeneration()}
 		for _, b := range m.GetRevokedEnrolmentIds() {
 			t.RevokedEnrolments = append(t.RevokedEnrolments, hex.EncodeToString(b))
 		}
@@ -281,8 +288,9 @@ func restoreMessage(r IncarnationRestore, pos LogPosition) (*providerv1.Authorit
 	}
 	return &providerv1.AuthorityRestore{
 		Action: r.Action, CounterFloor: r.CounterFloor, VerifiedCurrent: r.VerifiedCurrent,
-		OldHead:       &providerv1.EALPosition{Generation: r.OldHead.Incarnation, Seq: r.OldHead.Seq},
-		ExcludedHosts: slices.Clone(r.ExcludedHosts), IssuerCertDigest: d, AcknowledgedTails: tails,
+		OldHead:           &providerv1.EALPosition{Generation: r.OldHead.Incarnation, Seq: r.OldHead.Seq},
+		OldHeadGeneration: r.OldHeadGeneration,
+		ExcludedHosts:     slices.Clone(r.ExcludedHosts), IssuerCertDigest: d, AcknowledgedTails: tails,
 	}, nil
 }
 
@@ -298,8 +306,9 @@ func restoreOf(m *providerv1.EALRecord, pos LogPosition) (*IncarnationRestore, e
 	}
 	r := &IncarnationRestore{
 		Action: p.GetAction(), CounterFloor: p.GetCounterFloor(), VerifiedCurrent: p.GetVerifiedCurrent(),
-		OldHead:       LogPosition{Incarnation: p.GetOldHead().GetGeneration(), Seq: p.GetOldHead().GetSeq()},
-		ExcludedHosts: slices.Clone(p.GetExcludedHosts()), IssuerCertDigest: hex.EncodeToString(p.GetIssuerCertDigest()),
+		OldHead:           LogPosition{Incarnation: p.GetOldHead().GetGeneration(), Seq: p.GetOldHead().GetSeq()},
+		OldHeadGeneration: p.GetOldHeadGeneration(),
+		ExcludedHosts:     slices.Clone(p.GetExcludedHosts()), IssuerCertDigest: hex.EncodeToString(p.GetIssuerCertDigest()),
 		Request: *c, AcknowledgedTails: tailsOf(p.GetAcknowledgedTails()),
 	}
 	if err := checkRestore(*r, pos); err != nil {

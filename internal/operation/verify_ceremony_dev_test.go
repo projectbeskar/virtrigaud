@@ -73,9 +73,10 @@ func restoreRecord(pki *testPKI) *providerv1.EALRecord {
 		AuthorityGeneration: g, TermNonce: bytesOf(3, 16), RequestUid: "req-restore", SpecDigest: bytesOf(4, 32),
 		Payload: &providerv1.EALRecord_AuthorityRestore{AuthorityRestore: &providerv1.AuthorityRestore{
 			Action: "authority_restore", CounterFloor: g<<40 + 5, OldHead: &providerv1.EALPosition{Generation: 3, Seq: 10},
-			IssuerCertDigest: bytesOf(5, 32),
+			OldHeadGeneration: 5,
+			IssuerCertDigest:  bytesOf(5, 32),
 			AcknowledgedTails: []*providerv1.EALAcknowledgedTail{{Generation: 3, AfterSeq: 10, LastSeq: 13, Seqs: []uint64{11, 13},
-				RevokedEnrolmentIds: [][]byte{bytesOf(6, 16)}}},
+				RevokedEnrolmentIds: [][]byte{bytesOf(6, 16)}, AfterGeneration: 5, MaxGeneration: 5}},
 		}}}
 }
 
@@ -152,6 +153,11 @@ func TestCeremonyRecord_Verifies(t *testing.T) {
 	require.Len(t, c.Tails, 1)
 	assert.Equal(t, []uint64{11, 13}, c.Tails[0].Seqs)
 	assert.Equal(t, [][]byte{bytesOf(6, 16)}, c.Tails[0].RevokedEnrolmentIDs)
+	assert.Equal(t, uint64(3), c.OldHeadIncarnation)
+	assert.Equal(t, uint64(10), c.OldHeadSeq)
+	assert.Equal(t, uint64(5), c.OldHeadGeneration, "the old head's authority generation, past its incarnation")
+	assert.Equal(t, uint64(5), c.Tails[0].AfterGeneration)
+	assert.Equal(t, uint64(5), c.Tails[0].MaxGeneration)
 
 	adv := seal(t, pki, advanceRecord(pki))
 	got, err = v.VerifyAuthority(attest, ceremonyAttest(t, pki, adv, digestOf(adv)), nil)
@@ -254,7 +260,17 @@ func TestCeremonyRecord_Refusals(t *testing.T) {
 		"an old head in the same incarnation": func(m *providerv1.EALRecord) {
 			m.GetAuthorityRestore().OldHead.Generation = ceremonyGen
 		},
-		"no request": func(m *providerv1.EALRecord) { m.RequestUid = "" },
+		"no request":             func(m *providerv1.EALRecord) { m.RequestUid = "" },
+		"no old head generation": func(m *providerv1.EALRecord) { m.GetAuthorityRestore().OldHeadGeneration = 0 },
+		"an old head generation below its incarnation": func(m *providerv1.EALRecord) {
+			m.GetAuthorityRestore().OldHeadGeneration = 2
+		},
+		"an old head generation at the new one": func(m *providerv1.EALRecord) {
+			m.GetAuthorityRestore().OldHeadGeneration = ceremonyGen
+		},
+		"a tail generation at the new one": func(m *providerv1.EALRecord) {
+			m.GetAuthorityRestore().GetAcknowledgedTails()[0].MaxGeneration = ceremonyGen
+		},
 		"a reservation": func(m *providerv1.EALRecord) {
 			m.Kind, m.Payload = providerv1.EALRecordKind_EAL_RECORD_KIND_RESERVE, nil
 		},

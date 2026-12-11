@@ -548,6 +548,11 @@ const (
 	// restore record's old head, in an incarnation it does not acknowledge
 	// exactly, refuses the record.
 	CeremonyHostPosition Name = "ceremony-host-position"
+	// CeremonyPositionGeneration: a host position across a restore is
+	// judged by the incarnation its authority generation lies in and against
+	// the generations the record names, never by reading its generation as
+	// an incarnation.
+	CeremonyPositionGeneration Name = "ceremony-position-generation"
 	// GenerationEveryGrant: an operation, ledger mark or retirement grant of a
 	// fencing-mode enrolment passes the minimum generation and its jump
 	// bound too, not only an activation.
@@ -1518,7 +1523,7 @@ func All() []Name {
 		StorageHeldBindingCreated, StorageFoldAllHolds, StorageFoldReferencedKept, StorageFoldSkipsBadRecords,
 		StoragePutOpOwnerMatch,
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
-		GenerationJumpBound, CeremonyGenerationBound, CeremonyEpochBound, CeremonyReplay, CeremonyConsumed, CeremonyHostPosition,
+		GenerationJumpBound, CeremonyGenerationBound, CeremonyEpochBound, CeremonyReplay, CeremonyConsumed, CeremonyHostPosition, CeremonyPositionGeneration,
 		GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 		ClockFloorVerifyAtFeff, ClockFloorDerate, ClockFloorTickNoRebase, ClockFloorNoWallRaise, ClockCatchUpFresh, ClockCatchUpAgree,

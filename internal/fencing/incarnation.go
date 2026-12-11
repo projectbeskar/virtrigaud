@@ -496,6 +496,9 @@ func (a *Authority) checkOpen(v view, head LogRecord, r IncarnationRestore, g ui
 	}
 	out := r
 	out.OldHead = head.Position
+	if !mutationOff(guardRestoreOldHeadGeneration) {
+		out.OldHeadGeneration = head.Generation
+	}
 	out.ExcludedHosts = append([]string(nil), r.ExcludedHosts...)
 	out.Request.Approvals = append([]LogApproval(nil), r.Request.Approvals...)
 	out.AcknowledgedTails = nil

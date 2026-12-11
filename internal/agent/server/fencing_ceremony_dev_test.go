@@ -74,7 +74,8 @@ func restoreRecordFor(e *authEnv, g, oldSeq uint64) *providerv1.EALRecord {
 		RequestUid: "req-restore", SpecDigest: make([]byte, 32),
 		Payload: &providerv1.EALRecord_AuthorityRestore{AuthorityRestore: &providerv1.AuthorityRestore{
 			Action: "authority_restore", CounterFloor: g << 40, OldHead: &providerv1.EALPosition{Generation: 1, Seq: oldSeq},
-			IssuerCertDigest: make([]byte, 32)}}}
+			OldHeadGeneration: 1,
+			IssuerCertDigest:  make([]byte, 32)}}}
 }
 
 // ceremonyAttest re-attests the host with a version 3 attestation at
