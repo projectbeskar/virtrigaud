@@ -474,7 +474,7 @@ func TestReset_ExpiryAbandons(t *testing.T) {
 	require.NoError(t, f.reconcile(late))
 	late = f.get(late)
 	assert.Equal(t, infrav1alpha1.PhaseExpired, late.Status.Phase, "%+v", execCondition(late))
-	assert.Nil(t, f.batchIn(other), "no batch opens for it")
+	assert.Equal(t, 1, f.kinds(other)[LogRecordGenerationBatchOpen], "no batch opens for it (only the first, abandoned)")
 }
 
 // The refusals before a request is consumed: a host of another Provider, a
