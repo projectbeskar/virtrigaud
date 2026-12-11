@@ -43,8 +43,12 @@ package profile
 //	   written)
 //	5  the firmware (an asset): opened by the launcher from its compiled
 //	   path and checked against the pinned digest, never supplied by the
-//	   agent; vm.create names that same path, and Landlock lets the VMM read
-//	   that file (the rule is keyed on the verified file) and no other
+//	   agent. The VMM does not read this descriptor: vm.create names the
+//	   same compiled path and the VMM opens it again. The Landlock rule is
+//	   keyed on the verified file (its inode), so that open succeeds only
+//	   while the path still names the verified file, and no other firmware
+//	   can be read; the file and its parents are root's, so only root can
+//	   change it in place
 //
 // The VMM also opens /dev/kvm read-write and /dev/urandom read-only (the
 // entropy device) by path: those are its only Landlock path rules. The two

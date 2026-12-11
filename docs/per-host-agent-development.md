@@ -4312,7 +4312,8 @@ received descriptor, which shares its open file description with the
 agent's copy, only past every check and right before the start, so a
 refused SPAWN leaves the agent's listener as it was), 4 the VM's binding directory
 (read-only), and 5 the firmware, which the launcher opens itself (an asset,
-below).
+below). The VMM does not read descriptor 5: it opens the firmware again by
+the path `vm.create` names.
 
 **Arguments.** The VM is configured through the API (`vm.create`, then
 `vm.boot`): the command line is only
@@ -4339,8 +4340,10 @@ and `RLIMIT_AS` the guest memory plus 4 GiB; no CPU limit. The leaf's
 **Landlock.** Required. Read and write of existing files beneath the
 binding directory (the VMM opens the disks and the seed by path; their ACL
 entries for the VM uid decide which may be written), read of the firmware
-(the rule is keyed on the file the launcher verified, so `vm.create` must
-name that path), and two paths: `/dev/kvm` (read, write and, on ABI 5 and
+(the rule is keyed on the file the launcher verified, its inode, so the
+VMM's own open of the path `vm.create` names succeeds only while that path
+still names the verified file: a file put in its place is refused, and the
+file and its parents are root's, so only root can change it in place), and two paths: `/dev/kvm` (read, write and, on ABI 5 and
 later, device ioctls) and `/dev/urandom` (read, the entropy device). No rule
 lets anything be created, removed, renamed, linked, truncated, listed or
 executed beyond the workload, so the VM uid has no writable location at all

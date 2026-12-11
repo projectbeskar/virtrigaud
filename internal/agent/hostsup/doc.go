@@ -112,8 +112,10 @@ limitations under the License.
 //
 //  7. vm.create through the API socket: cpus (boot = the vCPUs), memory
 //     (size = the memory MiB << 20), payload.firmware =
-//     profile.CloudHypervisorFirmwarePath (the launcher verified that file;
-//     Landlock lets the VMM read it and no other firmware), disks by path
+//     profile.CloudHypervisorFirmwarePath, which the VMM opens again by path
+//     (not through the launcher's descriptor): Landlock's rule is keyed on
+//     the file the launcher verified, so the open succeeds only while the
+//     path still names that file, and no other firmware is readable), disks by path
 //     inside the binding directory (the root disk raw read-write, data disks
 //     raw read-write, the seed raw readonly; image_type raw; io_uring and
 //     asynchronous I/O may be disabled, the filter denies them anyway),
