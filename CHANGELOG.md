@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Why
 This is the executor below the agent's operation store that turns a verified Create into a running Cloud Hypervisor VM on real storage, the step before the first real VM. It stays fail-closed until the host helpers' VMM implementation is wired to its interface.
 
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 12:00] - VM leaves bound to durable VM uids, long-lived Cloud Hypervisor VMM spawns and the cloud-hypervisor launcher profile (development builds only)
 **Author:** @wrkode (William Rizzo)
 
