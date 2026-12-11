@@ -553,10 +553,20 @@ answers from its own operation store, read-only:
   holds the VirtualMachine (`RestorePending`) rather than create a second VM.
 - An answer carries at most 16 VMs. Two candidates already hold the
   VirtualMachine, so a longer list cut to 16 gives the same result.
-- The agent refuses the listing, and never answers it empty, while its store
-  is quarantined (`QUARANTINED`), cannot be read (`Unavailable`), or its active
-  enrolment is of another Provider than its certificate names
-  (`UNATTESTED`, cause `enrolment_mismatch`).
+- The agent answers only while it is `READY` and from a store that would
+  admit operations. Otherwise it refuses the listing, and never answers it
+  empty:
+  - `QUARANTINED` while its store is quarantined;
+  - `UNATTESTED` while it is not ready, with the cause the readiness gate
+    names (`awaiting_attestation` until the manager attests it,
+    `freeze_incomplete`, a clock floor cause), or `store_not_ready` while its
+    store has not established continuity or recovered;
+  - `UNATTESTED` with cause `enrolment_mismatch` while its active enrolment is
+    of another Provider than its certificate names;
+  - `Unavailable` when its store cannot be read.
+
+  The store checks its own state before and after it reads, so a
+  quarantine that lands while the listing runs voids the answer.
 - A filter with one field, or with a namespace or name Kubernetes would not
   admit, is `InvalidArgument`. An unfiltered listing is `Unimplemented`.
 
@@ -567,14 +577,26 @@ margin for the answer. The Provider merges the answers:
 | A host | Becomes |
 |--------|---------|
 | answered with `owner_filter_applied` | its VMs, each tagged with the host the Provider asked (whatever `host_id` the agent's answer names), at most 16 |
-| could not be reached, has its breaker open, did not answer in time, or refused or failed the listing | named in `unreachable_host_ids`: unknown, never empty, never left out |
-| answered `Unimplemented`, or without `owner_filter_applied` (its agent predates the filter) | the **whole** answer is returned without `owner_filter_applied` and with no VMs, so the manager holds the VM with `ProviderLacksListOwnerFilter` until that agent is upgraded |
+| could not be reached for a transient transport reason: no connection within the connect timeout, no answer within its deadline (`AgentTimeout`), or its breaker is open | named in `unreachable_host_ids`: unknown, never empty, never left out |
+| answered a refusal (`QUARANTINED`, `UNATTESTED` with any cause, `enrolment_mismatch` included, a store it cannot read, any other error), could not be asked for a lasting reason (its `Hello` failed, its API version is outside the window, a certificate was refused, it left the inventory), or was not reached before the listing's budget ran out | the **whole** listing fails: `Unavailable` with `HOST_UNAVAILABLE`, cause `HostCannotList`, the first such host under the `host` key and every such host (up to 8) with its cause in the message |
+| answered `Unimplemented`, or without `owner_filter_applied` (its agent predates the filter) | the **whole** answer is returned without `owner_filter_applied` and with no VMs, so the manager holds the VM with `ProviderLacksListOwnerFilter` until that agent is upgraded; this takes precedence over a failed host |
 
-The manager treats a host in `unreachable_host_ids` as the contract says: the
-VM proceeds on what the hosts that answered report, and a VM whose restore
-marker names another UID is held anyway (see the
+A failed listing holds the VM with `UniquenessCheckFailed`, retried with the
+manager's backoff, until every host can answer: a host that answers but
+cannot vouch for its records never lets the VM proceed. An agent's answer to
+a listing never counts toward the host's breaker, so these refusals do not
+make the host unroutable for the calls that clear them (an attestation, for
+one).
+
+A host in `unreachable_host_ids` is treated as the contract says: the VM
+proceeds on what the hosts that answered report, and a VM whose restore
+marker names another UID is held anyway. **Every host of this Provider is
+host-local** (each agent keeps its VMs on its own storage), so the residual
+applies to every host: a VM that exists only on a host that is transiently
+unreachable at the moment of the check is not seen, and a second VM for the
+same VirtualMachine can be created on another host. See the
 [clustered restore](clustered-restore.md#the-pre-schedule-uniqueness-check-r4)
-page for the residual).
+page.
 
 At most 4 owner-filtered listings run at once in one Provider. A listing that
 gets no slot within 5 seconds fails closed with `ResourceExhausted`; the
@@ -601,7 +623,9 @@ silent on an open connection), unless the caller gave up;
 or an answer of `Unavailable` without a reason of the agent contract. An
 answer with such a reason (`UNATTESTED`, `VM_BUSY`, `UNKNOWN_TO_AGENT`, the
 grant refusals and the other reasons in `contracts.PartAReasons`) and every
-other answer never count. An open breaker answers `HOST_UNAVAILABLE` (cause
+other answer never count. An agent's answer to an owner-filtered `ListVMs`
+never counts, whatever it is (see [Owner-filtered ListVMs](#owner-filtered-listvms)).
+An open breaker answers `HOST_UNAVAILABLE` (cause
 `BreakerOpen`) for its host only, without dialing; `ListHosts` reports the
 host `NOT_READY`.
 

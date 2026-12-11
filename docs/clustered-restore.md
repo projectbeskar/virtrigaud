@@ -128,7 +128,14 @@ A follow-up (ADR-0007, A6.2 follow-ups) makes R4 match by stamp.
 each host's agent answers from its own operation store instead of domain
 names: its candidates are the VMs whose recorded owner (written when their
 `Create` was accepted) is the VM's namespace and name. A VM record that names
-no owner counts as a candidate whose stamp cannot be read. See
+no owner counts as a candidate whose stamp cannot be read. A host that
+answers but cannot vouch for its records (its agent is quarantined, not
+attested or not ready, enrolled with another Provider, or cannot read its
+store), or that cannot be asked for a lasting reason, fails the whole check,
+and the VM is held with `UniquenessCheckFailed`. Only a host that is
+transiently unreachable (no connection, a timeout, an open breaker) is
+skipped as described below. Every host of this Provider is host-local, so
+the residual below applies to every host. See
 [Owner-filtered ListVMs](clustered-agent-provider-development.md#owner-filtered-listvms).
 
 **Hosts that could not be checked** (unreachable, draining, past their

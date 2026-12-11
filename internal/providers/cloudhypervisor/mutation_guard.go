@@ -43,6 +43,10 @@ const (
 	// tagged with the host the Provider asked, not the host its answer
 	// names.
 	guardOwnerListHostStamped mutationGuard = "owner-list-host-stamped"
+	// guardOwnerListDefiniteFails: a host that answered a refusal, or was
+	// not reached for a lasting reason, fails the whole owner-filtered
+	// listing instead of being reported unreachable.
+	guardOwnerListDefiniteFails mutationGuard = "owner-list-definite-fails"
 	// guardOwnerListRefusalNotCounted: an agent's answer to an
 	// owner-filtered listing never counts toward the host's breaker.
 	guardOwnerListRefusalNotCounted mutationGuard = "owner-list-refusal-not-counted"
@@ -51,5 +55,5 @@ const (
 // mutationGuards lists every Provider mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardLeaseGateFencingOnly, guardOwnerListUnreachableReported, guardOwnerListAllHostsFilter,
-		guardOwnerListHostStamped, guardOwnerListRefusalNotCounted}
+		guardOwnerListHostStamped, guardOwnerListDefiniteFails, guardOwnerListRefusalNotCounted}
 }

@@ -19,6 +19,7 @@ limitations under the License.
 package cloudhypervisor
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"testing"
@@ -26,12 +27,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	"github.com/projectbeskar/virtrigaud/internal/resilience"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -127,21 +131,127 @@ func TestOwnerList_HostDownIsUnreachable(t *testing.T) {
 	assert.Equal(t, []string{"host-a/uid-1"}, vmKeys(resp.GetVms()), "nothing is invented for the host that did not answer")
 }
 
-// TestOwnerList_FailedListingIsUnreachable: a host whose agent fails the
-// listing (its store cannot be read, or it refuses) is unreachable, not
-// empty.
-func TestOwnerList_FailedListingIsUnreachable(t *testing.T) {
+// requireCannotList requires err to be the failure of the whole listing
+// naming host.
+func requireCannotList(t *testing.T, err error, host string) {
+	t.Helper()
+	requireHostUnavailable(t, err, CauseHostCannotList)
+	info, _ := errorInfo(err, contracts.HostUnavailableReason)
+	assert.Equal(t, host, info.GetMetadata()[contracts.HostUnavailableHostKey])
+}
+
+// agentRefusal is an agent's refusal with reason (and cause) in the agent
+// contract's domain.
+func agentRefusal(code codes.Code, reason, cause string) error {
+	st := status.New(code, "refused")
+	md := map[string]string{}
+	if cause != "" {
+		md[server.MetadataCause] = cause
+	}
+	withInfo, err := st.WithDetails(&errdetails.ErrorInfo{Reason: reason, Domain: server.ErrorInfoDomain, Metadata: md})
+	if err != nil {
+		return st.Err()
+	}
+	return withInfo.Err()
+}
+
+// TestOwnerList_AgentRefusalFailsTheListing: a host whose agent answered a
+// refusal cannot vouch for its records, so the whole listing fails
+// (HOST_UNAVAILABLE, cause HostCannotList) instead of reporting the host
+// unreachable; the refusals never open the host's breaker.
+func TestOwnerList_AgentRefusalFailsTheListing(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"quarantined":          agentRefusal(codes.FailedPrecondition, opstore.ReasonQuarantined, ""),
+		"enrolment mismatch":   agentRefusal(codes.Unavailable, opstore.ReasonUnattested, server.CauseEnrolmentMismatch),
+		"awaiting attestation": agentRefusal(codes.Unavailable, opstore.ReasonUnattested, server.CauseAwaitingAttestation),
+		"store not ready":      agentRefusal(codes.Unavailable, opstore.ReasonUnattested, server.CauseStoreNotReady),
+		"store unreadable":     status.Error(codes.Unavailable, "the host's operation store cannot be read"),
+		"internal":             status.Error(codes.Internal, "boom"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPKI(t)
+			a := newFakeAgent(t, p, "host-a", fakeAgentOptions{})
+			b := newFakeAgent(t, p, "host-b", fakeAgentOptions{})
+			answersList(a, &providerv1.ListVMsResponse{OwnerFilterApplied: true}, nil)
+			answersList(b, nil, refusal)
+			prov := newProvider(t, p, Options{Breaker: &resilience.Config{FailureThreshold: 2, ResetTimeout: time.Hour, HalfOpenMaxCalls: 1}}, a, b)
+			client := providerv1.NewProviderClient(served(t, prov))
+			for i := 0; i < 3; i++ {
+				_, err := client.ListVMs(ctx(t), ownerFilter)
+				requireCannotList(t, err, "host-b")
+			}
+			e, ok := prov.pool.get("host-b")
+			require.True(t, ok)
+			assert.Equal(t, resilience.StateClosed, e.breaker.GetState(), "an agent's refusal of a listing never opens its breaker")
+		})
+	}
+}
+
+// TestOwnerList_LastingHostFailureFailsTheListing: a host that cannot be
+// asked for a lasting reason (an agent API version outside the window, a
+// refused Provider certificate) fails the whole listing.
+func TestOwnerList_LastingHostFailureFailsTheListing(t *testing.T) {
+	t.Run("agent version too old", func(t *testing.T) {
+		p := newPKI(t)
+		a := newFakeAgent(t, p, "host-a", fakeAgentOptions{})
+		answersList(a, &providerv1.ListVMsResponse{OwnerFilterApplied: true}, nil)
+		a.apiVersion.Store(APIVersion - 2)
+		client := providerv1.NewProviderClient(served(t, newProvider(t, p, Options{}, a)))
+		_, err := client.ListVMs(ctx(t), ownerFilter)
+		requireCannotList(t, err, "host-a")
+	})
+	t.Run("Provider certificate refused", func(t *testing.T) {
+		p := newPKI(t)
+		a := newFakeAgent(t, p, "host-a", fakeAgentOptions{refuseClient: true})
+		client := providerv1.NewProviderClient(served(t, newProvider(t, p, Options{}, a)))
+		_, err := client.ListVMs(ctx(t), ownerFilter)
+		requireCannotList(t, err, "host-a")
+	})
+}
+
+// TestOwnerList_BudgetRunOutFailsTheListing: a host the listing's own
+// budget did not reach fails the whole listing; it is never reported merely
+// unreachable.
+func TestOwnerList_BudgetRunOutFailsTheListing(t *testing.T) {
 	p := newPKI(t)
 	a := newFakeAgent(t, p, "host-a", fakeAgentOptions{})
 	b := newFakeAgent(t, p, "host-b", fakeAgentOptions{})
 	answersList(a, &providerv1.ListVMsResponse{OwnerFilterApplied: true}, nil)
-	answersList(b, nil, status.Error(codes.Unavailable, "the host's operation store cannot be read"))
-	client := providerv1.NewProviderClient(served(t, newProvider(t, p, Options{}, a, b)))
+	answersList(b, &providerv1.ListVMsResponse{OwnerFilterApplied: true}, nil)
+	prov := newProvider(t, p, Options{}, a, b)
+	spent, cancel := context.WithCancel(context.Background())
+	cancel()
+	hosts := prov.pool.ids()
+	results := prov.fanOutOwnerList(spent, hosts, ownerFilter)
+	for i, r := range results {
+		require.Error(t, r.err, hosts[i])
+		assert.True(t, r.definite, "%s was not reached within the budget", hosts[i])
+	}
+	_, err := prov.mergeOwnerList(hosts, results)
+	requireCannotList(t, err, "host-a")
+}
+
+// TestOwnerList_OpenBreakerIsUnreachable: a host whose breaker is open is a
+// transient transport failure, reported in unreachable_host_ids.
+func TestOwnerList_OpenBreakerIsUnreachable(t *testing.T) {
+	p := newPKI(t)
+	a := newFakeAgent(t, p, "host-a", fakeAgentOptions{})
+	b := newFakeAgent(t, p, "host-b", fakeAgentOptions{})
+	answersList(a, &providerv1.ListVMsResponse{OwnerFilterApplied: true}, nil)
+	b.lis.refuse.Store(true)
+	prov := newProvider(t, p, Options{ConnectTimeout: 300 * time.Millisecond,
+		Breaker: &resilience.Config{FailureThreshold: 1, ResetTimeout: time.Hour, HalfOpenMaxCalls: 1}}, a, b)
+	client := providerv1.NewProviderClient(served(t, prov))
 	resp, err := client.ListVMs(ctx(t), ownerFilter)
 	require.NoError(t, err)
-	assert.True(t, resp.GetOwnerFilterApplied())
 	assert.Equal(t, []string{"host-b"}, resp.GetUnreachableHostIds())
-	assert.Empty(t, resp.GetVms())
+	e, ok := prov.pool.get("host-b")
+	require.True(t, ok)
+	require.Equal(t, resilience.StateOpen, e.breaker.GetState(), "the unreachable host opened its breaker")
+	resp, err = client.ListVMs(ctx(t), ownerFilter)
+	require.NoError(t, err)
+	assert.True(t, resp.GetOwnerFilterApplied())
+	assert.Equal(t, []string{"host-b"}, resp.GetUnreachableHostIds(), "an open breaker is transient: unreachable")
 }
 
 // TestOwnerList_SlowHostTimesOut: a host that does not answer within the
@@ -280,4 +390,5 @@ func TestOwnerList_CapabilityAndKeys(t *testing.T) {
 	assert.Equal(t, contracts.VMInfoOwnerUIDKey, server.RawOwnerUID)
 	assert.Equal(t, contracts.VMInfoOwnerStampStateKey, server.RawOwnerStampState)
 	assert.Equal(t, contracts.OwnerStampUnreadable, server.OwnerStampUnreadable)
+	assert.Equal(t, opstore.MaxOwnerListVMs, maxOwnerListVMsPerHost, "the Provider keeps what the agent may send")
 }
