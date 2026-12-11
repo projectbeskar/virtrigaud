@@ -67,11 +67,11 @@ type walkOpts struct {
 	strict bool
 }
 
-// open resolves rel under dirfd. flags and mode are those of the final
-// component; resolve is the openat2 restriction set (used only for the
-// openat2 call; the walk enforces what o selects, which the callers keep in
-// step with resolve).
-func (rv *resolver) open(sys syscalls, dirfd int, rel string, flags int, mode uint32, resolve uint64, o walkOpts) (int, error) {
+// open resolves rel under dirfd with openat2 (flags and mode are those of the
+// final component, resolve is the restriction set), or, once openat2 has
+// answered ENOSYS, with walk, which the caller builds to enforce the same
+// restrictions.
+func (rv *resolver) open(sys syscalls, dirfd int, rel string, flags int, mode uint32, resolve uint64, walk func() (int, error)) (int, error) {
 	if !rv.walking.Load() {
 		how := unix.OpenHow{Flags: uint64(flags), Mode: uint64(mode), Resolve: resolve}
 		fd, err := retryInt(func() (int, error) { return sys.openat2(dirfd, rel, &how) })
@@ -83,7 +83,67 @@ func (rv *resolver) open(sys syscalls, dirfd int, rel string, flags int, mode ui
 		}
 		rv.walking.Store(true)
 	}
-	return walkOpen(sys, dirfd, rel, flags, mode, o)
+	return walk()
+}
+
+// Openat2Func is the signature of unix.Openat2.
+type Openat2Func = func(dirfd int, path string, how *unix.OpenHow) (int, error)
+
+// walkResolveMask are the openat2 resolve flags the walk enforces:
+// RESOLVE_BENEATH always (it never leaves the start directory), the symbolic
+// link and magic link refusals always, and RESOLVE_NO_XDEV when asked.
+const walkResolveMask = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV
+
+// NewOpenat2 returns a drop-in for unix.Openat2 (kernel is the real call,
+// unix.Openat2) for code outside this package that resolves paths with
+// openat2 and must keep working when a seccomp filter answers ENOSYS to it
+// (systemd's RestrictSUIDSGID does).
+//
+// While kernel works, the returned function is kernel: same arguments, same
+// results, no lexical check, nothing added. After kernel has answered ENOSYS
+// (and only then; no other error selects the walk) it resolves with the
+// component walk this package uses for its own roots, and remembers that. The
+// walk enforces RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS (required in
+// how.Resolve), RESOLVE_NO_XDEV when how.Resolve has it, and always stays
+// beneath dirfd: it refuses absolute paths, dot-dot, empty components and
+// NUL bytes before any system call, which is at least as strict as a resolve
+// set without RESOLVE_BENEATH for the clean relative paths such callers
+// pass. The errors are the errnos openat2 returns (ELOOP, EXDEV, ENOTDIR,
+// ENOENT, EEXIST, EINVAL for a bad mode), unwrapped, so callers that match
+// them keep matching. A resolve set the walk cannot enforce (IN_ROOT,
+// CACHED, or no NO_SYMLINKS), a kernel that reports no mount ids when
+// NO_XDEV is asked for, or a filtered statx, gives an error wrapping both
+// ErrNoOpenat2 and ENOSYS: the path is refused, never resolved with fewer
+// restrictions.
+func NewOpenat2(kernel Openat2Func) Openat2Func {
+	sys := realSyscalls()
+	sys.openat2 = kernel
+	rv := newResolver()
+	return func(dirfd int, path string, how *unix.OpenHow) (int, error) {
+		return rv.open(sys, dirfd, path, int(how.Flags), uint32(how.Mode), how.Resolve, func() (int, error) { //nolint:gosec // flags and mode are the caller's openat2 arguments
+			return walkHow(sys, dirfd, path, how)
+		})
+	}
+}
+
+// walkHow is the walk for the arguments of an openat2 call.
+func walkHow(sys syscalls, dirfd int, path string, how *unix.OpenHow) (int, error) {
+	if (how.Resolve&^walkResolveMask != 0 || how.Resolve&unix.RESOLVE_NO_SYMLINKS == 0) && !guard.Off(guard.FsxOpenat2ResolveSupported) {
+		return -1, fmt.Errorf("%w: resolve flags %#x cannot be enforced by the walk: %w", ErrNoOpenat2, how.Resolve, unix.ENOSYS)
+	}
+	if err := checkRel(path); err != nil {
+		switch {
+		case strings.IndexByte(path, 0) >= 0:
+			return -1, unix.EINVAL
+		case path == "":
+			return -1, unix.ENOENT
+		}
+		return -1, unix.EXDEV
+	}
+	return walkOpen(sys, dirfd, path, int(how.Flags), uint32(how.Mode), walkOpts{ //nolint:gosec // the caller's openat2 arguments
+		xdev:   how.Resolve&unix.RESOLVE_NO_XDEV != 0,
+		strict: how.Flags&unix.O_NOFOLLOW == 0,
+	})
 }
 
 // walkOpen is the component walk: the equivalent of
@@ -178,6 +238,14 @@ func walkOpen(sys syscalls, dirfd int, rel string, flags int, mode uint32, o wal
 		}
 		return fail(err)
 	}
+	if o.strict && flags&unix.O_PATH != 0 && !guard.Off(guard.FsxWalkStrictFinalSymlink) && fdIsSymlink(sys, fd) {
+		// An O_PATH open of a symbolic link succeeds; openat2 with
+		// RESOLVE_NO_SYMLINKS and no O_NOFOLLOW refuses it.
+		if !guard.Off(guard.FsxWalkCloseOnError) {
+			_ = unix.Close(fd)
+		}
+		return fail(unix.ELOOP)
+	}
 	if o.xdev && !guard.Off(guard.FsxWalkXdevFinal) {
 		id, idErr := mountID(sys, fd)
 		if idErr == nil && id != want {
@@ -204,7 +272,7 @@ func checkStep(sys syscalls, fd int, want uint64, xdev bool) error {
 		return walkStatxError(err)
 	}
 	if st.Mask&unix.STATX_TYPE == 0 {
-		return fmt.Errorf("%w: the walk needs the file type from statx", ErrNoOpenat2)
+		return fmt.Errorf("%w: the walk needs the file type from statx: %w", ErrNoOpenat2, unix.ENOSYS)
 	}
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFDIR:
@@ -217,7 +285,7 @@ func checkStep(sys syscalls, fd int, want uint64, xdev bool) error {
 	}
 	if xdev && !guard.Off(guard.FsxWalkXdevStep) {
 		if st.Mask&unix.STATX_MNT_ID == 0 && !guard.Off(guard.FsxWalkMountIDRequired) {
-			return fmt.Errorf("%w: the kernel does not report mount ids", ErrNoOpenat2)
+			return fmt.Errorf("%w: the kernel does not report mount ids: %w", ErrNoOpenat2, unix.ENOSYS)
 		}
 		if st.Mnt_id != want {
 			return unix.EXDEV
@@ -235,7 +303,7 @@ func mountID(sys syscalls, fd int) (uint64, error) {
 		return 0, walkStatxError(err)
 	}
 	if st.Mask&unix.STATX_MNT_ID == 0 && !guard.Off(guard.FsxWalkMountIDRequired) {
-		return 0, fmt.Errorf("%w: the kernel does not report mount ids", ErrNoOpenat2)
+		return 0, fmt.Errorf("%w: the kernel does not report mount ids: %w", ErrNoOpenat2, unix.ENOSYS)
 	}
 	return st.Mnt_id, nil
 }
@@ -248,6 +316,16 @@ func coveredByOtherMount(sys syscalls, dirfd int, name string, want uint64) bool
 		return false
 	}
 	return st.Mask&unix.STATX_MNT_ID != 0 && st.Mnt_id != want
+}
+
+// fdIsSymlink reports whether the descriptor is a symbolic link (an O_PATH
+// descriptor of one).
+func fdIsSymlink(sys syscalls, fd int) bool {
+	var st unix.Statx_t
+	if err := sys.statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_TYPE, &st); err != nil {
+		return false
+	}
+	return st.Mask&unix.STATX_TYPE != 0 && st.Mode&unix.S_IFMT == unix.S_IFLNK
 }
 
 // isSymlink reports whether name under dirfd is a symbolic link (not

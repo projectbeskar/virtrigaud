@@ -1446,6 +1446,8 @@ const (
 	FsxWalkCloseOnError Name = "fsx-walk-close-on-error"
 	// FsxWalkModeChecked: the walk refuses a creation mode that openat2 would refuse.
 	FsxWalkModeChecked Name = "fsx-walk-mode-checked"
+	// FsxOpenat2ResolveSupported: the exported openat2 replacement refuses to walk when the caller's resolve flags are ones the walk cannot enforce.
+	FsxOpenat2ResolveSupported Name = "fsx-openat2-resolve-supported"
 )
 
 // The guards of the VM scope, its leaves and the real fence (development
@@ -1791,6 +1793,6 @@ func All() []Name {
 		FsxRelNotEmpty, FsxRelNotAbsolute, FsxRelNoNUL, FsxRelNoDotDot, FsxRelNoEmptyComponent,
 		FsxWalkOnlyENOSYS, FsxWalkSymlinkRefused, FsxWalkNoFollowFinal, FsxWalkStrictFinalSymlink,
 		FsxWalkXdevStep, FsxWalkXdevFinal, FsxWalkXdevExisting, FsxWalkMountIDRequired,
-		FsxWalkCloseIntermediate, FsxWalkCloseOnError, FsxWalkModeChecked,
+		FsxWalkCloseIntermediate, FsxWalkCloseOnError, FsxWalkModeChecked, FsxOpenat2ResolveSupported,
 	}
 }

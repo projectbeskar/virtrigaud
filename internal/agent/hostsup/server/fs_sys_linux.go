@@ -30,6 +30,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/fsident"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/fsx"
 )
 
 // The kernel interfaces of the filesystem role.
@@ -168,7 +169,7 @@ type fsOps struct {
 func realFSOps() *fsOps {
 	return &fsOps{
 		openPool: openPool,
-		openat2:  unix.Openat2,
+		openat2:  openat2,
 		statx: func(fd int, st *unix.Statx_t) error {
 			return unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, st)
 		},
@@ -251,8 +252,14 @@ func readMountinfo() ([]byte, error) {
 	return b, nil
 }
 
-// openPool opens the clean absolute path mount from "/" with openat2,
-// refusing a symbolic or magic link in any component.
+// openat2 is the helper's only path resolver: unix.Openat2, with fsx's
+// component walk when the unit's seccomp filter (RestrictSUIDSGID) answers
+// ENOSYS to it. Tests replace it to force the walk.
+var openat2 = fsx.NewOpenat2(unix.Openat2)
+
+// openPool opens the clean absolute path mount from "/" with openat2 (or the
+// equivalent walk when it is filtered), refusing a symbolic or magic link in
+// any component.
 func openPool(mount string) (int, error) {
 	slash, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -263,7 +270,7 @@ func openPool(mount string) (int, error) {
 		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
 		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
 	}
-	fd, err := unix.Openat2(slash, strings.TrimPrefix(mount, "/"), &how)
+	fd, err := openat2(slash, strings.TrimPrefix(mount, "/"), &how)
 	if err != nil {
 		return -1, fmt.Errorf("open pool %s: %w", mount, err)
 	}

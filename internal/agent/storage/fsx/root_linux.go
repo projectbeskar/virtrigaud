@@ -154,8 +154,9 @@ func openStrict(path string, sys syscalls) (int, error) {
 	if rel == "" {
 		rel = "."
 	}
-	fd, err := newResolver().open(sys, slash, rel, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0,
-		unix.RESOLVE_NO_SYMLINKS|unix.RESOLVE_NO_MAGICLINKS, walkOpts{strict: true})
+	flags := unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC
+	fd, err := newResolver().open(sys, slash, rel, flags, 0, unix.RESOLVE_NO_SYMLINKS|unix.RESOLVE_NO_MAGICLINKS,
+		func() (int, error) { return walkOpen(sys, slash, rel, flags, 0, walkOpts{strict: true}) })
 	switch {
 	case errors.Is(err, ErrNoOpenat2):
 		return -1, err
@@ -302,7 +303,9 @@ func (r *Root) openAt(dirfd int, rel string, flags int, mode uint32) (int, error
 		return -1, err
 	}
 	r.note("openat2", rel)
-	fd, err := r.res.open(r.sys, dirfd, rel, flags|unix.O_CLOEXEC|unix.O_NOFOLLOW, mode, resolveFlags, walkOpts{xdev: true})
+	flags |= unix.O_CLOEXEC | unix.O_NOFOLLOW
+	fd, err := r.res.open(r.sys, dirfd, rel, flags, mode, resolveFlags,
+		func() (int, error) { return walkOpen(r.sys, dirfd, rel, flags, mode, walkOpts{xdev: true}) })
 	switch {
 	case err == nil:
 		return fd, nil

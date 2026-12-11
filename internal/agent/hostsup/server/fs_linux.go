@@ -42,8 +42,9 @@ package server
 //  3. The pool's marker is checked: an agent-owned regular file with one
 //     link whose pool_uuid is the configured one.
 //  4. The target is resolved with openat2 under the pool descriptor
-//     (beneath, no symbolic or magic links, no mount crossing) as a
-//     path-only descriptor, which never blocks; statx then checks its type
+//     (beneath, no symbolic or magic links, no mount crossing; the
+//     component walk of fsx when the unit's seccomp filter answers ENOSYS to
+//     openat2) as a path-only descriptor, which never blocks; statx then checks its type
 //     (so a FIFO or a device is never opened), its device, inode and birth
 //     time against the request, its owner (the agent) and, for a file, a
 //     single link. Only then is it reopened through the helper's own
