@@ -104,6 +104,39 @@ type Config struct {
 	// VMScope configures the VM scope. Optional when the file is read; the
 	// scope role refuses to create a scope while StateMount is unset.
 	VMScope VMScope `json:"vmScope"`
+	// VMLeaves enables VM leaves and bounds them (absent: no VM leaf is
+	// ever created and every VM spawn is refused).
+	VMLeaves *VMLeaves `json:"vmLeaves,omitempty"`
+	// KVMGID is the group that owns /dev/kvm: the one supplementary group a
+	// VMM runs with. Required with VMLeaves; it may not fall in the slot or
+	// VM uid ranges, whose ids are also the workloads' primary groups.
+	KVMGID uint32 `json:"kvmGID,omitempty"`
+}
+
+// VMLeaves bounds the VM leaves.
+type VMLeaves struct {
+	// MaxVMLeaves caps the VM leaves (and the VM scope's room for them).
+	MaxVMLeaves uint32 `json:"maxVMLeaves"`
+	// MemoryMaxBytes is the largest memory.max of a VM leaf.
+	MemoryMaxBytes uint64 `json:"memoryMaxBytes"`
+	// PidsMax is the largest pids.max of a VM leaf.
+	PidsMax uint32 `json:"pidsMax"`
+}
+
+// MaxVMLeavesLimit bounds vmLeaves.maxVMLeaves.
+const MaxVMLeavesLimit = 4096
+
+// VMEnabled reports whether VM leaves and VM spawns are configured.
+func (c *Config) VMEnabled() bool { return c.VMLeaves != nil && c.VMUIDs.Count > 0 && c.KVMGID != 0 }
+
+// VMLeafCapacity is the room for VM leaves under the VM scope: the
+// descendant bound of vms/ and its share of the scope's (0 without VM
+// leaves).
+func (c *Config) VMLeafCapacity() int {
+	if !c.VMEnabled() {
+		return 0
+	}
+	return int(c.VMLeaves.MaxVMLeaves)
 }
 
 // VMScope configures the VM scope.
@@ -319,7 +352,37 @@ func (c *Config) Validate() error {
 	if c.Leaves.MaxHelperLeaves == 0 || c.Leaves.MemoryMaxBytes == 0 || c.Leaves.PidsMax == 0 {
 		return invalid("leaves: maxHelperLeaves, memoryMaxBytes and pidsMax must be positive")
 	}
+	if err := c.validateVMLeaves(); err != nil {
+		return err
+	}
 	return c.validateVMScope()
+}
+
+// validateVMLeaves checks the VM leaf section and the kvm group.
+func (c *Config) validateVMLeaves() error {
+	v := c.VMLeaves
+	switch {
+	case v == nil && c.KVMGID != 0:
+		return invalid("kvmGID needs vmLeaves")
+	case v == nil:
+		return nil
+	case v.MaxVMLeaves == 0 || v.MemoryMaxBytes == 0 || v.PidsMax == 0:
+		return invalid("vmLeaves: maxVMLeaves, memoryMaxBytes and pidsMax must be positive")
+	case v.MaxVMLeaves > MaxVMLeavesLimit:
+		return invalid("vmLeaves.maxVMLeaves must be at most %d", MaxVMLeavesLimit)
+	case c.VMUIDs.Count == 0 || v.MaxVMLeaves > c.VMUIDs.Count:
+		return invalid("vmLeaves needs a vmUIDs range with at least maxVMLeaves ids")
+	case c.KVMGID == 0:
+		return invalid("vmLeaves needs kvmGID (the group of /dev/kvm, never 0)")
+	case inRange(c.KVMGID, c.VMUIDs) || inRange(c.KVMGID, c.SlotUIDs):
+		return invalid("kvmGID %d falls in a slot or VM id range", c.KVMGID)
+	}
+	return nil
+}
+
+// inRange reports whether id is in r.
+func inRange(id uint32, r Range) bool {
+	return r.Count > 0 && id >= r.Base && uint64(id) < uint64(r.Base)+uint64(r.Count)
 }
 
 // validateVMScope checks the VM scope section.

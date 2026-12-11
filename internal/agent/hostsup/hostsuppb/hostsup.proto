@@ -134,6 +134,8 @@ enum Profile {
   PROFILE_SELFTEST = 1;
   PROFILE_QEMU_IMG_INFO = 2;
   PROFILE_QEMU_IMG_CONVERT = 3;
+  // PROFILE_CLOUD_HYPERVISOR runs the VMM of one VM (kind VM only).
+  PROFILE_CLOUD_HYPERVISOR = 4;
 }
 
 // SpawnParam is one typed parameter of a profile.
@@ -156,6 +158,16 @@ message SpawnLimits {
 
 // Spawn starts a workload through the launcher in a leaf. The only verb
 // that may carry file descriptors.
+//
+// Kind HELPER: a short-lived workload in the helper leaf named by
+// Request.op_id, as the operation's reserved slot uid; WAIT returns its exit.
+//
+// Kind VM: the long-lived VMM of one VM, in the VM leaf named by leaf (made
+// by CREATE_LEAF kind VM first), as the VM uid that CREATE_LEAF returned,
+// which vm_uid must repeat. No reservation, no SpawnLimits (the leaf's
+// limits were set by CREATE_LEAF), no WAIT: the agent watches the pidfd of
+// Started and stops the VMM with KILL_LEAF. A second SPAWN while the leaf
+// holds a process is refused.
 message Spawn {
   LeafKind kind = 1;
   string leaf = 2;
@@ -289,6 +301,9 @@ message ScopeInfo {
 message LeafInfo {
   uint64 cgroup_id = 1;
   bool populated = 2;
+  // vm_uid is the VM uid bound to a VM leaf (CREATE_LEAF kind VM; 0
+  // otherwise).
+  uint32 vm_uid = 3;
 }
 
 // ReadinessReport is what the launcher reported before the workload ran.
@@ -303,8 +318,11 @@ message ReadinessReport {
 message Started {
   int32 pid = 1;
   uint64 start_time = 2;
+  // slot_uid is the uid of a helper workload (0 for a VMM).
   uint32 slot_uid = 3;
   ReadinessReport readiness = 4;
+  // vm_uid is the uid of a VMM (0 for a helper workload).
+  uint32 vm_uid = 5;
 }
 
 // WaitResult is the answer to WAIT.
@@ -325,9 +343,13 @@ message ScanEntry {
 
 // ScanResult is the answer to SCAN_VMM.
 message ScanResult {
+  // entries are processes outside the leaf they belong in.
   repeated ScanEntry entries = 1;
   bool overflow = 2;
   bool unknown = 3;
+  // vmms are the processes inside VM leaves (for the agent to adopt a VMM
+  // it lost track of), within the same size bound as entries.
+  repeated ScanEntry vmms = 4;
 }
 
 // SlotInfo is the answer to RESERVE_SLOT.
