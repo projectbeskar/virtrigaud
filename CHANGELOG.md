@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A host is done when a signed answer shows a minimum generation at or above the new one.
   - Progress is written to the Host condition `AwaitingGenerationAttestation` (`False`, reason `GenerationAttested`, once done) and to the request's `status.hosts` (`pending`, `failed`, `excluded`, `attested`, `activated`); the request stays `Completed`.
   - A host that is down or excluded completes when it next answers, with no new request and no new generation.
-  - A restarted manager resumes the task from the Host conditions. Only the leader runs it.
+  - Each Provider's ceremony record position is recorded in its floor record (an authority object only the manager writes), and a restarted manager reads the record there, however many records followed it.
+  - After a restart, every host of every fencing Provider is pending again when a floor record names a ceremony at the current generation, until its own signed answer shows that generation; Host conditions are only a hint. The excluded hosts come from the request the ceremony records name.
+  - A host whose agent refuses ceremony records stays pending with the condition reason `AgentUpgradeNeeded`; a deleted Host is dropped. Only the leader runs the driver.
 - `internal/fencing/objectlog_ceremony.go`: The authority log returns a Provider's ceremony record at a generation as stored: at a known position, the restore record at sequence 1 of the incarnation, or the generation advance found in the records or searched back from the head.
 - `internal/operation/grantverify/ceremony.go`: At grant version 3, an attestation or activation grant may name a ceremony record (`ceremony_record_digest`) exactly when its request carries it (`authority_record`). The verifier checks the record on its own:
   - its body digest is the one the grant names;
@@ -26,9 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/agent/opstore/fencing.go`, `internal/agent/server/fencing.go`, `internal/agent/server/authority.go`: A host in fencing mode applies a verified ceremony record under its store lock:
   - the generation may move by up to 256 + 1 + 16 when the ceremony took the margin, and by 16 when it verified its head current;
   - only a restore record lets the activated epoch jump, to just above its counter floor;
-  - its own log position past the restore record's old head must be one of the keys an acknowledged tail lists, else `EAL_BEHIND`;
+  - its own log position, placed in the incarnation its authority generation lies in (generation advances move it past the incarnation), must lie at or before the old head by sequence and by the old head record's authority generation, or on exactly one acknowledged key within the tail's generations, else `EAL_BEHIND`;
   - a record of a request already executed under another record is refused `REQUEST_CONSUMED`, and one that would overfill the journal `REQUEST_JOURNAL_FULL`;
   - the record's request and digest are journalled in the same commit as the fencing state it sets, and the minimum generation is never lowered.
+- `proto/provider/v1/authority.proto`, `internal/fencing/incarnation.go`, `internal/fencing/objectlog_survey.go`: A restore record carries the old head record's authority generation (`old_head_generation`), and each acknowledged tail the generation of the head it follows and the highest generation its records name (`after_generation`, `max_generation`); the executor fills them from the records it read. Additive fields; buf breaking (FILE) is clean.
 - `internal/agent/journal/journalpb/journal.proto`: The fencing state records the applied ceremony record's digest (internal journal field, additive).
 - `internal/controller/host_generation.go`, `internal/controller/host_ledger_driver.go`, `internal/controller/host_fencing.go`: The host attestation driver makes each attempt when a pending host answers (ATTEST or REATTEST with the record), does not activate the host across the ceremony meanwhile, reports every verified answer's minimum generation, and reports an attempt that did not complete.
 - `internal/operation/grant_attest.go`, `internal/transport/grpc/client_authority.go`, `internal/providers/contracts/host_authority.go`: The attestation minter names a carried record's digest and the gRPC client sends the record beside the grant.
@@ -39,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/fencing/restore_executor.go`: The completed ceremony's outcome names the request, and starts the generation driver.
 - `internal/hostidentity/ledger.go`, `internal/agent/answer/ledger.go`: The outcome reasons of a version 3 answer include `REQUEST_CONSUMED` and `REQUEST_JOURNAL_FULL`.
 - `proto/provider/v1/authority.proto`, `proto/provider/v1/provider.proto`, `proto/provider/v1/host_answer.proto`: Comments only, describing the ceremony record beside a version 3 attestation and the version 3 outcome reasons; buf breaking (FILE) is clean.
-- `docs/fencing-recovery-requests.md`, `docs/per-host-agent-development.md`, `docs/fencing-activation.md`, `docs/operation-grants-wire-shape.md`, `docs/clustered-agent-provider-development.md`: The attestation at the new generation, the host's checks of the ceremony record, the runbook's last step and the tests.
+- `docs/fencing-recovery-requests.md`, `docs/per-host-agent-development.md`, `docs/fencing-activation.md`, `docs/operation-grants-wire-shape.md`, `docs/clustered-agent-provider-development.md`: The attestation at the new generation, restarts, agents that must be upgraded before a restore, re-enrolment for a record past retention, the host's checks of the ceremony record, the runbook's last step and the tests; stale statements about the manager never minting version 3 grants and the Provider not routing `Activate` are corrected.
 
 ### Why
 A completed restore moved the authority to a new generation, but no host could follow it: a margin restore exceeds the ordinary generation jump and a restored Provider's new epoch exceeds the ordinary epoch jump. Hosts now move to the new generation one by one, under a record the authority signed, and those that are down catch up when they return.
