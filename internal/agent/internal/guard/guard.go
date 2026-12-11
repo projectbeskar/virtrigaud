@@ -1635,6 +1635,8 @@ const (
 	VMMVMHostAccounts Name = "vmm-vm-host-accounts"
 	// ScopeDevicePolicy: the VM scope is created with a closed device policy allowing only /dev/kvm and the basic pseudo devices, read back exactly.
 	ScopeDevicePolicy Name = "scope-device-policy"
+	// VMMSpawnLandlockABI: a profile that requires Landlock is refused when the launcher reports an ABI below 3.
+	VMMSpawnLandlockABI Name = "vmm-spawn-landlock-abi"
 )
 
 // All lists every guard, in a fixed order.
@@ -1832,7 +1834,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

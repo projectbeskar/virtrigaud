@@ -653,6 +653,16 @@ func TestVMSpawnReadiness(t *testing.T) {
 			r.Flags = report.FlagTestBuild
 			h.l.records = [][]byte{encodeRecord(r)}
 		},
+		"report of Landlock ABI 2": func(h *spawnHarness, uid uint32) {
+			r := readyRecordFor(h.t, fakeProfile(h.t, "cloud-hypervisor"), uid, strconv.Itoa(testKVMGID))
+			r.LandlockABI = 2
+			h.l.records = [][]byte{encodeRecord(r)}
+		},
+		"report without Landlock": func(h *spawnHarness, uid uint32) {
+			r := readyRecordFor(h.t, fakeProfile(h.t, "cloud-hypervisor"), uid, strconv.Itoa(testKVMGID))
+			r.LandlockABI = 0
+			h.l.records = [][]byte{encodeRecord(r)}
+		},
 		"another group in /proc": func(h *spawnHarness, uid uint32) { h.l.state = func(st *procState) { st.groups = "27" } },
 		"two groups in /proc": func(h *spawnHarness, uid uint32) {
 			h.l.state = func(st *procState) { st.groups = strconv.Itoa(testKVMGID) + " 27" }
@@ -1273,4 +1283,17 @@ func TestVMUIDClaimRefusedWhileRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectLeaf(t, "claim after it exited", h.createVM("vm-a", uid, nil), pb.Status_OK, "")
+}
+
+// TestVMSpawnLandlockABI3: Landlock ABI 3, the first that governs
+// truncation, is enough for the VMM's profile.
+func TestVMSpawnLandlockABI3(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.mustCreateVM("vm-a")
+	r := readyRecordFor(t, fakeProfile(t, "cloud-hypervisor"), uid, strconv.Itoa(testKVMGID))
+	r.LandlockABI = minLandlockABI
+	h.l.records = [][]byte{encodeRecord(r)}
+	o, _ := h.spawnVM("vm-a")
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
 }

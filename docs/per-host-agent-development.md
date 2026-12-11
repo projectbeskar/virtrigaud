@@ -3723,7 +3723,8 @@ expires), and every `SPAWN` of it is refused.
    process and the leaf are killed and the answer is `LEAF_BUSY`.
 7. The launcher's report, until its pipe's end (at most 10 s): exactly one
    ready record, for this profile, slot and descriptor count, from a
-   shipped (not test) build, naming the profile's compiled filter
+   shipped (not test) build, naming the profile's compiled filter and,
+   for a profile that requires Landlock, an enforced ABI of at least 3
    (`READINESS_FAILED` otherwise; an error record or no record is
    `SPAWN_FAILED`, `exec`).
 8. The report alone means only that the exec was attempted. The helper has
@@ -3917,7 +3918,8 @@ which `SPAWN` does.
 assembler). Every program kills a call from another architecture or with the
 x32 bit set; fails `clone3` and `openat2` with `ENOSYS` (so the C library
 falls back to `clone` and `openat`, whose flags the filter can read); allows
-`clone` only with `CLONE_THREAD`; fails with `EPERM` sockets, tracing and
+`clone` only with `CLONE_THREAD` and with no `CLONE_NEW*` flag and no
+`CLONE_PIDFD`; fails with `EPERM` sockets, tracing and
 cross-process access, `execve`, namespaces and mounts, BPF, keys, io_uring,
 further filters, `personality`, `prctl` other than `PR_SET_NAME`, System V
 and POSIX IPC objects (`shmget`, `semget`, `msgget`, `mq_open`), every call
@@ -3945,7 +3947,10 @@ a source, read, write and truncate on an output) and on the workload file
 Every profile requires Landlock, so the launcher refuses at step 13 on a host
 without it; only a development or test-only profile may opt out, and it
 must say why (the `selftest` profile does, so that it can report the ABI it
-got on such a host). The ABI enforced is in the ready record. Landlock does
+got on such a host). The ABI enforced is in the ready record, and the
+helper refuses a profile that requires Landlock under an ABI below 3: ABI 3
+is the first that governs truncation, so below it a workload could truncate
+any file it may open for writing. Landlock does
 not mediate executing an anonymous memory file (`memfd_create` and then an
 exec of its descriptor), so no profile may allow `memfd_create` without an explicit, reviewed
 justification; the generator refuses it without one.

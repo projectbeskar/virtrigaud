@@ -644,9 +644,15 @@ const launcherFailExit = 127
 // the sample) proceed on the report when they already exited.
 func readinessRequired(p *profile.Profile) bool { return p.UIDSource != profile.UIDHelperSlot }
 
+// minLandlockABI is the lowest Landlock ABI a profile that requires
+// Landlock may run under: ABI 3 is the first that governs truncation, so
+// below it a workload could truncate any file it may open for writing.
+const minLandlockABI uint32 = 3
+
 // checkRecord checks the ready record against the request: this profile,
 // the workload's ids and supplementary group, the descriptor and asset
-// counts, a shipped build, the profile's compiled filter.
+// counts, a shipped build, the profile's compiled filter, and for a profile
+// that requires Landlock at least minLandlockABI enforced.
 func (v *vmmBackend) checkRecord(r *report.Record, p *profile.Profile, exp readyExpectation) error {
 	want, ok := v.filters[p.Key()]
 	ngroups := uint32(0)
@@ -666,6 +672,8 @@ func (v *vmmBackend) checkRecord(r *report.Record, p *profile.Profile, exp ready
 		return fmt.Errorf("%w: the launcher is a test build", errReadiness)
 	case !ok || r.FilterSHA256 != want:
 		return fmt.Errorf("%w: the report names another filter", errReadiness)
+	case p.Landlock.Required && r.LandlockABI < minLandlockABI && !guard.Off(guard.VMMSpawnLandlockABI):
+		return fmt.Errorf("%w: the report names Landlock ABI %d, below %d", errReadiness, r.LandlockABI, minLandlockABI)
 	}
 	return nil
 }
