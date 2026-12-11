@@ -261,7 +261,11 @@ func profilesHeader(cs []Compiled) []byte {
 			if a.Slot != "" {
 				slot = slotIdx[a.Slot]
 			}
-			fmt.Fprintf(w, "\t{%s, %d},\n", cString(a.Literal), slot)
+			suffix := "NULL"
+			if a.Suffix != "" {
+				suffix = cString(a.Suffix)
+			}
+			fmt.Fprintf(w, "\t{%s, %d, %s},\n", cString(a.Literal), slot, suffix)
 		}
 		w.WriteString("};\n")
 		if len(p.Env) > 0 {
@@ -281,7 +285,7 @@ func profilesHeader(cs []Compiled) []byte {
 				if r.Slot != "" {
 					slot = slotIdx[r.Slot]
 				}
-				fmt.Fprintf(w, "\t{%d, %d, %dULL},\n", r.Resource, slot, r.Value)
+				fmt.Fprintf(w, "\t{%d, %d, %dULL, %d},\n", r.Resource, slot, r.Value, r.Shift)
 			}
 			w.WriteString("};\n")
 		}
@@ -289,6 +293,30 @@ func profilesHeader(cs []Compiled) []byte {
 			fmt.Fprintf(w, "static const struct vrtg_path_rule vrtg_paths_%s[] = {\n", id)
 			for _, r := range p.Landlock.Paths {
 				fmt.Fprintf(w, "\t{%s, 0x%xULL},\n", cString(r.Path), uint64(r.Rights))
+			}
+			w.WriteString("};\n")
+		}
+		for i, a := range p.Assets {
+			if len(a.Digests) == 0 {
+				continue
+			}
+			fmt.Fprintf(w, "static const uint8_t vrtg_asset_digests_%s_%d[][32] = {\n", id, i)
+			for _, d := range a.Digests {
+				b, _ := hex.DecodeString(d) // validated by profile.Validate
+				w.WriteString("\t{\n")
+				cBytes(w, b, "\t\t")
+				w.WriteString("\t},\n")
+			}
+			w.WriteString("};\n")
+		}
+		if len(p.Assets) > 0 {
+			fmt.Fprintf(w, "static const struct vrtg_asset vrtg_assets_%s[] = {\n", id)
+			for i, a := range p.Assets {
+				digests, ndig := fmt.Sprintf("vrtg_asset_digests_%s_%d", id, i), strconv.Itoa(len(a.Digests))
+				if len(a.Digests) == 0 {
+					digests, ndig = buildDigestIdent(a.BuildDigest), buildDigestCount(a.BuildDigest)
+				}
+				fmt.Fprintf(w, "\t{%s, %s, %s, %s, 0x%xULL},\n", cString(a.Path), cString(path.Base(a.Path)), digests, ndig, uint64(a.Landlock))
 			}
 			w.WriteString("};\n")
 		}
@@ -338,6 +366,12 @@ func profilesHeader(cs []Compiled) []byte {
 		fmt.Fprintf(w, "\t\t.workload = %s, .workload_base = %s,\n", cString(p.Workload.Path), cString(path.Base(p.Workload.Path)))
 		fmt.Fprintf(w, "\t\t.digests = %s, .ndigests = %s,\n", digests, ndig)
 		fmt.Fprintf(w, "\t\t.fds = %s, .nfds = %d,\n", arr("vrtg_fds_", len(p.FDs)), len(p.FDs))
+		if len(p.Assets) > 0 {
+			fmt.Fprintf(w, "\t\t.assets = vrtg_assets_%s, .nassets = %d,\n", id, len(p.Assets))
+		}
+		if p.Group != profile.GroupNone {
+			fmt.Fprintf(w, "\t\t.group = %d,\n", p.Group)
+		}
 		fmt.Fprintf(w, "\t\t.slots = %s, .nslots = %d,\n", arr("vrtg_slots_", len(p.Slots)), len(p.Slots))
 		fmt.Fprintf(w, "\t\t.argv = vrtg_argv_%s, .nargv = %d,\n", id, len(p.Argv))
 		fmt.Fprintf(w, "\t\t.env = %s, .nenv = %d,\n", arr("vrtg_env_", len(p.Env)), len(p.Env))

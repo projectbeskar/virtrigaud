@@ -27,6 +27,10 @@
 
 #define VRTG_FD_REGULAR 1
 #define VRTG_FD_PIPE 2
+#define VRTG_FD_SOCKET 3 /* a listening AF_UNIX stream socket */
+
+#define VRTG_GROUP_NONE 0
+#define VRTG_GROUP_KVM 1 /* the helper's --sgid: the group of /dev/kvm */
 
 #define VRTG_SLOT_DECIMAL 1
 #define VRTG_SLOT_ENUM 2
@@ -47,17 +51,32 @@ struct vrtg_slot {
 	uint8_t nvalues;
 };
 
-/* One argv element: a literal, followed by a slot's value when slot >= 0. */
+/* One argv element: a literal, followed by a slot's value when slot >= 0,
+ * then the suffix (NULL: none). */
 struct vrtg_arg {
 	const char *literal;
 	int8_t slot;
+	const char *suffix;
 };
 
-/* One rlimit (soft = hard): a fixed value, or a decimal slot's. */
+/* One rlimit (soft = hard): a fixed value, or (slot << shift) + value for a
+ * decimal slot. */
 struct vrtg_rlimit {
 	uint8_t resource;
 	int8_t slot;
 	uint64_t value;
+	uint8_t shift;
+};
+
+/* One asset: a file the launcher opens from its compiled path, verifies
+ * like the workload (mode 0644 or 0444) and hands to the workload at the
+ * fd after the profile's. */
+struct vrtg_asset {
+	const char *path;
+	const char *base; /* its last component (the test build's lookup) */
+	const uint8_t (*digests)[32];
+	uint8_t ndigests;
+	uint64_t landlock; /* rights of the rule keyed on its fd */
 };
 
 /* One Landlock rule on a fixed path. */
@@ -76,6 +95,9 @@ struct vrtg_profile {
 	uint8_t ndigests;
 	const struct vrtg_fd *fds;
 	uint8_t nfds;
+	const struct vrtg_asset *assets;
+	uint8_t nassets;
+	uint8_t group; /* VRTG_GROUP_* */
 	const struct vrtg_slot *slots;
 	uint8_t nslots;
 	const struct vrtg_arg *argv;

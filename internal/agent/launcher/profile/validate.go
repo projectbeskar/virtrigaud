@@ -81,13 +81,28 @@ func validate(p *Profile) error {
 		return errors.New("unknown uid source")
 	}
 	if len(p.Groups) != 0 {
-		return errors.New("supplementary groups are not supported yet")
+		return errors.New("literal supplementary groups are refused: a group id differs per host (use Group)")
 	}
-	if len(p.FDs) > MaxProfileFDs {
-		return fmt.Errorf("at most %d profile fds", MaxProfileFDs)
+	switch p.Group {
+	case GroupNone:
+	case GroupKVM:
+		if p.UIDSource != UIDVM {
+			return errors.New("only a VM's workload runs with the kvm group")
+		}
+	default:
+		return errors.New("unknown group source")
+	}
+	if len(p.FDs)+len(p.Assets) > MaxProfileFDs {
+		return fmt.Errorf("at most %d profile fds and assets", MaxProfileFDs)
 	}
 	for i, fd := range p.FDs {
-		if fd.Kind != FDRegular && fd.Kind != FDPipe {
+		switch fd.Kind {
+		case FDRegular, FDPipe:
+		case FDSocket:
+			if fd.Access != AccessReadWrite || fd.Landlock != 0 {
+				return fmt.Errorf("fd %d: a socket is read-write and takes no Landlock rule", FirstProfileFD+i)
+			}
+		default:
 			return fmt.Errorf("fd %d: unknown kind", FirstProfileFD+i)
 		}
 		if fd.Access > AccessReadWrite {
@@ -96,6 +111,9 @@ func validate(p *Profile) error {
 		if fd.Landlock != 0 && (fd.Kind != FDRegular || fd.Landlock&^FileRights != 0) {
 			return fmt.Errorf("fd %d: Landlock rules on regular files only, with file rights only", FirstProfileFD+i)
 		}
+	}
+	if err := validateAssets(p); err != nil {
+		return err
 	}
 	for _, r := range p.Landlock.Paths {
 		if !path.IsAbs(r.Path) || path.Clean(r.Path) != r.Path || r.Rights == 0 {
@@ -117,6 +135,9 @@ func validate(p *Profile) error {
 		} else if a.Literal == "" {
 			return errors.New("empty argv literal")
 		}
+		if a.Suffix != "" && (a.Slot == "" || !suffixRE.MatchString(a.Suffix)) {
+			return fmt.Errorf("argv suffix %q: only after a slot, letters only", a.Suffix)
+		}
 	}
 	for _, e := range p.Env {
 		if !strings.Contains(e, "=") {
@@ -129,12 +150,64 @@ func validate(p *Profile) error {
 			return fmt.Errorf("rlimit %d set twice", r.Resource)
 		}
 		seenRes[r.Resource] = true
-		if r.Slot != "" {
-			s, ok := slots[r.Slot]
-			if !ok || s.Type != SlotDecimal {
-				return fmt.Errorf("rlimit %d names %q, not a decimal slot", r.Resource, r.Slot)
+		if r.Slot == "" {
+			if r.Shift != 0 {
+				return fmt.Errorf("rlimit %d: a shift without a slot", r.Resource)
+			}
+			continue
+		}
+		s, ok := slots[r.Slot]
+		if !ok || s.Type != SlotDecimal {
+			return fmt.Errorf("rlimit %d names %q, not a decimal slot", r.Resource, r.Slot)
+		}
+		// The largest slot value must not overflow: the launcher and the
+		// helper compute the same limit and neither ever wraps.
+		if _, ok := RlimitValue(r, s.Max); !ok {
+			return fmt.Errorf("rlimit %d overflows at the slot's maximum", r.Resource)
+		}
+	}
+	if p.StackedFilter != "" && p.UIDSource != UIDVM {
+		return errors.New("only a VM's workload stacks its own seccomp filters")
+	}
+	return nil
+}
+
+// suffixRE is an argv suffix (a unit).
+var suffixRE = regexp.MustCompile(`^[A-Za-z]{1,4}$`)
+
+// assetRights are the Landlock rights an asset rule may grant: read only.
+const assetRights = RightReadFile
+
+// validateAssets checks the launcher-verified files of a profile.
+func validateAssets(p *Profile) error {
+	if len(p.Assets) > MaxAssets {
+		return fmt.Errorf("at most %d assets", MaxAssets)
+	}
+	seen := map[string]bool{}
+	for _, a := range p.Assets {
+		switch {
+		case !nameRE.MatchString(a.Name) || seen[a.Name]:
+			return fmt.Errorf("asset name %q", a.Name)
+		case !path.IsAbs(a.Path) || path.Clean(a.Path) != a.Path:
+			return fmt.Errorf("asset %s: path %q is not absolute and clean", a.Name, a.Path)
+		case (len(a.Digests) == 0) == (a.BuildDigest == ""):
+			return fmt.Errorf("asset %s: either pinned digests or a build-supplied digest", a.Name)
+		case a.BuildDigest != "" && !p.Dev && !p.TestOnly:
+			return fmt.Errorf("asset %s: only development profiles take a build-supplied digest", a.Name)
+		case a.Landlock == 0 || a.Landlock&^assetRights != 0:
+			return fmt.Errorf("asset %s: its Landlock rule grants read only", a.Name)
+		case len(a.Digests) > MaxTableCount:
+			return fmt.Errorf("asset %s: too many digests", a.Name)
+		}
+		if _, ok := LookupBuildArtefact(a.BuildDigest); a.BuildDigest != "" && !ok {
+			return fmt.Errorf("asset %s: unknown build-supplied digest %q", a.Name, a.BuildDigest)
+		}
+		for _, d := range a.Digests {
+			if b, err := hex.DecodeString(d); err != nil || len(b) != 32 {
+				return fmt.Errorf("asset %s: digest %q is not a SHA-256", a.Name, d)
 			}
 		}
+		seen[a.Name] = true
 	}
 	return nil
 }
@@ -230,7 +303,7 @@ func validateCounts(p *Profile) error {
 	}
 	total := 0
 	for _, a := range p.Argv {
-		total += len(a.Literal) + maxValue[a.Slot] + 1
+		total += len(a.Literal) + maxValue[a.Slot] + len(a.Suffix) + 1
 	}
 	if total > MaxArgvBytes {
 		return fmt.Errorf("the workload argv can reach %d bytes (at most %d)", total, MaxArgvBytes)

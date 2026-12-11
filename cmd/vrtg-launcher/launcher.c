@@ -24,14 +24,21 @@
  *
  * Incoming fds: 0 /dev/null, 1 stdout, 2 stderr, 3 the report pipe (write
  * end), 4 the launcher's own image, 5 .. 4+n the profile's n descriptors.
+ * Outgoing (what the workload gets): 0, 1, 2, 3 .. 2+n the profile's
+ * descriptors, then 3+n .. 2+n+a the profile's a assets, files the launcher
+ * opened from compiled paths and verified itself.
  *
- * argv: --profile=<name> --version=<n> --uid=<n> --gid=<n> [--p-<slot>=<v>]...
+ * argv: --profile=<name> --version=<n> --uid=<n> --gid=<n> [--sgid=<n>]
+ *       [--p-<slot>=<v>]...
+ * --sgid is the one supplementary group of a profile whose group source is
+ * the kvm group; it is required for such a profile and refused otherwise.
  *
  * Steps, in this order; a failing step writes an error record {step, errno}
  * to the report pipe and exits 127:
  *   0 self-check (argv shape, credentials, the incoming fd layout)
  *   1 profile lookup        2 typed parameters and the workload's argv
- *   3 workload open and verify (path walk, owner, mode 0711, SHA-256)
+ *   3 workload open and verify (path walk, owner, mode 0711, SHA-256),
+ *     then each asset (path walk, owner, mode 0644 or 0444, SHA-256)
  *   4 signals unblocked and default, own session, no parent-death signal
  *   5 fd renumbering        6 rlimits      7 groups      8 gid
  *   9 bounding and ambient sets cleared   10 uid       11 capabilities 0
@@ -101,7 +108,7 @@ static _Noreturn void fail(unsigned step, int err)
 /* ---- step 0: argv shape ---- */
 
 struct args {
-	const char *profile, *version, *uid, *gid;
+	const char *profile, *version, *uid, *gid, *sgid;
 	const char *pkey[MAX_SLOTS], *pval[MAX_SLOTS];
 	size_t pklen[MAX_SLOTS];
 	int np;
@@ -137,6 +144,8 @@ static int parse_argv(int argc, char *const *argv, struct args *a)
 			slot = &a->uid;
 		else if (klen == 3 && memcmp(s + 2, "gid", 3) == 0)
 			slot = &a->gid;
+		else if (klen == 4 && memcmp(s + 2, "sgid", 4) == 0)
+			slot = &a->sgid;
 		if (slot != NULL) {
 			if (*slot != NULL)
 				return EINVAL;
@@ -267,8 +276,9 @@ static int check_incoming(fd_probe_fn probe, int bound, int *count)
 }
 
 /* check_outgoing: what survives the exec is exactly 0 .. 3+n-1 (open, not
- * close-on-exec); the report and workload fds are open and close-on-exec;
- * every other open fd is close-on-exec. */
+ * close-on-exec; n counts the profile's descriptors and assets); the report
+ * and workload fds are open and close-on-exec; every other open fd is
+ * close-on-exec. */
 static int check_outgoing(fd_probe_fn probe, int bound, int nfds)
 {
 #ifndef VRTG_MUT_STEP16_OUTGOING
@@ -300,8 +310,38 @@ static int check_fd_kind(int fd, const struct vrtg_fd *want)
 	if ((want->kind == VRTG_FD_REGULAR && !S_ISREG(st.st_mode)) ||
 	    (want->kind == VRTG_FD_PIPE && !S_ISFIFO(st.st_mode)))
 		return EBADF;
+#ifndef VRTG_MUT_STEP0_SOCKET
+	if (want->kind == VRTG_FD_SOCKET && !S_ISSOCK(st.st_mode))
+		return EBADF;
+#endif
 	if ((fl & O_ACCMODE) != want->access)
 		return EACCES;
+	return 0;
+}
+
+#define VRTG_SOL_SOCKET 1
+#define VRTG_SO_TYPE 3
+#define VRTG_SO_ACCEPTCONN 30
+#define VRTG_SO_DOMAIN 39
+#define VRTG_AF_UNIX 1
+#define VRTG_SOCK_STREAM 1
+
+/* check_listener: a socket fd is a listening AF_UNIX stream socket. */
+static int check_listener(int fd)
+{
+#ifndef VRTG_MUT_STEP0_SOCKET
+	int v;
+	unsigned int len;
+	static const int opt[3] = {VRTG_SO_DOMAIN, VRTG_SO_TYPE, VRTG_SO_ACCEPTCONN};
+	static const int want[3] = {VRTG_AF_UNIX, VRTG_SOCK_STREAM, 1};
+	for (int i = 0; i < 3; i++) {
+		v = -1, len = sizeof v;
+		if (sc5(SYS_getsockopt, fd, VRTG_SOL_SOCKET, opt[i], &v, &len) < 0 || len != sizeof v || v != want[i])
+			return EBADF;
+	}
+#else
+	(void)fd;
+#endif
 	return 0;
 }
 
@@ -324,7 +364,8 @@ static uint64_t slot_num[MAX_SLOTS];
 static const char *slot_str[MAX_SLOTS];
 static char argv_buf[ARGV_BUF];
 static char *wargv[MAX_ARGS + 1];
-static uint32_t target_uid, target_gid;
+static uint32_t target_uid, target_gid, target_sgid;
+static int ngroups;
 
 static int parse_id(const char *s, uint32_t *out)
 {
@@ -342,6 +383,18 @@ static int typed_params(const struct args *a)
 
 	if (parse_id(a->uid, &target_uid) != 0 || parse_id(a->gid, &target_gid) != 0)
 		return EINVAL;
+	/* The supplementary group: exactly when the profile names one, never
+	 * the primary group. */
+	ngroups = 0;
+#ifndef VRTG_MUT_STEP2_SGID
+	if ((P->group != VRTG_GROUP_NONE) != (a->sgid != NULL))
+		return EINVAL;
+#endif
+	if (a->sgid != NULL) {
+		if (parse_id(a->sgid, &target_sgid) != 0 || target_sgid == target_gid)
+			return EINVAL;
+		ngroups = 1;
+	}
 	if (a->np != P->nslots)
 		return EINVAL;
 	for (int i = 0; i < P->nslots; i++) {
@@ -371,8 +424,8 @@ static int typed_params(const struct args *a)
 	}
 	for (int i = 0; i < P->nargv; i++) {
 		const struct vrtg_arg *t = &P->argv[i];
-		const char *val = "";
-		size_t ll = strlen(t->literal), vl;
+		const char *val = "", *suf = t->suffix != NULL && t->slot >= 0 ? t->suffix : "";
+		size_t ll = strlen(t->literal), vl, sl = strlen(suf);
 		if (t->slot >= 0) {
 			if (P->slots[t->slot].type == VRTG_SLOT_ENUM) {
 				val = slot_str[t->slot];
@@ -387,12 +440,13 @@ static int typed_params(const struct args *a)
 			}
 		}
 		vl = strlen(val);
-		if (used + ll + vl + 1 > sizeof argv_buf)
+		if (used + ll + vl + sl + 1 > sizeof argv_buf)
 			return E2BIG;
 		wargv[i] = argv_buf + used;
 		memcpy(argv_buf + used, t->literal, ll);
-		memcpy(argv_buf + used + ll, val, vl + 1);
-		used += ll + vl + 1;
+		memcpy(argv_buf + used + ll, val, vl);
+		memcpy(argv_buf + used + ll + vl, suf, sl + 1);
+		used += ll + vl + sl + 1;
 	}
 	wargv[P->nargv] = NULL;
 	return 0;
@@ -414,22 +468,25 @@ static int trusted_dir(int fd)
 	return 0;
 }
 
-/* open_workload walks the compiled path component by component without
+/* open_trusted walks a compiled path component by component without
  * following any symlink, checks every directory (root-owned, not group or
- * other writable), and opens the file O_RDONLY|O_NOFOLLOW|O_CLOEXEC. */
-static int open_workload(int *wfd)
+ * other writable), and opens the file O_RDONLY|O_NOFOLLOW|O_CLOEXEC. The
+ * test build reads base from its workload directory instead. */
+static int open_trusted(const char *compiled, const char *base, int *wfd)
 {
 	static char path[512];
-	const char *src = P->workload;
+	const char *src = compiled;
 #ifdef VRTG_LAUNCHER_TEST_BUILD
 	static char tpath[512];
-	size_t dl = strlen(VRTG_TEST_WORKLOAD_DIR), bl = strlen(P->workload_base);
+	size_t dl = strlen(VRTG_TEST_WORKLOAD_DIR), bl = strlen(base);
 	if (dl + bl + 2 > sizeof tpath)
 		return ENAMETOOLONG;
 	memcpy(tpath, VRTG_TEST_WORKLOAD_DIR, dl);
 	tpath[dl] = '/';
-	memcpy(tpath + dl + 1, P->workload_base, bl + 1);
+	memcpy(tpath + dl + 1, base, bl + 1);
 	src = tpath;
+#else
+	(void)base;
 #endif
 	size_t len = strlen(src);
 	if (len >= sizeof path || src[0] != '/')
@@ -464,22 +521,15 @@ static int open_workload(int *wfd)
 	return 0;
 }
 
-static int verify_workload(int fd)
+static int open_workload(int *wfd) { return open_trusted(P->workload, P->workload_base, wfd); }
+
+/* file_sha256 hashes an open file from offset 0. */
+static int file_sha256(int fd, uint8_t sum[32])
 {
-	struct stat st;
 	struct vrtg_sha256 h;
 	static uint8_t buf[65536];
-	uint8_t sum[32];
 	uint64_t off = 0;
 
-	if (sc2(SYS_fstat, fd, &st) < 0 || !S_ISREG(st.st_mode))
-		return EPERM;
-	if ((st.st_mode & 07777) != 0711)
-		return EPERM;
-#ifndef VRTG_LAUNCHER_TEST_BUILD
-	if (st.st_uid != 0)
-		return EPERM;
-#endif
 	vrtg_sha256_init(&h);
 	for (;;) {
 		long n = sc4(SYS_pread64, fd, buf, sizeof buf, off);
@@ -493,15 +543,70 @@ static int verify_workload(int fd)
 		off += (uint64_t)n;
 	}
 	vrtg_sha256_final(&h, sum);
+	return 0;
+}
+
+/* digest_in reports whether sum is one of n digests. */
+static int digest_in(const uint8_t sum[32], const uint8_t (*digests)[32], int n)
+{
+	for (int i = 0; i < n; i++)
+		if (memcmp(sum, digests[i], 32) == 0)
+			return 1;
+	return 0;
+}
+
+static int verify_workload(int fd)
+{
+	struct stat st;
+	uint8_t sum[32];
+	int err;
+
+	if (sc2(SYS_fstat, fd, &st) < 0 || !S_ISREG(st.st_mode))
+		return EPERM;
+	if ((st.st_mode & 07777) != 0711)
+		return EPERM;
+#ifndef VRTG_LAUNCHER_TEST_BUILD
+	if (st.st_uid != 0)
+		return EPERM;
+#endif
+	if ((err = file_sha256(fd, sum)) != 0)
+		return err;
 #ifndef VRTG_MUT_STEP3_DIGEST
-	for (int i = 0; i < P->ndigests; i++)
-		if (memcmp(sum, P->digests[i], 32) == 0)
-			return 0;
-	return EBADMSG;
+	return digest_in(sum, P->digests, P->ndigests) ? 0 : EBADMSG;
 #else
 	return 0;
 #endif
 }
+
+/* verify_asset checks an asset: a regular file, root-owned, mode 0644 or
+ * 0444 (read by the workload's uid through its descriptor's magic link,
+ * written by no one but root), with one of its digests. */
+static int verify_asset(int fd, const struct vrtg_asset *a)
+{
+	struct stat st;
+	uint8_t sum[32];
+	int err;
+
+	if (sc2(SYS_fstat, fd, &st) < 0 || !S_ISREG(st.st_mode))
+		return EPERM;
+	if ((st.st_mode & 07777) != 0644 && (st.st_mode & 07777) != 0444)
+		return EPERM;
+#ifndef VRTG_LAUNCHER_TEST_BUILD
+	if (st.st_uid != 0)
+		return EPERM;
+#endif
+	if ((err = file_sha256(fd, sum)) != 0)
+		return err;
+#ifndef VRTG_MUT_STEP3_ASSET
+	return digest_in(sum, a->digests, a->ndigests) ? 0 : EBADMSG;
+#else
+	(void)a;
+	return 0;
+#endif
+}
+
+#define MAX_ASSETS 2
+static int asset_fd[MAX_ASSETS];
 
 /* ---- step 4: signals and session ---- */
 
@@ -544,8 +649,17 @@ static int renumber(int wfd, int *R, int *W)
 	for (int k = 0; k < P->nfds; k++)
 		if (sc3(SYS_dup3, 5 + k, 3 + k, 0) != 3 + k)
 			return EBADF;
+	/* The assets follow, not close-on-exec; each was opened above every
+	 * target (the lowest free numbers after the incoming fds and the
+	 * workload), so no dup3 here replaces one not yet moved. */
+	for (int i = 0; i < P->nassets; i++) {
+		int to = 3 + P->nfds + i;
+		if (asset_fd[i] <= to || sc3(SYS_dup3, asset_fd[i], to, 0) != to || sc1(SYS_close, asset_fd[i]) < 0)
+			return EBADF;
+		asset_fd[i] = to;
+	}
 #ifndef VRTG_MUT_STEP5_CLOEXEC
-	if (sc3(SYS_close_range, 3 + P->nfds, ~0U, CLOSE_RANGE_CLOEXEC) < 0)
+	if (sc3(SYS_close_range, 3 + P->nfds + P->nassets, ~0U, CLOSE_RANGE_CLOEXEC) < 0)
 		return EBADF;
 #endif
 	return 0;
@@ -600,6 +714,8 @@ static int landlock(int W, uint32_t *enforced)
 	int err = add_rule(rs, W, (VRTG_LL_FS_EXECUTE | VRTG_LL_FS_READ_FILE) & file);
 	for (int k = 0; err == 0 && k < P->nfds; k++)
 		err = add_rule(rs, 3 + k, P->fds[k].landlock & file);
+	for (int i = 0; err == 0 && i < P->nassets; i++)
+		err = add_rule(rs, 3 + P->nfds + i, P->assets[i].landlock & file);
 	for (int i = 0; err == 0 && i < P->npaths; i++) {
 		int pfd = (int)sc4(SYS_openat, AT_FDCWD, P->paths[i].path, O_PATH | O_CLOEXEC, 0);
 		if (pfd < 0) {
@@ -665,17 +781,26 @@ int main(int argc, char **argv)
 		if (check_fd_kind(3, &report_pipe) != 0 || check_fd_kind(4, &image) != 0)
 			fail(S_SELF, EBADF);
 	}
-	for (int k = 0; k < P->nfds; k++)
+	for (int k = 0; k < P->nfds; k++) {
 		if ((err = check_fd_kind(5 + k, &P->fds[k])) != 0)
 			fail(S_SELF, err);
+		if (P->fds[k].kind == VRTG_FD_SOCKET && (err = check_listener(5 + k)) != 0)
+			fail(S_SELF, err);
+	}
 #endif
 
 	/* 2: typed parameters, workload argv. */
 	if ((err = typed_params(&a)) != 0)
 		fail(S_PARAMS, err);
-	/* 3: workload open and verify. */
+	/* 3: workload open and verify, then the assets. */
 	if ((err = open_workload(&wfd)) != 0 || (err = verify_workload(wfd)) != 0)
 		fail(S_WORKLOAD, err);
+	if (P->nassets > MAX_ASSETS)
+		fail(S_WORKLOAD, E2BIG);
+	for (int i = 0; i < P->nassets; i++)
+		if ((err = open_trusted(P->assets[i].path, P->assets[i].base, &asset_fd[i])) != 0 ||
+		    (err = verify_asset(asset_fd[i], &P->assets[i])) != 0)
+			fail(S_WORKLOAD, err);
 	/* 4: signals, session. */
 	if ((err = reset_signals()) != 0)
 		fail(S_SIGNALS, err);
@@ -685,7 +810,15 @@ int main(int argc, char **argv)
 	/* 6: rlimits, soft = hard. */
 	for (int i = 0; i < P->nrlimits; i++) {
 		const struct vrtg_rlimit *l = &P->rlimits[i];
-		uint64_t v = l->slot >= 0 ? slot_num[l->slot] : l->value;
+		uint64_t v = l->value;
+		if (l->slot >= 0) {
+			/* (slot << shift) + value, never wrapping (the generator
+			 * refuses a profile whose largest slot value would). */
+			uint64_t s = slot_num[l->slot];
+			if (l->shift > 40 || s > (UINT64_MAX >> l->shift) || (s << l->shift) > UINT64_MAX - l->value)
+				fail(S_RLIMITS, ERANGE);
+			v = (s << l->shift) + l->value;
+		}
 		struct { uint64_t cur, max; } r = {v, v};
 		if (sc4(SYS_prlimit64, 0, l->resource, &r, 0) < 0)
 			fail(S_RLIMITS, EPERM);
@@ -693,7 +826,7 @@ int main(int argc, char **argv)
 	}
 #ifndef VRTG_LAUNCHER_TEST_BUILD
 	/* 7 to 10: groups, gid, bounding set, uid. */
-	if (sc2(SYS_setgroups, 0, 0) < 0)
+	if (sc2(SYS_setgroups, ngroups, &target_sgid) < 0)
 		fail(S_GROUPS, EPERM);
 	if (sc3(SYS_setresgid, target_gid, target_gid, target_gid) < 0)
 		fail(S_GID, EPERM);
@@ -727,7 +860,8 @@ int main(int argc, char **argv)
 	rep.step = S_REPORT, rep.launcher_version = LAUNCHER_VERSION;
 	rep.profile_id = P->id, rep.profile_version = P->version;
 	memcpy(rep.filter_sha256, P->filter_sha256, 32);
-	rep.landlock_abi = ll_abi, rep.uid = target_uid, rep.gid = target_gid, rep.ngroups = 0;
+	rep.landlock_abi = ll_abi, rep.uid = target_uid, rep.gid = target_gid, rep.ngroups = (uint32_t)ngroups;
+	rep.sgid = ngroups > 0 ? target_sgid : 0, rep.nassets = (uint32_t)P->nassets;
 	rep.rlimits_applied = applied, rep.cap_last_cap = (uint32_t)cs.last_cap, rep.nfds = P->nfds;
 #ifdef VRTG_LAUNCHER_TEST_BUILD
 	rep.flags |= VRTG_REPORT_FLAG_TEST_BUILD;
@@ -741,7 +875,7 @@ int main(int argc, char **argv)
 			fail(S_SECCOMP, (int)-r);
 	}
 	/* 16: outgoing layout. */
-	if ((err = check_outgoing(probe_fd, bound, P->nfds)) != 0)
+	if ((err = check_outgoing(probe_fd, bound, P->nfds + P->nassets)) != 0)
 		fail(S_OUTGOING, err);
 	/* 17: exec the verified fd. */
 	{

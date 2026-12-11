@@ -76,6 +76,10 @@ const (
 	FDRegular FDKind = 1
 	// FDPipe is a pipe (FIFO).
 	FDPipe FDKind = 2
+	// FDSocket is a listening AF_UNIX stream socket (the VMM's API socket,
+	// made and bound by the agent: the workload creates no socket and
+	// binds no path).
+	FDSocket FDKind = 3
 )
 
 // Access is the access mode a profile file descriptor must have been opened
@@ -107,10 +111,12 @@ const (
 	RightReadDir Rights = 1 << 3
 	// RightTruncate is LANDLOCK_ACCESS_FS_TRUNCATE (ABI 3).
 	RightTruncate Rights = 1 << 14
+	// RightIoctlDev is LANDLOCK_ACCESS_FS_IOCTL_DEV (ABI 5).
+	RightIoctlDev Rights = 1 << 15
 )
 
 // FileRights are the rights Landlock accepts in a rule on a regular file.
-const FileRights = RightExecute | RightWriteFile | RightReadFile | RightTruncate | 1<<15
+const FileRights = RightExecute | RightWriteFile | RightReadFile | RightTruncate | RightIoctlDev
 
 // FD is one profile file descriptor, numbered from FirstProfileFD in order.
 type FD struct {
@@ -169,12 +175,14 @@ type Slot struct {
 }
 
 // Arg is one element of the workload's argv template: a literal, or a
-// literal prefix followed by a slot's validated value.
+// literal prefix followed by a slot's validated value and a literal suffix.
 type Arg struct {
 	// Literal is copied as is (or prefixes the slot's value).
 	Literal string
 	// Slot, when set, names the slot whose value follows Literal.
 	Slot string
+	// Suffix, with Slot only, follows the slot's value (a unit, "M").
+	Suffix string
 }
 
 // Resource is an rlimit resource (RLIMIT_* on Linux).
@@ -202,10 +210,34 @@ const (
 type Rlimit struct {
 	// Resource is the limit's resource.
 	Resource Resource
-	// Value is the limit when Slot is empty.
+	// Value is the limit when Slot is empty; with Slot it is added to the
+	// slot's shifted value.
 	Value uint64
-	// Slot, when set, names a decimal slot whose value is the limit.
+	// Slot, when set, names a decimal slot: the limit is
+	// (slot value << Shift) + Value, refused when it overflows 64 bits.
 	Slot string
+	// Shift scales the slot's value (20: a MiB slot as bytes); at most
+	// MaxRlimitShift, and only with Slot.
+	Shift uint8
+}
+
+// MaxRlimitShift bounds Rlimit.Shift.
+const MaxRlimitShift = 40
+
+// RlimitValue is the limit an rlimit takes for a slot value, as the
+// launcher computes it; ok is false on overflow (the launcher refuses).
+func RlimitValue(r Rlimit, slot uint64) (uint64, bool) {
+	if r.Slot == "" {
+		return r.Value, true
+	}
+	if r.Shift > MaxRlimitShift || slot > ^uint64(0)>>r.Shift {
+		return 0, false
+	}
+	v := slot << r.Shift
+	if v > ^uint64(0)-r.Value {
+		return 0, false
+	}
+	return v + r.Value, true
 }
 
 // UIDSource says where the workload's uid comes from.
@@ -215,9 +247,45 @@ type UIDSource uint8
 const (
 	// UIDHelperSlot is a uid the helper reserved for the operation.
 	UIDHelperSlot UIDSource = 1
-	// UIDVM is the VM's uid (later).
+	// UIDVM is the VM's uid, bound to its VM leaf by the helper.
 	UIDVM UIDSource = 2
 )
+
+// GroupSource says which supplementary group a workload runs with.
+type GroupSource uint8
+
+// The group sources.
+const (
+	// GroupNone: no supplementary group.
+	GroupNone GroupSource = 0
+	// GroupKVM: the configured group of /dev/kvm, passed by the helper as
+	// --sgid; the launcher refuses a profile with this source without it,
+	// and any --sgid for a profile without it.
+	GroupKVM GroupSource = 1
+)
+
+// Asset is a file the launcher opens from a compiled path and verifies like
+// the workload (every directory root-owned and not group or other
+// writable, the file root-owned, regular, mode 0644 or 0444, its SHA-256 in
+// the digest set) and hands to the workload as a read-only descriptor
+// numbered after the profile's: FirstProfileFD+len(FDs)+i. The agent never
+// supplies it.
+type Asset struct {
+	// Name labels the asset.
+	Name string
+	// Path is the compiled absolute path.
+	Path string
+	// Digests are the allowed SHA-256 digests (hex).
+	Digests []string
+	// BuildDigest names a build-supplied digest (see BuildArtefacts);
+	// mutually exclusive with Digests.
+	BuildDigest string
+	// Landlock are the rights of the rule keyed on its descriptor.
+	Landlock Rights
+}
+
+// MaxAssets bounds the assets of a profile.
+const MaxAssets = 2
 
 // Workload is the program a profile runs.
 type Workload struct {
@@ -277,12 +345,18 @@ type Profile struct {
 	Workload Workload
 	// UIDSource is where the uid comes from.
 	UIDSource UIDSource
-	// Groups are the supplementary groups (empty for every profile today).
+	// Groups are literal supplementary groups: always empty (a group id
+	// differs per host; Group names a configured one instead).
 	Groups []uint32
+	// Group is the supplementary group source.
+	Group GroupSource
 	// Caps must be empty: no profile may grant a capability.
 	Caps []string
 	// FDs are the profile file descriptors, numbered from 3.
 	FDs []FD
+	// Assets are the files the launcher opens and verifies itself,
+	// numbered after FDs.
+	Assets []Asset
 	// Slots are the typed parameters.
 	Slots []Slot
 	// Argv is the workload's argv template.
@@ -295,6 +369,12 @@ type Profile struct {
 	Landlock Landlock
 	// Allow is the seccomp allow-list.
 	Allow []Rule
+	// StackedFilter, when set, is the reason the workload installs seccomp
+	// filters of its own beneath the launcher's: the policy then also
+	// allows seccomp(SECCOMP_SET_MODE_FILTER) with no flags and prctl
+	// PR_SET_NO_NEW_PRIVS (1 only), PR_GET_NO_NEW_PRIVS and PR_GET_NAME.
+	// A stacked filter can only narrow what the launcher's allows.
+	StackedFilter string
 	// Probes are the golden table: calls with expected verdicts.
 	Probes []Probe
 }

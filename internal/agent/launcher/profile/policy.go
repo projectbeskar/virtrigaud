@@ -72,6 +72,11 @@ func noCreate(arg uint8) Match {
 //   - the denied set fails with EPERM and clone3 and openat2 with ENOSYS;
 //   - clone is allowed only with CLONE_THREAD (threads, never processes);
 //   - prctl, when listed, is allowed only as PR_SET_NAME;
+//   - with StackedFilter, seccomp is allowed only as
+//     SECCOMP_SET_MODE_FILTER with no flags (no listener, no thread sync,
+//     no logging or speculation flags), and prctl also as
+//     PR_SET_NO_NEW_PRIVS with 1, PR_GET_NO_NEW_PRIVS and PR_GET_NAME: the
+//     calls a workload makes to stack its own, narrower filters;
 //   - open and openat refuse O_CREAT, O_TMPFILE, O_TRUNC and O_PATH with
 //     EPERM;
 //   - write is allowed on the report fd beyond the profile's own fds;
@@ -108,7 +113,7 @@ func Policy(p *Profile) ([]Entry, error) {
 		case "clone":
 			add(Entry{Syscall: r.Syscall, AnyOf: []Match{{{Arg: 0, Mask: CloneThread, Value: CloneThread, Low32: true}}}, Else: Errno(EPERM)})
 		case "prctl":
-			add(Entry{Syscall: r.Syscall, AnyOf: []Match{{{Arg: 0, Value: PRSetName}}}, Else: Errno(EPERM)})
+			add(Entry{Syscall: r.Syscall, AnyOf: append([]Match{{{Arg: 0, Value: PRSetName}}}, stackedPrctl(p)...), Else: Errno(EPERM)})
 		case "open", "openat":
 			add(Entry{Syscall: r.Syscall, AnyOf: []Match{noCreate(flagsArg[r.Syscall])}, Else: Errno(EPERM)})
 		case "write":
@@ -129,6 +134,15 @@ func Policy(p *Profile) ([]Entry, error) {
 			}
 		}
 	}
+	if p.StackedFilter != "" {
+		if _, ok := byName["prctl"]; !ok {
+			add(Entry{Syscall: "prctl", AnyOf: stackedPrctl(p), Else: Errno(EPERM)})
+		}
+		add(Entry{Syscall: "seccomp", AnyOf: []Match{{
+			{Arg: 0, Value: SeccompSetModeFilter, Mask: 0xffffffff, Low32: true},
+			{Arg: 1, Value: 0, Mask: 0xffffffff, Low32: true},
+		}}, Else: Errno(EPERM)})
+	}
 	if _, ok := byName["write"]; !ok {
 		add(Entry{Syscall: "write", AnyOf: []Match{{{Arg: 0, Value: ReportFD}}}, Else: Errno(EPERM)})
 	}
@@ -148,6 +162,19 @@ func Policy(p *Profile) ([]Entry, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].NR < out[j].NR })
 	return out, nil
+}
+
+// stackedPrctl are the prctl alternatives of a profile with StackedFilter
+// (none otherwise): what a workload stacking its own filters calls.
+func stackedPrctl(p *Profile) []Match {
+	if p.StackedFilter == "" {
+		return nil
+	}
+	return []Match{
+		{{Arg: 0, Value: PRGetName}},
+		{{Arg: 0, Value: PRSetNoNewPrivs}, {Arg: 1, Value: 1}},
+		{{Arg: 0, Value: PRGetNoNewPrivs}},
+	}
 }
 
 // Matches reports whether args satisfy the comparison.

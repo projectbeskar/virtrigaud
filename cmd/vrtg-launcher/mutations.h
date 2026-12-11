@@ -44,6 +44,15 @@
 #if defined(VRTG_MUT_STEP3_DIGEST) && !defined(VRTG_MUTATION)
 #error "VRTG_MUT_STEP3_DIGEST outside a mutation build"
 #endif
+#if defined(VRTG_MUT_STEP3_ASSET) && !defined(VRTG_MUTATION)
+#error "VRTG_MUT_STEP3_ASSET outside a mutation build"
+#endif
+#if defined(VRTG_MUT_STEP2_SGID) && !defined(VRTG_MUTATION)
+#error "VRTG_MUT_STEP2_SGID outside a mutation build"
+#endif
+#if defined(VRTG_MUT_STEP0_SOCKET) && !defined(VRTG_MUTATION)
+#error "VRTG_MUT_STEP0_SOCKET outside a mutation build"
+#endif
 #if defined(VRTG_MUT_STEP4_SETSID) && !defined(VRTG_MUTATION)
 #error "VRTG_MUT_STEP4_SETSID outside a mutation build"
 #endif
