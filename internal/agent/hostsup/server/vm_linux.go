@@ -779,10 +779,31 @@ func (v *vmmBackend) adoptVMs() {
 	}
 }
 
-// adoptOne adopts the VMM pid of the VM name.
+// adoptOne adopts the VMM pid of the VM name: a process that runs (every
+// one of its uids) as the uid durably bound to name, and that is, once
+// pinned by its pidfd, still the same process (its start time), still in
+// name's leaf and still runs as that uid. Anything else is not adopted; it
+// still makes a SPAWN of the VM find the leaf populated.
 func (v *vmmBackend) adoptOne(name string, pid int) {
+	checked := !guard.Off(guard.VMMVMAdoptChecked)
+	bound, ok, err := v.vmUIDs.lookup(name)
+	if checked && (err != nil || !ok) {
+		return
+	}
+	leafPath := layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + name
+	runsAs := func(p procInfo) bool {
+		if !checked {
+			return inRange(p.uids[0], v.cfg.VMUIDs)
+		}
+		for _, id := range p.uids {
+			if id != bound {
+				return false
+			}
+		}
+		return true
+	}
 	before, err := readProc(v.o.Proc, pid)
-	if err != nil || before.kernel || !inRange(before.uids[0], v.cfg.VMUIDs) {
+	if err != nil || before.kernel || !runsAs(before) {
 		return
 	}
 	f, err := v.o.watchPidfd(pid)
@@ -790,7 +811,7 @@ func (v *vmmBackend) adoptOne(name string, pid int) {
 		return
 	}
 	after, err := readProc(v.o.Proc, pid)
-	if err != nil || after.start != before.start {
+	if err != nil || after.start != before.start || (checked && (after.cgroup != leafPath || !runsAs(after))) {
 		_ = f.Close()
 		return
 	}

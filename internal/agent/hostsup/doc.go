@@ -168,8 +168,10 @@ limitations under the License.
 //
 // A VMM lives in its VM leaf, not in a helper's or the agent's unit, and
 // outlives both. A restarted vmm helper adopts the VMMs it finds in VM
-// leaves (pidfds, start times checked) and keeps refusing a second VMM for
-// them. An agent that lost its pidfd re-adopts through SCAN_VMM: VMMs
+// leaves (pidfds, start times checked; every uid of the process the one
+// durably bound to the VM, and the process still in the VM's leaf once
+// pinned) and keeps refusing a second VMM for them; a process it does not
+// adopt still keeps the leaf populated. An agent that lost its pidfd re-adopts through SCAN_VMM: VMMs
 // (client.ScanResult.VMMs) holds every process inside a VM leaf with its
 // pid, start time, uid and cgroup (/vrtg.slice/vrtg-vms.scope/vms/<vm>); the
 // agent opens a pidfd of the pid and scans again to see the same (pid,

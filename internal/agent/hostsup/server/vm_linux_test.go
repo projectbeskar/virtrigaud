@@ -820,12 +820,14 @@ func TestVMAdoptionAfterRestart(t *testing.T) {
 	waitFor(t, "the adopted VMM forgotten", func() bool { return b2.vms.live("vm-a") == nil })
 	t.Run("start time changed", func(t *testing.T) {
 		h, _ := newVMHarness(t, nil, nil)
-		h.placeVMProcess("vm-b", 62000, h.cfg.VMUIDs.Base)
+		uid := h.mustCreateVM("vm-b")
+		h.placeVMProcess("vm-b", 62000, uid)
 		opts := h.b.o
 		opts.watchPidfd = func(p int) (*os.File, error) {
-			// The process changed between the read and the pidfd.
-			st := &procState{uid: fmt.Sprint(h.cfg.VMUIDs.Base), gid: "1", caps: map[string]string{}, cgroup: "/x", startTime: 556,
-				limits: map[string][2]string{}}
+			// The process changed between the read and the pidfd (it is
+			// otherwise the same: the VM's uid, the VM's leaf).
+			st := &procState{uid: fmt.Sprint(uid), gid: "1", caps: map[string]string{},
+				cgroup: layout.ScopeCgroupPath + "/" + layout.VMsDir + "/vm-b", startTime: 556, limits: map[string][2]string{}}
 			h.l.writeProc(p, st)
 			d, _ := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 			return os.NewFile(uintptr(d), "pidfd"), nil
@@ -839,6 +841,52 @@ func TestVMAdoptionAfterRestart(t *testing.T) {
 		h.placeVMProcess("vm-c", 62001, h.cfg.SlotUIDs.Base)
 		if r := newVMMBackend(h.b.o, h.cfg).vms.live("vm-c"); r != nil {
 			t.Fatalf("adopted a slot uid's process: %+v", r)
+		}
+	})
+	t.Run("bound and in its leaf", func(t *testing.T) {
+		h, _ := newVMHarness(t, nil, nil)
+		uid := h.mustCreateVM("vm-b")
+		h.placeVMProcess("vm-b", 62002, uid)
+		opts := h.b.o
+		opts.watchPidfd = eventPidfd
+		if r := newVMMBackend(opts, h.cfg).vms.live("vm-b"); r == nil || r.uid != uid {
+			t.Fatalf("did not adopt the VM's own VMM: %+v", r)
+		}
+	})
+	t.Run("another VM uid than the binding", func(t *testing.T) {
+		h, _ := newVMHarness(t, nil, nil)
+		uid := h.mustCreateVM("vm-b")
+		h.placeVMProcess("vm-b", 62003, uid+1)
+		opts := h.b.o
+		opts.watchPidfd = eventPidfd
+		if r := newVMMBackend(opts, h.cfg).vms.live("vm-b"); r != nil {
+			t.Fatalf("adopted a process of another VM uid: %+v", r)
+		}
+	})
+	t.Run("no binding", func(t *testing.T) {
+		h, _ := newVMHarness(t, nil, nil)
+		h.placeVMProcess("vm-b", 62004, h.cfg.VMUIDs.Base)
+		opts := h.b.o
+		opts.watchPidfd = eventPidfd
+		if r := newVMMBackend(opts, h.cfg).vms.live("vm-b"); r != nil {
+			t.Fatalf("adopted a process of a VM without a binding: %+v", r)
+		}
+	})
+	t.Run("left its leaf", func(t *testing.T) {
+		h, _ := newVMHarness(t, nil, nil)
+		uid := h.mustCreateVM("vm-b")
+		h.placeVMProcess("vm-b", 62005, uid)
+		opts := h.b.o
+		opts.watchPidfd = func(p int) (*os.File, error) {
+			// The same process, moved out of the VM's leaf before the pidfd.
+			st := &procState{uid: fmt.Sprint(uid), gid: fmt.Sprint(uid), caps: map[string]string{}, cgroup: "/user.slice",
+				startTime: 555, limits: map[string][2]string{}}
+			h.l.writeProc(p, st)
+			d, _ := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+			return os.NewFile(uintptr(d), "pidfd"), nil
+		}
+		if r := newVMMBackend(opts, h.cfg).vms.live("vm-b"); r != nil {
+			t.Fatalf("adopted a process that left its leaf: %+v", r)
 		}
 	})
 }
@@ -1321,4 +1369,14 @@ func TestVMSpawnLandlockABI3(t *testing.T) {
 	o, _ := h.spawnVM("vm-a")
 	expectSpawn(t, "spawn", o, pb.Status_OK, "")
 	_ = unix.Close(o.pidfd)
+}
+
+// eventPidfd stands in for a pidfd of a fake process: an eventfd that never
+// polls readable (the process never exits).
+func eventPidfd(int) (*os.File, error) {
+	d, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(d), "pidfd"), nil
 }

@@ -1639,6 +1639,8 @@ const (
 	VMMSpawnLandlockABI Name = "vmm-spawn-landlock-abi"
 	// VMMVMNonblockLast: O_NONBLOCK is cleared on the agent's API listener only past every check of a VM SPAWN, right before the start.
 	VMMVMNonblockLast Name = "vmm-vm-nonblock-last"
+	// VMMVMAdoptChecked: an adopted VMM runs as its VM's bound uid and, once pinned by its pidfd, is still in its VM's leaf.
+	VMMVMAdoptChecked Name = "vmm-vm-adopt-checked"
 )
 
 // All lists every guard, in a fixed order.
@@ -1836,7 +1838,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,
