@@ -70,6 +70,9 @@ type grantSite struct{ file, function string }
 var allowedGrantSites = map[grantSite]string{
 	{"internal/transport/grpc/client_operation.go", "SendOperation"}: "mints the grant and builds the envelope of every send",
 	{"internal/operation/grant.go", "signGrantBody"}:                 "the mints (operation and attestation grants) build the grant they return",
+	// The reset custody signs RESET grants under its own issuer, never with
+	// the authority's signer, so it cannot share signGrantBody.
+	{"internal/operation/grant_reset.go", "MintResetGrant"}: "the reset custody's RESET grant, from a stored reset record",
 	// The agent's test helper signs attestation grants for the agent's own
 	// tests; nothing in the manager imports it.
 	{"internal/agent/attest/attesttest/attesttest.go", "Sign"}: "test-only attestation grants for the agent's tests",

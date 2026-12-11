@@ -935,4 +935,17 @@ func TestReset_RefusedOrSilentHostLeftOut(t *testing.T) {
 	req = g.get(req)
 	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, "%+v", execCondition(req))
 	assert.Contains(t, execCondition(req).Message, "could not be delivered")
+
+	// A host that cannot be challenged past the advance is retried too.
+	k := newResetFixture(t, time.Nanosecond)
+	req = k.runToAdvance(t)
+	k.hosts.err = errors.New("no RESET challenge")
+	for i := 1; i < MaxResetDeliveryAttempts; i++ {
+		_ = k.reconcile(req)
+		require.Equal(t, infrav1alpha1.PhaseExecuting, k.get(req).Status.Phase, "attempt %d", i)
+	}
+	_ = k.reconcile(req)
+	req = k.get(req)
+	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, "%+v", execCondition(req))
+	assert.Contains(t, execCondition(req).Message, "no RESET challenge")
 }
