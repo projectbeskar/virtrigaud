@@ -106,23 +106,26 @@ func openOutput(dir, name string) (*os.File, error) {
 // pipe's write end, the VMM's standard output; the caller passes it and
 // closes its own copy. The VMM never holds a file: whatever it writes goes
 // through the agent, which keeps the file bounded (trimSerial), and while
-// no agent drains the pipe the VMM's writes block or fail instead of
+// no agent drains the pipe the VMM's writes wait in it or fail instead of
 // filling a file system. The drain ends when the last write end closes
 // (the VMM exited, or the spawn failed and the helper closed its copy), or
 // when the file cannot be written.
-func startSerial(dir string, lim outputLimits) (*os.File, error) {
-	return startOutput(dir, SerialFileName, lim)
+func startSerial(dir string, lim outputLimits, keep func(*os.File)) (*os.File, error) {
+	return startOutput(dir, SerialFileName, lim, keep)
 }
 
 // startLog gives the VMM's own log (its standard error) a pipe drained into
 // the log file of dir, as startSerial does for the serial output.
-func startLog(dir string, lim outputLimits) (*os.File, error) {
-	return startOutput(dir, LogFileName, lim)
+func startLog(dir string, lim outputLimits, keep func(*os.File)) (*os.File, error) {
+	return startOutput(dir, LogFileName, lim, keep)
 }
 
 // startOutput gives an output of the VMM a pipe drained into the output
-// file name of dir (see startSerial) and returns the pipe's write end.
-func startOutput(dir, name string, lim outputLimits) (*os.File, error) {
+// file name of dir (see startSerial) and returns the pipe's write end. keep,
+// when set, is given the read end before the drain starts (to keep a copy
+// outside the agent). The pipe's capacity is raised to pipeCapacity where the
+// host allows it, so that a VMM's output waits in it while no agent drains.
+func startOutput(dir, name string, lim outputLimits, keep func(*os.File)) (*os.File, error) {
 	out, err := openOutput(dir, name)
 	if err != nil {
 		return nil, err
@@ -132,9 +135,17 @@ func startOutput(dir, name string, lim outputLimits) (*os.File, error) {
 		_ = out.Close()
 		return nil, fmt.Errorf("cloudhypervisor: the %s pipe: %w", name, err)
 	}
+	_, _ = unix.FcntlInt(w.Fd(), unix.F_SETPIPE_SZ, pipeCapacity)
+	if keep != nil {
+		keep(r)
+	}
 	go drainOutput(r, out, lim)
 	return w, nil
 }
+
+// pipeCapacity is the capacity asked for an output pipe (the unprivileged
+// maximum by default, /proc/sys/fs/pipe-max-size).
+const pipeCapacity = 1 << 20
 
 // drainOutput copies an output pipe r into its file out until the pipe's
 // end, then closes both. The drain itself keeps the file bounded: after every

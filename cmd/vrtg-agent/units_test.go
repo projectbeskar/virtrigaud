@@ -709,3 +709,16 @@ func TestStartLimits(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentFDStore: the agent unit keeps a file descriptor store for the
+// VMs' output pipes, preserved across stops, with room for two per VM.
+func TestAgentFDStore(t *testing.T) {
+	u := parseUnit(t, "vrtg-agent.service")
+	n, err := strconv.Atoi(u.one(t, "Service", "FileDescriptorStoreMax"))
+	if err != nil || n < 2 {
+		t.Fatalf("FileDescriptorStoreMax %d (%v)", n, err)
+	}
+	if got := u.one(t, "Service", "FileDescriptorStorePreserve"); got != "yes" {
+		t.Fatalf("FileDescriptorStorePreserve=%s", got)
+	}
+}

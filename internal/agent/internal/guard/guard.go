@@ -1723,6 +1723,8 @@ const (
 	CHOutputBoundInDrain Name = "ch-output-bound-in-drain"
 	// CHOutputRateLimited: the drain writes a VMM's serial output or log at most at its rate, dropping (never holding) the rest.
 	CHOutputRateLimited Name = "ch-output-rate-limited"
+	// CHHeldOutputChecked: an output pipe given back by the file descriptor store is drained again only when it is a pipe's read end of a VM with a record here.
+	CHHeldOutputChecked Name = "ch-held-output-checked"
 )
 
 // All lists every guard, in a fixed order.
@@ -1922,7 +1924,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

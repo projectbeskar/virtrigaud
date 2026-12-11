@@ -286,8 +286,15 @@ type Options struct {
 	// predecessors. The enrolment record itself always comes from the host
 	// certificate.
 	DevEnrolment *config.DevEnrolment
-	// Notifier receives systemd notifications; nil sends none.
+	// Notifier receives systemd notifications; nil sends none. When it is
+	// also a file descriptor store (systemd.SocketNotifier is), the
+	// cloudhypervisor executor keeps its VMs' output pipes in it.
 	Notifier systemd.Notifier
+	// HeldFDs are the descriptors systemd gave back from the agent's file
+	// descriptor store at start (systemd.ListenFDs). The cloudhypervisor
+	// executor takes its VMs' output pipes; every other one is closed and
+	// dropped from the store.
+	HeldFDs []systemd.NamedFD
 	// Log is the agent's logger: one structured line per start-up step,
 	// refusal, quarantine and operation event; never request bytes, keys or
 	// secrets.
@@ -757,6 +764,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonStorageConfig, err)
 	}
 	d.stor = stor
+	d.releaseHeldFDs()
 	var opened *opstore.Store
 	deadlines := stor.stepDeadlines(d.o.StepDeadlines)
 	st, err := opstore.Open(ctx, opstore.Options{
@@ -1801,4 +1809,29 @@ func (d *daemon) checkExecutor(ctx context.Context, st *opstore.Store) error {
 		return nil
 	}
 	return err
+}
+
+// fdRemover drops descriptors from systemd's file descriptor store.
+type fdRemover interface {
+	Remove(name string) error
+}
+
+// releaseHeldFDs closes the descriptors systemd gave back that nothing took
+// (an executor without output pipes, or a name no VM of it has), and drops
+// them from the store so that systemd does not hand them back again.
+func (d *daemon) releaseHeldFDs() {
+	if len(d.o.HeldFDs) == 0 {
+		return
+	}
+	rm, _ := d.notifier.(fdRemover)
+	names := make([]string, 0, len(d.o.HeldFDs))
+	for _, h := range d.o.HeldFDs {
+		_ = h.File.Close()
+		if rm != nil {
+			_ = rm.Remove(h.Name)
+		}
+		names = append(names, h.Name)
+	}
+	d.log.Info("dropped descriptors from the file descriptor store", "count", len(names), "names", names)
+	d.o.HeldFDs = nil
 }

@@ -61,6 +61,12 @@ ExecStart=/usr/lib/virtrigaud/vrtg-agent run
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2
+# The read ends of the VMs' serial and log pipes (development builds, the
+# cloudhypervisor executor) are kept here across agent restarts and stops,
+# so a running VMM's output never meets a pipe without a reader; systemd
+# drops each one once its VMM has exited (the pipe hangs up). Two per VM.
+FileDescriptorStoreMax=512
+FileDescriptorStorePreserve=yes
 # Exit status 2 is a configuration error: restarting cannot fix it.
 RestartPreventExitStatus=2
 KillMode=process

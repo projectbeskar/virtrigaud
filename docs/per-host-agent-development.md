@@ -2704,8 +2704,35 @@ same, but it is not what bounds the file.) The drain also writes at most
 64 KiB a second per output (bursts of 256 KiB): bytes beyond that rate are
 read from the pipe, so the VMM never waits on them, and dropped, and a
 marker line `[virtrigaud: N bytes dropped over the output rate]` records how
-many once writing resumes. While no agent drains the pipe (the agent is
-down), the VMM's serial writes block or fail and nothing grows. The tail is available to the agent
+many once writing resumes. Nothing grows while the agent is down, and what
+the VMM's writes meet then depends on the agent's file descriptor store:
+
+- With the store (the packaged unit sets `FileDescriptorStoreMax=512` and
+  `FileDescriptorStorePreserve=yes`), the agent keeps the read end of each
+  pipe in systemd's store when it launches the VMM, named
+  `<vm-uid>-serial` and `<vm-uid>-log`. The pipe then keeps a reader across
+  agent restarts and stops. While the agent is down, the VMM's output waits
+  in the pipe (its capacity is raised to 1 MiB where the host allows it);
+  once that is full, the VMM's writes block until the agent is back. At
+  start, the agent takes the descriptors systemd gives back
+  (`LISTEN_FDS`, `LISTEN_FDNAMES`) and drains each one into its file again,
+  but only when its name is a VM's serial or log pipe, it is the read end of
+  a pipe, and the VM has a record on this host. Any other descriptor is
+  closed and dropped from the store (`FDSTOREREMOVE=1`). Forgetting a VM
+  drops its two pipes from the store, a relaunch replaces them, and systemd
+  drops a pipe by itself once its VMM has exited (the pipe hangs up).
+- Without the store (no notification socket, or a unit without
+  `FileDescriptorStoreMax=`), the read ends live only in the agent: when it
+  stops, a running VMM's serial and log writes fail with `EPIPE`, and what
+  the VMM writes until its next launch is lost. They do not block. Whether
+  Cloud Hypervisor keeps running after a failed serial or log write is not
+  verified here, which is why the store is the packaged default.
+
+`FileDescriptorStorePreserve=` needs systemd 254 or later; an older systemd
+ignores it (with a warning) and keeps the store across restarts only, not
+across a stop and start.
+
+The tail is available to the agent
 for debugging and evidence; it is never put into a Kubernetes status. The
 VMM's own log (its standard error) is another pipe the agent drains into
 `<runtimeDir>/<vm-uid>/vmm.log`, opened and bounded the same way.

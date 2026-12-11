@@ -37,6 +37,13 @@ import (
 // graceful stop, 1 when the start is refused or the agent fails, 2 for bad
 // flags.
 func runCommand(args []string, log logr.Logger, stderr io.Writer) int {
+	// First: the descriptors systemd gave back from the file descriptor
+	// store become close-on-exec before anything could start a child.
+	held, err := systemd.ListenFDs()
+	if err != nil {
+		log.Error(err, "the descriptors systemd passed")
+		return 1
+	}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfg := config.Register(fs)
@@ -63,7 +70,7 @@ func runCommand(args []string, log logr.Logger, stderr io.Writer) int {
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	err = daemon.Run(context.Background(), daemon.Options{
-		Config: cfg, Executor: exec, DevEnrolment: dev, Notifier: systemd.NewNotifier(),
+		Config: cfg, Executor: exec, DevEnrolment: dev, Notifier: systemd.NewNotifier(), HeldFDs: held,
 		Log: log, Version: version.Version,
 	}, signals)
 	if err != nil {

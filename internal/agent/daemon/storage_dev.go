@@ -171,7 +171,34 @@ func (d *daemon) newStorage(helpers *hostHelpers) (*agentStorage, error) {
 	if err != nil {
 		return nil, err
 	}
+	d.attachOutputs(exec)
 	return &agentStorage{d: d, sc: sc, exec: exec, fence: fence, helpers: helpers}, nil
+}
+
+// outputExecutor is an executor whose VMs' output pipes outlive an agent
+// restart in systemd's file descriptor store (the cloudhypervisor executor).
+type outputExecutor interface {
+	AttachOutputs(store chexec.OutputStore, held []chexec.HeldOutput) (kept, dropped int)
+}
+
+// attachOutputs gives an output executor the file descriptor store (the
+// notifier, when it is one) and the descriptors systemd gave back; the
+// executor takes its VMs' pipes and closes and drops the rest. Without a
+// store, the pipes live only in the agent: a restart ends a running VMM's
+// output (its writes then fail with EPIPE).
+func (d *daemon) attachOutputs(exec any) {
+	ox, ok := exec.(outputExecutor)
+	if !ok {
+		return
+	}
+	store, _ := d.notifier.(chexec.OutputStore)
+	held := make([]chexec.HeldOutput, 0, len(d.o.HeldFDs))
+	for _, h := range d.o.HeldFDs {
+		held = append(held, chexec.HeldOutput{Name: h.Name, File: h.File})
+	}
+	d.o.HeldFDs = nil
+	kept, dropped := ox.AttachOutputs(store, held)
+	d.log.Info("VM output pipes", "fdStore", store != nil, "kept", kept, "dropped", dropped)
 }
 
 // storageFence returns the fence of the bindings of executor name: the

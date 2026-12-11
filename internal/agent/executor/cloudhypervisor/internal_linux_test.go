@@ -355,7 +355,7 @@ func TestClientTimeoutsAndErrors(t *testing.T) {
 // last write end.
 func TestSerialPipeDrained(t *testing.T) {
 	dir := t.TempDir()
-	w, err := startSerial(dir, limitsFor(1<<20, DefaultSerialRateBytes))
+	w, err := startSerial(dir, limitsFor(1<<20, DefaultSerialRateBytes), nil)
 	require.NoError(t, err)
 	var st syscall.Stat_t
 	require.NoError(t, syscall.Fstat(int(w.Fd()), &st))
@@ -383,7 +383,7 @@ func pipeEmpty(t *testing.T, r *os.File) bool {
 func TestDrainBoundsWithoutTrim(t *testing.T) {
 	dir := t.TempDir()
 	const max = 64 << 10
-	w, err := startSerial(dir, outputLimits{max: max, rate: 1 << 40, burst: 1 << 40, now: time.Now})
+	w, err := startSerial(dir, outputLimits{max: max, rate: 1 << 40, burst: 1 << 40, now: time.Now}, nil)
 	require.NoError(t, err)
 	chunk := bytes.Repeat([]byte("0123456789abcdef"), 1<<10) // 16 KiB
 	const total = 256 * (16 << 10)
@@ -410,7 +410,7 @@ func TestDrainBoundsWithoutTrim(t *testing.T) {
 func TestDrainRateLimited(t *testing.T) {
 	dir := t.TempDir()
 	frozen := time.Unix(1000, 0)
-	w, err := startSerial(dir, outputLimits{max: 1 << 20, rate: 1000, burst: 4000, now: func() time.Time { return frozen }})
+	w, err := startSerial(dir, outputLimits{max: 1 << 20, rate: 1000, burst: 4000, now: func() time.Time { return frozen }}, nil)
 	require.NoError(t, err)
 	_, err = w.Write(make([]byte, 200<<10)) // more than a pipe holds: returns only if the drain keeps reading
 	require.NoError(t, err)

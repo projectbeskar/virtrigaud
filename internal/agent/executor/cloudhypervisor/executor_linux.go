@@ -190,6 +190,8 @@ type Executor struct {
 	j       *journal.Store
 	vmm     VMM
 	held    map[string]*held
+	// outputs keeps the VMs' output pipes outside the agent (nil: none).
+	outputs OutputStore
 }
 
 var (
@@ -717,13 +719,13 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 	}
 	defer func() { _ = api.Close() }()
 	lim := limitsFor(e.o.SerialMaxBytes, e.o.SerialRateBytes)
-	serial, err := startSerial(dir, lim)
+	serial, err := startSerial(dir, lim, e.keepOutput(vm, serialFDSuffix))
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = serial.Close() }()
-	vlog, err := startLog(dir, lim)
+	vlog, err := startLog(dir, lim, e.keepOutput(vm, logFDSuffix))
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
@@ -1110,6 +1112,7 @@ func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("cloudhypervisor: remove the runtime directory: %w", err)
 	}
+	e.dropOutputs(vm)
 	// The leaf goes before the uid claim: the helper's binding of the uid
 	// to this VM is released only once nothing of the VM is left.
 	if err := v.Remove(ctx, vm); err != nil {
