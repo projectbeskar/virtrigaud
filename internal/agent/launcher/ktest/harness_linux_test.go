@@ -60,8 +60,15 @@ func testDir(t testing.TB) string {
 type spec struct {
 	// args are the launcher's arguments after argv[0].
 	args []string
-	// fds are the profile fds (5, 6, ... in the launcher).
+	// fds are the profile fds (6, 7, ... in the launcher).
 	fds []*os.File
+	// gateShut closes the gate (fd 5) without its byte, as a helper does
+	// with a launcher it refused; by default the byte is written.
+	gateShut bool
+	// gateHold delays the gate's byte (or its closing); held records
+	// whether the launcher was still running and had written nothing to
+	// its report pipe at the end of the hold.
+	gateHold time.Duration
 	// harness runs the launcher through the C harness, which ignores and
 	// blocks signals first; harnessArgs are its options.
 	harness     bool
@@ -76,11 +83,14 @@ type result struct {
 	rawLen   int
 	stdout   string
 	stderr   string
+	// heldQuiet: at the end of the gate's hold the launcher still ran and
+	// its report pipe was empty.
+	heldQuiet bool
 }
 
 // launch runs the test-build launcher with the incoming layout of the
 // helper: 0 /dev/null, 1 and 2 pipes, 3 the report pipe, 4 the launcher's
-// image, then the profile fds.
+// image, 5 the gate, then the profile fds.
 func launch(t testing.TB, s spec) result {
 	t.Helper()
 	dir := testDir(t)
@@ -95,6 +105,11 @@ func launch(t testing.TB, s spec) result {
 		t.Fatal(err)
 	}
 	defer rr.Close()
+	gr, gw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
@@ -110,14 +125,26 @@ func launch(t testing.TB, s spec) result {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.Env = []string{}
-	cmd.ExtraFiles = append([]*os.File{rw, img}, s.fds...)
+	cmd.ExtraFiles = append([]*os.File{rw, img, gr}, s.fds...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	rw.Close()
+	gr.Close()
+	heldQuiet := false
+	if s.gateHold > 0 {
+		time.Sleep(s.gateHold) // the launcher must do nothing meanwhile: there is no event to wait for
+		heldQuiet = running(cmd.Process.Pid) && pipeEmpty(t, rr)
+	}
+	if !s.gateShut {
+		if _, err := gw.Write([]byte{1}); err != nil {
+			t.Fatalf("open the gate: %v", err)
+		}
+	}
+	gw.Close()
 	raw, _ := io.ReadAll(rr)
 	werr := cmd.Wait()
-	res := result{rawLen: len(raw), stdout: stdout.String(), stderr: stderr.String()}
+	res := result{rawLen: len(raw), stdout: stdout.String(), stderr: stderr.String(), heldQuiet: heldQuiet}
 	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok {
 		res.signaled = ws.Signaled()
 		res.exit = ws.ExitStatus()
@@ -132,6 +159,26 @@ func launch(t testing.TB, s spec) result {
 	}
 	res.records = recs
 	return res
+}
+
+// running reports whether pid runs (is not a zombie).
+func running(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	i := bytes.LastIndexByte(b, ')')
+	return i > 0 && i+2 < len(b) && b[i+2] != 'Z'
+}
+
+// pipeEmpty reports whether nothing can be read from r yet.
+func pipeEmpty(t testing.TB, r *os.File) bool {
+	t.Helper()
+	n, err := unixFIONREAD(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n == 0
 }
 
 // tempFile returns a regular file opened with flag.
