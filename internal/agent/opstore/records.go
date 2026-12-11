@@ -232,6 +232,14 @@ type Request struct {
 	// grant version 3 to a fencing-mode enrolment: it must pass the host's
 	// minimum generation and its jump bound. It is not an identity field.
 	FencingGeneration uint64
+	// OwnerNamespace and OwnerName are the namespace and name of the
+	// VirtualMachine the verified request names as its owner. An accepted
+	// Create records them, with ProviderUID, on a VM record that names no
+	// owner yet, when they have the shape Kubernetes admits (recordOwner);
+	// the owner-filtered listing answers from them. They are not identity
+	// fields, and a request with others is never refused for them.
+	OwnerNamespace string
+	OwnerName      string
 }
 
 // ErrInvalidRequest reports a Request with a malformed field.

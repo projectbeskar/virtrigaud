@@ -131,6 +131,30 @@ const (
 	// only from the VM tombstone of its completed Delete, never from the
 	// absence of a VM record.
 	DeletedOnlyFromVMTombstone Name = "deleted-only-from-vm-tombstone"
+	// OwnerRecordedOnCreate: the accepted Create of a new VM placement
+	// records the Provider and the owner's namespace and name on its VM
+	// record, which the owner-filtered listing answers from.
+	OwnerRecordedOnCreate Name = "owner-recorded-on-create"
+	// OwnerListProviderFilter: the owner-filtered listing never reports a VM
+	// record of another Provider.
+	OwnerListProviderFilter Name = "owner-list-provider-filter"
+	// OwnerListNameFilter: the owner-filtered listing reports only the VM
+	// records of the namespace and name asked for (and those whose owner
+	// cannot be read).
+	OwnerListNameFilter Name = "owner-list-name-filter"
+	// OwnerListUnreadableReported: the owner-filtered listing reports a VM
+	// record that names no owner as unreadable, never leaves it out.
+	OwnerListUnreadableReported Name = "owner-list-unreadable-reported"
+	// OwnerListBounded: the owner-filtered listing reports at most
+	// MaxOwnerListVMs records.
+	OwnerListBounded Name = "owner-list-bounded"
+	// OwnerListEnrolmentProvider: the agent answers an owner-filtered
+	// listing only while its store's active enrolment is of the Provider its
+	// host certificate names.
+	OwnerListEnrolmentProvider Name = "owner-list-enrolment-provider"
+	// OwnerListRefusesQuarantined: the agent answers no owner-filtered
+	// listing while its store is quarantined (its records may be lost).
+	OwnerListRefusesQuarantined Name = "owner-list-refuses-quarantined"
 	// LookupBeforeEnrolment: the agent's operation path answers a known op_id
 	// from the store before it refuses a grant naming another Provider or
 	// enrolment, and never refuses an enrolment the store has no record of as
@@ -1805,5 +1829,7 @@ func All() []Name {
 		FsxWalkOnlyENOSYS, FsxWalkSymlinkRefused, FsxWalkNoFollowFinal, FsxWalkStrictFinalSymlink,
 		FsxWalkXdevStep, FsxWalkXdevFinal, FsxWalkXdevExisting, FsxWalkMountIDRequired,
 		FsxWalkCloseIntermediate, FsxWalkCloseOnError, FsxWalkModeChecked, FsxOpenat2ResolveSupported,
+		OwnerRecordedOnCreate, OwnerListProviderFilter, OwnerListNameFilter, OwnerListUnreadableReported, OwnerListBounded,
+		OwnerListEnrolmentProvider, OwnerListRefusesQuarantined,
 	}
 }
