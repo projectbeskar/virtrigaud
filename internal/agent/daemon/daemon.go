@@ -770,6 +770,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 			return opened.Journal()
 		}),
 		Audit:         d.auditEvent,
+		StepTrace:     d.stepEvent,
 		StepDeadlines: deadlines,
 		MaxStoreBytes: d.o.MaxStoreBytes,
 		ReplayAudit:   config.DevBuild,
@@ -1747,6 +1748,17 @@ func (d *daemon) auditEvent(ev opstore.AuditEvent) {
 	d.log.Info("operation event", "seq", ev.Seq, "event", ev.Event, "op", hex.EncodeToString(ev.Ref.OpID),
 		"enrolment", hex.EncodeToString(ev.Ref.EnrolmentID), "vm", ev.VMUID, "kind", ev.Kind.String(),
 		"actor", ev.Actor, "reason", ev.Reason, "state", ev.State.String(), "replayed", ev.Replayed)
+}
+
+// stepEvent logs an executor step's start and end: the trace an operator
+// (or a crash-recovery harness) reads to see which step an operation is in.
+func (d *daemon) stepEvent(ev opstore.StepEvent) {
+	phase := "start"
+	if ev.End {
+		phase = "end"
+	}
+	d.log.Info("operation step", "op", hex.EncodeToString(ev.Ref.OpID), "vm", ev.VMUID, "kind", ev.Kind.String(),
+		"step", ev.Step, "index", ev.Index, "phase", phase, "failed", ev.Failed)
 }
 
 // executorIdentity is the executor this agent runs with.

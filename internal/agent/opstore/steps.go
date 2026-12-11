@@ -451,10 +451,15 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 		}
 	}
 
+	trace := StepEvent{Ref: OpRef{EnrolmentID: rec.GetIdentity().GetEnrolmentId(), OpID: rec.GetIdentity().GetOpId()},
+		VMUID: op.VMUID, Kind: op.Kind, Step: step.Name, Index: i}
+	s.traceStep(trace)
 	stepCtx, cancel := context.WithTimeout(ctx, s.deadline(op.Kind))
 	runErr := s.exec.Run(stepCtx, op, step)
 	deadlineHit := stepCtx.Err() != nil && ctx.Err() == nil
 	cancel()
+	trace.End, trace.Failed = true, runErr != nil
+	s.traceStep(trace)
 	if err := s.j.CrashPoint(PointAfterEffect); err != nil {
 		return false, err
 	}
@@ -508,6 +513,13 @@ func (s *Store) resolveByInspection(ctx context.Context, rec *pb.OpRecord, i int
 		return true, s.fail(ctx, rec, unknownReason)
 	default:
 		return true, s.outcomeUnknown(ctx, rec, unknownReason)
+	}
+}
+
+// traceStep hands a step event to Options.StepTrace.
+func (s *Store) traceStep(ev StepEvent) {
+	if s.opts.StepTrace != nil {
+		s.opts.StepTrace(ev)
 	}
 }
 

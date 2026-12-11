@@ -157,6 +157,31 @@ type Options struct {
 	// may be called with the store lock held: it must not call back into the
 	// store.
 	Audit func(AuditEvent)
+	// StepTrace, when set, is called when the executor starts a step and
+	// when it returns, without the store lock held. It is a trace for logs
+	// and test harnesses: it decides nothing, and its events are not
+	// stored. It must not call back into the store.
+	StepTrace func(StepEvent)
+}
+
+// StepEvent is a step's start or end, for Options.StepTrace. It holds
+// identity fields only.
+type StepEvent struct {
+	// Ref names the operation.
+	Ref OpRef
+	// VMUID is the VM.
+	VMUID string
+	// Kind is the operation kind.
+	Kind providerv1.OperationKind
+	// Step is the step's name in the executor's plan.
+	Step string
+	// Index is the step's index in the plan.
+	Index int
+	// End is false when the step starts, true when the executor returned.
+	End bool
+	// Failed is set on an end when the executor returned an error (the
+	// store then resolves the step by its evidence).
+	Failed bool
 }
 
 // AuditEvent describes one decision or state change. It holds identity fields
