@@ -149,7 +149,7 @@ func (a *Authority) absorbFirst(head LogRecord, v view) bool {
 		return false
 	}
 	switch head.Kind {
-	case LogRecordRequestConsumed, LogRecordRecoveryPolicy, LogRecordIssuerCertified:
+	case LogRecordRequestConsumed, LogRecordRecoveryPolicy, LogRecordIssuerCertified, LogRecordHostAction:
 		return true
 	case LogRecordGenerationAdvance:
 		return head.Advance != nil && head.Advance.Generation == a.gen() && generationReflected(a.gen(), v)

@@ -725,7 +725,7 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider ||
 			head.Kind == LogRecordCheckpoint && sameGeneration && !head.Unverified ||
 			(head.Kind == LogRecordRequestConsumed || head.Kind == LogRecordRecoveryPolicy ||
-				head.Kind == LogRecordIssuerCertified) && sameGeneration ||
+				head.Kind == LogRecordIssuerCertified || head.Kind == LogRecordHostAction) && sameGeneration ||
 			head.Kind == LogRecordGenerationAdvance && sameGeneration && head.Advance != nil &&
 				head.Advance.Generation == a.gen() && generationReflected(a.gen(), v) ||
 			head.Kind == LogRecordRevokeHost && sameGeneration && (a.revocationEffect() != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))

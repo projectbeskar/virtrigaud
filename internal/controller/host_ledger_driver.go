@@ -307,6 +307,9 @@ func (h *HostAnswers) driveLedger(ctx context.Context, provider *infravirtrigaud
 	l := h.Ledger
 	h.maybeRecordClockMetrics(ctx)
 	h.updateLedger(provider, hostID, func(st *hostLedgerState) { st.ready = false })
+	// Host actions of approved recovery requests see the answer first: a
+	// quarantine is delivered whatever the session state.
+	h.driveHostAction(ctx, provider, reader, hostID, hr.trust, v)
 	ev, err := v.LedgerEvidence()
 	if err != nil {
 		return

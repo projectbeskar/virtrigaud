@@ -121,8 +121,9 @@ type RecoveryLog interface {
 // Providers, the recovery policy and its continuity in the authority log,
 // the request's consumption, and the authorisation and distinctness of the
 // requester and each approver, and reports the request Pending, Approved,
-// Rejected or Expired. It carries out no action: an approved request stays
-// Approved until it expires.
+// Rejected or Expired. The restore executor and the host action executor,
+// when set, carry out approved requests of their actions; any other
+// approved request stays Approved until it expires.
 //
 // Nothing in a request's status is trusted: every evaluation derives the
 // outcome again from the spec, the approvals, SubjectAccessReviews and the
@@ -154,6 +155,10 @@ type RecoveryReconciler struct {
 	// Restore, when set, carries out approved authority_restore requests
 	// (without it an approved request stays Approved until it expires).
 	Restore *RestoreExecutor
+	// HostActions, when set, carries out approved host action requests
+	// (quarantine, fence, jump_approval, reenrol; without it such a request
+	// stays Approved until it expires).
+	HostActions *HostActionExecutor
 
 	impersonation impersonationCache
 }
@@ -203,6 +208,11 @@ func (r *RecoveryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return err
 		}
 	}
+	if r.HostActions != nil {
+		if err := r.HostActions.check(); err != nil {
+			return err
+		}
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("fencingrecoveryrequest").
 		For(&infrav1alpha1.FencingRecoveryRequest{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -241,9 +251,12 @@ func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 	var ev RecoveryEvaluation
-	if r.Restore != nil && fr.Spec.Action == infrav1alpha1.ActionAuthorityRestore {
+	switch {
+	case r.Restore != nil && fr.Spec.Action == infrav1alpha1.ActionAuthorityRestore:
 		ev = r.Restore.Run(ctx, r, fr)
-	} else {
+	case r.HostActions != nil && HostAction(fr.Spec.Action):
+		ev = r.HostActions.Run(ctx, r, fr)
+	default:
 		ev = r.Evaluate(ctx, fr)
 	}
 	if ev.skipStatus {

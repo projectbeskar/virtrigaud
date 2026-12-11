@@ -85,6 +85,10 @@ const (
 	// LogRecordCeremony is an approved ceremony; the only ceremony this
 	// package reads or writes opens a new incarnation after a restore.
 	LogRecordCeremony LogRecordKind = "ceremony"
+	// LogRecordHostAction records one host's part of an approved host
+	// action request (quarantine, fence, jump approval, re-enrolment),
+	// before the manager acts on the host.
+	LogRecordHostAction LogRecordKind = "host_action"
 )
 
 // Generation advance causes and restore actions: the generation-advancing
@@ -310,7 +314,7 @@ type LogRecord struct {
 	// record by.
 	Digest string
 	// HostID and EnrolmentID (hex, 16 bytes) name the host enrolment of a
-	// host-scoped record (revoke_host).
+	// host-scoped record (revoke_host, host_action).
 	HostID      string
 	EnrolmentID string
 	// Checkpoint is the content of a checkpoint record.
@@ -326,6 +330,8 @@ type LogRecord struct {
 	// Restore is the content of a ceremony record that opens an
 	// incarnation.
 	Restore *IncarnationRestore
+	// HostAction is the content of a host_action record.
+	HostAction *HostActionRecord
 	// Unverified marks a checkpoint whose content could not be verified
 	// against the records before it (they expired): it may be trusted only
 	// as one this authority already applied.

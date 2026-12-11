@@ -62,6 +62,7 @@ var recordKinds = map[LogRecordKind]providerv1.EALRecordKind{
 	LogRecordGenerationAdvance: providerv1.EALRecordKind_EAL_RECORD_KIND_GENERATION_ADVANCE,
 	LogRecordIssuerCertified:   providerv1.EALRecordKind_EAL_RECORD_KIND_ISSUER_CERTIFIED,
 	LogRecordCeremony:          providerv1.EALRecordKind_EAL_RECORD_KIND_CEREMONY,
+	LogRecordHostAction:        providerv1.EALRecordKind_EAL_RECORD_KIND_HOST_ACTION,
 }
 
 // kindOf is the LogRecordKind of a wire kind: the kinds this package writes
@@ -213,6 +214,10 @@ func encodeRecord(rec LogRecord, installID, prevDigest []byte, writtenAt time.Ti
 			return nil, err
 		}
 		m.Payload = &providerv1.EALRecord_AuthorityRestore{AuthorityRestore: rm}
+	case LogRecordHostAction:
+		if err := setHostAction(m, rec); err != nil {
+			return nil, err
+		}
 	}
 	return proto.MarshalOptions{Deterministic: true}.Marshal(m)
 }
@@ -535,7 +540,7 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 		return rec, fmt.Errorf("%w: a checkpoint payload on another kind, or a checkpoint without one", errRecordInvalid)
 	case (rec.Kind == LogRecordRecoveryPolicy) != (m.GetRecoveryPolicy() != nil):
 		return rec, fmt.Errorf("%w: a recovery policy payload on another kind, or a recovery policy record without one", errRecordInvalid)
-	case rec.Kind != LogRecordRequestConsumed && rec.Kind != LogRecordCeremony &&
+	case rec.Kind != LogRecordRequestConsumed && rec.Kind != LogRecordCeremony && rec.Kind != LogRecordHostAction &&
 		(m.GetRequestUid() != "" || len(m.GetSpecDigest()) != 0 || len(m.GetApprovals()) != 0) &&
 		!mutationOff(guardRecordRequestFieldsOnlyConsumed):
 		return rec, fmt.Errorf("%w: a request uid, spec digest or approval list on a record that consumes no request", errRecordInvalid)
@@ -544,6 +549,8 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 	case (rec.Kind == LogRecordIssuerCertified) != (m.GetIssuerCertified() != nil):
 		return rec, fmt.Errorf("%w: an issuer certification payload on another kind, or an issuer certification without one",
 			errRecordInvalid)
+	case (rec.Kind == LogRecordHostAction) != (m.GetHostAction() != nil):
+		return rec, fmt.Errorf("%w: a host action payload on another kind, or a host action record without one", errRecordInvalid)
 	case (rec.Kind == LogRecordCeremony) != (m.GetAuthorityRestore() != nil):
 		return rec, fmt.Errorf("%w: a restore payload on another kind, or a ceremony record without one", errRecordInvalid)
 	case rec.Position.Seq == 1 && rec.Kind != LogRecordGenesis && rec.Kind != LogRecordCeremony &&
@@ -572,6 +579,10 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 			return rec, err
 		}
 		rec.Restore = r
+	case LogRecordHostAction:
+		if err := hostActionOf(m, &rec); err != nil {
+			return rec, err
+		}
 	}
 	if rec.Kind == LogRecordRequestConsumed {
 		c, err := consumedOf(m)

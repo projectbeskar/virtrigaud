@@ -192,6 +192,17 @@ const (
 	// supporting ceremony records is reported as such, not as a silent
 	// failure.
 	guardGenerationAgentUnsupported mutationGuard = "generation-agent-unsupported"
+	// guardHostActionActivatedScoped: the epoch a host action sees as the
+	// host's activated one is the one the host activated under the
+	// answer's enrolment, never one of an earlier enrolment.
+	guardHostActionActivatedScoped mutationGuard = "host-action-activated-scoped"
+	// guardHostActionJudgeAction: an administrative answer counts as the
+	// effect only for its own action (QUARANTINED for a quarantine, APPLIED
+	// for a jump approval).
+	guardHostActionJudgeAction mutationGuard = "host-action-judge-action"
+	// guardHostActionFencingOnly: host actions are driven only for hosts in
+	// fencing mode.
+	guardHostActionFencingOnly mutationGuard = "host-action-fencing-only"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -207,6 +218,6 @@ func mutationGuards() []mutationGuard {
 		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk, guardStorageDefaultPoolReady,
 		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale, guardRetireAfterCeremony,
 		guardCeremonyRetiresEnrolments, guardGenerationRecordAttached, guardGenerationObserved, guardGenerationAttestFirst,
-		guardGenerationAgentUnsupported,
+		guardGenerationAgentUnsupported, guardHostActionActivatedScoped, guardHostActionJudgeAction, guardHostActionFencingOnly,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
 }

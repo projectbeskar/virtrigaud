@@ -464,8 +464,9 @@ type RecoveryExecutionStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
-// RecoveryHostStep is where one host stands after an authority restore.
-// +kubebuilder:validation:Enum=pending;attested;activated;failed;excluded
+// RecoveryHostStep is where one host stands after an authority restore,
+// or in a host action.
+// +kubebuilder:validation:Enum=pending;attested;activated;failed;excluded;applied
 type RecoveryHostStep string
 
 // Host steps after an authority restore.
@@ -483,6 +484,10 @@ const (
 	// HostStepExcluded: the request excludes the host; it completes
 	// whenever it next answers.
 	HostStepExcluded RecoveryHostStep = "excluded"
+	// HostStepApplied: a host action took effect on the host (the host
+	// quarantined its store, holds the jump approval, activated the fence's
+	// epoch, or was enrolled again).
+	HostStepApplied RecoveryHostStep = "applied"
 )
 
 // RecoveryHostStatus is one host's progress after an authority restore.

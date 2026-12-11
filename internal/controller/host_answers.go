@@ -627,6 +627,10 @@ type HostAnswers struct {
 	// with its Provider's ceremony record, and every verified activation
 	// or attestation answer is reported to it.
 	Generations GenerationAttestor
+	// HostActions, when set (development builds with the host action
+	// executor), sees every verified answer of a host in fencing mode and
+	// has the administrative grants of approved host actions delivered.
+	HostActions HostActionDriver
 
 	mu    sync.Mutex
 	hosts map[string]*hostAnswerState
