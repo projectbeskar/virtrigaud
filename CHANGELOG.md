@@ -13,11 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/agent/daemon/storage_dev.go`: The agent refuses to start the `cloudhypervisor` executor unless its firmware is the launcher profile's firmware path, the only firmware Landlock lets the VMM read.
 - `internal/agent/hostsup/client/vm_linux.go`: `CreateVMLeaf` sends `CREATE_LEAF` of kind VM with the VM's uid and refuses an answer that does not bind it.
 - `internal/agent/executor/cloudhypervisor/`: The VMM interface's `EnsureLeaf` takes the VM record's uid and gains `Remove`; `forget` removes the VM leaf after the runtime directory and before the record and the uid claim; the VMM's standard error goes to `vmm.log` in the VM's runtime directory, bounded like the serial output.
-- `internal/agent/internal/guard/guard.go`: Mutation guards `ch-leaf-uid-bound`, `ch-spawn-pool-gated`, `ch-find-populated-unknown` and `ch-firmware-profile-path`.
+- `internal/agent/internal/guard/guard.go`: Mutation guards `ch-leaf-uid-bound`, `ch-spawn-pool-gated`, `ch-find-populated-unknown`, `ch-firmware-profile-path` and `scope-mount-root-pinned`.
 - `docs/per-host-agent-development.md`: The VMM implementation over the host helpers, the firmware path rule, the VMM log and the leaf removal.
+- `test/agent-lab/ch-boot/`: A run in one disposable nested-KVM test VM that installs the pinned Cloud Hypervisor runtime, the launcher and helpers, a storage pool, one agent with the `cloudhypervisor` executor and the workload (image, class, VirtualMachine with a serial marker). `test/agent-lab/enrolment/install-virtrigaud.sh` passes `--dev-host-enrolment-ca-key-secret`, namespaces the manager's Secret access and, with `HOST_LEDGER_KEYS=yes`, gives the manager host ledger keys.
+
+### Fixed
+- `internal/agent/hostsup/server/scope_mount_linux.go`, `internal/agent/hostsup/fsident/`: The `scope` role holds no effective capability, and a registered pool's mount root is the agent's, mode `0711`, so `ENSURE_SCOPE` refused every host with a registered pool. The mount point is now opened as a path descriptor (`O_PATH`, search permission only) and pinned through it: the mount's device (`fstat`), and the root of the mount the table names (`statx` mount root and mount id). The UUID is proved through a readable reopen of the same inode where the role may read it, else through `fstatfs` on the path descriptor: an ext4 pool is proved by its UUID-derived `f_fsid`; an XFS pool, whose UUID only an ioctl on a readable descriptor can read, is refused.
+
+### Changed
+- `internal/agent/hostsup/server/spawn_linux.go`: The kill of a refused child is documented as certain through its leaf's `cgroup.kill` (no capability needed); the pidfd kill before it is refused (`EPERM`) once the workload runs under its own uid, since the `vmm` role holds no `CAP_KILL`. A test pins it.
+- `packaging/systemd/vrtg-helper-vmm.service`, `docs/per-host-agent-development.md`: The `vmm` helper's pool drop-in (`ReadWritePaths=` per pool, ordered after its mount and restarted with it): VMMs and helper workloads inherit the helper's mount namespace, where `ProtectSystem=strict` leaves pools read-only.
 
 ### Why
-The executor and the host helpers' VM leaves and VMM spawns were built separately; this connects them so that a Create through the agent starts a real Cloud Hypervisor VMM under the launcher's confinement.
+The executor and the host helpers' VM leaves and VMM spawns were built separately; this connects them so that a Create through the agent starts a real Cloud Hypervisor VMM under the launcher's confinement. A first nested-KVM run found that the scope role could not verify a registered pool, which blocked the VM scope.
 
 ### Impact
 - [ ] Breaking change
