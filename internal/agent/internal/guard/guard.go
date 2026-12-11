@@ -1490,6 +1490,10 @@ const (
 	VMMVMReadinessGroups Name = "vmm-vm-readiness-groups"
 	// VMMVMSocketListener: a socket descriptor of a spawn must be a listening AF_UNIX stream socket.
 	VMMVMSocketListener Name = "vmm-vm-socket-listener"
+	// VMMVMRequesterGone: a VMM start whose requester hung up is abandoned before anything runs.
+	VMMVMRequesterGone Name = "vmm-vm-requester-gone"
+	// VMMVMStartInFlight: the VMM scan lists every VMM start in flight, so no agent reads a VM as without a VMM while one is being started.
+	VMMVMStartInFlight Name = "vmm-vm-start-in-flight"
 )
 
 // All lists every guard, in a fixed order.
@@ -1684,6 +1688,7 @@ func All() []Name {
 		RunnerACLRemovedBeforePublish,
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
+		VMMVMRequesterGone, VMMVMStartInFlight,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,

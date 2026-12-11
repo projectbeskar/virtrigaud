@@ -149,6 +149,7 @@ func (s *Server) dispatchSlot(ctx context.Context, x *exchange) (pb.Status, stri
 		}
 		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Wait{Wait: res}}
 	}
+	ctx = withRequester(ctx, func() bool { return peerGone(x.c) })
 	out := s.vmm.spawn(ctx, req.GetScopeGeneration(), req.GetOpId(), req.GetSpawn(), x.fds)
 	x.rec.Target = out.target
 	if out.status != pb.Status_OK {

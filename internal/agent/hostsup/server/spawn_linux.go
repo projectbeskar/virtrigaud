@@ -470,7 +470,7 @@ func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, kind pb.LeafKi
 		parentName = layout.VMsDir
 		if guard.Off(guard.VMMVMLeafExists) && v.cfg.VMLeaves != nil {
 			// Under the VM's lock, which this start holds.
-			_ = v.createVMLeafLocked(gen, layout.VMsDir, name, v.cfg.VMLeaves.MemoryMaxBytes, v.cfg.VMLeaves.PidsMax, 0)
+			_ = v.createVMLeafLocked(gen, layout.VMsDir, name, 0, v.cfg.VMLeaves.MemoryMaxBytes, v.cfg.VMLeaves.PidsMax, 0)
 		}
 	} else if o := v.createLeaf(gen, &pb.CreateLeaf{Kind: pb.LeafKind_LEAF_KIND_HELPER, Name: name, Limits: limits}); o.status != pb.Status_OK {
 		return nil, nil, o
@@ -697,7 +697,15 @@ func (v *vmmBackend) checkFDs(fds []int, p *profile.Profile, uid uint32) *spawnO
 		return &o
 	}
 	for i, fd := range fds[:stdioFDs] {
-		if err := fdShape(fd, profile.FDPipe, profile.AccessWrite); err != nil {
+		err := fdShape(fd, profile.FDPipe, profile.AccessWrite)
+		if err != nil && p.UIDSource == profile.UIDVM {
+			// A VMM's serial console and log may be the agent's files:
+			// written through the descriptor only, never reopened.
+			if ferr := fdShape(fd, profile.FDRegular, profile.AccessWrite); ferr == nil {
+				err = nil
+			}
+		}
+		if err != nil {
 			return fail(pb.Status_BAD_REQUEST, role.ReasonFDMap, fmt.Errorf("standard stream %d: %w", i+1, err))
 		}
 	}
@@ -712,7 +720,7 @@ func (v *vmmBackend) checkFDs(fds []int, p *profile.Profile, uid uint32) *spawnO
 				return fail(pb.Status_BAD_REQUEST, role.ReasonFDMap, fmt.Errorf("profile descriptor %d: %w", profile.FirstProfileFD+i, err))
 			}
 		}
-		if want.Kind != profile.FDRegular {
+		if want.Kind != profile.FDRegular && want.Kind != profile.FDDirectory {
 			continue
 		}
 		if devs == nil {
@@ -733,7 +741,13 @@ func (v *vmmBackend) checkFDs(fds []int, p *profile.Profile, uid uint32) *spawnO
 		}
 		acl, err := v.o.getACL(fd)
 		if err == nil {
-			err = slotACL(acl, uid, want.Access)
+			need := aclNeeded(want.Access)
+			if want.Kind == profile.FDDirectory {
+				// A VM's binding directory: searchable by the VM uid, and
+				// by nobody else but its owner.
+				need = aclSearch
+			}
+			err = aclExactlyOne(acl, uid, need)
 		}
 		if err != nil {
 			return fail(pb.Status_TARGET_MISMATCH, role.ReasonSlotACL, fmt.Errorf("profile descriptor %d: %w", profile.FirstProfileFD+i, err))
@@ -760,6 +774,8 @@ func fdShape(fd int, kind profile.FDKind, access profile.Access) error {
 		return errors.New("not a pipe")
 	case kind == profile.FDSocket && st.Mode&unix.S_IFMT != unix.S_IFSOCK:
 		return errors.New("not a socket")
+	case kind == profile.FDDirectory && st.Mode&unix.S_IFMT != unix.S_IFDIR:
+		return errors.New("not a directory")
 	case fl&unix.O_PATH != 0:
 		return errors.New("an O_PATH descriptor")
 	case fl&unix.O_ACCMODE != int(access):
@@ -819,8 +835,9 @@ func getACL(fd int) ([]byte, error) {
 
 // The permission bits of an ACL entry.
 const (
-	aclRead  = 4
-	aclWrite = 2
+	aclRead   = 4
+	aclWrite  = 2
+	aclSearch = 1
 )
 
 // aclNeeded is the most an ACL may grant the slot for a descriptor's
@@ -842,10 +859,14 @@ func aclNeeded(a profile.Access) uint16 {
 // and by nobody else, through the ACL or the group and other bits (with a
 // mask, the mode's group bits are the mask).
 func slotACL(b []byte, uid uint32, access profile.Access) error {
+	return aclExactlyOne(b, uid, aclNeeded(access))
+}
+
+// aclExactlyOne is slotACL with the most the entry and the mask may grant.
+func aclExactlyOne(b []byte, uid uint32, need uint16) error {
 	if len(b) < aclHeader || (len(b)-aclHeader)%aclEntry != 0 || binary.LittleEndian.Uint32(b) != aclVersion {
 		return errors.New("a malformed access ACL")
 	}
-	need := aclNeeded(access)
 	users := 0
 	for off := aclHeader; off < len(b); off += aclEntry {
 		tag, perm := binary.LittleEndian.Uint16(b[off:]), binary.LittleEndian.Uint16(b[off+2:])

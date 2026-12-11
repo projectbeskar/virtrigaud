@@ -86,17 +86,45 @@ type procInfo struct {
 	kernel bool
 }
 
+// invalidateScan drops the shared scan result: a VMM start calls it once its
+// process is in its leaf, so that no scan asked after the start answers
+// from a result read before it.
+func (v *vmmBackend) invalidateScan() {
+	v.scanMu.Lock()
+	v.lastScan = nil
+	v.scanMu.Unlock()
+}
+
 // scan serves SCAN_VMM.
 func (v *vmmBackend) scan() *pb.ScanResult {
 	v.scanMu.Lock()
 	defer v.scanMu.Unlock()
 	now := v.o.Now()
-	if v.lastScan != nil && now.Sub(v.lastAt) < v.o.ScanEvery {
-		return v.lastScan
+	res := v.lastScan
+	if res == nil || now.Sub(v.lastAt) >= v.o.ScanEvery {
+		res = scanProc(v.o.Proc, v.cfg, now.Add(v.o.ScanBudget), v.o.Now)
+		v.lastScan, v.lastAt = res, now
 	}
-	res := scanProc(v.o.Proc, v.cfg, now.Add(v.o.ScanBudget), v.o.Now)
-	v.lastScan, v.lastAt = res, now
-	return res
+	return v.withStarting(res)
+}
+
+// withStarting adds, to a copy of res, one entry with pid 0 for every VMM
+// start in flight (past its last check, its process not yet answered),
+// read after the scan itself: an agent never reads a VM as without a VMM
+// while one is being started for it (pid 0: ask again).
+func (v *vmmBackend) withStarting(res *pb.ScanResult) *pb.ScanResult {
+	names := v.vms.inFlight()
+	if len(names) == 0 && !guard.Off(guard.VMMVMStartInFlight) {
+		return res
+	}
+	out := proto.Clone(res).(*pb.ScanResult) //nolint:errcheck // a clone of its own type
+	if guard.Off(guard.VMMVMStartInFlight) {
+		return out
+	}
+	for _, n := range names {
+		out.Vmms = append(out.Vmms, &pb.ScanEntry{Cgroup: layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + n})
+	}
+	return out
 }
 
 // scanProc walks a proc file system until deadline.

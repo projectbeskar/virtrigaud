@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,18 +71,24 @@ func newVMHarness(t *testing.T, mod func(*config.Config), omod func(*VMMOptions)
 	return h, state
 }
 
-// createVM creates a VM leaf and returns its answer.
-func (h *spawnHarness) createVM(name string, l *pb.LeafLimits) leafOutcome {
+// vmUID is the uid the tests' agent claims for a VM: the i-th uid of the
+// range for vm-<letter>, by the name's last letter.
+func (h *spawnHarness) vmUID(name string) uint32 {
+	return h.cfg.VMUIDs.Base + uint32(name[len(name)-1]) // #nosec G115 -- a test name
+}
+
+// createVM creates a VM leaf claiming uid (0: none) and returns its answer.
+func (h *spawnHarness) createVM(name string, uid uint32, l *pb.LeafLimits) leafOutcome {
 	if l == nil {
 		l = &pb.LeafLimits{MemoryMax: 4 << 30, PidsMax: 128, CpuWeight: 200}
 	}
-	return h.b.createLeaf(h.gen, &pb.CreateLeaf{Kind: pb.LeafKind_LEAF_KIND_VM, Name: name, Limits: l})
+	return h.b.createLeaf(h.gen, &pb.CreateLeaf{Kind: pb.LeafKind_LEAF_KIND_VM, Name: name, Limits: l, VmUid: uid})
 }
 
-// mustCreateVM creates a VM leaf and returns its uid.
+// mustCreateVM creates a VM leaf claiming the VM's test uid and returns it.
 func (h *spawnHarness) mustCreateVM(name string) uint32 {
 	h.t.Helper()
-	o := h.createVM(name, nil)
+	o := h.createVM(name, h.vmUID(name), nil)
 	expectLeaf(h.t, "create "+name, o, pb.Status_OK, "")
 	return o.leaf.GetVmUid()
 }
@@ -104,10 +111,38 @@ func (h *spawnHarness) listener() int {
 }
 
 // vmFDs opens a VMM spawn's descriptors: stdout and stderr pipes, the API
-// listener, the root disk (read-write) and the seed (read-only) on the pool.
+// listener and the VM's binding directory (read-only) on the pool.
 func (h *spawnHarness) vmFDs() []int {
-	fds := h.spawnFDs(unix.O_RDWR, unix.O_RDONLY)
-	return []int{fds[0], fds[1], h.listener(), fds[2], fds[3]}
+	fds := h.spawnFDs(unix.O_RDONLY)
+	_ = unix.Close(fds[2])
+	return []int{fds[0], fds[1], h.listener(), h.bindingDir()}
+}
+
+// bindingDir opens a directory on the pool, read-only.
+func (h *spawnHarness) bindingDir() int {
+	h.t.Helper()
+	dir, err := os.MkdirTemp(h.pool, "binding-")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = unix.Close(fd) })
+	return fd
+}
+
+// aclDirFor makes every directory's ACL one search entry for uid (a binding
+// directory) and every file's one entry for uid.
+func (h *spawnHarness) aclDirFor(uid uint32) {
+	h.setACL(func(fd int) ([]byte, error) {
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR {
+			return aclWith(aclSearch, 0, 0, aclEnt{aclUser, aclSearch, uid}), nil
+		}
+		return aclBytes(uid), nil
+	})
 }
 
 // vmReq is the cloud-hypervisor SPAWN of name as uid.
@@ -123,17 +158,15 @@ func vmReq(name string, uid uint32, nfds int) *pb.Spawn {
 	}
 }
 
-// spawnVM creates name's leaf (unless it exists) and spawns its VMM.
+// spawnVM creates name's leaf (unless it exists) and spawns its VMM as the
+// VM's test uid.
 func (h *spawnHarness) spawnVM(name string) (spawnOutcome, uint32) {
 	h.t.Helper()
-	uid, ok, err := h.b.vmUIDs.lookup(name)
-	if err != nil {
-		h.t.Fatal(err)
+	if _, err := os.Stat(h.vmLeaf(name)); err != nil {
+		h.mustCreateVM(name)
 	}
-	if !ok {
-		uid = h.mustCreateVM(name)
-	}
-	h.aclFor(uid)
+	uid := h.vmUID(name)
+	h.aclDirFor(uid)
 	fds := h.vmFDs()
 	return h.b.spawn(context.Background(), h.gen, nil, vmReq(name, uid, len(fds)), fds), uid
 }
@@ -144,15 +177,21 @@ func (h *spawnHarness) vmLeaf(name string) string {
 }
 
 // TestVMLeafCreateBindsUID: CREATE_LEAF kind VM makes the leaf with the
-// request's limits and binds one VM uid to the VM, durably; asking again
-// returns the same uid, another VM gets another uid.
+// request's limits and binds the claimed uid to the VM, durably; claiming
+// it again is the same, a leaf named without a uid answers its binding, and
+// another uid for the VM or the VM's uid for another VM is refused.
 func TestVMLeafCreateBindsUID(t *testing.T) {
 	h, state := newVMHarness(t, nil, nil)
-	o := h.createVM("vm-a", nil)
-	expectLeaf(t, "create", o, pb.Status_OK, "")
-	a := o.leaf.GetVmUid()
-	if !inRange(a, h.cfg.VMUIDs) || o.leaf.GetCgroupId() == 0 || o.leaf.GetPopulated() {
+	o := h.createVM("vm-a", 0, nil)
+	expectLeaf(t, "create without a uid", o, pb.Status_OK, "")
+	if o.leaf.GetVmUid() != 0 || o.leaf.GetCgroupId() == 0 || o.leaf.GetPopulated() {
 		t.Fatalf("leaf %+v", o.leaf)
+	}
+	a := h.vmUID("vm-a")
+	o = h.createVM("vm-a", a, nil)
+	expectLeaf(t, "create", o, pb.Status_OK, "")
+	if o.leaf.GetVmUid() != a {
+		t.Fatalf("bound %d, claimed %d", o.leaf.GetVmUid(), a)
 	}
 	for f, want := range map[string]string{layout.FileMemoryMax: strconv.Itoa(4 << 30), layout.FilePidsMax: "128", layout.FileCPUWeight: "200"} {
 		if got := h.k.read(t, filepath.Join(layout.ScopeUnit, layout.VMsDir, "vm-a", f)); got != want {
@@ -162,9 +201,14 @@ func TestVMLeafCreateBindsUID(t *testing.T) {
 	if again := h.mustCreateVM("vm-a"); again != a {
 		t.Fatalf("a second CREATE_LEAF bound %d, the first %d", again, a)
 	}
-	if b := h.mustCreateVM("vm-b"); b == a {
-		t.Fatalf("two VMs share uid %d", a)
+	if o := h.createVM("vm-a", 0, nil); o.leaf.GetVmUid() != a {
+		t.Fatalf("CREATE_LEAF without a uid answered %d, the binding is %d", o.leaf.GetVmUid(), a)
 	}
+	expectLeaf(t, "another uid for the VM", h.createVM("vm-a", a+1, nil), pb.Status_TARGET_MISMATCH, role.ReasonTarget)
+	expectLeaf(t, "the uid for another VM", h.createVM("vm-b", a, nil), pb.Status_TARGET_MISMATCH, role.ReasonTarget)
+	expectLeaf(t, "a uid outside the range", h.createVM("vm-b", h.cfg.VMUIDs.Base-1, nil), pb.Status_OUT_OF_RANGE, role.ReasonRange)
+	expectLeaf(t, "a slot uid", h.createVM("vm-b", h.cfg.SlotUIDs.Base, nil), pb.Status_OUT_OF_RANGE, role.ReasonRange)
+	h.mustCreateVM("vm-b")
 	raw, err := os.ReadFile(filepath.Join(state, vmUIDFile))
 	if err != nil {
 		t.Fatal(err)
@@ -177,35 +221,34 @@ func TestVMLeafCreateBindsUID(t *testing.T) {
 
 // TestVMLeafRefusals: VM leaves on a host that does not enable them, names
 // outside the grammar, limits above the configured maxima, a CPU weight out
-// of range, the leaf cap, an exhausted uid range, and a running VM's limits.
+// of range, the leaf cap, a uid run in another VM leaf, and a running VM's
+// limits.
 func TestVMLeafRefusals(t *testing.T) {
 	t.Run("not configured", func(t *testing.T) {
 		h := newSpawnHarness(t, nil)
-		expectLeaf(t, "create", h.createVM("vm-a", nil), pb.Status_NOT_YET, role.ReasonLeafKindVM)
+		expectLeaf(t, "create", h.createVM("vm-a", 0, nil), pb.Status_NOT_YET, role.ReasonLeafKindVM)
 	})
 	h, _ := newVMHarness(t, nil, nil)
-	expectLeaf(t, "name", h.createVM("VM_A", nil), pb.Status_BAD_REQUEST, role.ReasonInvalid)
-	expectLeaf(t, "memory", h.createVM("vm-a", &pb.LeafLimits{MemoryMax: 9 << 30}), pb.Status_OUT_OF_RANGE, role.ReasonRange)
-	expectLeaf(t, "pids", h.createVM("vm-a", &pb.LeafLimits{PidsMax: 257}), pb.Status_OUT_OF_RANGE, role.ReasonRange)
-	expectLeaf(t, "weight", h.createVM("vm-a", &pb.LeafLimits{CpuWeight: 10001}), pb.Status_OUT_OF_RANGE, role.ReasonRange)
+	expectLeaf(t, "name", h.createVM("VM_A", 0, nil), pb.Status_BAD_REQUEST, role.ReasonInvalid)
+	expectLeaf(t, "memory", h.createVM("vm-a", 0, &pb.LeafLimits{MemoryMax: 9 << 30}), pb.Status_OUT_OF_RANGE, role.ReasonRange)
+	expectLeaf(t, "pids", h.createVM("vm-a", 0, &pb.LeafLimits{PidsMax: 257}), pb.Status_OUT_OF_RANGE, role.ReasonRange)
+	expectLeaf(t, "weight", h.createVM("vm-a", 0, &pb.LeafLimits{CpuWeight: 10001}), pb.Status_OUT_OF_RANGE, role.ReasonRange)
 	for i := 0; i < 4; i++ {
 		h.mustCreateVM(fmt.Sprintf("vm-%d", i))
 	}
-	expectLeaf(t, "leaf cap", h.createVM("vm-9", nil), pb.Status_OUT_OF_RANGE, role.ReasonLeafCount)
-	t.Run("uid range exhausted", func(t *testing.T) {
-		h, _ := newVMHarness(t, func(c *config.Config) { c.VMUIDs.Count = 4 }, nil)
-		h.mustCreateVM("vm-0")
-		h.mustCreateVM("vm-1")
-		h.mustCreateVM("vm-2")
-		// The fourth uid runs as a process in a VM leaf whose binding is lost.
-		h.placeVMProcess("ghost", 61000, h.cfg.VMUIDs.Base+3)
-		expectLeaf(t, "range", h.createVM("vm-3", nil), pb.Status_OUT_OF_RANGE, role.ReasonRange)
+	expectLeaf(t, "binding cap", h.createVM("vm-9", h.vmUID("vm-9"), nil), pb.Status_OUT_OF_RANGE, role.ReasonLeafCount)
+	expectLeaf(t, "leaf cap", h.createVM("vm-8", 0, nil), pb.Status_OUT_OF_RANGE, role.ReasonLeafCount)
+	t.Run("uid run in another VM leaf", func(t *testing.T) {
+		h, _ := newVMHarness(t, nil, nil)
+		// A process runs as vm-a's uid in a VM leaf whose binding is lost.
+		h.placeVMProcess("ghost", 61000, h.vmUID("vm-a"))
+		expectLeaf(t, "claim", h.createVM("vm-a", h.vmUID("vm-a"), nil), pb.Status_TARGET_MISMATCH, role.ReasonTarget)
 	})
 	t.Run("running VM", func(t *testing.T) {
 		h, _ := newVMHarness(t, nil, nil)
 		o, _ := h.spawnVM("vm-a")
 		expectSpawn(t, "spawn", o, pb.Status_OK, "")
-		expectLeaf(t, "create over a running VM", h.createVM("vm-a", &pb.LeafLimits{MemoryMax: 1 << 30}), pb.Status_LEAF_BUSY, role.ReasonLeafPopulated)
+		expectLeaf(t, "create over a running VM", h.createVM("vm-a", 0, &pb.LeafLimits{MemoryMax: 1 << 30}), pb.Status_LEAF_BUSY, role.ReasonLeafPopulated)
 		if got := h.k.read(t, filepath.Join(layout.ScopeUnit, layout.VMsDir, "vm-a", layout.FileMemoryMax)); got != strconv.Itoa(4<<30) {
 			t.Fatalf("a running VM's memory.max was rewritten to %s", got)
 		}
@@ -238,7 +281,7 @@ func (h *spawnHarness) placeVMProcess(name string, pid int, uid uint32) {
 func TestVMUIDSurvivesRestart(t *testing.T) {
 	h, state := newVMHarness(t, nil, nil)
 	a := h.mustCreateVM("vm-a")
-	h.placeVMProcess("ghost", 61001, h.cfg.VMUIDs.Base+1)
+	h.placeVMProcess("ghost", 61001, h.vmUID("vm-c"))
 	b2 := newVMMBackend(h.b.o, h.cfg)
 	if b2.o.StateDir != state {
 		t.Fatal("the restarted backend reads another state directory")
@@ -248,24 +291,31 @@ func TestVMUIDSurvivesRestart(t *testing.T) {
 		t.Fatalf("after a restart vm-a is %d %v (%v), was %d", uid, ok, err, a)
 	}
 	h.b = b2
-	b := h.mustCreateVM("vm-b")
-	c := h.mustCreateVM("vm-c")
-	if b == a || c == a || b == c || b == h.cfg.VMUIDs.Base+1 || c == h.cfg.VMUIDs.Base+1 {
-		t.Fatalf("uids a=%d b=%d c=%d (ghost %d)", a, b, c, h.cfg.VMUIDs.Base+1)
-	}
+	expectLeaf(t, "vm-a's uid for vm-b", h.createVM("vm-b", a, nil), pb.Status_TARGET_MISMATCH, role.ReasonTarget)
+	expectLeaf(t, "the ghost's uid for vm-c", h.createVM("vm-c", h.vmUID("vm-c"), nil), pb.Status_TARGET_MISMATCH, role.ReasonTarget)
+	h.mustCreateVM("vm-b")
 }
 
 // TestVMUIDPersistFirst: a binding whose record cannot be written is
-// refused and binds nothing; the leaf is not made.
+// refused and binds nothing; the leaf is not made; a spawn that would bind
+// the uid is refused before anything starts.
 func TestVMUIDPersistFirst(t *testing.T) {
 	h, _ := newVMHarness(t, nil, nil)
 	h.b.vmUIDs.write = func(string, []byte) error { return errFake }
-	expectLeaf(t, "create", h.createVM("vm-a", nil), pb.Status_INTERNAL, role.ReasonInternal)
+	expectLeaf(t, "create", h.createVM("vm-a", h.vmUID("vm-a"), nil), pb.Status_INTERNAL, role.ReasonInternal)
 	if _, ok, _ := h.b.vmUIDs.lookup("vm-a"); ok {
 		t.Fatal("a failed write left a binding")
 	}
 	if _, err := os.Stat(h.vmLeaf("vm-a")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the leaf was made (%v)", err)
+	}
+	h.b.vmUIDs.write = writeDurable
+	expectLeaf(t, "create without a uid", h.createVM("vm-a", 0, nil), pb.Status_OK, "")
+	h.b.vmUIDs.write = func(string, []byte) error { return errFake }
+	o, _ := h.spawnVM("vm-a")
+	expectSpawn(t, "spawn", o, pb.Status_INTERNAL, role.ReasonInternal)
+	if h.l.starts() != 0 {
+		t.Fatal("started without a binding")
 	}
 }
 
@@ -288,13 +338,13 @@ func TestVMUIDRecordStrict(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.b = newVMMBackend(h.b.o, h.cfg)
-			expectLeaf(t, "create", h.createVM("vm-c", nil), pb.Status_INTERNAL, role.ReasonInternal)
+			expectLeaf(t, "create", h.createVM("vm-c", h.vmUID("vm-c"), nil), pb.Status_INTERNAL, role.ReasonInternal)
 		})
 	}
 }
 
 // TestVMUIDReleasedOnRemove: removing a VM leaf (or finding it absent)
-// releases its uid, durably; the released uid is bound again last.
+// releases its uid, durably, and another VM may then claim it.
 func TestVMUIDReleasedOnRemove(t *testing.T) {
 	h, _ := newVMHarness(t, nil, nil)
 	a := h.mustCreateVM("vm-a")
@@ -302,9 +352,7 @@ func TestVMUIDReleasedOnRemove(t *testing.T) {
 	if _, ok, _ := h.b.vmUIDs.lookup("vm-a"); ok {
 		t.Fatal("the removed VM keeps its uid")
 	}
-	if b := h.mustCreateVM("vm-b"); b == a {
-		t.Fatalf("the uid released last (%d) was bound first", a)
-	}
+	expectLeaf(t, "the released uid for vm-b", h.createVM("vm-b", a, nil), pb.Status_OK, "")
 	expectLeaf(t, "remove absent", h.b.removeLeaf(h.gen, &pb.RemoveLeaf{Kind: pb.LeafKind_LEAF_KIND_VM, Name: "vm-z"}), pb.Status_OK, "")
 	h.b.vmUIDs.write = func(string, []byte) error { return errFake }
 	expectLeaf(t, "remove, record not written", h.b.removeLeaf(h.gen, &pb.RemoveLeaf{Kind: pb.LeafKind_LEAF_KIND_VM, Name: "vm-b"}),
@@ -345,6 +393,79 @@ func TestVMSpawnStarts(t *testing.T) {
 	waitFor(t, "the VMM reaped and forgotten", func() bool { return h.l.child(pid).wasReaped() && h.b.vms.live("vm-a") == nil })
 }
 
+// TestVMSpawnBindsUID: a spawn into a leaf made without a uid binds the
+// claimed uid (durably); a later spawn with another uid is refused.
+func TestVMSpawnBindsUID(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	expectLeaf(t, "create", h.createVM("vm-a", 0, nil), pb.Status_OK, "")
+	o, uid := h.spawnVM("vm-a")
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	if got, ok, _ := newVMMBackend(h.b.o, h.cfg).vmUIDs.lookup("vm-a"); !ok || got != uid {
+		t.Fatalf("binding %d %v, want %d", got, ok, uid)
+	}
+	h.l.exitChild(int(o.started.GetPid()), &pb.WaitResult{Exited: true})
+	waitFor(t, "the VMM forgotten", func() bool { return h.b.vms.live("vm-a") == nil })
+	h.aclDirFor(uid + 1)
+	fds := h.vmFDs()
+	other := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid+1, len(fds)), fds)
+	expectSpawn(t, "another uid", other, pb.Status_TARGET_MISMATCH, role.ReasonTarget)
+	if h.l.starts() != 1 {
+		t.Fatalf("%d starts", h.l.starts())
+	}
+}
+
+// TestVMSpawnSerialFile: a VMM's serial console and log may be the agent's
+// write-only files, never read-write ones; a helper workload's stay pipes.
+func TestVMSpawnSerialFile(t *testing.T) {
+	file := func(h *spawnHarness, flags int) int {
+		fd, err := unix.Open(filepath.Join(h.t.TempDir(), "serial.log"), flags|unix.O_CREAT|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		h.t.Cleanup(func() { _ = unix.Close(fd) })
+		return fd
+	}
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	fds := h.vmFDs()
+	fds[0], fds[1] = file(h, unix.O_WRONLY|unix.O_APPEND), file(h, unix.O_WRONLY)
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "serial file", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	// The launcher's (and so the VMM's) standard input is /dev/null and its
+	// standard output the agent's serial file itself.
+	in, out := h.l.stdin, h.l.stdout
+	var serial, null unix.Stat_t
+	if err := unix.Stat("/dev/null", &null); err != nil {
+		t.Fatal(err)
+	}
+	if in.Rdev != null.Rdev || in.Mode&unix.S_IFMT != unix.S_IFCHR {
+		t.Fatalf("standard input is %v/%#x, not /dev/null", in.Rdev, in.Mode)
+	}
+	if err := unix.Fstat(fds[0], &serial); err != nil {
+		t.Fatal(err)
+	}
+	if out.Ino != serial.Ino || out.Dev != serial.Dev {
+		t.Fatal("standard output is not the agent's serial file")
+	}
+	h2, _ := newVMHarness(t, nil, nil)
+	uid = h2.mustCreateVM("vm-a")
+	h2.aclDirFor(uid)
+	fds = h2.vmFDs()
+	fds[0] = file(h2, unix.O_RDWR)
+	expectSpawn(t, "read-write serial file", h2.b.spawn(context.Background(), h2.gen, nil, vmReq("vm-a", uid, len(fds)), fds),
+		pb.Status_BAD_REQUEST, role.ReasonFDMap)
+	h3 := newSpawnHarness(t, nil)
+	op := testOpID(4)
+	info := h3.reserve(op)
+	hf := h3.spawnFDs()
+	hf[0] = file(h3, unix.O_WRONLY)
+	expectSpawn(t, "helper workload with a file", h3.b.spawn(context.Background(), h3.gen, op, spawnReq(op, info.GetReservationId(), len(hf)), hf),
+		pb.Status_BAD_REQUEST, role.ReasonFDMap)
+}
+
 // TestVMSpawnOneVMMPerVM: a second SPAWN of a running VM is refused, by its
 // populated leaf and, when the VMM left its leaf, by the helper's own
 // record of it.
@@ -375,8 +496,16 @@ func TestVMSpawnRefusals(t *testing.T) {
 		reason string
 	}
 	cases := []tc{
-		{name: "another uid", req: func(sp *pb.Spawn, uid uint32) { sp.VmUid = uid + 1 }, status: pb.Status_TARGET_MISMATCH, reason: role.ReasonTarget},
-		{name: "no uid", req: func(sp *pb.Spawn, uid uint32) { sp.VmUid = 0 }, status: pb.Status_TARGET_MISMATCH, reason: role.ReasonTarget},
+		{name: "another uid", setup: func(h *spawnHarness, uid uint32) { h.aclDirFor(uid + 1) },
+			req: func(sp *pb.Spawn, uid uint32) { sp.VmUid = uid + 1 }, status: pb.Status_TARGET_MISMATCH, reason: role.ReasonTarget},
+		{name: "another VM's uid", setup: func(h *spawnHarness, uid uint32) {
+			expectLeaf(h.t, "vm-b", h.createVM("vm-b", uid+7, nil), pb.Status_OK, "")
+			if err := os.RemoveAll(h.vmLeaf("vm-a")); err != nil {
+				h.t.Fatal(err)
+			}
+		}, req: func(sp *pb.Spawn, uid uint32) { sp.Leaf, sp.VmUid = "vm-b", uid }, status: pb.Status_TARGET_MISMATCH, reason: role.ReasonTarget},
+		{name: "no uid", req: func(sp *pb.Spawn, uid uint32) { sp.VmUid = 0 }, status: pb.Status_OUT_OF_RANGE, reason: role.ReasonRange},
+		{name: "slot uid", req: func(sp *pb.Spawn, uid uint32) { sp.VmUid = 3000000 }, status: pb.Status_OUT_OF_RANGE, reason: role.ReasonRange},
 		{name: "no leaf made", req: func(sp *pb.Spawn, uid uint32) { sp.Leaf = "vm-other" }, status: pb.Status_LEAF_UNKNOWN, reason: role.ReasonLeafMissing},
 		{name: "leaf gone", setup: func(h *spawnHarness, uid uint32) {
 			if err := os.RemoveAll(h.vmLeaf("vm-a")); err != nil {
@@ -395,8 +524,8 @@ func TestVMSpawnRefusals(t *testing.T) {
 		}, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
 		{name: "missing parameter", req: func(sp *pb.Spawn, uid uint32) { sp.Params = sp.Params[:1] }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
 		{name: "profile version", req: func(sp *pb.Spawn, uid uint32) { sp.ProfileVersion = 2 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
-		{name: "missing descriptor", fds: func(h *spawnHarness, fds []int) []int { return fds[:4] }, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
-		{name: "fd_count", req: func(sp *pb.Spawn, uid uint32) { sp.FdCount = 4 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
+		{name: "missing descriptor", fds: func(h *spawnHarness, fds []int) []int { return fds[:3] }, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
+		{name: "fd_count", req: func(sp *pb.Spawn, uid uint32) { sp.FdCount = 3 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
 		{name: "regular file as the API socket", fds: func(h *spawnHarness, fds []int) []int {
 			fds[2] = h.spawnFDs(unix.O_RDWR)[2]
 			return fds
@@ -419,14 +548,26 @@ func TestVMSpawnRefusals(t *testing.T) {
 			fds[2] = fd
 			return fds
 		}, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
-		{name: "read-write seed", fds: func(h *spawnHarness, fds []int) []int {
-			fds[4] = h.spawnFDs(unix.O_RDWR)[2]
+		{name: "regular file as the binding directory", fds: func(h *spawnHarness, fds []int) []int {
+			fds[3] = h.spawnFDs(unix.O_RDONLY)[2]
 			return fds
 		}, status: pb.Status_BAD_REQUEST, reason: role.ReasonFDMap},
-		{name: "disk reachable by a slot uid", setup: func(h *spawnHarness, uid uint32) { h.aclFor(h.cfg.SlotUIDs.Base) },
+		{name: "binding directory searchable by a slot uid", setup: func(h *spawnHarness, uid uint32) { h.aclDirFor(h.cfg.SlotUIDs.Base) },
 			status: pb.Status_TARGET_MISMATCH, reason: role.ReasonSlotACL},
-		{name: "disk reachable by two uids", setup: func(h *spawnHarness, uid uint32) {
-			h.setACL(func(int) ([]byte, error) { return aclBytes(uid, uid+1), nil })
+		{name: "binding directory listable by the VM uid", setup: func(h *spawnHarness, uid uint32) {
+			h.setACL(func(int) ([]byte, error) {
+				return aclWith(aclRead|aclSearch, 0, 0, aclEnt{aclUser, aclRead | aclSearch, uid}), nil
+			})
+		}, status: pb.Status_TARGET_MISMATCH, reason: role.ReasonSlotACL},
+		{name: "binding directory searchable by others", setup: func(h *spawnHarness, uid uint32) {
+			h.setACL(func(int) ([]byte, error) {
+				return aclWith(aclSearch, 0, aclSearch, aclEnt{aclUser, aclSearch, uid}), nil
+			})
+		}, status: pb.Status_TARGET_MISMATCH, reason: role.ReasonSlotACL},
+		{name: "binding directory searchable by two uids", setup: func(h *spawnHarness, uid uint32) {
+			h.setACL(func(int) ([]byte, error) {
+				return aclWith(aclSearch, 0, 0, aclEnt{aclUser, aclSearch, uid}, aclEnt{aclUser, aclSearch, uid + 1}), nil
+			})
 		}, status: pb.Status_TARGET_MISMATCH, reason: role.ReasonSlotACL},
 		{name: "launcher digest", setup: func(h *spawnHarness, uid uint32) { h.launcherErr = errFake },
 			status: pb.Status_LAUNCHER_UNVERIFIED, reason: role.ReasonLauncherDigest},
@@ -439,7 +580,7 @@ func TestVMSpawnRefusals(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h, _ := newVMHarness(t, nil, nil)
 			uid := h.mustCreateVM("vm-a")
-			h.aclFor(uid)
+			h.aclDirFor(uid)
 			if c.setup != nil {
 				c.setup(h, uid)
 			}
@@ -568,7 +709,7 @@ func TestVMKillAndRemove(t *testing.T) {
 func TestVMKillSerialisedWithSpawn(t *testing.T) {
 	h, _ := newVMHarness(t, nil, nil)
 	uid := h.mustCreateVM("vm-a")
-	h.aclFor(uid)
+	h.aclDirFor(uid)
 	arrived, release := make(chan struct{}), make(chan struct{})
 	h.l.arrive = func() {
 		close(arrived)
@@ -697,5 +838,75 @@ func TestVMMUnitStateAndKVM(t *testing.T) {
 	}
 	if filepath.Dir(DefaultStateDir) != "/var/lib" {
 		t.Errorf("the state directory %s is not under /var/lib", DefaultStateDir)
+	}
+}
+
+// TestVMSpawnAbandonedWhenRequesterGone: a VMM start whose requester hung up
+// before its last check starts nothing and binds nothing.
+func TestVMSpawnAbandonedWhenRequesterGone(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	expectLeaf(t, "create", h.createVM("vm-a", 0, nil), pb.Status_OK, "")
+	uid := h.vmUID("vm-a")
+	h.aclDirFor(uid)
+	fds := h.vmFDs()
+	ctx := withRequester(context.Background(), func() bool { return true })
+	expectSpawn(t, "spawn", h.b.spawn(ctx, h.gen, nil, vmReq("vm-a", uid, len(fds)), fds), pb.Status_TIMEOUT, role.ReasonDeadline)
+	if h.l.starts() != 0 {
+		t.Fatal("started for a requester that hung up")
+	}
+	if _, ok, _ := h.b.vmUIDs.lookup("vm-a"); ok {
+		t.Fatal("bound a uid for a requester that hung up")
+	}
+	if len(h.b.vms.inFlight()) != 0 {
+		t.Fatal("a start stays in flight")
+	}
+}
+
+// TestPeerGone: a hung-up peer reads as gone, a connected one does not.
+func TestPeerGone(t *testing.T) {
+	p, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := os.NewFile(uintptr(p[0]), "a")
+	c, err := net.FileConn(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	uc := c.(*net.UnixConn)
+	if peerGone(uc) {
+		t.Fatal("a connected peer reads as gone")
+	}
+	_ = unix.Close(p[1])
+	if !peerGone(uc) {
+		t.Fatal("a hung-up peer reads as present")
+	}
+}
+
+// TestScanListsStartInFlight: from the VMM start's last check until its
+// process is in the leaf, the scan lists the VM (pid 0); afterwards it lists
+// the process, even within the scan's sharing interval.
+func TestScanListsStartInFlight(t *testing.T) {
+	h, _ := newVMHarness(t, nil, func(o *VMMOptions) { o.ScanEvery = time.Hour })
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	if before := h.b.scan(); len(before.GetVmms()) != 0 {
+		t.Fatalf("vmms before the start %+v", before.GetVmms())
+	}
+	var during *pb.ScanResult
+	h.l.arrive = func() { during = h.b.scan() }
+	fds := h.vmFDs()
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	if len(during.GetVmms()) != 1 || during.GetVmms()[0].GetPid() != 0 ||
+		during.GetVmms()[0].GetCgroup() != layout.ScopeCgroupPath+"/"+layout.VMsDir+"/vm-a" {
+		t.Fatalf("vmms during the start %+v", during.GetVmms())
+	}
+	after := h.b.scan()
+	if len(after.GetVmms()) != 1 || after.GetVmms()[0].GetPid() != o.started.GetPid() {
+		t.Fatalf("vmms after the start %+v", after.GetVmms())
 	}
 }

@@ -268,6 +268,8 @@ type fakeLauncher struct {
 	state func(*procState)
 	// arrive, when set, runs in the start before the child appears.
 	arrive func()
+	// stdin and stdout are what the last start's descriptors 0 and 1 were.
+	stdin, stdout unix.Stat_t
 }
 
 func newFakeLauncher(t *testing.T, k *fakeCgroupTree) *fakeLauncher {
@@ -307,6 +309,8 @@ func (l *fakeLauncher) start(s *startSpec) (child, error) {
 	c := newFakeChild(l.t, pid)
 	l.children[pid] = c
 	l.specs = append(l.specs, s)
+	_ = unix.Fstat(int(s.files[0].Fd()), &l.stdin)  // #nosec G115 -- a descriptor number
+	_ = unix.Fstat(int(s.files[1].Fd()), &l.stdout) // #nosec G115 -- a descriptor number
 	recs, exitAtStart, intruder, state := l.records, l.exitAtStart, l.intruder, l.state
 	l.mu.Unlock()
 	uid64, _ := strconv.ParseUint(argValue(s.argv, "uid"), 10, 32)

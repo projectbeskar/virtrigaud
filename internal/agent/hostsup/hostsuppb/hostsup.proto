@@ -103,6 +103,10 @@ message CreateLeaf {
   LeafKind kind = 1;
   string name = 2;
   LeafLimits limits = 3;
+  // vm_uid, kind VM only: the uid the agent claims for the VM (0: none).
+  // The helper binds it to the leaf (inside the VM uid range, bound to no
+  // other VM leaf) or checks the existing binding is the same.
+  uint32 vm_uid = 4;
 }
 
 // KillLeaf kills every process of a leaf and waits until it is empty.
@@ -163,11 +167,12 @@ message SpawnLimits {
 // Request.op_id, as the operation's reserved slot uid; WAIT returns its exit.
 //
 // Kind VM: the long-lived VMM of one VM, in the VM leaf named by leaf (made
-// by CREATE_LEAF kind VM first), as the VM uid that CREATE_LEAF returned,
-// which vm_uid must repeat. No reservation, no SpawnLimits (the leaf's
-// limits were set by CREATE_LEAF), no WAIT: the agent watches the pidfd of
-// Started and stops the VMM with KILL_LEAF. A second SPAWN while the leaf
-// holds a process is refused.
+// by CREATE_LEAF kind VM first), as vm_uid: the uid the agent claims for
+// the VM, which the helper binds to the leaf (inside the VM uid range, bound
+// to no other VM leaf) or checks against the leaf's existing binding. No
+// reservation, no SpawnLimits (the leaf's limits were set by CREATE_LEAF),
+// no WAIT: the agent watches the pidfd of Started and stops the VMM with
+// KILL_LEAF. A second SPAWN while the leaf holds a process is refused.
 message Spawn {
   LeafKind kind = 1;
   string leaf = 2;

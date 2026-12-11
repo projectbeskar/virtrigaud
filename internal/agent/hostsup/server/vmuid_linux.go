@@ -37,19 +37,20 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 )
 
-// VM uids. Every VM leaf is bound to exactly one uid of the configured VM
-// range (CREATE_LEAF kind VM): its VMM runs as that uid and the agent makes
-// the VM's disk and seed files reachable to it alone. A binding is written
-// durably to the vmm role's state directory before CREATE_LEAF answers, and
-// it lasts until REMOVE_LEAF finds the leaf gone, so neither a helper
-// restart nor a reboot can hand a uid that still owns a VM's files to
-// another VM. A uid any process in a VM leaf runs as is never bound to
-// another VM either (a binding lost with its file). Among the free uids the
-// one released longest ago is bound first, so a uid is reused as late as
-// the range allows. The record is refused whole when it is malformed (an
-// unknown field, a name outside the VM leaf grammar, a uid outside the
-// range, a uid bound twice): every VM verb then fails until an operator
-// repairs it, rather than risk a uid bound to two VMs.
+// VM uids. The agent claims a VM's uid (its per-host uid claim, named in
+// CREATE_LEAF or SPAWN kind VM); the helper binds it to the VM leaf: only a
+// uid of the configured VM range, bound to no other VM leaf and run by no
+// process of another VM leaf, and a leaf already bound only to the same
+// uid. Its VMM runs as that uid and the agent makes the VM's disk and seed
+// files reachable to it alone. A binding is written durably to the vmm
+// role's state directory before the verb answers, and it lasts until
+// REMOVE_LEAF finds the leaf gone, so neither a helper restart nor a reboot
+// lets an agent (a confused or compromised one included) run a second VM as
+// a uid that still owns another VM's files. The record is refused whole
+// when it is malformed (an unknown field, a name outside the VM leaf
+// grammar, a uid outside the range, a uid bound twice): every VM verb then
+// fails until an operator repairs it, rather than risk a uid bound to two
+// VMs.
 
 // DefaultStateDir is the vmm role's state directory (its unit's
 // StateDirectory=, root-owned, mode 0700).
@@ -77,11 +78,17 @@ type vmUIDRecord struct {
 	Clock uint64 `json:"clock"`
 }
 
-// errVMUIDsFull: every VM uid is bound or in use.
-var errVMUIDsFull = errors.New("every VM uid is bound or in use")
-
-// errVMBindingsFull: the VM bindings are at the configured leaf cap.
-var errVMBindingsFull = errors.New("the VM bindings are at the configured VM leaf cap")
+// The refusals of a claim.
+var (
+	// errVMBindingsFull: the VM bindings are at the configured leaf cap.
+	errVMBindingsFull = errors.New("the VM bindings are at the configured VM leaf cap")
+	// errVMUIDRange: the claimed uid is outside the VM uid range.
+	errVMUIDRange = errors.New("the claimed uid is outside the VM uid range")
+	// errVMUIDOther: the leaf is bound to another uid.
+	errVMUIDOther = errors.New("the VM leaf is bound to another uid")
+	// errVMUIDTaken: the uid is bound to, or run in, another VM leaf.
+	errVMUIDTaken = errors.New("the uid is bound to or runs in another VM leaf")
+)
 
 // vmUIDTable binds VM leaf names to VM uids, durably.
 type vmUIDTable struct {
@@ -193,53 +200,48 @@ func (t *vmUIDTable) lookup(name string) (uint32, bool, error) {
 	return uid, ok, nil
 }
 
-// bind returns name's uid, binding a free one first: neither bound to
-// another VM nor run by a process in a VM leaf (inUse). The new binding is
-// written durably before it is returned; a failed write binds nothing.
-func (t *vmUIDTable) bind(name string, inUse map[uint32]bool) (uint32, error) {
+// claim binds uid to name, or checks name's binding is uid: uid must be
+// in the VM range, bound to no other VM leaf and not run by a process of
+// another VM leaf (inUse). A new binding is written durably before claim
+// returns; a failed write binds nothing.
+func (t *vmUIDTable) claim(name string, uid uint32, inUse map[uint32]bool) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err := t.loadLocked(); err != nil {
-		return 0, err
+		return err
 	}
-	if uid, ok := t.bindings[name]; ok {
-		return uid, nil
+	if !inRange(uid, t.r) && !guard.Off(guard.VMMVMUIDMatch) {
+		return fmt.Errorf("%w: %d", errVMUIDRange, uid)
+	}
+	if cur, ok := t.bindings[name]; ok {
+		if cur != uid && !guard.Off(guard.VMMVMUIDMatch) {
+			return fmt.Errorf("%w: %d, not %d", errVMUIDOther, cur, uid)
+		}
+		return nil
+	}
+	if !guard.Off(guard.VMMVMUIDUnique) {
+		for other, u := range t.bindings {
+			if u == uid {
+				return fmt.Errorf("%w: bound to %s", errVMUIDTaken, other)
+			}
+		}
+		if inUse[uid] {
+			return fmt.Errorf("%w: a process of another VM leaf runs as %d", errVMUIDTaken, uid)
+		}
 	}
 	if len(t.bindings) >= t.max {
-		return 0, errVMBindingsFull
+		return errVMBindingsFull
 	}
-	held := map[uint32]bool{}
-	if !guard.Off(guard.VMMVMUIDUnique) {
-		for _, u := range t.bindings {
-			held[u] = true
-		}
-		for u := range inUse {
-			held[u] = true
-		}
-	}
-	found, best := false, uint32(0)
-	for i := uint32(0); i < t.r.Count; i++ {
-		uid := t.r.Base + i
-		if held[uid] {
-			continue
-		}
-		if !found || t.released[uid] < t.released[best] {
-			found, best = true, uid
-		}
-	}
-	if !found {
-		return 0, errVMUIDsFull
-	}
-	t.bindings[name] = best
+	t.bindings[name] = uid
 	b, err := t.encodeLocked()
 	if err == nil {
 		err = t.write(t.path, b)
 	}
 	if err != nil && !guard.Off(guard.VMMVMUIDPersistFirst) {
 		delete(t.bindings, name)
-		return 0, fmt.Errorf("write the VM uid record: %w", err)
+		return fmt.Errorf("write the VM uid record: %w", err)
 	}
-	return best, nil
+	return nil
 }
 
 // release unbinds name (a VM leaf that is gone), durably; an unbound name is
