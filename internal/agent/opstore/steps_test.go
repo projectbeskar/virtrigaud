@@ -46,7 +46,41 @@ func TestExecute_DefiniteFailureBeforeIrrevIsCleanAndFreesTheVM(t *testing.T) {
 	h.do(h.req("vm", b, kCreate, 2))
 }
 
-func TestExecute_DefiniteFailureAfterOnceIntentIsDirtyAndHoldsTheVM(t *testing.T) {
+// A once step the executor reports definitely not performed, after its
+// intent made the operation irreversible: the failure is dirty (the steps
+// before it left their effects), but nothing is in doubt, so it does not
+// hold the VM. The VM's record is kept, and its Delete is admitted and runs.
+func TestExecute_DefiniteFailureOfOnceStepIsDirtyAndReleasesTheVM(t *testing.T) {
+	h := newHarness(t)
+	h.fresh()
+	b := rid()
+	r := h.req("vm", b, kCreate, 1)
+	h.mustAccept(r)
+	h.exec.fail["start"] = errDefinite
+	if v := h.run(r); v.State != opstore.StateFailedDirty || v.Reason != opstore.ReasonNotPerformed || !v.Irrev {
+		t.Fatalf("state %v{%s} irrev=%v", v.State, v.Reason, v.Irrev)
+	}
+	// Not held: the dirty failure's record may be compacted (its tombstone
+	// keeps the state), and the VM's Delete is admitted: the VM record is
+	// still there, for the same binding.
+	if n, _ := h.s.Compact(context.Background(), 0); n != 1 {
+		t.Fatalf("compacted %d records; a released dirty failure is finished", n)
+	}
+	if v, ok := h.lookup(r); !ok || v.State != opstore.StateFailedDirty || v.Reason != opstore.ReasonNotPerformed {
+		t.Fatalf("lookup %v %v", v, ok)
+	}
+	del := h.req("vm", b, kDelete, 1)
+	h.do(del)
+	if v, _ := h.lookup(del); v.State != opstore.StateCompleted {
+		t.Fatalf("delete %v{%s}", v.State, v.Reason)
+	}
+	// The completed Delete forgot the placement for good.
+	wantRefusal(t, h.admit(h.req("vm", b, kCreate, 2)), opstore.RefusalVMBindingStale)
+}
+
+// The same for a non-Create kind: a definite failure of a once step does
+// not hold the VM, and another operation of it is admitted.
+func TestExecute_DefiniteFailureAfterOnceIntentReleasesTheVM(t *testing.T) {
 	h := newHarness(t)
 	h.fresh()
 	b := rid()
@@ -54,10 +88,33 @@ func TestExecute_DefiniteFailureAfterOnceIntentIsDirtyAndHoldsTheVM(t *testing.T
 	r := h.req("vm", b, kPowerOn, 1)
 	h.mustAccept(r)
 	h.exec.fail["power"] = errDefinite
-	if v := h.run(r); v.State != opstore.StateFailedDirty {
-		t.Fatalf("state %v", v.State)
+	if v := h.run(r); v.State != opstore.StateFailedDirty || v.Reason != opstore.ReasonNotPerformed {
+		t.Fatalf("state %v{%s}", v.State, v.Reason)
 	}
-	wantRefusal(t, h.admit(h.req("vm", b, kPowerOff, 1)), opstore.RefusalVMBusy)
+	h.do(h.req("vm", b, kPowerOff, 1))
+}
+
+// A dirty failure whose effect was in doubt (an irreversible step past its
+// deadline whose goal was not reached) keeps holding its VM, and its record
+// is kept, whatever the reason the store wrote.
+func TestExecute_DirtyFailureInDoubtHoldsTheVM(t *testing.T) {
+	h := newHarness(t)
+	h.opts = func(o *opstore.Options) {
+		o.StepDeadlines = map[providerv1.OperationKind]time.Duration{kPowerOff: 20 * time.Millisecond}
+	}
+	h.fresh()
+	b := rid()
+	h.do(h.req("vm", b, kCreate, 1))
+	r := h.req("vm", b, kPowerOff, 1)
+	h.mustAccept(r)
+	h.exec.block = make(chan struct{})
+	if v := h.run(r); v.State != opstore.StateFailedDirty || v.Reason != opstore.ReasonStepDeadline {
+		t.Fatalf("state %v{%s}", v.State, v.Reason)
+	}
+	close(h.exec.block)
+	h.exec.block = nil
+	wantRefusal(t, h.admit(h.req("vm", b, kPowerOn, 1)), opstore.RefusalVMBusy)
+	wantRefusal(t, h.admit(h.req("vm", b, kDelete, 1)), opstore.RefusalVMBusy)
 	if n, _ := h.s.Compact(context.Background(), 0); n != 1 { // only the Create
 		t.Fatalf("compacted %d records; a dirty failure must be kept", n)
 	}

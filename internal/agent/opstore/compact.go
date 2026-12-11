@@ -108,7 +108,7 @@ func (s *Store) compactBatch(ctx context.Context, batch int, after []byte) (int,
 			if err := unmarshalRecord(v, rec); err != nil {
 				return err
 			}
-			if !Terminal(rec.GetState()) || holdsVM(rec.GetState()) {
+			if !Terminal(rec.GetState()) || holdsVM(rec.GetState(), rec.GetReason()) {
 				return nil
 			}
 			tombstoned, err := has(tx, bucketTombstones, k)

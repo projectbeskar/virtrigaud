@@ -24,6 +24,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -174,9 +175,34 @@ func Terminal(s OpState) bool {
 	return false
 }
 
-// holdsVM reports whether an operation in state s keeps its VM busy: every
-// non-terminal state, and a dirty failure (held for inspection).
-func holdsVM(s OpState) bool { return !Terminal(s) || s == StateFailedDirty }
+// holdsVM reports whether an operation in state s, ended with reason, keeps
+// its VM busy: every non-terminal state, and a dirty failure (held for
+// inspection), except a dirty failure whose failing step the executor
+// reported definitely not performed (releasedDirty).
+func holdsVM(s OpState, reason string) bool {
+	if s == StateFailedDirty {
+		return !releasedDirty(s, reason)
+	}
+	return !Terminal(s)
+}
+
+// releasedDirty reports whether a terminal operation in state s, ended with
+// reason, is a dirty failure that does not hold its VM: a step the executor
+// reported definitely not performed (ReasonNotPerformed, the only reason the
+// store records for executor.ErrNotPerformed). Every step before it is done
+// (its effect confirmed) and that step did nothing, so nothing of the
+// operation is in doubt and there is nothing to inspect. The failure stays
+// dirty, because the effects of the steps before it (a Create's prepared
+// storage and uid claim) are on the host: the VM's record is kept, and a
+// Delete, which removes them, is admitted. A dirty failure with any other
+// reason (an effect in doubt that inspection or a goal check decided) holds
+// its VM as before.
+func releasedDirty(s OpState, reason string) bool {
+	if s != StateFailedDirty {
+		return false
+	}
+	return reason == ReasonNotPerformed || guard.Off(guard.DirtyHeldUnlessNotPerformed)
+}
 
 // Epoch is an epoch reference.
 type Epoch struct {
