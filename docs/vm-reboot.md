@@ -52,7 +52,7 @@ Other outcomes:
 | `RebootRefused` | The Provider proved it did not perform the reboot. For a Provider that requires operation identity: the signed Reboot attempt ended `Rejected`, `Retired`, `Cancelled` or `FailedClean`. For any other Provider: it refused the reboot because the VM at `status.id` is not this VirtualMachine's (`VM_NOT_OWNED`), its owner stamp cannot be read, or it is a template or image artifact; `Ready` then carries the same hold as for a refused power operation. |
 | `RebootFailed` | The Provider answered the reboot with an error, or its task failed. Whether the guest rebooted is not known. |
 | `RebootOutcomeUnknown` | The operator cannot tell whether a reboot it recorded was performed. This happens when it restarted after recording the reboot and before it stored the Provider's answer, or when a signed Reboot attempt ended `FailedDirty` or `Superseded`. The reboot is not sent again for that request. |
-| `RebootExpired` | The request was older than the manager's `--reboot-request-max-age` (Helm `manager.rebootRequestMaxAge`, default `15m`; `0` sets no limit) when it would have been acted on: the VM had been waiting (Suspended, Unknown, the source of a migration in progress), or a reboot the Provider did not perform was still being sent again. It is recorded and nothing is rebooted, so a reboot never happens long after it was asked for. |
+| `RebootExpired` | The request was older than the manager's `--reboot-request-max-age` (Helm `manager.rebootRequestMaxAge`, default `15m`; `0` sets no limit) when it would have been acted on: the VM had been waiting (Suspended, Unknown, the source of a migration in progress), or a reboot the Provider did not perform was still being sent again. It is recorded and nothing is rebooted, so a reboot never happens long after it was asked for. The age is measured with the operator's clock against the client's value, so a client clock that runs behind shortens the time a request may wait, by the amount of the skew. |
 | `RebootNotAppliedPredatesVM` | The request is not later than the VirtualMachine's `metadata.creationTimestamp` (at whole seconds), so it was made before this VM existed (a manifest applied again with an old value, for example). It is recorded and nothing is rebooted. |
 | `RebootNotAppliedFuture` | The value was more than five minutes ahead of the operator's clock when the operator first saw it. It is recorded as not applied: `status.lastRebootRequestedAt` is set to it, so it never fires when the clock reaches it. A further request is acted on only once it is later than that value. |
 
@@ -133,6 +133,18 @@ than five minutes ahead of its clock, it records the value as not applied
 (`RebootNotAppliedFuture`) and sets `status.lastRebootRequestedAt` to it. Such a
 value therefore never fires later, and any request up to it is ignored, so do
 not set a future value: use the current time.
+
+To recover from a far-future value before the clock reaches it, an
+administrator clears the recorded value through the status subresource. That
+needs `patch` on `virtualmachines/status`, which VM owners normally do not have:
+
+```sh
+kubectl patch vm X --subresource=status --type=merge \
+  -p '{"status":{"lastRebootRequestedAt":null}}'
+```
+
+Then set `spec.rebootRequestedAt` to the current time. The operator acts on it,
+because it is now later than the cleared record.
 
 ## What a reboot does on each Provider
 
