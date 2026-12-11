@@ -3,8 +3,8 @@
  "version": 1,
  "id": 61440,
  "test_only": true,
- "filter_id": "fdplan-0/1/x86_64/fe6674b51f7e9314",
- "sha256": "fe6674b51f7e93144554d060b711e2c0131f6ea7275d5dc49605349e9c3a891a",
+ "filter_id": "fdplan-0/1/x86_64/d1685322558b01d8",
+ "sha256": "d1685322558b01d8f23f4a11040e7ec34651c790fada9cb6ba87909e67c820ba",
  "program": [
   {
    "code": 32,
@@ -520,7 +520,7 @@
    "code": 84,
    "jt": 0,
    "jf": 0,
-   "k": 65536
+   "k": 2114129920
   },
   {
    "code": 21,
@@ -1171,6 +1171,57 @@
    "want": "allow",
    "want_ret": 2147418112,
    "run": "EINVAL"
+  },
+  {
+   "name": "clone-thread-newnet",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x40010800",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread-newns",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x30800",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread-pidfd",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x11800",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
   },
   {
    "name": "clone3",
