@@ -75,6 +75,7 @@ WAIT_GUEST=${WAIT_GUEST:-60}
 STOP_ON_FAIL=${STOP_ON_FAIL:-yes}
 KILL_DELAY=${KILL_DELAY:-0}
 ALLOW_UNKNOWN=${ALLOW_UNKNOWN:-}
+EXCLUDE_UIDS=${EXCLUDE_UIDS:-}
 OPS=${OPS:-create poweroff poweron delete}
 TARGETS=${TARGETS:-agent vmm manager}
 PHASES=${PHASES:-start}
@@ -82,6 +83,9 @@ STEPS=${STEPS:-}
 LEAK_CHECK_EVERY=${LEAK_CHECK_EVERY:-50}
 LEAK_POWER_OFF=${LEAK_POWER_OFF:-yes}
 LEAK_STOP_ON_FAIL=${LEAK_STOP_ON_FAIL:-yes}
+# LEAK_MAX_SECONDS, when set, starts no new cycle after that many seconds
+# (a time-capped run reports the cycles it completed, not N).
+LEAK_MAX_SECONDS=${LEAK_MAX_SECONDS:-}
 
 K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
 AGENT=vrtg-agent-$H
@@ -304,6 +308,27 @@ unexplained() { # reads unknowns lines, prints those whose reason is not allowed
 }
 
 empty_dir() { [ ! -d "$1" ] || [ -z "$(find "$1" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; }
+# entries DIR [d|f] [content] lists DIR's entries (directories only with
+# d) that do not belong to a VM in EXCLUDE_UIDS (a VM held on the host on
+# purpose, reported apart): by name, or with content by the file's text.
+entries() {
+  local e x skip
+  [ -d "$1" ] || return 0
+  for e in "$1"/*; do
+    [ -e "$e" ] || continue
+    [ "${2:-}" = d ] && [ ! -d "$e" ] && continue
+    skip=no
+    for x in $EXCLUDE_UIDS; do
+      case "$e" in *"$x"*) skip=yes ;; esac
+      [ "${3:-}" = content ] && grep -qs "$x" "$e" && skip=yes
+    done
+    [ $skip = yes ] || echo "$e"
+  done
+}
+
+# no_subdir: a cgroup directory always holds its interface files; only a
+# child directory (a leaf) counts.
+no_subdir() { [ ! -d "$1" ] || [ -z "$(find "$1" -mindepth 1 -maxdepth 1 -type d -print -quit 2>/dev/null)" ]; }
 
 # check_clean is the leftover check: with UID, for that VM; without, for
 # every VM (nothing at all may be left).
@@ -317,16 +342,17 @@ check_clean() { # [UID]
     item "no runtime directory" "[ ! -e '$RT/$u' ]"
     item "no vmm helper uid claim" "! grep -q '$u' '$VMM_UIDS' 2>/dev/null"
     item "no agent uid claim or VM record" "[ -z \"\$(find '$STATE' -name '*$u*' -print -quit 2>/dev/null)\" ] && ! grep -rqs '$u' '$STATE'"
+    item "no binding files" "[ ! -e '$POOL/vms/$u' ]"
   else
-    item "no VM leaf" "empty_dir '$SCOPE/vms'"
+    item "no VM leaf" "[ -z \"\$(entries '$SCOPE/vms' d)\" ]"
     item "no populated helper leaf" "! grep -qs 'populated 1' '$SCOPE'/helpers/*/cgroup.events"
-    item "no runtime directory" "empty_dir '$RT'"
-    item "no vmm helper uid claim" "python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(1 if d.get(\"bindings\") else 0)' '$VMM_UIDS'"
-    item "no agent VM record" "empty_dir '$STATE/vms'"
-    item "no agent uid claim" "empty_dir '$STATE/uids'"
+    item "no runtime directory" "[ -z \"\$(entries '$RT')\" ]"
+    item "no vmm helper uid claim" "python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); x=sys.argv[2].split(); sys.exit(1 if [k for k in d.get(\"bindings\") or {} if k not in x] else 0)' '$VMM_UIDS' '$EXCLUDE_UIDS'"
+    item "no agent VM record" "[ -z \"\$(entries '$STATE/vms')\" ]"
+    item "no agent uid claim" "[ -z \"\$(entries '$STATE/uids' f content)\" ]"
     item "no lab VirtualMachine" "[ -z \"\$($K -n '$PROVIDER_NS' get vm -l virtrigaud.io/lab=crash-matrix -o name 2>/dev/null)\" ]"
+    item "no binding files" "[ -z \"\$(entries '$POOL/vms')\" ]"
   fi
-  item "no binding files" "empty_dir '$POOL/vms'"
   item "no staging files" "empty_dir '$POOL/staging'"
   f=$(find "$POOL/trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
   echo "INFO trash entries: $f"
@@ -464,7 +490,7 @@ matrix() {
 # ---- the leak test --------------------------------------------------------------
 
 leak() { # [N]
-  local n=${1:-1000} i name dir since t0 fails=0 uid
+  local n=${1:-1000} i name dir since t0 fails=0 uid start ncyc=0
   dir=$OUT/leak-$(date -u +%m%d-%H%M%S)
   mkdir -p "$dir"
   since=$(ts)
@@ -472,7 +498,13 @@ leak() { # [N]
   check_clean > "$dir/clean-before.txt" 2>&1 || { log "not clean before the run: $(grep FAIL "$dir/clean-before.txt" | tr '\n' ' ')"; return 1; }
   sample > "$dir/samples.tsv"
   printf 'cycle\tcreate_s\toff_s\tdelete_s\tresult\n' > "$dir/cycles.tsv"
+  start=$(secs)
   for i in $(seq 1 "$n"); do
+    if [ -n "$LEAK_MAX_SECONDS" ] && [ $(($(secs) - start)) -ge "$LEAK_MAX_SECONDS" ]; then
+      log "time cap of $LEAK_MAX_SECONDS s reached after $ncyc cycles"
+      break
+    fi
+    ncyc=$i
     name=$PREFIX-leak-$i
     local r=PASS c=- o=- d=-
     t0=$(secs)
@@ -511,7 +543,8 @@ leak() { # [N]
   unknowns "$since" > "$dir/unknowns.txt"
   [ -s "$dir/unknowns.txt" ] && fails=$((fails + 1))
   journalctl -u "$AGENT" -o cat --no-pager --since "$since" | grep -E '"level":"(ERROR|WARN)"' > "$dir/agent-errors.log"
-  record "leak/$n" - - "$([ "$fails" = 0 ] && echo PASS || echo FAIL)" "cycles in $dir/cycles.tsv; $fails failures; outcome_unknown: $(wc -l < "$dir/unknowns.txt"); samples first/last: $(head -1 "$dir/samples.tsv" | cut -f2) / $(tail -1 "$dir/samples.tsv" | cut -f2)"
+  log "leak test: $ncyc of $n cycles in $(($(secs) - start)) s, $fails failures"
+  record "leak/$ncyc-of-$n" - - "$([ "$fails" = 0 ] && echo PASS || echo FAIL)" "cycles in $dir/cycles.tsv; $fails failures; outcome_unknown: $(wc -l < "$dir/unknowns.txt"); samples first/last: $(head -1 "$dir/samples.tsv" | cut -f2) / $(tail -1 "$dir/samples.tsv" | cut -f2)"
   cat "$dir/clean-after.txt"
   [ "$fails" = 0 ]
 }
