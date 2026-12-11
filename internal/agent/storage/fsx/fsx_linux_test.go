@@ -183,36 +183,6 @@ func TestOpenRootRefusesSymlinkedRoot(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestOpenat2ENOSYSIsRefusedWithoutFallback(t *testing.T) {
-	enosys := func(int, string, *unix.OpenHow) (int, error) { return -1, unix.ENOSYS }
-
-	t.Run("at open", func(t *testing.T) {
-		rec := &recorder{}
-		sys := realSyscalls()
-		sys.openat2 = enosys
-		_, err := openRoot(t.TempDir(), Options{Trace: rec.add}, sys)
-		require.ErrorIs(t, err, ErrNoOpenat2)
-		assert.ErrorIs(t, err, ErrUnsupported)
-		for _, op := range rec.ops() {
-			assert.Equal(t, "openat2", op, "no other lookup may be attempted")
-		}
-	})
-
-	t.Run("later", func(t *testing.T) {
-		r, rec, dir := newRoot(t)
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), nil, 0o600))
-		r.sys.openat2 = enosys
-		rec.reset()
-		_, err := r.OpenFile("f", unix.O_RDONLY)
-		require.ErrorIs(t, err, ErrNoOpenat2)
-		_, err = r.CreateFile("g", 0o600)
-		require.ErrorIs(t, err, ErrNoOpenat2)
-		_, statErr := os.Stat(filepath.Join(dir, "g"))
-		assert.True(t, errors.Is(statErr, fs.ErrNotExist), "nothing was created by a fallback path")
-		assert.Equal(t, []string{"openat2", "openat2"}, rec.ops())
-	})
-}
-
 func TestCreateFileModelAOrder(t *testing.T) {
 	r, rec, dir := newRoot(t)
 	const vmuid = 54321

@@ -1,0 +1,270 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fsx
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+)
+
+// forceWalk makes every resolver start in the component walk instead of
+// trying openat2. Only tests set it.
+var forceWalk atomic.Bool
+
+// resolver opens a relative path under a directory descriptor: with openat2
+// while the kernel call works, and with the equivalent component walk once
+// openat2 has answered ENOSYS. ENOSYS is what a seccomp filter such as
+// systemd's RestrictSUIDSGID answers to every openat2 (the filter cannot read
+// the mode inside the how struct), so the kernel call cannot be reached at
+// all and the walk is not a degraded mode: it enforces the same refusals. No
+// other error from openat2 (EPERM, EINVAL, E2BIG, ...) selects the walk.
+//
+// The answer is remembered for the life of the resolver: a seccomp filter
+// does not change.
+type resolver struct {
+	walking atomic.Bool
+}
+
+// newResolver returns a resolver that has not yet probed openat2.
+func newResolver() *resolver {
+	rv := &resolver{}
+	rv.walking.Store(forceWalk.Load())
+	return rv
+}
+
+// walkOpts select the restrictions a walk enforces besides the ones every
+// walk enforces (no symbolic link at any component, nothing above the start
+// directory).
+type walkOpts struct {
+	// xdev refuses a component on another mount than the start directory
+	// (RESOLVE_NO_XDEV).
+	xdev bool
+	// strict refuses a symbolic link as the final component with ELOOP even
+	// when the flags say O_DIRECTORY (RESOLVE_NO_SYMLINKS without
+	// O_NOFOLLOW, as the strict root path is resolved).
+	strict bool
+}
+
+// open resolves rel under dirfd. flags and mode are those of the final
+// component; resolve is the openat2 restriction set (used only for the
+// openat2 call; the walk enforces what o selects, which the callers keep in
+// step with resolve).
+func (rv *resolver) open(sys syscalls, dirfd int, rel string, flags int, mode uint32, resolve uint64, o walkOpts) (int, error) {
+	if !rv.walking.Load() {
+		how := unix.OpenHow{Flags: uint64(flags), Mode: uint64(mode), Resolve: resolve}
+		fd, err := retryInt(func() (int, error) { return sys.openat2(dirfd, rel, &how) })
+		if err == nil {
+			return fd, nil
+		}
+		if !errors.Is(err, unix.ENOSYS) && !(guard.Off(guard.FsxWalkOnlyENOSYS) && err != nil) {
+			return -1, err
+		}
+		rv.walking.Store(true)
+	}
+	return walkOpen(sys, dirfd, rel, flags, mode, o)
+}
+
+// walkOpen is the component walk: the equivalent of
+// openat2(dirfd, rel, flags|O_NOFOLLOW, mode, BENEATH|NO_SYMLINKS|
+// NO_MAGICLINKS[|NO_XDEV]) built from openat and statx.
+//
+// rel must have passed checkRel (or be a clean absolute path with its
+// leading slash removed, for the strict root path): it has no empty,
+// dot-dot or NUL-containing component, so nothing here can leave dirfd. The
+// refusals are lexical before the first system call.
+//
+// Every intermediate component is opened with O_PATH|O_DIRECTORY|O_NOFOLLOW
+// and checked with statx on the new descriptor: a symbolic link gives ELOOP,
+// another type ENOTDIR, a mount other than the start directory's (xdev) EXDEV.
+// The final component is opened with the caller's flags plus O_NOFOLLOW, so
+// O_CREAT and O_EXCL act exactly as in openat2, and then checked for the
+// mount. The errors are the errnos openat2 returns; the caller wraps them.
+// Every descriptor opened here is closed on every path except the one
+// returned.
+func walkOpen(sys syscalls, dirfd int, rel string, flags int, mode uint32, o walkOpts) (int, error) {
+	// What openat2 refuses in its how struct before it looks at the path.
+	if !guard.Off(guard.FsxWalkModeChecked) &&
+		(mode&^0o7777 != 0 || (mode != 0 && flags&(unix.O_CREAT|unix.O_TMPFILE) == 0)) {
+		return -1, unix.EINVAL
+	}
+	if len(rel) >= unix.PathMax {
+		return -1, unix.ENAMETOOLONG
+	}
+	var want uint64
+	if o.xdev {
+		id, idErr := mountID(sys, dirfd)
+		if idErr != nil {
+			return -1, idErr
+		}
+		want = id
+	}
+	comps := strings.Split(rel, "/")
+	last := len(comps) - 1
+	cur := dirfd
+	// release closes the current directory descriptor unless it is the
+	// caller's.
+	release := func() {
+		if cur != dirfd {
+			_ = unix.Close(cur)
+		}
+	}
+	fail := func(err error) (int, error) {
+		if !guard.Off(guard.FsxWalkCloseOnError) {
+			release()
+		}
+		return -1, err
+	}
+
+	for _, c := range comps[:last] {
+		nfd, err := retryInt(func() (int, error) {
+			return unix.Openat(cur, c, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		})
+		if err != nil {
+			if errors.Is(err, unix.ENOTDIR) && !guard.Off(guard.FsxWalkSymlinkRefused) && isSymlink(sys, cur, c) {
+				err = unix.ELOOP
+			}
+			return fail(err)
+		}
+		if stepErr := checkStep(sys, nfd, want, o.xdev); stepErr != nil {
+			if !guard.Off(guard.FsxWalkCloseOnError) {
+				_ = unix.Close(nfd)
+			}
+			return fail(stepErr)
+		}
+		if !guard.Off(guard.FsxWalkCloseIntermediate) {
+			release()
+		}
+		cur = nfd
+	}
+
+	name := comps[last]
+	fflags := flags | unix.O_CLOEXEC
+	if !guard.Off(guard.FsxWalkNoFollowFinal) {
+		fflags |= unix.O_NOFOLLOW
+	}
+	fd, err := retryInt(func() (int, error) { return unix.Openat(cur, name, fflags, mode) })
+	if err != nil {
+		switch {
+		case o.strict && errors.Is(err, unix.ENOTDIR) && flags&unix.O_DIRECTORY != 0 &&
+			!guard.Off(guard.FsxWalkStrictFinalSymlink) && isSymlink(sys, cur, name):
+			err = unix.ELOOP
+		case o.xdev && errors.Is(err, unix.EEXIST) && flags&unix.O_CREAT != 0 &&
+			!guard.Off(guard.FsxWalkXdevExisting) && coveredByOtherMount(sys, cur, name, want):
+			// The name exists as a mount point: openat2 refuses the crossing
+			// before it looks at O_EXCL.
+			err = unix.EXDEV
+		}
+		return fail(err)
+	}
+	if o.xdev && !guard.Off(guard.FsxWalkXdevFinal) {
+		id, idErr := mountID(sys, fd)
+		if idErr == nil && id != want {
+			idErr = unix.EXDEV
+		}
+		if idErr != nil {
+			if !guard.Off(guard.FsxWalkCloseOnError) {
+				_ = unix.Close(fd)
+			}
+			return fail(idErr)
+		}
+	}
+	if !guard.Off(guard.FsxWalkCloseIntermediate) {
+		release()
+	}
+	return fd, nil
+}
+
+// checkStep checks the descriptor of an intermediate component: a directory,
+// not a symbolic link, and (xdev) on the mount of the start directory.
+func checkStep(sys syscalls, fd int, want uint64, xdev bool) error {
+	var st unix.Statx_t
+	if err := sys.statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_TYPE|unix.STATX_MNT_ID, &st); err != nil {
+		return walkStatxError(err)
+	}
+	if st.Mask&unix.STATX_TYPE == 0 {
+		return fmt.Errorf("%w: the walk needs the file type from statx", ErrNoOpenat2)
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+	case unix.S_IFLNK:
+		if !guard.Off(guard.FsxWalkSymlinkRefused) {
+			return unix.ELOOP
+		}
+	default:
+		return unix.ENOTDIR
+	}
+	if xdev && !guard.Off(guard.FsxWalkXdevStep) {
+		if st.Mask&unix.STATX_MNT_ID == 0 && !guard.Off(guard.FsxWalkMountIDRequired) {
+			return fmt.Errorf("%w: the kernel does not report mount ids", ErrNoOpenat2)
+		}
+		if st.Mnt_id != want {
+			return unix.EXDEV
+		}
+	}
+	return nil
+}
+
+// mountID returns the mount id of the descriptor's mount. A kernel that does
+// not report mount ids (before 5.8) cannot enforce the mount rule, so the
+// walk is refused with ErrNoOpenat2 rather than run without it.
+func mountID(sys syscalls, fd int) (uint64, error) {
+	var st unix.Statx_t
+	if err := sys.statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_MNT_ID, &st); err != nil {
+		return 0, walkStatxError(err)
+	}
+	if st.Mask&unix.STATX_MNT_ID == 0 && !guard.Off(guard.FsxWalkMountIDRequired) {
+		return 0, fmt.Errorf("%w: the kernel does not report mount ids", ErrNoOpenat2)
+	}
+	return st.Mnt_id, nil
+}
+
+// coveredByOtherMount reports whether name under dirfd resolves, mounts
+// followed, to a mount other than want.
+func coveredByOtherMount(sys syscalls, dirfd int, name string, want uint64) bool {
+	var st unix.Statx_t
+	if err := sys.statx(dirfd, name, unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT, unix.STATX_MNT_ID, &st); err != nil {
+		return false
+	}
+	return st.Mask&unix.STATX_MNT_ID != 0 && st.Mnt_id != want
+}
+
+// isSymlink reports whether name under dirfd is a symbolic link (not
+// followed).
+func isSymlink(sys syscalls, dirfd int, name string) bool {
+	var st unix.Statx_t
+	if err := sys.statx(dirfd, name, unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT, unix.STATX_TYPE, &st); err != nil {
+		return false
+	}
+	return st.Mask&unix.STATX_TYPE != 0 && st.Mode&unix.S_IFMT == unix.S_IFLNK
+}
+
+// walkStatxError maps a statx failure inside the walk: ENOSYS (the call is
+// filtered too) means neither resolver can run, which is ErrNoOpenat2.
+func walkStatxError(err error) error {
+	if errors.Is(err, unix.ENOSYS) {
+		return fmt.Errorf("%w: statx is not available: %w", ErrNoOpenat2, err)
+	}
+	return fmt.Errorf("statx: %w", err)
+}
