@@ -273,7 +273,8 @@ func checkAuthorityAnswer(a *providerv1.AuthorityAnswer, exp AnswerExpectation, 
 	kind := providerv1.GrantKind(a.GetGrantKind())
 	fencing := fencingRecord(rec)
 	knownKind := slices.Contains(authorityGrantKinds, kind) ||
-		(fencing && (kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE || kind == providerv1.GrantKind_GRANT_KIND_TIME_SYNC))
+		(fencing && (kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE || kind == providerv1.GrantKind_GRANT_KIND_TIME_SYNC ||
+			kind == providerv1.GrantKind_GRANT_KIND_ADMIN))
 	knownReason := slices.Contains(AuthorityReasons, a.GetOutcomeReason()) ||
 		((fencing || mutationOff(guardAnswerFencingReasons)) && slices.Contains(FencingAuthorityReasons, a.GetOutcomeReason()))
 	switch {

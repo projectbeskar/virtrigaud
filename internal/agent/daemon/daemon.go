@@ -443,6 +443,11 @@ func (a *attestation) Activate(ctx context.Context, r opstore.ActivateRequest) (
 	return a.st.Activate(ctx, r)
 }
 
+// Admin implements server.Authority: opstore.Store.Admin.
+func (a *attestation) Admin(ctx context.Context, r opstore.AdminRequest) (opstore.AdminResult, error) {
+	return a.st.Admin(ctx, r)
+}
+
 // Inherited implements server.Authority: opstore.Store.Inherited.
 func (a *attestation) Inherited(ctx context.Context, after []byte) ([]opstore.InheritedOp, bool, error) {
 	return a.st.Inherited(ctx, after)

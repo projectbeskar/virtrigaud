@@ -264,6 +264,10 @@ var authorityKinds = []providerv1.GrantKind{providerv1.GrantKind_GRANT_KIND_ATTE
 	providerv1.GrantKind_GRANT_KIND_LEDGER_MARK, providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN,
 	providerv1.GrantKind_GRANT_KIND_ACTIVATE}
 
+// fencingOnlyKinds are the grant kinds an authority answer names only for a
+// host in fencing mode: a time synchronisation and an administrative grant.
+var fencingOnlyKinds = []providerv1.GrantKind{providerv1.GrantKind_GRANT_KIND_TIME_SYNC, providerv1.GrantKind_GRANT_KIND_ADMIN}
+
 // AuthorityAnswer builds the AuthorityAnswer for a. It returns ErrNoAnswer
 // when no answer may be made (see HostAnswer), and an error wrapping ErrSign
 // when a breaks a field rule: a grant kind outside the authority kinds, an
@@ -278,8 +282,7 @@ func AuthorityAnswer(a Authority) (*providerv1.AuthorityAnswer, error) {
 		return nil, err
 	}
 	switch {
-	case !slices.Contains(authorityKinds, a.GrantKind) &&
-		(a.GrantKind != providerv1.GrantKind_GRANT_KIND_TIME_SYNC || !FencingMode(h.Record)):
+	case !slices.Contains(authorityKinds, a.GrantKind) && (!slices.Contains(fencingOnlyKinds, a.GrantKind) || !FencingMode(h.Record)):
 		return nil, fmt.Errorf("%w: grant kind %v is not an authority grant", ErrSign, a.GrantKind)
 	case a.Outcome == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_UNSPECIFIED || providerv1.AuthorityOutcome_name[int32(a.Outcome)] == "":
 		return nil, fmt.Errorf("%w: authority outcome %v", ErrSign, a.Outcome)
