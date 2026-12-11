@@ -61,7 +61,7 @@ func TestClientVMSpawn(t *testing.T) {
 	}
 	defer func() { _ = unix.Close(p[0]); _ = unix.Close(p[1]) }()
 	req := SpawnRequest{VM: "vm-a", VMUID: li.VMUID, Gen: 42, Profile: pb.Profile_PROFILE_CLOUD_HYPERVISOR, ProfileVersion: 1,
-		Params: []SpawnParam{{Slot: 0, Number: 2}, {Slot: 1, Number: 1024}}, Stdout: p[1], Stderr: p[1], Files: []int{p[1], p[1], p[1]}}
+		Params: []SpawnParam{{Slot: 0, Number: 2}, {Slot: 1, Number: 1024}}, Stdout: p[1], Stderr: p[1], Files: []int{p[1], p[1]}}
 	st, err := c.Spawn(ctx, req)
 	if err != nil || st.VMUID != 1000007 || st.SlotUID != 0 || st.PidFD < 0 || st.StartTime != 9 {
 		t.Fatalf("started %+v %v", st, err)
@@ -69,9 +69,9 @@ func TestClientVMSpawn(t *testing.T) {
 	_ = unix.Close(st.PidFD)
 	last, n := s.seen()
 	sp := last.GetSpawn()
-	if n != 5 || sp.GetKind() != pb.LeafKind_LEAF_KIND_VM || sp.GetLeaf() != "vm-a" || sp.GetVmUid() != 1000007 ||
+	if n != 4 || sp.GetKind() != pb.LeafKind_LEAF_KIND_VM || sp.GetLeaf() != "vm-a" || sp.GetVmUid() != 1000007 ||
 		len(sp.GetReservationId()) != 0 || sp.GetLimits() != nil || len(last.GetOpId()) != 0 || last.GetScopeGeneration() != 42 ||
-		sp.GetFdCount() != 5 {
+		sp.GetFdCount() != 4 {
 		t.Fatalf("spawn request %v with %d descriptors", last, n)
 	}
 	vmUID.Store(1000008)

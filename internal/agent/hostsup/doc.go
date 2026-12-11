@@ -33,114 +33,140 @@ limitations under the License.
 // hack/launcher.sh) and the vmm helper with the launcher's (make
 // build-helper). The host has KVM and Landlock (the profile requires it).
 //
-// The agent then sends, per VM, in this order (gen is the VM scope's cgroup
-// id, ScopeInfo.cgroup_id, sent as Request.scope_generation on every vmm
-// verb):
+// The agent sends, per VM, in this order (gen is the VM scope's cgroup id,
+// ScopeInfo.cgroup_id, sent as Request.scope_generation on every vmm verb;
+// <vm> is the VM's name in the leaf grammar ^[0-9a-z-]{1,128}$, the
+// VirtualMachine uid; <uid> is the VM's uid from the agent's per-host uid
+// claim):
 //
 //  1. ENSURE_SCOPE (scope role), once per host: a scope made before VM leaves
 //     were configured is repaired to give vms/ room for them.
 //
-//  2. CREATE_LEAF{kind: LEAF_KIND_VM, name: <vm>, limits} (vmm role).
-//     <vm> is the VM's name in the leaf grammar ^[0-9a-z-]{1,128}$ (the
-//     VirtualMachine uid). limits.memory_max must cover the guest memory and
-//     the VMM's own (guest MiB << 20 plus a few hundred MiB; 0 asks for the
-//     configured maximum), pids_max the vCPUs and the VMM's threads (vCPUs +
-//     64 at least), cpu_weight is 0 or 1..10000. The answer's LeafInfo.vm_uid
-//     (client.LeafInfo.VMUID) is the uid bound to the VM: the uid its VMM
-//     runs as, and its primary group. The binding is durable and the same on
-//     every CREATE_LEAF of the VM until REMOVE_LEAF; a CREATE_LEAF while the
-//     leaf holds a process answers LEAF_BUSY and changes nothing.
+//  2. CREATE_LEAF{kind: LEAF_KIND_VM, name: <vm>, limits, vm_uid} (vmm
+//     role; client.CreateLeaf with layout.KindVM). limits.memory_max must
+//     cover the guest memory and the VMM's own (guest MiB << 20 plus a few
+//     hundred MiB; 0 asks for the configured maximum), pids_max the vCPUs
+//     and the VMM's threads (vCPUs + 64 at least), cpu_weight is 0 or
+//     1..10000. vm_uid is optional here: 0 leaves the binding as it is, <uid>
+//     binds it now. LeafInfo.vm_uid answers the leaf's binding (0 for none).
+//     A CREATE_LEAF while the leaf holds a process answers LEAF_BUSY and
+//     changes nothing.
 //
-//  3. The agent prepares, as itself (no capability), on a configured pool:
-//     the root disk, a raw image, and the NoCloud seed, a raw image, each
-//     carrying exactly one named-user access ACL entry, for vm_uid (the disk
-//     rw-, the seed r--; the owning group and others nothing, the mask no
-//     more than the entry). It opens the disk O_RDWR and the seed O_RDONLY
-//     (never O_PATH).
+//  3. The binding: the helper binds <uid> to the leaf (at CREATE_LEAF with a
+//     vm_uid, else at the first SPAWN), written durably before it answers,
+//     only when <uid> is inside the configured VM uid range, bound to no
+//     other VM leaf and run by no process of another VM leaf; a leaf already
+//     bound accepts only the same uid (TARGET_MISMATCH otherwise). The
+//     binding lasts until REMOVE_LEAF finds the leaf gone.
 //
-//  4. The agent makes the API socket: socket(AF_UNIX, SOCK_STREAM), bind to
-//     a path in a directory only it can reach, listen. It keeps the path and
-//     connects to it to drive the VMM's HTTP API; it passes the listening
-//     descriptor. The VMM accepts on it and never creates, binds or removes a
-//     socket path, so the socket's permissions stay the agent's.
+//  4. The agent's files, as itself (no capability), on a configured pool: the
+//     VM's binding directory (the root disk, the data disks and the NoCloud
+//     seed, raw images, inside it), with exactly one named-user access ACL
+//     entry for <uid>, search only (--x; the owning group and others nothing,
+//     the mask no more); the disks with one entry for <uid> rw-, the seed r--.
+//     It opens the binding directory O_RDONLY|O_DIRECTORY (never O_PATH).
+//     Every directory above it must let <uid> search it: the VMM opens the
+//     disks by path.
 //
-//  5. SPAWN (vmm role, the only verb that carries descriptors):
+//  5. The API socket: socket(AF_UNIX, SOCK_STREAM), bound by the agent to
+//     a path in a directory only it can reach (APISocketDir/api.sock), then
+//     listen. The agent keeps the path and connects to it; it passes the
+//     listening descriptor. The VMM accepts on it (--api-socket fd=3) and
+//     never creates, binds or removes a socket path, so the agent reaches it
+//     through the socket's own permissions, not the VM uid's.
+//
+//  6. SPAWN (vmm role, the only verb that carries descriptors; client.Spawn
+//     with SpawnRequest.VM and SpawnRequest.VMUID):
 //
 //     Request{request_id, op_id: empty or the agent operation (audit only),
 //     scope_generation: gen, spawn: Spawn{kind: LEAF_KIND_VM, leaf: <vm>,
-//     vm_uid: <vm_uid from step 2>, profile: PROFILE_CLOUD_HYPERVISOR (4),
+//     vm_uid: <uid>, profile: PROFILE_CLOUD_HYPERVISOR (4),
 //     profile_version: 1, params: [{slot: 0, number: vCPUs 1..64},
-//     {slot: 1, number: guest memory in MiB 128..1048576}], fd_count: 5}}
-//     with no reservation_id and no limits, and the five descriptors of
-//     the VMM's spawn (listed below) by SCM_RIGHTS.
+//     {slot: 1, number: guest memory in MiB 128..1048576}], fd_count: 4}}
+//     with no reservation_id and no limits, and the four descriptors of the
+//     VMM's spawn (listed below) by SCM_RIGHTS. The two parameters size the
+//     VMM's limits (RLIMIT_AS, RLIMIT_NPROC) and must be the ones vm.create
+//     names.
 //
-//     The firmware is never sent: the launcher opens and verifies it. The
-//     VMM boots the VM at once (every setting is on its command line:
-//     profile/cloudhypervisor.go) with no network device.
+//     The VMM's command line is `cloud-hypervisor --api-socket fd=3` and
+//     nothing else; it waits for vm.create. The answer Started{pid,
+//     start_time, vm_uid, slot_uid: 0, readiness} comes with one
+//     descriptor, a pidfd of the VMM, which the caller owns (client.Spawn
+//     checks it is a pidfd of pid and that vm_uid is <uid>). The helper
+//     answers OK only after the launcher reported the VMM's credentials,
+//     filter and Landlock ABI and it sampled the running VMM from /proc (uid,
+//     gid, the kvm group alone, no capability, no new privileges, its
+//     filters, its leaf, its limits). There is no WAIT for a VMM: the helper
+//     reaps it and keeps no exit status. The pidfd polls readable once the
+//     VMM exited; (pid, start_time) identify it.
 //
-//     The answer Started{pid, start_time, vm_uid, slot_uid: 0, readiness}
-//     comes with one descriptor, a pidfd of the VMM, which the caller owns
-//     (client.Spawn with SpawnRequest.VM and SpawnRequest.VMUID checks that
-//     it is a pidfd of pid and that vm_uid is the VM's). The helper answers
-//     OK only after the launcher reported the VMM's credentials, filter and
-//     Landlock ABI and it sampled the running VMM from /proc (uid, gid, the
-//     kvm group alone, no capability, no new privileges, its filters, its
-//     leaf, its limits). There is no WAIT for a VMM: the helper reaps it and
-//     keeps no exit status. The pidfd polls readable once the VMM exited;
-//     (pid, start_time) identify it.
+//  7. vm.create through the API socket: cpus (boot = the vCPUs), memory
+//     (size = the memory MiB << 20), payload.firmware =
+//     profile.CloudHypervisorFirmwarePath (the launcher verified that file;
+//     Landlock lets the VMM read it and no other firmware), disks by path
+//     inside the binding directory (the root disk raw read-write, data disks
+//     raw read-write, the seed raw readonly; image_type raw; io_uring and
+//     asynchronous I/O may be disabled, the filter denies them anyway),
+//     serial Tty (written to the VMM's standard output), console Off, no net,
+//     rng left at its default (/dev/urandom). Then vm.boot. Landlock lets the
+//     VMM read and write existing files beneath the binding directory only
+//     (and /dev/kvm, /dev/urandom and the firmware); it can create, remove or
+//     truncate none.
 //
-//  6. While it runs: the VMM's HTTP API over the agent's socket path
-//     (vm.info, vm.power-button, vm.shutdown, vmm.shutdown, ...). The VMM
-//     does not honour SIGTERM (it may not create the socket pair its signal
-//     thread needs): a graceful stop is vm.power-button or vm.shutdown and
-//     then vmm.shutdown through the API, followed by the pidfd.
+//  8. While it runs: vm.info, vm.power-button, vm.shutdown, vmm.shutdown, ...
+//     over the API. The VMM does not honour SIGTERM (it may not create the
+//     socket pair its signal thread needs): a graceful stop is
+//     vm.power-button or vm.shutdown, then vmm.shutdown, followed by the
+//     pidfd.
 //
-//  7. Stop by force (the fence): KILL_LEAF{kind: LEAF_KIND_VM, name: <vm>,
+//  9. Stop by force (the fence): KILL_LEAF{kind: LEAF_KIND_VM, name: <vm>,
 //     deadline_ms}: every process of the leaf is killed and the answer comes
 //     once the leaf is empty (an absent leaf is already dead); the agent then
 //     re-reads cgroup.events itself (storage/vmmfence).
 //
-//  8. Teardown: KILL_LEAF, then REMOVE_LEAF{kind: LEAF_KIND_VM, name: <vm>},
+//  10. Teardown: KILL_LEAF, then REMOVE_LEAF{kind: LEAF_KIND_VM, name: <vm>},
 //     which is refused LEAF_BUSY while the leaf holds a process or the helper
-//     knows the VMM runs, and releases vm_uid once the leaf is gone (an absent
-//     leaf releases it too). Remove the VM's files, or their entries for
-//     vm_uid, first: a released uid is bound again, last, to another VM.
+//     knows the VMM runs, and releases the binding once the leaf is gone (an
+//     absent leaf releases it too). Remove the VM's files, or their entries
+//     for <uid>, first: another VM may then claim <uid>.
 //
 // # The descriptors of a VMM's spawn
 //
-// In this order (the workload sees them as 1, 2, 3, 4 and 5; the firmware,
-// which the launcher opens and verifies itself, is 6):
+// In this order (the workload sees them as 1, 2, 3 and 4; the firmware,
+// which the launcher opens and verifies itself, is 5):
 //
-//	serial console  the write end of a pipe (O_WRONLY) the agent reads: the
-//	                guest's serial port is the VMM's standard output
-//	                (--serial tty); keep it drained, a full pipe stalls
-//	                the vCPU that writes the port
-//	VMM log         the write end of another pipe (O_WRONLY)
-//	API socket      the listening AF_UNIX stream socket of step 4
-//	root disk       a raw image on a pool, O_RDWR, one ACL entry for vm_uid
-//	seed            a raw image on a pool, O_RDONLY, one ACL entry for vm_uid
+//	serial console     the agent's serial file or a pipe, write-only (the
+//	                   serial port in Tty mode writes to standard output);
+//	                   a pipe must be kept drained or the vCPU that writes
+//	                   the port stalls
+//	VMM log            the agent's file or a pipe, write-only
+//	API socket         the listening AF_UNIX stream socket of step 5
+//	binding directory  the VM's binding directory, O_RDONLY|O_DIRECTORY, on
+//	                   a pool, one search-only ACL entry for <uid>
+//
+// Standard input is /dev/null (the helper's).
 //
 // # One VMM per VM
 //
-// One VMM per VM: a SPAWN while the leaf holds a process, or while the
-// helper knows the VM's VMM runs (one that left its leaf included), answers
-// LEAF_BUSY leaf_populated and starts nothing. KILL_LEAF, REMOVE_LEAF,
-// CREATE_LEAF and SPAWN of one VM are serialised in the helper.
+// A SPAWN while the leaf holds a process, or while the helper knows the
+// VM's VMM runs (one that left its leaf included), answers LEAF_BUSY
+// leaf_populated and starts nothing. KILL_LEAF, REMOVE_LEAF, CREATE_LEAF and
+// SPAWN of one VM are serialised in the helper.
 //
 // # Restarts
 //
-// A VMM lives in its VM leaf, not in a helper's or the agent's
-// unit, and outlives both. A restarted vmm helper adopts the VMMs it finds in
-// VM leaves (pidfds, start times checked) and keeps refusing a second VMM for
-// them. An agent that lost its pidfd re-adopts through SCAN_VMM: the
-// answer's vmms list (not yet mapped by client.ScanVMM) holds every process
-// inside a VM leaf with its pid, start time, uid and cgroup
-// (/vrtg.slice/vrtg-vms.scope/vms/<vm>); the agent opens a pidfd of the pid
-// and scans again to see the same (pid, start time) before trusting it.
+// A VMM lives in its VM leaf, not in a helper's or the agent's unit, and
+// outlives both. A restarted vmm helper adopts the VMMs it finds in VM
+// leaves (pidfds, start times checked) and keeps refusing a second VMM for
+// them. An agent that lost its pidfd re-adopts through SCAN_VMM: VMMs
+// (client.ScanResult.VMMs) holds every process inside a VM leaf with its
+// pid, start time, uid and cgroup (/vrtg.slice/vrtg-vms.scope/vms/<vm>); the
+// agent opens a pidfd of the pid and scans again to see the same (pid,
+// start time) before trusting it.
 //
 // # Refusals
 //
-// Of the VM verbs (Status/reason; nothing was started or changed):
+// Of the VM verbs (Status/reason; nothing was started):
 //
 //	NOT_YET/leaf_kind_vm         VM leaves are not configured on this host
 //	BAD_REQUEST/invalid          a name outside the grammar, a parameter out of
@@ -149,16 +175,17 @@ limitations under the License.
 //	BAD_REQUEST/fd_map           a descriptor missing, of the wrong type or
 //	                             access mode, or an API socket that is not a
 //	                             listening AF_UNIX stream socket
-//	TARGET_MISMATCH/target       vm_uid is not the VM's, or a file is not on a
-//	                             configured pool
-//	TARGET_MISMATCH/slot_acl     a file's access ACL is not exactly one entry
-//	                             for vm_uid within the descriptor's access
+//	OUT_OF_RANGE/range           <uid> outside the VM uid range, or a limit
+//	                             above the configured maximum
+//	TARGET_MISMATCH/target       <uid> is not the leaf's binding, or is bound
+//	                             to or runs in another VM leaf, or the binding
+//	                             directory is not on a configured pool
+//	TARGET_MISMATCH/slot_acl     the binding directory's access ACL is not
+//	                             exactly one search entry for <uid>
 //	LEAF_UNKNOWN/leaf_missing    SPAWN before CREATE_LEAF, or the leaf is gone
 //	LEAF_BUSY/leaf_populated     the VM's VMM runs (SPAWN, CREATE_LEAF,
 //	                             REMOVE_LEAF)
-//	OUT_OF_RANGE/range           a limit above the configured maximum, or no
-//	                             free VM uid
-//	OUT_OF_RANGE/leaf_count      the VM leaf cap is reached
+//	OUT_OF_RANGE/leaf_count      the VM leaf (or binding) cap is reached
 //	SCOPE_GENERATION/generation  gen is not the live scope
 //	LAUNCHER_UNVERIFIED/...      the launcher or the helper's own binary
 //	BUSY/draining                the helper drains for a restart

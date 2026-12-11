@@ -129,6 +129,9 @@ type ScanResult struct {
 	Overflow bool
 	// Unknown: the scan could not complete; nothing can be concluded.
 	Unknown bool
+	// VMMs are the processes inside VM leaves (cgroup
+	// /vrtg.slice/vrtg-vms.scope/vms/<vm>), for adopting a VMM.
+	VMMs []ScanEntry
 }
 
 // Scope is the scope role.
@@ -307,6 +310,9 @@ func (c *Client) ScanVMM(ctx context.Context) (ScanResult, error) {
 	out := ScanResult{Overflow: s.GetOverflow(), Unknown: s.GetUnknown()}
 	for _, e := range s.GetEntries() {
 		out.Entries = append(out.Entries, ScanEntry{PID: e.GetPid(), StartTime: e.GetStartTime(), UID: e.GetUid(), Cgroup: e.GetCgroup(), Comm: e.GetComm()})
+	}
+	for _, e := range s.GetVmms() {
+		out.VMMs = append(out.VMMs, ScanEntry{PID: e.GetPid(), StartTime: e.GetStartTime(), UID: e.GetUid(), Cgroup: e.GetCgroup(), Comm: e.GetComm()})
 	}
 	return out, nil
 }

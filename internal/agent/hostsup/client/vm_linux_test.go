@@ -149,10 +149,12 @@ func TestClientScan(t *testing.T) {
 	rc := &recorder{resp: func(role.Role, *pb.Request) *pb.Response {
 		return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Scan{Scan: &pb.ScanResult{
 			Entries: []*pb.ScanEntry{{Pid: 9, StartTime: 3, Uid: 1000001, Cgroup: "/x", Comm: "qemu-img"}}, Unknown: true,
+			Vmms: []*pb.ScanEntry{{Pid: 11, StartTime: 4, Uid: 1000002, Cgroup: "/vrtg.slice/vrtg-vms.scope/vms/vm-a", Comm: "cloud-hyperviso"}},
 		}}}
 	}}
 	res, err := vmClient(t, rc).ScanVMM(context.Background())
-	if err != nil || len(res.Entries) != 1 || res.Entries[0].PID != 9 || !res.Unknown || res.Overflow {
+	if err != nil || len(res.Entries) != 1 || res.Entries[0].PID != 9 || !res.Unknown || res.Overflow ||
+		len(res.VMMs) != 1 || res.VMMs[0].PID != 11 || res.VMMs[0].StartTime != 4 || res.VMMs[0].UID != 1000002 {
 		t.Errorf("scan %+v, %v", res, err)
 	}
 }
