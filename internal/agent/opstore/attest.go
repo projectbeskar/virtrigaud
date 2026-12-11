@@ -245,7 +245,7 @@ func (s *Store) Attest(ctx context.Context, r AttestRequest) (AttestResult, erro
 		}
 		if _, err := s.j.Update(ctx, func(tx *journal.Tx) error {
 			if next != nil {
-				if err := commitFencing(tx, next); err != nil {
+				if err := s.commitActivation(tx, next); err != nil {
 					return err
 				}
 			}
@@ -321,7 +321,7 @@ func (s *Store) recordFirstAttestationLocked(ctx context.Context, r AttestReques
 			return err
 		}
 		if fencing != nil {
-			if err := commitFencing(tx, fencing); err != nil {
+			if err := s.commitActivation(tx, fencing); err != nil {
 				return err
 			}
 		}

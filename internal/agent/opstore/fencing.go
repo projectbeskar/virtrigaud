@@ -29,6 +29,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // Host-scoped fencing (development builds only, Options.Fencing): a
@@ -230,6 +231,18 @@ type FencingState struct {
 	// JumpApproval is the epoch a held jump approval lets one activation
 	// raise the activated epoch to beyond the jump bound (nil when none).
 	JumpApproval *Epoch
+	// SiteRestored is the restored mode a site restore put the enrolment in
+	// (nil when none).
+	SiteRestored *SiteRestored
+}
+
+// SiteRestored is an enrolment's restored mode after a site restore.
+type SiteRestored struct {
+	// RequestUID is the site restore's approved request.
+	RequestUID string
+	// Epoch is the epoch of the grant that carried the restore record; a
+	// retire-if-unknown of an operation minted below it is refused.
+	Epoch Epoch
 }
 
 // fencingStateOf converts a stored record.
@@ -248,6 +261,9 @@ func fencingStateOf(m *pb.FencingState) FencingState {
 	}
 	if p := m.GetEalPosition(); p != nil {
 		st.EALPosition = &EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}
+	}
+	if sr := m.GetSiteRestore(); sr != nil {
+		st.SiteRestored = &SiteRestored{RequestUID: sr.GetRequestUid(), Epoch: epochOf(sr.GetEpoch())}
 	}
 	if a := m.GetJumpApproval(); a != nil {
 		e := epochOf(a.GetEpoch())
@@ -635,6 +651,13 @@ func applyActivation(f *pb.FencingState, g AuthorityGrant, raise bool) (*pb.Fenc
 		changed = true
 	}
 	if c := g.Ceremony; c != nil {
+		if c.SiteRestore && next.GetSiteRestore().GetRequestUid() != c.RequestUID && !guard.Off(guard.SiteRestoreMode) {
+			// Restored mode: the enrolment's open operations are recorded
+			// OutcomeUnknown{site_restore} in the commit that sets it
+			// (commitActivation).
+			next.SiteRestore = &pb.SiteRestore{RequestUid: c.RequestUID, Epoch: pbEpoch(g.Epoch)}
+			changed = true
+		}
 		if !slices.Contains(next.GetConsumedRequestUids(), c.RequestUID) && !guard.Off(guard.CeremonyConsumed) {
 			next.ConsumedRequestUids = append(next.ConsumedRequestUids, c.RequestUID)
 			changed = true
@@ -649,6 +672,79 @@ func applyActivation(f *pb.FencingState, g AuthorityGrant, raise bool) (*pb.Fenc
 
 // cloneFencing copies a stored fencing state.
 func cloneFencing(f *pb.FencingState) *pb.FencingState { return proto.CloneOf(f) }
+
+// ReasonSiteRestore is the OutcomeUnknown reason of an operation a site
+// restore found open: the store was restored with the site, so whether its
+// effect happened is not known.
+const ReasonSiteRestore = "site_restore"
+
+// ReasonSiteRestored refuses a retire-if-unknown of an operation minted
+// before the site restore that put the enrolment in restored mode: the
+// store that would know it may have been restored to before it.
+const ReasonSiteRestored = "SITE_RESTORED"
+
+// commitActivation writes the fencing state next in tx, as commitFencing
+// does; when next enters restored mode (a site restore, not marked yet),
+// every operation of the enrolment that is accepted or executing and has no
+// runner in this process is recorded OutcomeUnknown{site_restore} in the
+// same transaction (an operation running now completes on its own
+// evidence), and the mode is marked. The caller holds s.mu.
+func (s *Store) commitActivation(tx *journal.Tx, next *pb.FencingState) error {
+	if sr := next.GetSiteRestore(); sr != nil && !sr.GetMarked() && !guard.Off(guard.SiteRestoreMarksOps) {
+		buf := &auditBuf{}
+		enrolment := next.GetEnrolmentId()
+		var open []*pb.OpRecord
+		if err := tx.ForEach(bucketOps, enrolment, func(_, v []byte) error {
+			rec := &pb.OpRecord{}
+			if err := proto.Unmarshal(v, rec); err != nil {
+				return fmt.Errorf("decode an operation record: %w", err)
+			}
+			if st := rec.GetState(); st == StateAccepted || st == StateExecuting {
+				open = append(open, rec)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, rec := range open {
+			id := rec.GetIdentity()
+			if s.running[runKey(OpRef{EnrolmentID: id.GetEnrolmentId(), OpID: id.GetOpId()})] {
+				continue
+			}
+			rec.State, rec.Reason = StateOutcomeUnknown, ReasonSiteRestore
+			if err := put(tx, bucketOps, opKey(id.GetEnrolmentId(), id.GetOpId()), rec); err != nil {
+				return err
+			}
+			if err := buf.write(tx, AuditEvent{Event: "outcome_unknown", Ref: OpRef{EnrolmentID: id.GetEnrolmentId(), OpID: id.GetOpId()},
+				VMUID: id.GetVmUid(), Kind: providerv1.OperationKind(id.GetKind()), Reason: ReasonSiteRestore,
+				State: StateOutcomeUnknown}); err != nil {
+				return err
+			}
+		}
+		sr.Marked = true
+	}
+	return commitFencing(tx, next)
+}
+
+// checkSiteRestored refuses (SITE_RESTORED) a retire-if-unknown of an
+// operation minted before the site restore that put the active enrolment in
+// restored mode. The caller holds s.mu.
+func (s *Store) checkSiteRestored(ctx context.Context, mint Epoch) error {
+	if !s.opts.Fencing {
+		return nil
+	}
+	return s.j.View(ctx, func(tx *journal.Tx) error {
+		_, f, err := s.activeFencing(tx)
+		if err != nil || f == nil {
+			return err
+		}
+		sr := f.GetSiteRestore()
+		if sr != nil && compareEpochs(mint, epochOf(sr.GetEpoch())) < 0 && !guard.Off(guard.SiteRestoreRetireRefused) {
+			return fencingRefused(ReasonSiteRestored)
+		}
+		return nil
+	})
+}
 
 // commitFencing writes the fencing state next of its enrolment in tx.
 func commitFencing(tx *journal.Tx, next *pb.FencingState) error {
@@ -757,7 +853,7 @@ func (s *Store) Activate(ctx context.Context, r ActivateRequest) (ActivateResult
 	}
 	next, changed := applyActivation(f, r.Grant, raise)
 	if changed && !guard.Off(guard.HWDurableBeforeAck) {
-		if _, err := s.j.Update(ctx, func(tx *journal.Tx) error { return commitFencing(tx, next) }); err != nil {
+		if _, err := s.j.Update(ctx, func(tx *journal.Tx) error { return s.commitActivation(tx, next) }); err != nil {
 			return ActivateResult{}, fmt.Errorf("activate: commit the fencing state: %w", err)
 		}
 	}

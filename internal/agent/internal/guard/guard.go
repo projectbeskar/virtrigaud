@@ -605,6 +605,16 @@ const (
 	// journalled already (an agent that stopped between that commit and the
 	// quarantine) is applied again, never refused as a replay.
 	AdminQuarantineIdempotent Name = "admin-quarantine-idempotent"
+	// SiteRestoreMode: a site restore's restore record puts the enrolment
+	// into restored mode in the commit that applies it.
+	SiteRestoreMode Name = "site-restore-mode"
+	// SiteRestoreMarksOps: entering restored mode records every open
+	// operation without a runner OutcomeUnknown{site_restore} in the same
+	// commit.
+	SiteRestoreMarksOps Name = "site-restore-marks-ops"
+	// SiteRestoreRetireRefused: in restored mode a retire-if-unknown of an
+	// operation minted before the site restore is refused SITE_RESTORED.
+	SiteRestoreRetireRefused Name = "site-restore-retire-refused"
 	// AdminConsumed: an applied administrative grant's request is
 	// journalled in the same commit.
 	AdminConsumed Name = "admin-consumed"
@@ -1769,7 +1779,7 @@ func All() []Name {
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, CeremonyGenerationBound, CeremonyEpochBound, CeremonyReplay, CeremonyConsumed, CeremonyHostPosition, CeremonyPositionGeneration,
 		AdminPrecondition, AdminGeneration, AdminEpochFloor, AdminReplay, AdminConsumed, JumpApprovalAboveHW, JumpApprovalExact, JumpApprovalOnce,
-		CeremonyPositionUnjudged, CeremonyTailAfterSeq, AdminQuarantineIdempotent,
+		CeremonyPositionUnjudged, CeremonyTailAfterSeq, AdminQuarantineIdempotent, SiteRestoreMode, SiteRestoreMarksOps, SiteRestoreRetireRefused,
 		GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 		ClockFloorVerifyAtFeff, ClockFloorDerate, ClockFloorTickNoRebase, ClockFloorNoWallRaise, ClockCatchUpFresh, ClockCatchUpAgree,

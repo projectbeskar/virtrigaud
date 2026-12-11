@@ -823,6 +823,24 @@ message FencingState {
   // cleared by the activation that uses it, or by any activation that
   // raises hw to or past its epoch.
   JumpApproval jump_approval = 12;
+  // site_restore is set once the enrolment accepted a site restore's
+  // restore record: the store was restored with the site, so its continuity
+  // is not trusted (restored mode).
+  SiteRestore site_restore = 13;
+}
+
+// SiteRestore is the restored mode a site restore's restore record puts an
+// enrolment in.
+message SiteRestore {
+  // request_uid is the site restore's approved request.
+  string request_uid = 1;
+  // epoch is the epoch the grant that carried the record activated or
+  // named: a retire-if-unknown of an operation minted below it is refused.
+  Epoch epoch = 2;
+  // marked is set once every operation of the enrolment that was not
+  // terminal was recorded OutcomeUnknown{site_restore}, in the commit that
+  // set it.
+  bool marked = 3;
 }
 
 // JumpApproval is an approved jump approval a host in fencing mode holds

@@ -180,6 +180,11 @@ func (s *Store) RetireIfUnknown(ctx context.Context, r RetireRequest) (RetireRes
 	if err := s.checkActiveGrant(ctx, r.Epoch, r.Generation); err != nil {
 		return RetireResult{}, fmt.Errorf("retire: %w", err)
 	}
+	// Restored mode: an operation minted before the site restore may be
+	// one the restored store forgot; it is never retired as unknown.
+	if err := s.checkSiteRestored(ctx, r.Op.MintEpoch); err != nil {
+		return RetireResult{}, fmt.Errorf("retire: %w", err)
+	}
 	return s.retireLocked(ctx, r)
 }
 
