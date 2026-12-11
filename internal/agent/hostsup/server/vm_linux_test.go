@@ -875,7 +875,10 @@ func TestPeerGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	uc := c.(*net.UnixConn)
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		t.Fatalf("a %T", c)
+	}
 	if peerGone(uc) {
 		t.Fatal("a connected peer reads as gone")
 	}
