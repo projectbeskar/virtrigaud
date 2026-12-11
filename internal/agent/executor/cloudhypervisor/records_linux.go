@@ -225,11 +225,16 @@ func (r *records) claim(vm, binding string) (uint32, error) {
 	return 0, errors.New("cloudhypervisor: every VM uid of the range is claimed")
 }
 
-// release removes vm's uid claim; a VM without one has nothing to release.
-func (r *records) release(vm string) error {
-	uid, _, ok, err := r.claimOf(vm)
+// release removes vm's uid claim for the placement binding; a VM without
+// one has nothing to release, and a claim for another placement is never
+// released.
+func (r *records) release(vm, binding string) error {
+	uid, c, ok, err := r.claimOf(vm)
 	if err != nil || !ok {
 		return err
+	}
+	if c.Binding != binding {
+		return fmt.Errorf("cloudhypervisor: VM %s holds its uid for another placement", vm)
 	}
 	dir := filepath.Join(r.dir, uidsDir)
 	if err := os.Remove(filepath.Join(dir, strconv.FormatUint(uint64(uid), 10))); err != nil && !errors.Is(err, fs.ErrNotExist) {

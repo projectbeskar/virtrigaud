@@ -55,7 +55,8 @@ func TestUIDClaimExclusive(t *testing.T) {
 	_, err = r.claim("vm-a", "b9")
 	assert.Error(t, err, "a claim is for one placement")
 
-	require.NoError(t, r.release("vm-a"))
+	assert.Error(t, r.release("vm-a", "b9"), "a claim of another placement is kept")
+	require.NoError(t, r.release("vm-a", "b1"))
 	uid, err = r.claim("vm-b", "b2")
 	require.NoError(t, err)
 	assert.Equal(t, uint32(400000), uid)

@@ -735,6 +735,29 @@ func TestSocketPaths(t *testing.T) {
 	assert.ErrorIs(t, err, ch.ErrSocketPath, "a VM UID whose socket path does not fit")
 }
 
+// forget for another placement removes nothing: the record, the uid claim
+// and the runtime directory of the VM's own placement stay.
+func TestForgetChecksPlacement(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, payload(t, smallClass)).State)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	other := executor.Operation{OpID: rid(), VMUID: vm, BindingID: rid(), Kind: kDelete}
+	err := x.exec.Run(context.Background(), other, executor.Step{Name: ch.StepForget})
+	assert.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.FileExists(t, filepath.Join(x.opts.StateDir, "vms", vm+".json"))
+	entries, err := os.ReadDir(filepath.Join(x.opts.StateDir, "uids"))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "the claim is kept")
+	assert.DirExists(t, filepath.Join(x.opts.RuntimeDir, vm))
+
+	own := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kDelete}
+	require.NoError(t, x.exec.Run(context.Background(), own, executor.Step{Name: ch.StepForget}))
+	entries, err = os.ReadDir(filepath.Join(x.opts.StateDir, "uids"))
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
 // The firmware must be a regular file owned by root and writable by no one
 // else: a file the agent's user owns, a directory and a missing file are
 // refused.

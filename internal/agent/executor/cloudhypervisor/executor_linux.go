@@ -521,7 +521,7 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 		}
 		return s.DeleteBinding(ctx, ref, op.VMUID, op.BindingID)
 	case StepForget:
-		return e.forget(ctx, op.VMUID)
+		return e.forget(ctx, op)
 	}
 	return fmt.Errorf("%w: unknown step %q", executor.ErrNotPerformed, step.Name)
 }
@@ -1009,15 +1009,27 @@ func (e *Executor) reboot(ctx context.Context, op executor.Operation) error {
 	return c.Reboot(ctx)
 }
 
-// forget removes vm's runtime directory, record and uid claim. It refuses
-// while a VMM of the VM is found.
-func (e *Executor) forget(ctx context.Context, vm string) error {
+// forget removes the runtime directory, record and uid claim of op's VM. It
+// refuses while a VMM of the VM is found, and, removing nothing, when the
+// record or the claim is another placement's.
+func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
+	vm, b := op.VMUID, hex.EncodeToString(op.BindingID)
 	v, err := e.vmmOnly()
 	if err != nil {
 		return err
 	}
 	if _, found, err := v.Find(ctx, vm); err != nil || found {
 		return errors.Join(errors.New("cloudhypervisor: a VMM of the VM may still run"), err)
+	}
+	if rec, ok, err := e.rec.read(vm); err != nil {
+		return err
+	} else if ok && rec.Binding != b {
+		return fmt.Errorf("%w: VM %s is on this host for another placement", executor.ErrNotPerformed, vm)
+	}
+	if _, c, ok, err := e.rec.claimOf(vm); err != nil {
+		return err
+	} else if ok && c.Binding != b {
+		return fmt.Errorf("%w: VM %s holds its uid for another placement", executor.ErrNotPerformed, vm)
 	}
 	dir, _, _, err := e.paths(vm)
 	if err != nil {
@@ -1029,7 +1041,7 @@ func (e *Executor) forget(ctx context.Context, vm string) error {
 	if err := e.rec.remove(vm); err != nil {
 		return err
 	}
-	return e.rec.release(vm)
+	return e.rec.release(vm, b)
 }
 
 // Inspect implements executor.Executor.
