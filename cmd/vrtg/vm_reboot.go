@@ -41,10 +41,27 @@ func rebootPatch(at metav1.Time) ([]byte, error) {
 	return patch, nil
 }
 
+// rebootWarning is the warning rebootVM prints when the request at will not
+// reboot vm: at is not later than the request the operator last acted on, or
+// not later than the VM's creation (both compared at whole seconds, as the
+// operator does). "" when neither holds.
+func rebootWarning(vm *infrav1beta1.VirtualMachine, at metav1.Time) string {
+	if last := vm.Status.LastRebootRequestedAt; last != nil && !at.After(last.Time) {
+		return fmt.Sprintf("Warning: %s is not later than status.lastRebootRequestedAt (%s), so the operator will not "+
+			"act on it; try again in a second", at.Format(time.RFC3339), last.UTC().Format(time.RFC3339))
+	}
+	if !at.After(vm.CreationTimestamp.Time) {
+		return fmt.Sprintf("Warning: %s is not later than the VM's creation (%s), so the operator records it as not "+
+			"applied; try again in a second", at.Format(time.RFC3339), vm.CreationTimestamp.UTC().Format(time.RFC3339))
+	}
+	return ""
+}
+
 // rebootVM requests a reboot of a virtual machine: it sets its
 // spec.rebootRequestedAt to the current time with a merge patch. The operator
 // reboots the VM once for that value (or records why it did not); the result
-// is shown by `vrtg vm describe` and `vrtg vm events`.
+// is shown by `vrtg vm describe` and `vrtg vm events`. It reads the VM first
+// and warns when the value will not reboot it (rebootWarning).
 func (o *options) rebootVM(cmd *cobra.Command, args []string) error {
 	c, err := o.getClient()
 	if err != nil {
@@ -60,8 +77,13 @@ func (o *options) rebootVM(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	vm := &infrav1beta1.VirtualMachine{}
-	vm.Namespace, vm.Name = o.namespace, args[0]
 	key := types.NamespacedName{Namespace: o.namespace, Name: args[0]}
+	if err := c.Get(ctx, key, vm); err != nil {
+		return fmt.Errorf("get VM %s: %w", key, err)
+	}
+	if msg := rebootWarning(vm, at); msg != "" {
+		cliout.Printf(cmd.ErrOrStderr(), "%s\n", msg)
+	}
 	if err := c.Patch(ctx, vm, client.RawPatch(types.MergePatchType, patch)); err != nil {
 		return fmt.Errorf("request a reboot of VM %s: %w", key, err)
 	}

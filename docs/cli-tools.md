@@ -58,8 +58,11 @@ default     web-1   libvirt-lab   small   ubuntu-22   <none>   13s
 - **`vm reboot`** sets `spec.rebootRequestedAt` to the current time (UTC, whole seconds) with a merge
   patch, and returns. The operator reboots the VM once for that value if it is `On`, and records the
   request as not applied if it is `Off` or being powered off. `vm describe` prints
-  `Reboot Requested At` and `Last Reboot Requested At`, and `vm events` shows what happened. See
-  [Rebooting a VirtualMachine](vm-reboot.md).
+  `Reboot Requested At` and `Last Reboot Requested At`, and `vm events` shows what happened. It reads
+  the VM first and warns (on standard error) when the value will not reboot it: when it is not later
+  than `status.lastRebootRequestedAt` or than the VM's creation, both at whole seconds. What a reboot
+  does depends on the Provider: on libvirt it is a hard reset (the domain is destroyed and started
+  again, with no guest shutdown). See [Rebooting a VirtualMachine](vm-reboot.md).
 - **`provider status`** prints `status.healthy` and the conditions; for everything else use
   `kubectl describe provider <name>`.
 
