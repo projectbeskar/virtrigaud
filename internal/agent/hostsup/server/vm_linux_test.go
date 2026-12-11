@@ -1482,3 +1482,29 @@ func TestVMSpawnKeepsStdioNonblock(t *testing.T) {
 		}
 	}
 }
+
+// TestReceivedNonblockSurvivesFd: the process start passes each file by
+// (*os.File).Fd. For a descriptor the helper received already non-blocking
+// and wrapped with os.NewFile (as childFiles does), Fd leaves the flag
+// alone, so the VMM gets the agent's non-blocking write end.
+func TestReceivedNonblockSurvivesFd(t *testing.T) {
+	var p [2]int
+	if err := unix.Pipe2(p[:], unix.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(p[0]); _ = unix.Close(p[1]) }()
+	if err := unix.SetNonblock(p[1], true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := unix.FcntlInt(uintptr(p[1]), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := os.NewFile(uintptr(d), "spawn")
+	defer func() { _ = f.Close() }()
+	_ = f.Fd()
+	fl, err := unix.FcntlInt(uintptr(p[1]), unix.F_GETFL, 0)
+	if err != nil || fl&unix.O_NONBLOCK == 0 {
+		t.Fatalf("Fd made the received write end blocking (%v)", err)
+	}
+}
