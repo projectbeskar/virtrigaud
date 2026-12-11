@@ -167,8 +167,14 @@ type ResetExecutor struct {
 	// Hosts draws hosts' RESET challenges. Required.
 	Hosts ResetHosts
 	// TimeSources are the authenticated time sources; every one is read
-	// and they must agree. At least one.
+	// and they must agree. At least MinResetTimeSources with distinct
+	// names, unless AllowSingleTimeSource is set.
 	TimeSources []ResetTimeSource
+	// AllowSingleTimeSource accepts a single time source, for development
+	// and test installs only: a single source is trusted alone, so a fault
+	// or a compromise of that one source sets every reset floor, with no
+	// second reading to disagree with it.
+	AllowSingleTimeSource bool
 	// Window is the batch window (default DefaultResetWindow).
 	Window time.Duration
 	// Tolerance is the time tolerance (default DefaultResetTimeTolerance).
@@ -237,10 +243,31 @@ func (e *ResetExecutor) clearTimeFailures(g uint64, uid string) {
 	delete(e.timeFailures, strconv.FormatUint(g, 10)+"/"+uid)
 }
 
-// check refuses an incomplete executor.
+// MinResetTimeSources is the fewest authenticated time sources, with
+// distinct names, a reset executor reads unless AllowSingleTimeSource is
+// set: a reset floor is taken only where two independent sources agree.
+const MinResetTimeSources = 2
+
+// check refuses an incomplete executor, and one with fewer than
+// MinResetTimeSources time sources of distinct names unless a single source
+// is explicitly allowed.
 func (e *ResetExecutor) check() error {
 	if e.Restore == nil || e.Hosts == nil || len(e.TimeSources) == 0 {
 		return errors.New("clock-floor reset executor: a restore executor, a host reset source and a time source are required")
+	}
+	names := map[string]bool{}
+	for _, s := range e.TimeSources {
+		if s == nil {
+			return errors.New("clock-floor reset executor: a time source is nil")
+		}
+		names[s.Name()] = true
+	}
+	if len(names) != len(e.TimeSources) {
+		return errors.New("clock-floor reset executor: two time sources have the same name")
+	}
+	if len(names) < MinResetTimeSources && !e.AllowSingleTimeSource && !mutationOff(guardResetTwoSources) {
+		return fmt.Errorf("clock-floor reset executor: %d time source configured, at least %d independent sources are required "+
+			"(a single source is accepted only in development and test installs)", len(names), MinResetTimeSources)
 	}
 	return e.Restore.check()
 }

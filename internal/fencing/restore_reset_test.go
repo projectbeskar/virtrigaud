@@ -704,3 +704,27 @@ func TestReset_FinishedBatchCarriedByCheckpoint(t *testing.T) {
 	_, err = f.log.readAll(t, other)
 	require.ErrorIs(t, err, ErrLogJammed, "a checkpoint that drops a finished batch is a jam")
 }
+
+// A reset executor reads at least two independent time sources of
+// distinct names; a single one only when explicitly allowed (development
+// and test installs) (guard fencing-reset-two-sources).
+func TestReset_ExecutorNeedsTwoTimeSources(t *testing.T) {
+	a, b := &fakeTime{name: "roughtime-a"}, &fakeTime{name: "hsm-b"}
+	incomplete := "restore executor:"
+	for name, tc := range map[string]struct {
+		sources []ResetTimeSource
+		single  bool
+		want    string
+	}{
+		"one source":              {[]ResetTimeSource{a}, false, "at least 2 independent sources"},
+		"one name twice":          {[]ResetTimeSource{a, &fakeTime{name: "roughtime-a"}}, false, "the same name"},
+		"one source when allowed": {[]ResetTimeSource{a}, true, incomplete},
+		"two sources":             {[]ResetTimeSource{a, b}, false, incomplete},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := &ResetExecutor{Restore: &RestoreExecutor{}, Hosts: &fakeResetHosts{}, TimeSources: tc.sources,
+				AllowSingleTimeSource: tc.single}
+			require.ErrorContains(t, e.check(), tc.want)
+		})
+	}
+}

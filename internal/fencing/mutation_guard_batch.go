@@ -94,6 +94,9 @@ const (
 	// guardBatchFinishedCarried: a checkpoint carries every closed batch
 	// (its open and its close), and the executor reads them from it.
 	guardBatchFinishedCarried mutationGuard = "fencing-batch-finished-carried"
+	// guardResetTwoSources: a reset executor needs at least two time
+	// sources unless a single one is explicitly allowed.
+	guardResetTwoSources mutationGuard = "fencing-reset-two-sources"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -103,5 +106,5 @@ func batchMutationGuards() []mutationGuard {
 		guardResetFloorBelow, guardResetGenerationFloor, guardRestoreNoOpenBatch,
 		guardResetOneBatch, guardResetNoRestore, guardResetOthersHealthy, guardResetHostOfProvider, guardResetObservedFloor,
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
-		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried}
+		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried, guardResetTwoSources}
 }
