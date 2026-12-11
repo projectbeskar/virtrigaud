@@ -1462,6 +1462,22 @@ const (
 	HelperWaitKeepsStatus Name = "helper-wait-keeps-status"
 	// RunnerACLRemovedBeforePublish: before a helper runner returns a workload's files, it removes their access ACL, resets the mode to 0600 and verifies both, so nothing is hashed or published while the slot uid can reach it.
 	RunnerACLRemovedBeforePublish Name = "runner-acl-removed-before-publish"
+	// CHVMMRequired: the cloudhypervisor executor refuses every step, and its attachment, without a VMM implementation (never a fallback).
+	CHVMMRequired Name = "ch-vmm-required"
+	// CHSocketPathChecked: the cloudhypervisor API client dials only a clean absolute socket path that fits a unix socket address, derived from a valid VM UID.
+	CHSocketPathChecked Name = "ch-socket-path-checked"
+	// CHResponseBounded: a cloudhypervisor API response larger than the client's bound is refused, never decoded.
+	CHResponseBounded Name = "ch-response-bounded"
+	// CHLaunchRefusesLive: a launch refuses, having done nothing, while a VMM of the VM is found.
+	CHLaunchRefusesLive Name = "ch-launch-refuses-live"
+	// CHRelaunchKillConfirmed: a never-booted VMM is launched again only after its kill and a find that sees the leaf empty.
+	CHRelaunchKillConfirmed Name = "ch-relaunch-kill-confirmed"
+	// CHSerialBounded: the serial output file is trimmed to its bound (older bytes are deallocated).
+	CHSerialBounded Name = "ch-serial-bounded"
+	// CHUIDClaimExclusive: a VM unix uid is claimed exclusively; a uid claimed for another VM is never reused.
+	CHUIDClaimExclusive Name = "ch-uid-claim-exclusive"
+	// CHDaemonVMMRequired: the agent refuses to start the cloudhypervisor executor without its VMM implementation and the real fence.
+	CHDaemonVMMRequired Name = "ch-daemon-vmm-required"
 )
 
 // All lists every guard, in a fixed order.
@@ -1654,6 +1670,8 @@ func All() []Name {
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
+		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
+		CHUIDClaimExclusive, CHDaemonVMMRequired,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,

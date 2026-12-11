@@ -153,6 +153,16 @@ func (e *Executor) Attach(s Storage, j *journal.Store) {
 	e.storage, e.j = s, j
 }
 
+// AttachStorage is Attach with the agent's bindings: the agent's local
+// storage attaches every storage executor this way.
+func (e *Executor) AttachStorage(m *binding.Manager, j *journal.Store) error {
+	if m == nil || j == nil {
+		return errors.New("fakestorage: the bindings and the store are required")
+	}
+	e.Attach(m, j)
+	return nil
+}
+
 func (e *Executor) attached() (Storage, *journal.Store, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -408,12 +418,20 @@ type classJSON struct {
 // never quotes request content.
 var errRequest = errors.New("fakestorage: create request")
 
-// Spec builds the binding spec of a Create from its request bytes: the
-// image (URL, SHA-256, raw format), the root size (the class's default disk
-// size, else the image's), the data disks and the seed (user data and meta
-// data; meta data defaults to the instance id). It returns nil and no error
-// without request bytes.
+// Spec builds the binding spec of a Create from its request bytes
+// (BindingSpec), on the executor's pool with the VM's development uid. It
+// returns nil and no error without request bytes.
 func (e *Executor) Spec(op executor.Operation) (*binding.BindingSpec, error) {
+	return BindingSpec(op, e.o.Pool, e.vmUID(op.VMUID))
+}
+
+// BindingSpec builds the binding spec of a Create from its request bytes:
+// the image (URL, SHA-256, raw format), the root size (the class's default
+// disk size, else the image's), the data disks and the seed (user data and
+// meta data; meta data defaults to the instance id), on pool, for the VM
+// unix uid vmUnixUID. It returns nil and no error without request bytes. An
+// error's text never quotes request content.
+func BindingSpec(op executor.Operation, pool string, vmUnixUID uint32) (*binding.BindingSpec, error) {
 	if op.Payload == nil {
 		return nil, nil
 	}
@@ -436,8 +454,8 @@ func (e *Executor) Spec(op executor.Operation) (*binding.BindingSpec, error) {
 	if format == "" {
 		format = cache.FormatRaw
 	}
-	spec := &binding.BindingSpec{Pool: e.o.Pool, VMUID: op.VMUID, BindingID: append([]byte(nil), op.BindingID...),
-		VMUnixUID: e.vmUID(op.VMUID), Image: binding.ImageRef{URL: img.URL, Format: format}}
+	spec := &binding.BindingSpec{Pool: pool, VMUID: op.VMUID, BindingID: append([]byte(nil), op.BindingID...),
+		VMUnixUID: vmUnixUID, Image: binding.ImageRef{URL: img.URL, Format: format}}
 	copy(spec.Image.Digest[:], d)
 	if c := req.GetClassJson(); c != "" {
 		var class classJSON
