@@ -1476,8 +1476,6 @@ const (
 	CHSerialBounded Name = "ch-serial-bounded"
 	// CHUIDClaimExclusive: a VM unix uid is claimed exclusively; a uid claimed for another VM is never reused.
 	CHUIDClaimExclusive Name = "ch-uid-claim-exclusive"
-	// CHDaemonVMMRequired: the agent refuses to start the cloudhypervisor executor without its VMM implementation and the real fence.
-	CHDaemonVMMRequired Name = "ch-daemon-vmm-required"
 )
 
 // All lists every guard, in a fixed order.
@@ -1671,7 +1669,7 @@ func All() []Name {
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
-		CHUIDClaimExclusive, CHDaemonVMMRequired,
+		CHUIDClaimExclusive,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,
