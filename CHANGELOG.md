@@ -5,6 +5,36 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 15:00] - Cloud Hypervisor executor for the per-host agent (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/executor/cloudhypervisor/`: The `cloudhypervisor` executor runs real Cloud Hypervisor VMs on the agent's local storage (one host, no networking, Linux only).
+  - Create is `prepare-storage`, `launch` (Once: VM record, boot verification of the binding, VMM spawn, `vm.create`), `boot` (`vm.boot`, then the check that the VMM locked the verified files, then the binding lock is released) and a bounded `wait-running`. Delete is `stop` (power button, bounded wait), `kill` (Irreversible), `storage-delete` (Irreversible) and `forget`. Power on, power off, reboot and graceful shutdown have plans of their own; a graceful shutdown never forces.
+  - After an agent restart between `launch` and `boot`, the never-booted VMM is killed, its leaf seen empty, and the VM launched again under a fresh verification; a launch refuses while a VMM of the VM is found, so two VMMs of one VM never exist at once.
+  - Describe derives existence and power state from the VM record, the VMM's presence and `vm.info`. The executor implements the stopper and the trace scanner.
+  - A narrow `VMM` interface (`EnsureLeaf`, `Spawn`, `Find`, `Kill`) is the only way the executor starts, finds or kills a VMM. No implementation is wired in this build: the executor refuses every step without one.
+  - A Cloud Hypervisor REST client over the VMM's unix socket (`vmm.ping`, `vm.create`, `vm.boot`, `vm.shutdown`, `vm.power-button`, `vm.reboot`, `vm.info`, `vmm.shutdown`): the socket path is derived from the VM UID under the runtime directory, every call has a timeout, a response above 256 KiB is refused, no redirect is followed and no connection is kept.
+  - The VM configuration goes over the API, not the command line: vCPUs, memory, the firmware, the raw root disk, the read-only seed, serial output to the VMM's standard output, no console and no network device.
+  - Each VM gets a unix uid of its own, claimed exclusively on the host from the configured range.
+  - The serial output goes to a file under the VM's runtime directory (mode 0600), bounded by deallocating every byte older than the newest 1 MiB; its tail is available for debugging, never in a Kubernetes status.
+- `internal/agent/config/`: The executor name `cloudhypervisor` (development builds), which needs `--dev-storage-config` and `--dev-host-helper=storage`, and an optional `cloudHypervisor` section of the storage configuration (firmware, runtime directory, size bounds, serial bound).
+- `internal/agent/internal/guard/guard.go`: Mutation guards `ch-vmm-required`, `ch-socket-path-checked`, `ch-response-bounded`, `ch-launch-refuses-live`, `ch-relaunch-kill-confirmed`, `ch-serial-bounded` and `ch-uid-claim-exclusive`, each killed by a test.
+
+### Changed
+- `internal/agent/daemon/storage_dev.go`, `internal/agent/daemon/daemon.go`: The local storage serves any storage executor through an interface instead of the fakestorage type. The `cloudhypervisor` executor keeps the storage records, gets the real fence over the VM scope (never the development fence) and its VMM implementation from a hook; the agent refuses to start it without the host helpers or without a VMM implementation. The executor identity check is unchanged.
+- `internal/agent/executor/fakestorage/fakestorage_linux.go`: The binding spec of a Create is built by an exported function shared with the `cloudhypervisor` executor; behaviour is unchanged.
+- `docs/per-host-agent-development.md`: The Cloud Hypervisor executor, its configuration and its flags.
+
+### Why
+This is the executor below the agent's operation store that turns a verified Create into a running Cloud Hypervisor VM on real storage, the step before the first real VM. It stays fail-closed until the host helpers' VMM implementation is wired to its interface.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-12 09:00] - Authority restore executor, jam exit and the custody's move to a new generation (development builds only)
 **Author:** @wrkode (William Rizzo)
 
