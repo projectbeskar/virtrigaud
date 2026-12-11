@@ -164,6 +164,10 @@ func (t *surveyTally) note(r LogRecord) {
 		if r.Advance != nil {
 			t.maxGen = max(t.maxGen, r.Advance.Generation)
 		}
+	case LogRecordClockFloorReset:
+		if r.Reset != nil {
+			t.consumed[r.Reset.Request.RequestUID] = true
+		}
 	case LogRecordCheckpoint:
 		if c := r.Checkpoint; c != nil {
 			t.maxGen = max(t.maxGen, c.HighestGeneration)

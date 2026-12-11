@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 11:00] - Clock-floor reset batches at the manager: generation batch records, the minting block and the reset executor (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `proto/provider/v1/authority.proto`, `proto/rpc/provider/v1/authority.pb.go`: Additive authority log payloads: `GenerationBatchOpen` and `GenerationBatchClose` (for the already reserved `GENERATION_BATCH_OPEN` and `GENERATION_BATCH_CLOSE` kinds), `ClockFloorReset` (a `CEREMONY` record that resets one host's clock floor), and `EALCheckpoint.open_batch`.
+- `internal/fencing/logrecord_batch.go`, `internal/fencing/batch.go`, `internal/fencing/append.go`: Generation batches. A batch's open record goes into every fencing Provider's log below the batch generation g; while it is open, the append choke point refuses every record at or above g except the batch's own (its generation advance, the reset records of its requests, its close), refuses a second batch, and checks the close against the open batch. A batch abandoned before its advance is closed below g. Checkpoints carry an open batch, and a checkpoint that drops it does not verify. The authority refuses a grant key at or above an open batch's generation (`CheckGrantGeneration`).
+- `internal/operation/custody/signer_dev.go`, `cmd/manager/fencing.go`, `cmd/manager/main.go`: The custody signer asks that grant gate before it moves its grant key to a generation, runs at one at start, or signs; the manager wires it.
+- `internal/operation/custody/declare_dev.go`: At a prepared next generation the authority signer also signs a batch's reset records and its close (not an abandoned close).
+- `internal/fencing/clockreset_executor.go`, `internal/fencing/clockreset_batch.go`, `internal/fencing/recovery_controller.go`: The clock-floor reset executor. It consumes approved `clock_floor_reset` requests with the restore executor's uncached consumption (no Provider held), after checking the Host, the host's clock floor against authenticated time sources that must agree, and that no batch or restore is in progress; collects them for a window (15 minutes); opens one batch to generation g (lead: the request with the latest `notAfter`); waits for the ceremony principal's certification of g; advances every log to g; writes each host's reset record into its Provider's log; closes the batch in every log; then moves the floor records, the Lease, the record signing and the grant key to g and has every host attested at g. A lead that expires first abandons the batch. Every step resumes from the logs. The host side of the reset (`ResetHosts`) and the time sources (`ResetTimeSource`) are interfaces; no implementation ships yet, so the manager does not run the executor.
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `charts/virtrigaud/files/dev-crds/`: Execution steps `BatchOpened`, `ResetsRecorded` and `BatchClosed`.
+- Mutation guards `fencing-batch-open-above`, `fencing-batch-one-open`, `fencing-batch-blocks-minting`, `fencing-batch-advance-is-batch`, `fencing-batch-reset-member`, `fencing-batch-close-matches`, `fencing-batch-carried`, `fencing-batch-checkpoint-verified`, `fencing-batch-grant-gate`, `fencing-reset-floor-below`, `fencing-reset-generation-floor`, `fencing-restore-no-open-batch`, `fencing-reset-one-batch`, `fencing-reset-no-restore`, `fencing-reset-others-healthy`, `fencing-reset-host-of-provider`, `fencing-reset-observed-floor`, `fencing-reset-floor-ahead`, `fencing-reset-time-agreement`, `fencing-reset-time-radius`, `fencing-reset-pending-expires`, `fencing-reset-window`, `fencing-reset-abandon-on-failure` and `custody-grant-gate`, each killed by a test (`hack/agent-mutation.sh` runs the new fencing guard file).
+
+### Changed
+- `internal/fencing/restore_executor.go`, `internal/fencing/restore_world.go`: A restore request is not consumed while a generation batch is open, and a proposed generation lies above every batch generation a log records.
+- `docs/fencing-authority-log.md`, `docs/fencing-recovery-requests.md`: Generation batches, the reset record, the reset executor, and what the agent-facing reset builds on.
+
+### Why
+A clock-floor reset moves the installation to a new authority generation, which re-attests every host; batching approved resets makes a fleet-wide clock incident one generation bump. The batch records keep that bump crash-safe and keep anything but the batch's own records and keys off the new generation until the batch is closed. The agent-facing reset builds on these records.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 09:00] - Site restore with restored mode at the hosts, and an etcd restore harness (development builds only)
 **Author:** @wrkode (William Rizzo)
 

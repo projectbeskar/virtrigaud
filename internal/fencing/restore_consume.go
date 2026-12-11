@@ -162,6 +162,23 @@ type consumeOutcome struct {
 // consumed (its own ceremony resumes and needs the approver list again).
 func (x *RestoreExecutor) consume(ctx context.Context, r *RecoveryReconciler, fr *infrav1alpha1.FencingRecoveryRequest,
 	w *restoreWorld, appendRecords, resume bool, certifiedAt time.Time) (consumeOutcome, error) {
+	return x.consumeWith(ctx, r, fr, w, consumeOptions{appendRecords: appendRecords, resume: resume, certifiedAt: certifiedAt,
+		hold: appendRecords})
+}
+
+// consumeOptions are consume's options: appendRecords, resume and
+// certifiedAt as consume takes them, and hold, which places the ceremony
+// hold on the covered Providers with the records (a restore; a clock-floor
+// reset holds no Provider).
+type consumeOptions struct {
+	appendRecords, resume, hold bool
+	certifiedAt                 time.Time
+}
+
+// consumeWith is consume with its options.
+func (x *RestoreExecutor) consumeWith(ctx context.Context, r *RecoveryReconciler, fr *infrav1alpha1.FencingRecoveryRequest,
+	w *restoreWorld, o consumeOptions) (consumeOutcome, error) {
+	appendRecords, resume, certifiedAt := o.appendRecords, o.resume, o.certifiedAt
 	if resume && !w.consumedEvidence() && !mutationOff(guardExecResumeNeedsLogEvidence) {
 		// The relaxed evaluation of a resumed ceremony needs a log's
 		// evidence of the request's full consumption.
@@ -204,7 +221,9 @@ func (x *RestoreExecutor) consume(ctx context.Context, r *RecoveryReconciler, fr
 		return consumeOutcome{}, err
 	}
 	if appendRecords {
-		x.Authority.holdCeremony(uids, string(fr.UID))
+		if o.hold {
+			x.Authority.holdCeremony(uids, string(fr.UID))
+		}
 		for _, p := range w.restored {
 			if w.surveys[p.UID].Jam != nil {
 				// A jammed log takes no record: its restore record carries

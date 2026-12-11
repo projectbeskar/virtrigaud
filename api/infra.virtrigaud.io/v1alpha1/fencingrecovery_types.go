@@ -422,10 +422,26 @@ type RecoveryProviderLogStatus struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// RecoveryExecutionStep is the last step of an authority restore the
-// manager completed.
-// +kubebuilder:validation:Enum=Consumed;Certified;IncarnationsOpened;HistoryReplayed;AuthorityMoved;GrantKeyDelegated;MarkersGated
+// RecoveryExecutionStep is the last step of an authority restore, or of a
+// clock-floor reset batch, the manager completed.
+// +kubebuilder:validation:Enum=Consumed;Certified;IncarnationsOpened;HistoryReplayed;AuthorityMoved;GrantKeyDelegated;MarkersGated;BatchOpened;ResetsRecorded;BatchClosed
 type RecoveryExecutionStep string
+
+// Clock-floor reset batch steps (with StepConsumed, StepCertified,
+// StepAuthorityMoved, StepGrantKeyDelegated and StepMarkersGated), in
+// order: Consumed, BatchOpened, Certified, ResetsRecorded, BatchClosed,
+// AuthorityMoved, GrantKeyDelegated, MarkersGated.
+const (
+	// StepBatchOpened: the request's generation batch is open in every
+	// fencing Provider's authority log.
+	StepBatchOpened RecoveryExecutionStep = "BatchOpened"
+	// StepResetsRecorded: every Provider's log has the batch's generation
+	// advance, and each host's Provider's log the host's reset record.
+	StepResetsRecorded RecoveryExecutionStep = "ResetsRecorded"
+	// StepBatchClosed: the batch is closed in every fencing Provider's
+	// authority log.
+	StepBatchClosed RecoveryExecutionStep = "BatchClosed"
+)
 
 // Authority restore steps, in order.
 const (

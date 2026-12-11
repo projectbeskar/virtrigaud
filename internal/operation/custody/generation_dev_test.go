@@ -24,6 +24,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -79,6 +80,28 @@ func ceremonyInput(t *testing.T, installID []byte, kind providerv1.EALRecordKind
 	return in
 }
 
+// batchInput is the signature input of a generation batch record (a
+// clock-floor reset ceremony or a close, by its payload) at position (inc,
+// seq) and generation g.
+func batchInput(t *testing.T, installID []byte, inc, seq, g uint64, payload any) []byte {
+	t.Helper()
+	m := &providerv1.EALRecord{RecordVersion: operation.AuthorityRecordVersion, InstallId: installID, ProviderUid: "p-uid",
+		Incarnation: inc, Seq: seq, AuthorityGeneration: g}
+	switch p := payload.(type) {
+	case *providerv1.EALRecord_ClockFloorReset:
+		m.Kind, m.Payload = providerv1.EALRecordKind_EAL_RECORD_KIND_CEREMONY, p
+	case *providerv1.EALRecord_GenerationBatchClose:
+		m.Kind, m.Payload = providerv1.EALRecordKind_EAL_RECORD_KIND_GENERATION_BATCH_CLOSE, p
+	default:
+		t.Fatalf("batchInput: payload %T", payload)
+	}
+	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
+	require.NoError(t, err)
+	in, err := operation.AuthorityRecordSignatureInput(body)
+	require.NoError(t, err)
+	return in
+}
+
 // The sidecar signs relative to the declared generations, never to the
 // highest it holds: nothing before a declaration, every record at the
 // declared record generation (guard custody-record-current-generation),
@@ -120,6 +143,26 @@ func TestServer_SignsAtDeclaredGenerations(t *testing.T) {
 	} {
 		_, err = c.SignAuthorityRecord(ctx, 2, in)
 		require.NoError(t, err, name)
+	}
+	for name, in := range map[string][]byte{
+		"reset": batchInput(t, f.installID, 1, 6, 2, &providerv1.EALRecord_ClockFloorReset{
+			ClockFloorReset: &providerv1.ClockFloorReset{GenerationFloor: 1}}),
+		"close": batchInput(t, f.installID, 1, 7, 2, &providerv1.EALRecord_GenerationBatchClose{
+			GenerationBatchClose: &providerv1.GenerationBatchClose{Generation: 2}}),
+	} {
+		_, err = c.SignAuthorityRecord(ctx, 2, in)
+		require.NoError(t, err, "a generation batch's %s at its generation", name)
+	}
+	for name, in := range map[string][]byte{
+		"reset opening an incarnation": batchInput(t, f.installID, 2, 1, 2, &providerv1.EALRecord_ClockFloorReset{
+			ClockFloorReset: &providerv1.ClockFloorReset{GenerationFloor: 1}}),
+		"abandoned close": batchInput(t, f.installID, 1, 7, 2, &providerv1.EALRecord_GenerationBatchClose{
+			GenerationBatchClose: &providerv1.GenerationBatchClose{Generation: 2, Abandoned: true}}),
+		"close of another batch": batchInput(t, f.installID, 1, 7, 2, &providerv1.EALRecord_GenerationBatchClose{
+			GenerationBatchClose: &providerv1.GenerationBatchClose{Generation: 3}}),
+	} {
+		_, err = c.SignAuthorityRecord(ctx, 2, in)
+		require.ErrorContains(t, err, "(409)", name)
 	}
 	_, err = c.SignAuthorityRecord(ctx, 2, ceremonyInput(t, f.installID, providerv1.EALRecordKind_EAL_RECORD_KIND_RESERVE, 2, 3, 2, 0))
 	require.ErrorContains(t, err, "(409)", "an ordinary record at the next generation")
@@ -225,6 +268,43 @@ func TestSigner_MovesToANewGeneration(t *testing.T) {
 	leaf, err := grantverify.CertAuthorityName(mustParse(t, sig.Chain[0]), grantverify.GrantRole)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), leaf.Generation, "grants are signed under generation 2")
+}
+
+// The grant gate (an open generation batch) keeps the signer from moving its
+// grant key to a refused generation and from signing at one; once the gate
+// opens, both go ahead (guard custody-grant-gate).
+func TestSigner_GrantGate(t *testing.T) {
+	f := newFixture(t, 1)
+	dir := f.dir
+	path := serve(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now,
+		Reload: func() (Backend, error) { return LoadSecretBackend(dir, f.clock.now()) }})
+	s := newSignerFor(t, path, f.clock)
+	ctx := context.Background()
+	_, err := s.Round(ctx)
+	require.NoError(t, err)
+	f.issue(t, 2, f.anchor, f.installID)
+	errOpen := errors.New("a generation batch is open")
+	from := uint64(2)
+	s.SetGrantGate(func(g uint64) error {
+		if g >= from {
+			return errOpen
+		}
+		return nil
+	})
+	_, err = s.Sign(ctx, []byte("body"), f.clock.now().Add(time.Minute))
+	require.NoError(t, err, "generation 1 is below the gate")
+	require.ErrorIs(t, s.UseGrantGeneration(ctx, 2), errOpen)
+	assert.Equal(t, uint64(1), s.AuthorityGeneration(), "the grant key did not move")
+	require.ErrorIs(t, s.UseGeneration(ctx, 2), errOpen)
+
+	from = 1
+	_, err = s.Sign(ctx, []byte("body"), f.clock.now().Add(time.Minute))
+	require.ErrorIs(t, err, errOpen, "nothing is signed at a refused generation")
+
+	from = 3
+	require.NoError(t, s.UseGrantGeneration(ctx, 2))
+	_, err = s.Sign(ctx, []byte("body"), f.clock.now().Add(time.Minute))
+	require.NoError(t, err)
 }
 
 // mustParse parses a DER certificate.

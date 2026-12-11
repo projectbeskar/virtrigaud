@@ -123,6 +123,33 @@ type Signer struct {
 	// isDeclared reports that the generations were declared to the
 	// authority signer.
 	isDeclared bool
+	// grantGate, when set, refuses a grant generation (an open generation
+	// batch at or below it): no grant key is moved to it or used at it.
+	grantGate func(g uint64) error
+}
+
+// SetGrantGate makes the signer ask gate before it moves its grant key to a
+// generation and before every signature: a refused generation is neither
+// moved to nor signed at (the fencing authority refuses a generation at or
+// above an open generation batch's until the batch is closed).
+func (s *Signer) SetGrantGate(gate func(g uint64) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.grantGate = gate
+}
+
+// checkGrantGate asks the grant gate about generation g.
+func (s *Signer) checkGrantGate(g uint64) error {
+	s.mu.Lock()
+	gate := s.grantGate
+	s.mu.Unlock()
+	if gate == nil || mutationOff(guardGrantGate) {
+		return nil
+	}
+	if err := gate(g); err != nil {
+		return fmt.Errorf("custody signer: grants at generation %d: %w", g, err)
+	}
+	return nil
 }
 
 // Compile-time assertions: a Signer signs grants, authenticates intents and
@@ -279,6 +306,9 @@ func (s *Signer) SignsRecordsAt(g uint64) bool {
 // more), then a key certified under g's issuer is obtained. When that fails
 // the signer holds no key until the grant-key loop obtains one at g.
 func (s *Signer) UseGrantGeneration(ctx context.Context, g uint64) error {
+	if err := s.checkGrantGate(g); err != nil {
+		return err
+	}
 	if _, err := s.IssuerCertificate(ctx, g); err != nil {
 		return err
 	}
@@ -313,6 +343,9 @@ func (s *Signer) UseGrantGeneration(ctx context.Context, g uint64) error {
 // below the highest the authority signer holds (a restore ceremony is in
 // progress). It holds no grant key until the grant-key loop obtains one.
 func (s *Signer) UseGeneration(ctx context.Context, g uint64) error {
+	if err := s.checkGrantGate(g); err != nil {
+		return err
+	}
 	if _, err := s.IssuerCertificate(ctx, g); err != nil {
 		return err
 	}
@@ -579,17 +612,20 @@ func (s *Signer) HasGrantKey() bool {
 }
 
 // Sign implements operation.Signer with the current grant key. It refuses
-// (ErrNoGrantKey) while there is none, and when the key's leaf does not
-// cover [now, notAfter].
+// (ErrNoGrantKey) while there is none, when the key's leaf does not cover
+// [now, notAfter], and when the grant gate refuses the grant generation.
 func (s *Signer) Sign(ctx context.Context, body []byte, notAfter time.Time) (operation.Signature, error) {
 	if err := ctx.Err(); err != nil {
 		return operation.Signature{}, fmt.Errorf("custody signer: %w", err)
 	}
 	s.mu.Lock()
-	cur := s.current
+	cur, g := s.current, s.generation
 	s.mu.Unlock()
 	if cur == nil {
 		return operation.Signature{}, fmt.Errorf("custody signer: %w", ErrNoGrantKey)
+	}
+	if err := s.checkGrantGate(g); err != nil {
+		return operation.Signature{}, err
 	}
 	now := s.now()
 	if now.Before(cur.leaf.NotBefore) || notAfter.After(cur.leaf.NotAfter) {

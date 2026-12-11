@@ -74,6 +74,23 @@ func TestNewGenerationDriver(t *testing.T) {
 	assert.True(t, d.NeedLeaderElection(), "only the leader attests hosts")
 }
 
+// gatedSigner records the grant gate it is given.
+type gatedSigner struct{ gate func(uint64) error }
+
+// SetGrantGate records gate.
+func (g *gatedSigner) SetGrantGate(gate func(uint64) error) { g.gate = gate }
+
+// A signer that takes a grant gate gets the authority's; any other signer,
+// or no authority, is left as it is.
+func TestGateGrants(t *testing.T) {
+	assert.False(t, gateGrants(struct{}{}, &fencing.Authority{}))
+	s := &gatedSigner{}
+	assert.False(t, gateGrants(s, nil))
+	assert.Nil(t, s.gate)
+	assert.True(t, gateGrants(s, &fencing.Authority{}))
+	require.NotNil(t, s.gate)
+}
+
 // fakeGenSigner is a signer that can move and lists its custody's
 // generations.
 type fakeGenSigner struct {

@@ -206,6 +206,10 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 			if r.Consumed != nil {
 				consumed[r.Consumed.RequestUID] = true
 			}
+		case LogRecordClockFloorReset:
+			if r.Reset != nil {
+				consumed[r.Reset.Request.RequestUID] = true
+			}
 		case LogRecordRecoveryPolicy:
 			if r.Policy != nil {
 				cp.Policy = clonePolicy(r.Policy)
@@ -250,6 +254,7 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 		cp.FinishedHostActions = append(cp.FinishedHostActions, FinishedHostAction{RequestUID: u, Completed: c})
 	}
 	slices.SortFunc(cp.FinishedHostActions, func(a, b FinishedHostAction) int { return cmp.Compare(a.RequestUID, b.RequestUID) })
+	cp.OpenBatch = openBatchOf(recs)
 	return cp
 }
 

@@ -122,6 +122,11 @@ func historyOf(recs []LogRecord) RecoveryHistory {
 				h.Consumed[r.Consumed.RequestUID] = true
 				h.ConsumedSpec[r.Consumed.RequestUID] = r.Consumed.SpecDigest
 			}
+		case LogRecordClockFloorReset:
+			if rs := r.Reset; rs != nil {
+				h.Consumed[rs.Request.RequestUID] = true
+				h.ConsumedSpec[rs.Request.RequestUID] = rs.Request.SpecDigest
+			}
 		case LogRecordRecoveryPolicy:
 			if r.Policy != nil {
 				h.Policy = clonePolicy(r.Policy)

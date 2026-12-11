@@ -228,10 +228,12 @@ enum EALRecordKind {
   // EAL_RECORD_KIND_RECOVERY_POLICY: the recovery approval policy in force.
   EAL_RECORD_KIND_RECOVERY_POLICY = 12;
   // EAL_RECORD_KIND_GENERATION_BATCH_OPEN: a ceremony generation batch was
-  // opened.
+  // opened (payload generation_batch_open); appended to the log of every
+  // fencing Provider.
   EAL_RECORD_KIND_GENERATION_BATCH_OPEN = 13;
   // EAL_RECORD_KIND_GENERATION_BATCH_CLOSE: a ceremony generation batch was
-  // closed.
+  // closed (payload generation_batch_close); appended to the log of every
+  // fencing Provider.
   EAL_RECORD_KIND_GENERATION_BATCH_CLOSE = 14;
   // EAL_RECORD_KIND_ISSUER_CERTIFIED: an authority issuer generation was
   // certified by the installation's trust anchor.
@@ -290,6 +292,83 @@ message IssuerCertified {
   string cause_request_uid = 3;
   // cause_spec_digest is the SHA-256 digest of that request's spec.
   bytes cause_spec_digest = 4;
+}
+
+// GenerationBatchOpen is the payload of an
+// EAL_RECORD_KIND_GENERATION_BATCH_OPEN record: a batch of approved ceremony
+// requests that moves the installation to generation is open. It is appended
+// to the log of every fencing Provider, signed at the log's current
+// generation (below generation). Until the batch's close record, the only
+// records written at or above generation are the batch's own (its
+// generation advance, its clock-floor reset records and its close), and no
+// grant key of generation or above is used. A second batch is never opened
+// while one is open. Checkpoints carry an open batch forward
+// (EALCheckpoint.open_batch).
+message GenerationBatchOpen {
+  // generation is the authority generation the batch moves to, above the
+  // record's own authority_generation.
+  uint64 generation = 1;
+  // cause is the ceremony action of the batch's requests, from a closed set
+  // of lower-case words joined by underscores: "clock_floor_reset".
+  string cause = 2;
+  // request_uids are the metadata.uid values of the batch's approved
+  // requests, distinct and in ascending byte order; at least one.
+  repeated string request_uids = 3;
+  // lead_request_uid is the request of request_uids whose issuer
+  // certification the batch uses (the generation advance names it as its
+  // cause request).
+  string lead_request_uid = 4;
+}
+
+// GenerationBatchClose is the payload of an
+// EAL_RECORD_KIND_GENERATION_BATCH_CLOSE record: the open batch of the same
+// generation ended. It is appended to the log of every fencing Provider that
+// records the batch's open record.
+message GenerationBatchClose {
+  // generation is the batch's generation, as its open record names it.
+  uint64 generation = 1;
+  // cause is the batch's cause, as its open record names it.
+  string cause = 2;
+  // request_uids are the batch's requests that the batch carried out (each
+  // has its ceremony record between the open and the close records), a
+  // subset of the open record's, distinct and in ascending byte order.
+  // Empty when the batch was abandoned.
+  repeated string request_uids = 3;
+  // abandoned is set when the batch ended before its generation advance:
+  // the record is then signed at the log's generation, below generation,
+  // and nothing was written at generation. Otherwise the record is signed
+  // at generation, after the batch's generation advance.
+  bool abandoned = 4;
+}
+
+// ClockFloorReset is the payload of an EAL_RECORD_KIND_CEREMONY record that
+// resets one host's clock floor, written in a generation batch of cause
+// "clock_floor_reset" after the batch's generation advance and before its
+// close, in the log of the host's Provider. The record's
+// authority_generation is the batch's generation; its host_id and
+// enrolment_id name the host enrolment; its request_uid, spec_digest and
+// approvals name the approved request (the requester first, at least two
+// distinct people). No agent acts on it yet.
+message ClockFloorReset {
+  // challenge_nonce is the 16-byte nonce of the host's RESET challenge the
+  // reset answers.
+  bytes challenge_nonce = 1;
+  // precondition_floor is the host's clock floor as the host reported it
+  // with that challenge: the reset applies only to a host at this floor.
+  google.protobuf.Timestamp precondition_floor = 2;
+  // reset_floor is the new clock floor, taken from the authenticated time
+  // sources custody_source names; below precondition_floor.
+  google.protobuf.Timestamp reset_floor = 3;
+  // generation_floor is the highest authority generation known when the
+  // batch was opened; the record's authority_generation is
+  // generation_floor + 1.
+  uint64 generation_floor = 4;
+  // custody_source names the authenticated time sources the reset floor
+  // was taken from: lower-case names joined by commas.
+  string custody_source = 5;
+  // issuer_cert_digest is the SHA-256 digest of the DER certificate of the
+  // batch generation's issuer, the record's signer.
+  bytes issuer_cert_digest = 6;
 }
 
 // AuthorityRestore is the payload of an EAL_RECORD_KIND_CEREMONY record that
@@ -409,6 +488,12 @@ message EALCheckpoint {
   // finished request's fence floor and per-host records are not carried.
   // Additive.
   repeated EALFinishedHostAction finished_host_actions = 12;
+  // open_batch is the payload of the newest
+  // EAL_RECORD_KIND_GENERATION_BATCH_OPEN record of this and every older
+  // incarnation that no EAL_RECORD_KIND_GENERATION_BATCH_CLOSE record of the
+  // same generation follows, if any, so that an open batch stays open after
+  // the records before the checkpoint expire. Additive.
+  GenerationBatchOpen open_batch = 13;
 }
 
 // EALHostActionSummary is a per-host host action record a checkpoint
@@ -535,6 +620,15 @@ message EALRecord {
     IssuerCertified issuer_certified = 24;
     // host_action is the payload of a host action record.
     HostAction host_action = 25;
+    // generation_batch_open is the payload of a generation batch open
+    // record.
+    GenerationBatchOpen generation_batch_open = 26;
+    // generation_batch_close is the payload of a generation batch close
+    // record.
+    GenerationBatchClose generation_batch_close = 27;
+    // clock_floor_reset is the payload of a ceremony record that resets one
+    // host's clock floor.
+    ClockFloorReset clock_floor_reset = 28;
   }
 }
 

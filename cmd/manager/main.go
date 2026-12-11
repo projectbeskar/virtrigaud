@@ -785,6 +785,9 @@ func main() {
 			os.Exit(1)
 		}
 		providerFencing, fencingAuthority, fencingAuth = authority, authority, authority
+		// No grant key is moved to or used at the generation of an open
+		// generation batch (or above) until the batch is closed.
+		gateGrants(devOperationSigner, authority)
 		switch {
 		case authorityLog == nil:
 			setupLog.Info("WARNING: no external authority log is configured; every fencing Provider is held")

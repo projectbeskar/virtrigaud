@@ -229,8 +229,11 @@ exists, to read the custody's key for g.
 The sidecar signs only at generations the manager **declares** (`POST /v1/declare`),
 never at the highest one it holds: the record generation (every record), optionally a
 next generation above it (only a restore record, the checkpoint at sequence 2 of its
-incarnation, and generation advances to it), and the grant generation (grant keys are
-certified only under it). Within one sidecar process a declared record or grant
+incarnation, generation advances to it, and a generation batch's clock-floor reset
+records and close at it), and the grant generation (grant keys are certified only under
+it). The manager's signer also asks the fencing authority before it moves its grant key
+to a generation or signs at one: while a generation batch is open, no grant key at or
+above the batch's generation is used. Within one sidecar process a declared record or grant
 generation never goes down; a sidecar that restarted signs nothing until the manager
 declares again, which it does when told. So an issuer that the custody holds but the
 manager never declared (an uncertified one left in the custody Secret) signs nothing and

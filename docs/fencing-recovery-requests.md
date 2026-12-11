@@ -45,6 +45,7 @@ action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 - [Attestation at the new generation](#attestation-at-the-new-generation)
 - [Host actions](#host-actions)
 - [Site restore](#site-restore)
+- [Clock-floor reset batches](#clock-floor-reset-batches)
 - [Restore runbook](#restore-runbook)
 - [Approvers and impersonation](#approvers-and-impersonation)
 - [Status, conditions and reasons](#status-conditions-and-reasons)
@@ -705,6 +706,98 @@ Hosts of the other Providers (those that only received a generation advance, eve
 whose cause is `site_restore`) do not enter restored mode: they only move to the new
 generation.
 
+## Clock-floor reset batches
+
+A **clock-floor reset** (`action: clock_floor_reset`, `parameters.clockFloorReset` naming
+the Host and the clock floor the operator saw on it) resets a host whose clock floor
+was pushed into the future. Every reset moves the installation to a new authority
+generation, which re-attests every host of every fencing Provider, so approved resets
+are **batched**: one generation bump per window, however many hosts.
+
+The manager's side runs as follows; it is the restore machinery around a generation
+batch (see [fencing-authority-log.md](fencing-authority-log.md#generation-batches)):
+
+1. **Consume.** An approved request is consumed like a restore (uncached reads between
+   two reads of a settled APIService, the full evaluation under the covered Providers'
+   evaluation locks, `request_consumed` in their logs), after these checks: no
+   generation batch is open (a request approved while one is open waits for the next
+   batch, unconsumed), no restore ceremony is in progress, no fencing Provider is held
+   for an authority log reason, the Host exists and belongs to the request's Provider,
+   and the host's clock floor (read with a RESET challenge) is at or above the floor the
+   request observed and ahead of the authenticated time. The authenticated time is
+   read from every configured time source (a Roughtime server with a pinned key, or an
+   HSM clock; never the fleet's NTP): each reading must be precise to 10 seconds and
+   every two must agree within their radii plus 2 seconds; the reset floor is the
+   earliest lower bound (midpoint minus radius). A host or Provider problem leaves the
+   request `Approved` with reason `PreconditionFailed`; a host that is not a Host of the
+   Provider, does not exist, or has nothing to reset rejects it. No Provider is held.
+2. **Collect.** Consumed requests wait, `Approved` with reason `Batching`, for the
+   batch window (15 minutes from the first one the manager saw, at least one window
+   before the earliest `notAfter`). A consumed request whose batch has not opened by its
+   `notAfter` expires; nothing was signed for it.
+3. **Open.** The manager proposes generation g (one above every generation known,
+   including every earlier batch's) and opens the batch in every fencing Provider's
+   log. Its **lead** is the request with the latest `notAfter`; every request of the
+   batch goes to `AwaitingIssuer`, naming the lead.
+4. **Certify.** The ceremony principal certifies g for the lead request
+   (`vrtg authority certify-issuer --request <ns>/<lead>`), exactly as for a restore. If
+   the lead's `notAfter` passes first, or the certification does not verify, the batch
+   is **abandoned**: its close (`abandoned`) is written to every log, nothing was written
+   at g, and every request of the batch ends `Expired` or `Failed`.
+5. **Advance.** Every log gets the generation advance to g (cause `clock_floor_reset`,
+   naming the lead request): the commit point. From here the batch always completes.
+6. **Reset records.** For each request, the host is challenged again (its RESET
+   challenge nonce and current floor) and the authenticated time read again; the reset
+   record goes into the host's Provider's log. A request whose host now fails a check
+   is left out (it ends `Failed`).
+7. **Close.** Every log gets the batch's close, naming the requests reset.
+8. **Move.** The floor records, the Lease, the authority's record signing and the grant
+   key move to g, as after a restore, and the operation markers older than the batch
+   are gated. Each request of the close is `Completed`; every host of every fencing
+   Provider is then attested at g (see
+   [Attestation at the new generation](#attestation-at-the-new-generation); the hosts are
+   listed on the lead's status).
+
+Until the close, no record other than the batch's own is written at or above g and no
+grant key at or above g is used; a second batch, and a restore, wait for it. Every step
+lands in the logs first, so a manager that stops anywhere resumes from them.
+
+Status: `status.execution.step` goes `Consumed`, `BatchOpened`, `Certified`,
+`ResetsRecorded`, `BatchClosed`, `AuthorityMoved`, `GrantKeyDelegated`, `MarkersGated`.
+The reason `Batching` means the request waits for its batch, or for another batch to
+close.
+
+### What the agent-facing reset builds on
+
+Nothing in this section reaches a host yet: the RESET grant (by the pinned reset
+issuer, a principal separate from the authority), its verification at the agent,
+probation and the time proof are the next step. They build on this:
+
+- **The record.** Each reset record is a `ceremony` record with a `ClockFloorReset`
+  payload, in the host's Provider's log, at the batch generation g, between the batch's
+  generation advance and its close: `host_id` and `enrolment_id` name the host
+  enrolment; `request_uid`, `spec_digest` and `approvals` name the approved request (the
+  requester first, at least two distinct identity digests); the payload carries the
+  RESET challenge nonce (16 bytes), the precondition floor (the host's floor as it
+  reported it with that challenge), the reset floor (below it), the generation floor
+  (g - 1), the custody time sources, and the SHA-256 digest of g's issuer certificate
+  (the record's signer). Its digest, the SHA-256 digest of the record's `SignedBlob`
+  body, is what a grant's `ceremony_record_digest` names; the record travels beside the
+  grant as an attestation's `authority_record` does.
+- **The challenge and the host.** The executor asks a `ResetHosts` implementation for
+  each host's RESET challenge (`ResetTarget`: the host id the records use, the enrolment
+  id, the 16-byte nonce and the host's current clock floor). Today no implementation
+  ships, so the manager does not run the executor: approved resets stay `Approved` until
+  they expire.
+- **The time sources.** `ResetTimeSource` (a name and an authenticated reading with a
+  radius) is the custody time the reset floor comes from.
+- **The reset issuer pin.** The records do not name the reset issuer. The reset grant's
+  issuer is checked against a pin the host holds from its enrolment; the manager never
+  supplies it with a record.
+- **The other hosts.** Every Provider's log, the host's included, carries the batch's
+  generation advance, so every host is attested at g with its Provider's advance, as
+  after a restore.
+
 ## Restore runbook
 
 1. Restore etcd with a revision bump: `etcdutl snapshot restore --bump-revision
@@ -750,7 +843,7 @@ possible; the regulated profile's approver signatures close this.
 
 | Field | Meaning |
 |---|---|
-| `phase` | `Pending`, `Approved`, `Rejected`, `Expired`; for an `authority_restore` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Carrying out an authority restore](#carrying-out-an-authority-restore)); for a host action also `Executing`, `Completed`, `Failed` (see [Host actions](#host-actions)) |
+| `phase` | `Pending`, `Approved`, `Rejected`, `Expired`; for an `authority_restore` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Carrying out an authority restore](#carrying-out-an-authority-restore)); for a host action also `Executing`, `Completed`, `Failed` (see [Host actions](#host-actions)); for a `clock_floor_reset` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Clock-floor reset batches](#clock-floor-reset-batches)) |
 | `specDigest` | the digest approvals must name |
 | `observedProviderUIDs` | the covered Providers, as verified |
 | `approvals` | each approval: name, approver's user name, decision, whether it counts and why not |
@@ -854,8 +947,25 @@ Against envtest's API server (`internal/fencing`):
   id and member, `--bump-revision`, `--mark-compacted`), a snapshot taken from a live
   member, a manager whose watch caches kept running across the restore (every manager
   here starts afresh), a multi-member etcd, or the agents' stores;
+- generation batches and the clock-floor reset executor on envtest with a test custody,
+  simulated hosts and simulated authenticated time sources: an open batch blocks every
+  ordinary record and grant key at its generation and its close re-enables both; a
+  second batch, a close before the advance, an abandon after it and a reset of a request
+  outside the batch are refused; a checkpoint carries an open batch and one that drops it
+  does not verify; two requests consumed within one window become one batch with one
+  generation bump and one grant key move; a stop after every step followed by a restart
+  that resumes from the logs; a second request while a batch is open, a restore while a
+  batch is open, a lead that expires before certification (the batch abandoned), a
+  consumed request whose batch never opened by its `notAfter`, and the refusals before
+  consumption (a host of another Provider or none, nothing to reset, a floor below the
+  observed one, time sources that disagree or are imprecise, an unreachable host, a held
+  Provider, a restore in progress, an unauthorised requester, an expired request); the
+  custody sidecar signs a batch's reset records and close at a prepared generation and
+  nothing else, and the custody signer neither moves to nor signs at a generation the
+  grant gate refuses (`internal/operation/custody`);
 - mutation guards (`internal/fencing/mutation_guard.go`,
-  `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`, `internal/controller/mutation_guard.go`,
+  `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`,
+  `internal/fencing/mutation_guard_batch.go`, `internal/controller/mutation_guard.go`,
   `internal/operation/grantverify/mutation_guard.go`,
   `internal/agent/internal/guard/guard.go`, `hack/agent-mutation.sh`): each switched off
   must make one of these tests fail.
@@ -877,7 +987,9 @@ Against envtest's API server (`internal/fencing`):
 - A restored Provider whose readable log has revocations queued in its floor record is
   not consumed until they are written (a jammed one is: the queue drains into the new
   incarnation).
-- The clock-floor reset and issuer key rotation ceremonies.
+- The agent-facing clock-floor reset (the RESET grant, its verification, probation and
+  the time proof), and an implementation of the host side of the reset in the manager:
+  without one the reset executor is not run. The issuer key rotation ceremony.
 - The regulated profile's anchor-signed approver list and approver signatures.
 - A command-line tool that files a request from `kubectl auth whoami` and computes the
   spec digest independently of the manager.

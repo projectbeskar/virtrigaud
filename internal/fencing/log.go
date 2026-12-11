@@ -82,8 +82,9 @@ const (
 	// LogRecordIssuerCertified records that the manager verified the trust
 	// anchor's certificate of a generation issuer.
 	LogRecordIssuerCertified LogRecordKind = "issuer_certified"
-	// LogRecordCeremony is an approved ceremony; the only ceremony this
-	// package reads or writes opens a new incarnation after a restore.
+	// LogRecordCeremony is an approved restore ceremony: it opens a new
+	// incarnation. (A ceremony record that resets a clock floor has the
+	// kind LogRecordClockFloorReset here.)
 	LogRecordCeremony LogRecordKind = "ceremony"
 	// LogRecordHostAction records one host's part of an approved host
 	// action request (quarantine, fence, jump approval, re-enrolment),
@@ -301,6 +302,8 @@ type LogCheckpoint struct {
 	// FinishedHostActions are the host action requests recorded as
 	// finished, ascending by request uid.
 	FinishedHostActions []FinishedHostAction
+	// OpenBatch is the generation batch open at the checkpoint, if any.
+	OpenBatch *GenerationBatchOpen
 }
 
 // FenceFloor is a fence a checkpoint carries forward: its request and its
@@ -351,6 +354,12 @@ type LogRecord struct {
 	Restore *IncarnationRestore
 	// HostAction is the content of a host_action record.
 	HostAction *HostActionRecord
+	// BatchOpen and BatchClose are the content of a generation batch open
+	// or close record.
+	BatchOpen  *GenerationBatchOpen
+	BatchClose *GenerationBatchClose
+	// Reset is the content of a clock-floor reset record.
+	Reset *ClockFloorReset
 	// Unverified marks a checkpoint whose content could not be verified
 	// against the records before it (they expired): it may be trusted only
 	// as one this authority already applied.
