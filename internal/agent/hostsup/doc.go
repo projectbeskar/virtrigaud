@@ -68,12 +68,15 @@ limitations under the License.
 //     Every directory above it must let <uid> search it: the VMM opens the
 //     disks by path.
 //
-//  5. The API socket: socket(AF_UNIX, SOCK_STREAM), bound by the agent to
-//     a path in a directory only it can reach (APISocketDir/api.sock), then
-//     listen. The agent keeps the path and connects to it; it passes the
-//     listening descriptor. The VMM accepts on it (--api-socket fd=3) and
-//     never creates, binds or removes a socket path, so the agent reaches it
-//     through the socket's own permissions, not the VM uid's.
+//  5. The API socket: the agent's own AF_UNIX stream socket, already bound
+//     (in a directory only it can reach) and already listening
+//     (VMSpawn.APIListener). The agent passes the listening descriptor; the
+//     VMM serves it as is (--api-socket fd=3: Cloud Hypervisor v54.0 wraps
+//     the inherited descriptor without binding it) and never binds, listens,
+//     creates or removes a socket path: the launcher's filter denies bind
+//     and leaves listen unlisted, so a second listen() that would reset the
+//     socket's peer credentials cannot happen. The VMM needs no access to
+//     the socket's directory; the agent connects through its own permissions.
 //
 //  6. SPAWN (vmm role, the only verb that carries descriptors; client.Spawn
 //     with SpawnRequest.VM and SpawnRequest.VMUID):
@@ -140,7 +143,7 @@ limitations under the License.
 //	                   a pipe must be kept drained or the vCPU that writes
 //	                   the port stalls
 //	VMM log            the agent's file or a pipe, write-only
-//	API socket         the listening AF_UNIX stream socket of step 5
+//	API socket         the agent's bound, listening AF_UNIX stream socket
 //	binding directory  the VM's binding directory, O_RDONLY|O_DIRECTORY, on
 //	                   a pool, one search-only ACL entry for <uid>
 //

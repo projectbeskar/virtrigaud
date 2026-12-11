@@ -3945,10 +3945,12 @@ host installs them, root-owned, at
 
 **Descriptors.** 0 `/dev/null`, 1 the serial console (the agent's serial
 file or a pipe, write-only: the serial port in Tty mode writes to standard
-output), 2 the VMM's log (a file or pipe, write-only), 3 the API socket (a
-listening `AF_UNIX` stream socket the agent made and bound in its own
-directory, so the VMM never creates, binds or removes a socket path and the
-agent reaches it through its own permissions), 4 the VM's binding directory
+output), 2 the VMM's log (a file or pipe, write-only), 3 the API socket (the
+agent's `AF_UNIX` stream socket, already bound in its own directory and
+listening; the VMM serves it as is, and the filter denies `bind` and leaves
+`listen` unlisted, so no second `listen()` can reset the socket's peer
+credentials; the VMM never creates, binds or removes a socket path and
+needs no access to its directory), 4 the VM's binding directory
 (read-only), and 5 the firmware, which the launcher opens itself (an asset,
 below).
 
