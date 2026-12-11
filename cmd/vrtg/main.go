@@ -132,6 +132,17 @@ func newRootCmd() *cobra.Command {
 			Args:  cobra.ExactArgs(1),
 			RunE:  opts.vmConsoleURL,
 		},
+		&cobra.Command{
+			Use:   "reboot <name>",
+			Short: "Request a reboot of a virtual machine",
+			Long: "Request a reboot of a virtual machine: sets its spec.rebootRequestedAt to the current time. " +
+				"The operator reboots the VM once for that value if it is On, and records the request as not applied " +
+				"if it is Off or being powered off; see 'vrtg vm describe' and 'vrtg vm events'. What a reboot does " +
+				"depends on the Provider: on libvirt it is a hard reset (the domain is destroyed and started again, " +
+				"without a guest shutdown); on vSphere a guest reboot through VMware Tools; on Proxmox the PVE reboot.",
+			Args: cobra.ExactArgs(1),
+			RunE: opts.rebootVM,
+		},
 	)
 
 	// Provider commands
@@ -286,6 +297,14 @@ func (o *options) listNamespace(cmd *cobra.Command) string {
 	return metav1.NamespaceAll
 }
 
+// timeOrNone formats an optional time as RFC 3339, or the none placeholder.
+func timeOrNone(t *metav1.Time) string {
+	if t == nil {
+		return noneValue
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 // refName returns the name an optional object reference points at, or the
 // none placeholder when the reference is unset.
 func refName(ref *infrav1beta1.ObjectRef) string {
@@ -360,6 +379,8 @@ func (o *options) describeVM(cmd *cobra.Command, args []string) error {
 	cliout.Printf(out, "Power State: %s\n", vm.Spec.PowerState)
 	cliout.Printf(out, "VM ID: %s\n", vm.Status.ID)
 	cliout.Printf(out, "Current Power State: %s\n", vm.Status.PowerState)
+	cliout.Printf(out, "Reboot Requested At: %s\n", timeOrNone(vm.Spec.RebootRequestedAt))
+	cliout.Printf(out, "Last Reboot Requested At: %s\n", timeOrNone(vm.Status.LastRebootRequestedAt))
 	cliout.Printf(out, "IPs: %s\n", strings.Join(vm.Status.IPs, ", "))
 	cliout.Printf(out, "Console URL: %s\n", vm.Status.ConsoleURL)
 	cliout.Printf(out, "Created: %s\n", vm.CreationTimestamp.Format(time.RFC3339))

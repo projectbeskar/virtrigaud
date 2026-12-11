@@ -33,7 +33,7 @@ The manager reconciles Kubernetes custom resources; each hypervisor runs as a se
 - **VMPlacementPolicy (reference-only)**: Placement rules (affinity, anti-affinity, resource constraints) expressed as a policy object referenced by `VirtualMachine.spec.placementRef`; no standalone enforcement controller; only the scheduler of a clustered Provider (`topology: cluster`) reads it
 - **Declarative v1beta1 API**: Stable CRDs with OpenAPI validation
 - **Cloud-Init Support**: Cross-provider VM initialisation via cloud-init
-- **Power Management**: On/Off/Reboot/Graceful-Shutdown uniformly
+- **Power Management**: On/Off/Graceful-Shutdown through `spec.powerState`, and one reboot per request through `spec.rebootRequestedAt` (`vrtg vm reboot`, [docs/vm-reboot.md](docs/vm-reboot.md))
 - **Async Task Tracking**: Long-running vSphere and Proxmox operations tracked via TaskStatus RPC
 - **Resource Reconfiguration**: CPU, memory, disk changes (online for vSphere/Proxmox; online for Libvirt when VM was created with `cpuHotAddEnabled`/`memoryHotAddEnabled`, otherwise power-cycle)
 - **G6 Circuit Breaker**: One circuit breaker per Provider CR for automatic failure isolation (v0.3.6+)

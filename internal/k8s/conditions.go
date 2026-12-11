@@ -123,6 +123,61 @@ const ConditionDisksApplied = "DisksApplied"
 // once per generation of such a VM.
 const ReasonNotSupportedByProvider = "NotSupportedByProvider"
 
+// ConditionRebootRequested reports a VirtualMachine's reboot request
+// (spec.rebootRequestedAt). It is True while a request is waiting or its
+// reboot is in progress (reasons RebootWaiting, RebootInProgress), and False
+// once the request is recorded in status.lastRebootRequestedAt, with the
+// reason saying what was done (RebootCompleted, RebootNotAppliedVMOff,
+// RebootNotAppliedPowerOff, RebootNotAppliedPredatesVM,
+// RebootNotAppliedFuture, RebootExpired, RebootUnsupported, RebootRefused,
+// RebootFailed, RebootOutcomeUnknown). It never changes Ready. The same
+// reasons name the VM's reboot events.
+const ConditionRebootRequested = "RebootRequested"
+
+// The reasons of the RebootRequested condition and of the reboot events.
+const (
+	// ReasonRebootWaiting: the VM is Suspended or in an Unknown state; the
+	// request waits until it is On or Off.
+	ReasonRebootWaiting = "RebootWaiting"
+	// ReasonRebootInProgress: the reboot was recorded and sent (or is being
+	// sent) and its outcome is not known yet.
+	ReasonRebootInProgress = "RebootInProgress"
+	// ReasonRebootCompleted: the Provider performed the reboot.
+	ReasonRebootCompleted = "RebootCompleted"
+	// ReasonRebootNotAppliedVMOff: the VM was observed Off; nothing was
+	// rebooted.
+	ReasonRebootNotAppliedVMOff = "RebootNotAppliedVMOff"
+	// ReasonRebootNotAppliedPowerOff: spec.powerState asks for Off or
+	// OffGraceful; the power change wins and nothing was rebooted.
+	ReasonRebootNotAppliedPowerOff = "RebootNotAppliedPowerOff"
+	// ReasonRebootNotAppliedPredatesVM: the request is not later than the
+	// VirtualMachine's creation, so it does not ask to reboot this VM.
+	ReasonRebootNotAppliedPredatesVM = "RebootNotAppliedPredatesVM"
+	// ReasonRebootUnsupported: the VM's Provider does not support a reboot.
+	ReasonRebootUnsupported = "RebootUnsupported"
+	// ReasonRebootRefused: the Provider definitely did not perform the
+	// reboot (a signed attempt that was rejected, retired, cancelled or
+	// failed clean).
+	ReasonRebootRefused = "RebootRefused"
+	// ReasonRebootFailed: the Provider answered the reboot with an error or
+	// its task failed; whether the guest rebooted is not known.
+	ReasonRebootFailed = "RebootFailed"
+	// ReasonRebootOutcomeUnknown: the operator cannot tell whether the
+	// reboot it recorded was performed (it restarted between recording and
+	// learning the outcome, or a signed attempt failed after an irreversible
+	// step); it is never sent again for the same request.
+	ReasonRebootOutcomeUnknown = "RebootOutcomeUnknown"
+	// ReasonRebootNotAppliedFuture: spec.rebootRequestedAt was more than the
+	// allowed skew ahead of the operator's clock when the operator first saw
+	// it. It is recorded as not applied (status.lastRebootRequestedAt is set
+	// to it), so it never fires later.
+	ReasonRebootNotAppliedFuture = "RebootNotAppliedFuture"
+	// ReasonRebootExpired: the request was older than the manager's
+	// --reboot-request-max-age when it would have been acted on; it is
+	// recorded as not applied.
+	ReasonRebootExpired = "RebootExpired"
+)
+
 // ConditionLinkedClonesDependOnDisk is True on a VirtualMachine whose disk other
 // VMs on its hypervisor use as their backing file (libvirt linked clones made
 // by an earlier release) — as the provider counted when the VM was last

@@ -293,6 +293,11 @@ type VirtualMachineReconciler struct {
 	// is created, and no disk is grown beyond it (disk_size_limit.go).
 	MaxDiskSize *resource.Quantity
 
+	// RebootRequestMaxAge is the manager's --reboot-request-max-age: a reboot
+	// request (spec.rebootRequestedAt) older than this when it would be acted
+	// on is recorded as RebootExpired, not applied. 0 sets no limit.
+	RebootRequestMaxAge time.Duration
+
 	// diskLimitWarned remembers, per VM UID, the message of the last
 	// DiskSizeExceedsLimit Warning recorded for a Reconfigure whose disk growth
 	// was withheld, so it is recorded once (warnDiskGrowthWithheld).
@@ -329,6 +334,9 @@ type VirtualMachineReconciler struct {
 	// failure, per VM: from providerErrorRetryInterval doubling to
 	// reconfigureRetryMaxInterval. A power operation that succeeds resets it.
 	powerRetry unschedulableBackoff
+	// rebootRetry paces re-sending a reboot the Provider proved it did not
+	// perform, per VM (virtualmachine_reboot.go).
+	rebootRetry unschedulableBackoff
 	// revertNotPerformed paces re-sending a snapshot revert the provider
 	// answered it did not perform, per VM and VMSnapshot
 	// (snapshotRevertNotPerformedKey): from snapshotRevertNotPerformedRetryBase
@@ -559,6 +567,10 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 
 	// The status as read, so a refusal that changes nothing is not re-written.
 	persisted := vm.Status.DeepCopy()
+	// The reboot record as read: a reboot write that meets a conflict is
+	// applied to the stored VM only while its record is still this one
+	// (writeRebootStatus).
+	ctx = withRebootBaseline(ctx, vm)
 
 	// Update observed generation
 	vm.Status.ObservedGeneration = vm.Generation
@@ -709,6 +721,12 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// Check if we have an active task
 	if vm.Status.LastTaskRef != "" {
 		done, err := providerInstance.IsTaskComplete(ctx, vm.Status.LastTaskRef)
+		if done && rebootTaskRecorded(vm) {
+			// The task of a reboot spec.rebootRequestedAt asked for is over:
+			// the request is recorded (completed, or failed with the task's
+			// error), never sent again, and the VM is described next.
+			return r.rebootTaskDone(ctx, vm, err)
+		}
 		if err != nil && done && (powerAdjusting(vm) || r.isPowerTask(vm)) {
 			// The power task ended in failure (a failed task is answered
 			// done together with its error): surface it and settle the
@@ -992,6 +1010,15 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	desiredPowerState := vm.Spec.PowerState
 	if desiredPowerState == "" {
 		desiredPowerState = infravirtrigaudiov1beta1.PowerStateOn
+	}
+
+	// A reboot spec.rebootRequestedAt asks for is decided now, before the
+	// power state: sent once to a VM that is On and asked to stay On,
+	// recorded as not applied to one that is Off or being powered off, and
+	// kept waiting while the VM is Suspended or Unknown
+	// (virtualmachine_reboot.go).
+	if res, handled, err := r.reconcileReboot(ctx, vm, provider, providerInstance, ref, desc, desiredPowerState); handled {
+		return res, err
 	}
 
 	// A VM the provider reports Suspended (paused, suspended to RAM) or Unknown
@@ -2662,6 +2689,7 @@ func (r *VirtualMachineReconciler) forgetPowerState(vm *infravirtrigaudiov1beta1
 	r.powerRetry.reset(uid)
 	r.reconfigureRetry.reset(uid)
 	r.forgetIdentityRepeats(vm)
+	r.rebootRetry.reset(uid)
 }
 
 // powerRetryWait returns how long the power operation of vm must still wait
@@ -3289,7 +3317,13 @@ func (r *VirtualMachineReconciler) writeStatus(ctx context.Context, vm *infravir
 	if r.statusUnchanged(ctx, vm) {
 		return nil
 	}
-	return r.Status().Update(ctx, vm)
+	if err := r.Status().Update(ctx, vm); err != nil {
+		return err
+	}
+	// The reboot record as now stored is what a later conflicting reboot
+	// write is checked against (writeRebootStatus).
+	noteRebootBaseline(ctx, vm)
+	return nil
 }
 
 // statusUnchanged reports whether writing vm's status would be a no-op: the

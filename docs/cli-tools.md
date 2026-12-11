@@ -23,7 +23,8 @@ each for `amd64` and `arm64`; `.exe` on Windows). From a checkout, build one wit
 | `--kubeconfig` | none | Path of the kubeconfig to use. Without it the usual resolution applies: `KUBECONFIG`, the in-cluster configuration, then `~/.kube/config`. A path that cannot be loaded is an error; the tool does not fall back to another cluster. |
 | `-n`, `--namespace` | `default` | Namespace to read from or create in |
 
-The tools need the VirtRigaud CRDs installed in the cluster. `vrtg` only reads (get, list).
+The tools need the VirtRigaud CRDs installed in the cluster. `vrtg` reads (get, list), except
+`vrtg vm reboot`, which needs patch on `virtualmachines`.
 `vcts run` and `virtrigaud-loadgen` need get, list, create, patch and delete on `VirtualMachine`s,
 `VMSnapshot`s and `VMClone`s in the namespace (`vcts run` also on `VMClass`es and whatever other
 VirtRigaud kinds a specification creates) and get on the `Provider` (`vcts run`); `vcts validate`
@@ -36,6 +37,7 @@ vrtg vm list                          # VirtualMachines
 vrtg vm describe <name>               # one VirtualMachine
 vrtg vm console-url <name>            # status.consoleURL, if the provider reports one
 vrtg vm events <name>                 # events whose involved object is the VirtualMachine
+vrtg vm reboot <name>                 # request one reboot: sets spec.rebootRequestedAt to now
 vrtg provider list                    # Providers
 vrtg provider status <name>           # one Provider: type, endpoint, status.healthy, conditions
 ```
@@ -47,12 +49,20 @@ default     web-1   libvirt-lab   small   ubuntu-22   <none>   13s
 ```
 
 - **Namespaces.** The `list` commands show every namespace, with a `NAMESPACE` column, unless you
-  pass `-n`. `describe`, `console-url`, `events` and `provider status` read the namespace given by
+  pass `-n`. `describe`, `console-url`, `events`, `reboot` and `provider status` read the namespace given by
   `-n` (`default` if omitted).
 - **Output.** `-o table` (default), `-o json` or `-o yaml` for `vm list`, `vm describe`,
   `provider list` and `provider status`. JSON and YAML carry `apiVersion` and `kind` and leave out
   `metadata.managedFields`. `--timeout` (default `30s`) bounds each request.
 - **A VM with no `spec.imageRef`** (one that boots from an imported disk) shows `<none>` as its image.
+- **`vm reboot`** sets `spec.rebootRequestedAt` to the current time (UTC, whole seconds) with a merge
+  patch, and returns. The operator reboots the VM once for that value if it is `On`, and records the
+  request as not applied if it is `Off` or being powered off. `vm describe` prints
+  `Reboot Requested At` and `Last Reboot Requested At`, and `vm events` shows what happened. It reads
+  the VM first and warns (on standard error) when the value will not reboot it: when it is not later
+  than `status.lastRebootRequestedAt` or than the VM's creation, both at whole seconds. What a reboot
+  does depends on the Provider: on libvirt it is a hard reset (the domain is destroyed and started
+  again, with no guest shutdown). See [Rebooting a VirtualMachine](vm-reboot.md).
 - **`provider status`** prints `status.healthy` and the conditions; for everything else use
   `kubectl describe provider <name>`.
 

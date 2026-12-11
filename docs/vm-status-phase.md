@@ -7,7 +7,9 @@ with the conditions. Do not set it by hand: the next reconcile overwrites it.
 
 The phase is a summary. The `Ready`, `Provisioning`, `Reconfiguring` and
 `Placed` conditions carry the reason; `status.powerState` carries the power state
-as the provider reports it.
+as the provider reports it. The `RebootRequested` condition of a reboot request
+([Rebooting a VirtualMachine](vm-reboot.md)) never changes the phase; an
+asynchronous reboot task shows like any power task.
 
 ## Values
 

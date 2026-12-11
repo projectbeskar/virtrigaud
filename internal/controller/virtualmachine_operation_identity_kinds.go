@@ -294,8 +294,9 @@ func (r *VirtualMachineReconciler) startIdentityPower(ctx context.Context, vm *i
 // PowerOff, Reboot or ShutdownGraceful) for the bound VM ref addresses. The
 // request's PowerRequest.op is the one the kind fixes, and the grant names the
 // kind, so a host refuses a request whose op does not match its grant.
-// No VirtualMachine field asks for a Reboot today; the kind is signed and
-// serialised like the others when a caller asks for one.
+// A Reboot is asked for by spec.rebootRequestedAt (reconcileReboot, which
+// records the reboot before it starts the attempt); it is signed and
+// serialised like the others.
 func (r *VirtualMachineReconciler) startIdentityPowerOp(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider, instance contracts.Provider, ref contracts.VMRef,
 	kind contracts.OperationKind) (ctrl.Result, error) {

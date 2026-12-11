@@ -19,6 +19,7 @@ package v1beta1
 import (
 	"context"
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -47,12 +48,22 @@ import (
 // size before the ceiling was set (or lowered) can still be updated as long as
 // that size does not grow, so its finalizers, labels and other fields stay
 // editable and nothing is shrunk.
+//
+// The VirtualMachine webhook also refuses a spec.rebootRequestedAt set, or
+// changed, to a time more than RebootRequestMaxFutureSkew in the future
+// (virtualmachine_reboot.go). It is enforced wherever the webhook's
+// configuration is installed; the operator applies the same rule on its own
+// (it does not act on such a value), so a cluster without the webhook is
+// covered too.
 
 // +kubebuilder:webhook:path=/validate-infra-virtrigaud-io-v1beta1-virtualmachine,mutating=false,failurePolicy=fail,sideEffects=None,groups=infra.virtrigaud.io,resources=virtualmachines,verbs=create;update,versions=v1beta1,name=vvirtualmachine-disksize.kb.io,admissionReviewVersions=v1
 // +kubebuilder:webhook:path=/validate-infra-virtrigaud-io-v1beta1-vmclass,mutating=false,failurePolicy=fail,sideEffects=None,groups=infra.virtrigaud.io,resources=vmclasses,verbs=create;update,versions=v1beta1,name=vvmclass-disksize.kb.io,admissionReviewVersions=v1
 
 // VirtualMachineDiskSizeValidator refuses a VirtualMachine whose spec.disks
-// asks for a disk above MaxDiskSize, or grows one beyond it. It never mutates.
+// asks for a disk above MaxDiskSize, or grows one beyond it, and one whose
+// spec.rebootRequestedAt is set, or changed, to a time more than
+// RebootRequestMaxFutureSkew in the future (ValidateRebootRequest). It never
+// mutates.
 // It returns an admission warning (never a refusal) when spec.disks is set and
 // the VM's Provider is of a type that does not attach additional disks
 // (unattachedDisksWarnings).
@@ -64,6 +75,9 @@ type VirtualMachineDiskSizeValidator struct {
 	// Reader reads the VM's Provider for the spec.disks warning; nil gives no
 	// warning.
 	Reader client.Reader
+	// Now is the clock spec.rebootRequestedAt is checked against; nil is
+	// time.Now.
+	Now func() time.Time
 }
 
 // VMClassDiskSizeValidator refuses a VMClass whose spec.diskDefaults.size is
@@ -147,9 +161,27 @@ type diskOccurrence struct {
 	n    int
 }
 
-// validate checks vm's spec.disks against the ceiling; old (nil on create)
-// supplies the sizes a disk of the same name already had.
+// validate checks vm's spec.disks against the ceiling and its
+// spec.rebootRequestedAt against the clock; old (nil on create) supplies the
+// sizes a disk of the same name already had and the reboot request it had.
 func (v *VirtualMachineDiskSizeValidator) validate(old, vm *VirtualMachine) error {
+	now := time.Now
+	if v.Now != nil {
+		now = v.Now
+	}
+	errs := v.diskSizeErrors(old, vm)
+	if ferr := ValidateRebootRequest(old, vm, now()); ferr != nil {
+		errs = append(errs, ferr)
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return apierrors.NewInvalid(GroupVersion.WithKind("VirtualMachine").GroupKind(), vm.Name, errs)
+}
+
+// diskSizeErrors checks vm's spec.disks against the ceiling; old (nil on
+// create) supplies the sizes a disk of the same name already had.
+func (v *VirtualMachineDiskSizeValidator) diskSizeErrors(old, vm *VirtualMachine) field.ErrorList {
 	if v.MaxDiskSize == nil {
 		return nil
 	}
@@ -180,10 +212,7 @@ func (v *VirtualMachineDiskSizeValidator) validate(old, vm *VirtualMachine) erro
 		errs = append(errs, field.Invalid(
 			field.NewPath("spec", "disks").Index(i).Child("sizeGiB"), d.SizeGiB, diskSizeLimitDetail(*v.MaxDiskSize)))
 	}
-	if len(errs) == 0 {
-		return nil
-	}
-	return apierrors.NewInvalid(GroupVersion.WithKind("VirtualMachine").GroupKind(), vm.Name, errs)
+	return errs
 }
 
 // ValidateCreate refuses a VMClass whose spec.diskDefaults.size is above the
