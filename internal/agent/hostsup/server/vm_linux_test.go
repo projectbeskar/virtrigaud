@@ -1066,3 +1066,41 @@ func TestScanConcurrentWithStart(t *testing.T) {
 		t.Fatalf("%d scans after the mark listed no VMM", n)
 	}
 }
+
+// TestVMRefusedStartNeverKillsLaterVMM: a start refused at its readiness
+// (its process gone from the leaf meanwhile) holds the VM's lock through its
+// cleanup: a concurrent SPAWN waits, and the cleanup's kill of the leaf never
+// reaches the VMM that SPAWN starts.
+func TestVMRefusedStartNeverKillsLaterVMM(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	second := make(chan spawnOutcome, 1)
+	first := true
+	h.b.afterVMStart = func() {
+		if !first {
+			return
+		}
+		first = false
+		// The first VMM exits at once (it leaves its leaf): its readiness
+		// will fail and its cleanup will kill the leaf.
+		h.l.exitChild(40001, &pb.WaitResult{Exited: true, ExitCode: 1})
+		fds := h.vmFDs()
+		go func() { second <- h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds) }()
+		select {
+		case o := <-second:
+			second <- o
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	fds := h.vmFDs()
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "first", o, pb.Status_READINESS_FAILED, role.ReasonReadiness)
+	o2 := <-second
+	expectSpawn(t, "second", o2, pb.Status_OK, "")
+	_ = unix.Close(o2.pidfd)
+	pid := int(o2.started.GetPid())
+	if h.l.child(pid).wasKilled() || h.k.where(pid) != h.vmLeaf("vm-a") {
+		t.Fatal("the refused start's cleanup killed the later VMM")
+	}
+}

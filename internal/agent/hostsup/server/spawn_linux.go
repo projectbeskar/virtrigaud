@@ -456,9 +456,9 @@ func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, kind pb.LeafKi
 	atomic := !guard.Off(guard.HelperSpawnLeafAtomic)
 	switch {
 	case vm:
-		// A VM leaf's lock serialises the start with KILL_LEAF and
-		// REMOVE_LEAF of the VM; KILL_HELPERS does not concern it.
-		defer v.leafLocks.lock(vmLockKey(name))()
+		// The caller (spawnVM) holds the VM leaf's lock, which serialises
+		// the whole start, readiness included, with KILL_LEAF, REMOVE_LEAF,
+		// CREATE_LEAF and SPAWN of the VM; KILL_HELPERS does not concern it.
 	case atomic:
 		defer v.leafLocks.lock(name)()
 		// KILL_HELPERS of every operation holds the gate exclusively.

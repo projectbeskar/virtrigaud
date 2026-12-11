@@ -138,6 +138,9 @@ type vmmBackend struct {
 	// betweenStartSteps, in tests only, runs between the two steps that end
 	// a VMM start's mark (the scan's drop and the mark's release).
 	betweenStartSteps func()
+	// afterVMStart, in tests only, runs once a VMM's process is in its leaf,
+	// before its readiness.
+	afterVMStart func()
 }
 
 // newVMMBackend fills in the defaults.

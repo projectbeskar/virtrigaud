@@ -471,6 +471,16 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	// Right before the start, under the VM's lock: no VMM of this VM runs
 	// that the helper knows of (one that left its leaf included), and the
 	// request's time is not up.
+	// The VM's lock is held from here until the VMM is recorded as running
+	// or, refused, killed and its leaf seen empty: a refused start's
+	// cleanup (a kill of the whole leaf) can never reach a VMM a later
+	// SPAWN started.
+	unlock := v.leafLocks.lock(vmLockKey(name))
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
 	var doneStart func()
 	check := func() *leafOutcome {
 		// An agent that died with its request in flight gets no VMM: the
@@ -528,6 +538,13 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 		return spawnOutcome{status: lo.status, reason: lo.reason, err: lo.err, pidfd: -1, target: target}
 	}
 	defer func() { _ = leaf.Close() }()
+	if guard.Off(guard.VMMVMSpawnLockHeld) {
+		unlock()
+		unlock = nil
+	}
+	if v.afterVMStart != nil {
+		v.afterVMStart()
+	}
 	if lo.status != pb.Status_OK {
 		v.killChild(ctx, c, leaf)
 		v.reapVMM(c, nil)
