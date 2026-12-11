@@ -641,7 +641,7 @@ verify-tmp-sizelimit-render: ## Render the chart's /tmp emptyDir sizeLimits: def
 	@./hack/verify-tmp-sizelimit-render.sh
 
 .PHONY: verify-max-disk-size-render
-verify-max-disk-size-render: ## Render the chart's disk-size ceiling: the manager flag, the opt-in VM/VMClass webhooks (in sync with config/webhook), invalid values, --reuse-values from v0.3.11
+verify-max-disk-size-render: ## Render the chart's disk-size ceiling: the manager flag, the VirtualMachine webhook (always, Ignore without a ceiling) and the opt-in VMClass webhook (in sync with config/webhook), invalid values, --reuse-values from v0.3.11
 	@./hack/verify-max-disk-size-render.sh
 
 .PHONY: verify-client-rate-limits-render

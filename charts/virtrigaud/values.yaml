@@ -137,9 +137,10 @@ manager:
   # size gives a larger primary disk (see the chart README).
   # A Provider's owner can lower it for that Provider with the annotation
   # infra.virtrigaud.io/max-disk-size (never raise it). With
-  # webhooks.enabled=true, the VirtualMachine and VMClass validating webhooks
-  # also refuse a larger size at admission; they are rendered only when this
-  # is set.
+  # webhooks.enabled=true, the VirtualMachine validating webhook (rendered
+  # whenever webhooks are on) also refuses a larger size at admission once
+  # this is set, and then uses webhooks.validating.failurePolicy instead of
+  # Ignore; the VMClass disk-size webhook is rendered only when this is set.
   maxDiskSize: ""
 
   # Maximum age of a VirtualMachine reboot request (the manager's
@@ -717,8 +718,13 @@ networkPolicy:
 # `vprovider.kb.io` webhook — the ADR-0007 D2 guard that rejects
 # spec.topology=cluster on provider types with a native cluster manager (only
 # libvirt is allow-listed) —, the warning-only `vvmclone-customization.kb.io`
-# (failurePolicy always Ignore), and, only when manager.maxDiskSize is set, the
-# VirtualMachine/VMClass disk-size webhooks. There are NO mutating or conversion
+# (failurePolicy always Ignore), the VirtualMachine webhook
+# `vvirtualmachine.kb.io` (always rendered: it refuses a spec.rebootRequestedAt
+# more than 5 minutes in the future and, only when manager.maxDiskSize is set,
+# a disk above that limit; failurePolicy Ignore without manager.maxDiskSize,
+# because the operator applies the same checks itself), and, only when
+# manager.maxDiskSize is set, the VMClass disk-size webhook
+# `vvmclass-disksize.kb.io`. There are NO mutating or conversion
 # webhooks backed by Go in this repo, so this chart renders ONLY the validating
 # configuration (plus its Service and serving cert). For self-signed (the default) the chart keeps the
 # generated caBundle coherent with the serving cert and persists it across upgrades.
@@ -765,8 +771,15 @@ webhooks:
   # Validating webhooks backed by manager Go code: vprovider.kb.io (ADR-0007 D2
   # topology x type guard; failurePolicy below), the warning-only
   # vvmclone-customization.kb.io (a secret value in a VMClone's
-  # spec.customization that is not acted on; always failurePolicy Ignore), and,
-  # only when manager.maxDiskSize is set, the VM/VMClass disk-size webhooks.
+  # spec.customization that is not acted on; always failurePolicy Ignore), the
+  # VirtualMachine webhook vvirtualmachine.kb.io (reboot-request skew always,
+  # disk-size limit only with manager.maxDiskSize), and, only when
+  # manager.maxDiskSize is set, the VMClass disk-size webhook.
+  # failurePolicy applies to vprovider.kb.io and, only when
+  # manager.maxDiskSize is set, to the VirtualMachine and VMClass webhooks;
+  # without manager.maxDiskSize the VirtualMachine webhook is always Ignore
+  # (every check in it is also applied by the operator, so VirtualMachine
+  # writes never depend on the manager being reachable).
   validating:
     enabled: true
     failurePolicy: Fail

@@ -140,9 +140,11 @@ metadata:
 # +kubebuilder:webhook markers). The backed admission webhooks are the
 # validating vprovider.kb.io — the ADR-0007 D2 topology x type guard implemented
 # in api/infra.virtrigaud.io/v1beta1/provider_webhook.go — the warning-only
-# vvmclone-customization.kb.io (vmclone_webhook.go, failurePolicy Ignore), and, only when
-# manager.maxDiskSize is set, vvirtualmachine-disksize.kb.io and
-# vvmclass-disksize.kb.io (disk_size_webhook.go). There are NO mutating
+# vvmclone-customization.kb.io (vmclone_webhook.go, failurePolicy Ignore), the
+# VirtualMachine webhook vvirtualmachine.kb.io (virtualmachine_webhook.go;
+# failurePolicy Ignore unless manager.maxDiskSize is set) and, only when
+# manager.maxDiskSize is set, vvmclass-disksize.kb.io (disk_size_webhook.go).
+# There are NO mutating
 # or conversion webhooks backed by Go in this repo, so this file renders ONLY the
 # validating configuration (plus its Service + serving cert). Enabling this
 # webhook requires webhook serving certs on the manager (the chart mounts them and
@@ -203,26 +205,29 @@ webhooks:
     - vmclones
   sideEffects: None
   timeoutSeconds: 5
-{{- /* The VirtualMachine and VMClass disk-size webhooks
-       (api/infra.virtrigaud.io/v1beta1/disk_size_webhook.go) check only the
-       administrator's --max-disk-size ceiling (the manager serves them whenever
-       webhooks are on, admitting everything without a ceiling). Render them
-       only when the ceiling is set, so a release without one adds no admission
-       dependency on VM and VMClass writes. */}}
-{{- with include "virtrigaud.maxDiskSizeValue" . }}
-{{- range $hook := list (dict "name" "vvirtualmachine-disksize.kb.io" "path" "/validate-infra-virtrigaud-io-v1beta1-virtualmachine" "resource" "virtualmachines") (dict "name" "vvmclass-disksize.kb.io" "path" "/validate-infra-virtrigaud-io-v1beta1-vmclass" "resource" "vmclasses") }}
+{{- /* The VirtualMachine validating webhook
+       (api/infra.virtrigaud.io/v1beta1/virtualmachine_webhook.go) is rendered
+       whenever webhooks are on: it refuses a spec.rebootRequestedAt more than
+       5 minutes in the future (always) and, only when manager.maxDiskSize is
+       set, a disk created or grown above that limit; it also warns about
+       spec.disks a Provider type does not attach. The operator applies the
+       same checks itself, so without a disk-size limit its failurePolicy is
+       Ignore: VM writes (including the finalizer removal that completes a
+       deletion) never depend on the manager being reachable. With a limit set
+       it uses webhooks.validating.failurePolicy, as before. */}}
+{{- $maxDiskSize := include "virtrigaud.maxDiskSizeValue" . }}
 - admissionReviewVersions:
   - v1
   clientConfig:
     service:
       name: {{ $svcName }}
-      namespace: {{ $.Release.Namespace }}
-      path: {{ $hook.path }}
+      namespace: {{ .Release.Namespace }}
+      path: /validate-infra-virtrigaud-io-v1beta1-virtualmachine
     {{- if $caBundle }}
     caBundle: {{ $caBundle }}
     {{- end }}
-  failurePolicy: {{ $.Values.webhooks.validating.failurePolicy }}
-  name: {{ $hook.name }}
+  failurePolicy: {{ if $maxDiskSize }}{{ .Values.webhooks.validating.failurePolicy }}{{ else }}Ignore{{ end }}
+  name: vvirtualmachine.kb.io
   rules:
   - apiGroups:
     - infra.virtrigaud.io
@@ -232,9 +237,39 @@ webhooks:
     - CREATE
     - UPDATE
     resources:
-    - {{ $hook.resource }}
+    - virtualmachines
   sideEffects: None
-{{- end }}
+  timeoutSeconds: 5
+{{- /* The VMClass disk-size webhook
+       (api/infra.virtrigaud.io/v1beta1/disk_size_webhook.go) checks only the
+       administrator's --max-disk-size ceiling (the manager serves it whenever
+       webhooks are on, admitting everything without a ceiling). Render it only
+       when the ceiling is set, so a release without one adds no admission
+       dependency on VMClass writes. */}}
+{{- if $maxDiskSize }}
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: {{ $svcName }}
+      namespace: {{ .Release.Namespace }}
+      path: /validate-infra-virtrigaud-io-v1beta1-vmclass
+    {{- if $caBundle }}
+    caBundle: {{ $caBundle }}
+    {{- end }}
+  failurePolicy: {{ .Values.webhooks.validating.failurePolicy }}
+  name: vvmclass-disksize.kb.io
+  rules:
+  - apiGroups:
+    - infra.virtrigaud.io
+    apiVersions:
+    - v1beta1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - vmclasses
+  sideEffects: None
 {{- end }}
 {{- end }}
 {{- end }}
