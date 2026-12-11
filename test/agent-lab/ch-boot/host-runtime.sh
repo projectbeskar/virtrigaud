@@ -4,9 +4,9 @@
 #   host-runtime.sh HOST PORT
 # It installs, root-owned at their compiled paths, the static Cloud
 # Hypervisor v54.0 binary and its firmware (both checked against the release
-# pins), the launcher and the host helper; creates a storage pool (an XFS
-# file system with project quotas on an LVM volume, so the device has a
-# stable identity); writes helper.json with VM leaves enabled and the
+# pins), the launcher and the host helper; creates a storage pool (an ext4
+# file system with project quotas, by default, on an LVM volume, so the
+# device has a stable identity); writes helper.json with VM leaves enabled and the
 # storage configuration with the cloudHypervisor section; installs the
 # packaged helper units with a drop-in naming the pool; and provisions one
 # agent instance (../enrolment/host-provision.sh) whose unit runs the
@@ -26,6 +26,11 @@ PKG=${PKG:-$LAB/repo/packaging/systemd}
 POOL=${POOL:-pool-a}
 POOL_MNT=/srv/vrtg/$POOL
 POOL_SIZE=${POOL_SIZE:-24G}
+# POOL_FS: ext4 (default) or xfs. The scope helper proves a registered
+# pool's UUID through a path descriptor, which only ext4 allows (XFS's UUID
+# needs an ioctl on a readable descriptor): with xfs the VM scope can be
+# created only before the pool is registered.
+POOL_FS=${POOL_FS:-ext4}
 POOL_IMG=/var/lib/vrtg-lab/$POOL.img
 VG=vrtglab
 VMUID_BASE=${VMUID_BASE:-1000000}
@@ -63,8 +68,9 @@ install -m 0755 -o root -g root "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-
 install -m 0755 -o root -g root "$LAB/bin/vrtg-launcher" /usr/lib/virtrigaud/vrtg-launcher
 log "runtime installed: $(sha256sum "$CH_BIN" "$CH_FW" /usr/lib/virtrigaud/vrtg-launcher | awk '{print $1}' | tr '\n' ' ')"
 
-# 3. The pool: XFS (reflink, project quotas) on an LVM volume over a loop
-#    file, so its device has a dm UUID; mounted by a mount unit.
+# 3. The pool: ext4 with project quotas (or XFS with reflink) on an LVM
+#    volume over a loop file, so its device has a dm UUID; mounted nosuid,
+#    nodev by a mount unit.
 if ! lvs "$VG/$POOL" >/dev/null 2>&1; then
   install -d -m 0700 /var/lib/vrtg-lab
   truncate -s "$POOL_SIZE" "$POOL_IMG"
@@ -72,7 +78,11 @@ if ! lvs "$VG/$POOL" >/dev/null 2>&1; then
   pvcreate -q "$loop"
   vgcreate -q "$VG" "$loop"
   lvcreate -q -y -l 100%FREE -n "$POOL" "$VG"
-  mkfs.xfs -q -m reflink=1 "/dev/$VG/$POOL"
+  case "$POOL_FS" in
+    ext4) mkfs.ext4 -q -O quota,project "/dev/$VG/$POOL" ;;
+    xfs) mkfs.xfs -q -m reflink=1 "/dev/$VG/$POOL" ;;
+    *) echo "POOL_FS must be ext4 or xfs" >&2; exit 1 ;;
+  esac
 fi
 unit=$(systemd-escape -p --suffix=mount "$POOL_MNT")
 install -d -m 0755 /srv/vrtg "$POOL_MNT"
@@ -82,8 +92,8 @@ Description=VirtRigaud lab storage pool $POOL
 [Mount]
 What=/dev/$VG/$POOL
 Where=$POOL_MNT
-Type=xfs
-Options=prjquota
+Type=$POOL_FS
+Options=prjquota,nosuid,nodev
 EOF
 systemctl daemon-reload
 systemctl start "$unit"

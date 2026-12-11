@@ -21,8 +21,11 @@ agent (`HOST_LEDGER_KEYS=yes`), and on top of that (`host-runtime.sh`):
 - `vrtg-launcher` (built with `hack/cloud-hypervisor-static.sh install` done
   first, so the cloud-hypervisor profile carries both digests) and
   `vrtg-helper` (built after it, so it pins the launcher);
-- a storage pool: XFS with reflink and project quotas, mounted `nosuid,nodev`
-  on an LVM volume (a device with a stable identity) over a loop file;
+- a storage pool: ext4 with project quotas (`POOL_FS=xfs` for XFS with
+  reflink), mounted `nosuid,nodev` on an LVM volume (a device with a stable
+  identity) over a loop file. The scope helper proves a registered pool's
+  UUID through a path descriptor, which only ext4 allows: on XFS the VM
+  scope can be created only before the pool is registered;
 - `/etc/virtrigaud/helper.json` with VM leaves enabled (`vmLeaves`,
   `kvmGID`) and the VM uid range, and `/etc/virtrigaud/storage.json` with the
   pool, a loopback-only image source and the `cloudHypervisor` section (the
@@ -78,25 +81,27 @@ cd ../ch-boot
 cloud-init user data that writes `VRTG-CH-BOOT` marker lines to the serial
 console).
 
-## Known blockers (this version)
+## Known limits (this version)
 
-The run stops before the guest boots, on three findings:
+The first run stopped before the guest booted, on three findings:
 
 1. **The agent unit and the storage layer.** The packaged agent unit sets
    `RestrictSUIDSGID=yes`; systemd then answers `ENOSYS` to every `openat2`
    (it cannot inspect `openat2`'s mode argument), and the storage layer
    (`internal/agent/storage/fsx`) refuses to run without `openat2`. The agent
    logs `the local storage cannot be started ... openat2 is not available`
-   and runs no storage operation. Turning the setting off would weaken the
-   unit's hardening, so the scripts keep it; a decision is needed.
-2. **The VM scope and a registered pool.** `ENSURE_SCOPE` proves each pool's
-   identity by opening the pool's mount root, but the `scope` role holds no
-   effective capability and a registered pool root is the agent's, mode
-   `0711`, so the open fails (`UNSUPPORTED_HOST`, `mount`). The scope can be
-   created before the pool is registered (while its root is root's), but not
-   re-created afterwards.
+   and runs no storage operation. The unit keeps the setting; the storage
+   layer is to gain a resolver with the same guarantees for that case (a
+   separate change), and this run waits for it.
+2. **The VM scope and a registered XFS pool.** `ENSURE_SCOPE` opens each
+   pool's mount root as a path descriptor (search permission only) and proves
+   its UUID through it. On ext4 that works after registration (`f_fsid`); on
+   XFS the UUID needs an ioctl on a readable descriptor, which the `scope`
+   role (no effective capability) cannot open on a registered pool root (the
+   agent's, mode `0711`), so the scope is refused there.
 3. **Scheduling on the clustered Provider.** The manager holds a new clustered
    VirtualMachine before scheduling unless its Provider reports the
    owner-filtered `ListVMs` (`Placed=False`, `ProviderLacksListOwnerFilter`);
-   the clustered Cloud Hypervisor Provider does not serve `ListVMs`, so no
-   Create is sent.
+   the clustered Cloud Hypervisor Provider does not serve `ListVMs` yet (a
+   separate change adds it, with the agent's `ListVMs`), so no Create is
+   sent.
