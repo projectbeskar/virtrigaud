@@ -89,7 +89,8 @@ const (
 	maxSourceNameLen = 64
 )
 
-// ReasonBatching: a consumed clock_floor_reset request waits for its batch.
+// ReasonBatching is the Execution reason of a consumed clock_floor_reset
+// request that waits for its batch (or for another batch to close).
 const ReasonBatching = "Batching"
 
 // TimeReading is an authenticated time reading: true time lies within
