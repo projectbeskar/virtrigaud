@@ -410,6 +410,9 @@ func checkpointMessage(c LogCheckpoint) (*providerv1.EALCheckpoint, error) {
 		}
 		m.FenceFloors = append(m.FenceFloors, &providerv1.EALFenceFloor{RequestUid: f.RequestUID, Counter: f.Counter})
 	}
+	if m.HostActions, m.FinishedHostActions, err = checkpointHostActionMessages(c.HostActions, c.FinishedHostActions); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -648,6 +651,9 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 				return rec, fmt.Errorf("%w: the checkpoint's fence floors are not distinct requests in order with a counter", errRecordInvalid)
 			}
 			c.FenceFloors = append(c.FenceFloors, FenceFloor{RequestUID: f.GetRequestUid(), Counter: f.GetCounter()})
+		}
+		if c.HostActions, c.FinishedHostActions, err = checkpointHostActionsOf(cp); err != nil {
+			return rec, err
 		}
 		if (!bytes.Equal(cp.GetHeadDigest(), m.GetPrevDigest()) || c.Head.Next() != rec.Position) && !mutationOff(guardLogCheckpointHead) {
 			return rec, fmt.Errorf("%w: the checkpoint does not summarise the record before it", errRecordInvalid)

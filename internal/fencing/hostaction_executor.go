@@ -45,13 +45,14 @@ package fencing
 //  4. The effect: a quarantine or a jump approval is an administrative
 //     grant delivered to the host (a jump approval carries its record); a
 //     fence is the activation of the new epoch, which every host goes
-//     through; a re-enrolment opens the Host's re-key window (once: a Host
-//     whose window was requested at or after the request's creation is not
-//     asked again), and a new enrolment is then requested and approved as
-//     every re-key is.
+//     through; a re-enrolment requests the Host's re-key window by the exact
+//     value its record names, and a new enrolment is then requested and
+//     approved as every re-key is.
 //  5. A host is applied when the effect is shown: the administrative
 //     answer (QUARANTINED, or APPLIED for a jump approval), an epoch at or
-//     above the fence's floor activated, or the re-key window requested. The request is
+//     above the fence's floor activated, or the re-key window requested
+//     (for a re-enrolment, applied means the window was requested, not that
+//     the host was enrolled again). The request is
 //     Completed when every host is applied, Failed when one failed for good
 //     or had not completed by the request's notAfter.
 //
@@ -61,11 +62,11 @@ package fencing
 // answers the grant again with QUARANTINED, a held jump approval with
 // ALREADY_APPLIED, a restarted manager's term re-activates every host at a
 // new epoch above the fence's floor, a re-enrolled Host shows its window).
-// A per-host record behind a checkpoint is no longer seen: the host then
-// gets a second record, which changes nothing it is sent (the host journals
-// the request and applies a quarantine or a held jump approval once), and
-// the fence floor and the re-key window, whose repetition would matter, are
-// read from the checkpoint and the Host instead.
+// Checkpoints carry a request's per-host records and fence floor until the
+// request's finished record (written before its status ends), and only that
+// it finished afterwards: a restarted run acts on each host only as its
+// first record says (a quarantine always names the store it was approved
+// for), never acquires a fence twice, and never acts on a finished request.
 
 import (
 	"context"
@@ -169,6 +170,10 @@ type HostActionExecutor struct {
 	Records HostActionRecordReader
 	// Client reads Hosts and opens a re-enrolled Host's re-key window.
 	Client client.Client
+	// RekeyTaken, when set, reports whether the enrolment state of Host
+	// namespace/name took the exact re-key request value (its open window's
+	// value, or the last value it used or refused).
+	RekeyTaken func(ctx context.Context, namespace, name, value string) (bool, error)
 	// SettleInterval replaces APIServiceSettleInterval when not 0 (tests).
 	SettleInterval time.Duration
 	// Now is the wall clock (default time.Now); Monotonic the clock of the
@@ -189,7 +194,6 @@ type hostActionRun struct {
 	digest    string
 	provider  ProviderRef
 	notAfter  time.Time
-	created   time.Time
 	target    uint64
 	fence     uint64
 	hosts     map[string]*hostActionHost
@@ -315,6 +319,21 @@ func (x *HostActionExecutor) Run(ctx context.Context, r *RecoveryReconciler, fr 
 		}
 		p.st = *fr.Status.DeepCopy()
 		p.st.ObservedGeneration, p.st.SpecDigest = fr.Generation, digest
+		completed, finished, err := x.Authority.HostActionFinished(ctx, fr.Spec.ProviderUID, string(fr.UID))
+		switch {
+		case err != nil:
+			return p.transient(infrav1alpha1.PhaseExecuting, err)
+		case finished && !mutationOff(guardHostActionFinishedRecorded):
+			// The log ended the request (a status write that did not land,
+			// or a restart): it is never acted on again.
+			x.forget(string(fr.UID))
+			if completed {
+				return p.out(infrav1alpha1.PhaseCompleted, metav1.ConditionTrue, ReasonCompleted,
+					"the authority log records that the action took effect on every host", 0)
+			}
+			return p.out(infrav1alpha1.PhaseFailed, metav1.ConditionFalse, ReasonHostActionFailed,
+				"the authority log records that the action did not take effect on every host", 0)
+		}
 		return p.execute(ctx, digest)
 	}
 	ev := r.Evaluate(ctx, fr)
@@ -480,7 +499,7 @@ func (p *hostActionPass) execute(ctx context.Context, digest string) RecoveryEva
 	if run.action == HostActionReenrol {
 		x.openWindows(ctx, run)
 	}
-	return p.status(run)
+	return p.status(ctx, run)
 }
 
 // runOf returns the run of fr, creating it (and reading the request's host
@@ -505,7 +524,7 @@ func (x *HostActionExecutor) runOf(ctx context.Context, fr *infrav1alpha1.Fencin
 	}
 	run = &hostActionRun{uid: string(fr.UID), request: client.ObjectKeyFromObject(fr), action: string(fr.Spec.Action), digest: digest,
 		provider: ProviderRef{Namespace: fr.Namespace, Name: fr.Spec.ProviderRef.Name, UID: fr.Spec.ProviderUID},
-		notAfter: fr.Spec.NotAfter.Time, created: fr.CreationTimestamp.Time, hosts: map[string]*hostActionHost{}, recordsAt: x.clock()}
+		notAfter: fr.Spec.NotAfter.Time, hosts: map[string]*hostActionHost{}, recordsAt: x.clock()}
 	if fr.Spec.Action == infrav1alpha1.ActionJumpApproval {
 		run.target = uint64(fr.Spec.Parameters.JumpApproval.TargetCounter) // #nosec G115 -- checked positive by hostsOf
 	}
@@ -525,55 +544,91 @@ func (x *HostActionExecutor) runOf(ctx context.Context, fr *infrav1alpha1.Fencin
 	return run, nil
 }
 
-// openWindows opens the re-key window of every host of a re-enrolment run
-// whose record is written and whose window was not requested yet: the
-// Host's re-key request annotation is set to now (the enrolment controller
-// opens the window from it), and the host is applied. A Host whose
-// annotation already names a time at or after the request's creation had
-// its window requested for this request (or a later one) and is applied
-// without a second window: a restarted run that no longer sees the host's
-// record (behind a checkpoint) writes a record again but never opens a
-// second window. A failure is retried at the next pass. The new enrolment
-// itself is requested and approved as every re-key is.
+// Re-key request freshness, as the enrolment controller judges an
+// annotation value: a time at most hostActionRekeySkew in the future, whose
+// window (hostActionRekeyWindow long) has not passed.
+const (
+	hostActionRekeyWindow = time.Hour
+	hostActionRekeySkew   = 5 * time.Minute
+)
+
+// openWindows requests the re-key window of every host of a re-enrolment
+// run whose record is written, by the exact value its record names (written
+// into the record before the Host is touched). The host is applied (its
+// window requested, not yet re-enrolled) when the enrolment state shows
+// that exact value taken (RekeyTaken), or when the Host's annotation is
+// that value and the value is still fresh; with a fresh value the
+// annotation is set to it. Any other annotation value (one in the future,
+// one already used or expired) proves nothing. A record value that is no
+// longer fresh and was never taken can open no window: the host fails, and
+// a new request is needed. A failure to read or write is retried at the next
+// pass. The new enrolment itself is requested and approved as every re-key
+// is.
 func (x *HostActionExecutor) openWindows(ctx context.Context, run *hostActionRun) {
 	x.mu.Lock()
-	var todo []string
+	type want struct{ name, value string }
+	var todo []want
 	for name, h := range run.hosts {
 		if h.record != nil && !h.windowOpened && h.step == infrav1alpha1.HostStepPending {
-			todo = append(todo, name)
+			todo = append(todo, want{name, h.record.HostAction.RekeyRequest})
 		}
 	}
 	x.mu.Unlock()
-	sort.Strings(todo)
-	for _, name := range todo {
-		host := &infrav1beta1.Host{}
-		if err := x.Client.Get(ctx, types.NamespacedName{Namespace: run.provider.Namespace, Name: name}, host); err != nil {
-			continue
-		}
-		reason := "the re-key window is requested; the host is enrolled again through a HostEnrolmentRequest"
-		if at, err := time.Parse(time.RFC3339, host.Annotations[infrav1beta1.HostRekeyRequestAnnotation]); err == nil &&
-			!at.Before(run.created.Truncate(time.Second)) && !mutationOff(guardHostActionReenrolWindowOnce) {
-			reason = "the re-key window was requested for this request already"
-		} else {
-			if host.Annotations == nil {
-				host.Annotations = map[string]string{}
+	sort.Slice(todo, func(i, j int) bool { return todo[i].name < todo[j].name })
+	now := x.clock()
+	for _, w := range todo {
+		apply := func(reason string, final bool) {
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			h := run.hosts[w.name]
+			if final {
+				h.step, h.final, h.reason = infrav1alpha1.HostStepFailed, true, reason
+				return
 			}
-			host.Annotations[infrav1beta1.HostRekeyRequestAnnotation] = x.clock().UTC().Truncate(time.Second).Format(time.RFC3339)
-			if err := x.Client.Update(ctx, host); err != nil {
+			h.windowOpened, h.step, h.reason = true, infrav1alpha1.HostStepApplied, reason
+		}
+		if x.RekeyTaken != nil {
+			taken, err := x.RekeyTaken(ctx, run.provider.Namespace, w.name, w.value)
+			if err != nil {
+				continue
+			}
+			if taken {
+				apply("the enrolment controller took the re-key request; the host is enrolled again through a HostEnrolmentRequest", false)
 				continue
 			}
 		}
-		x.mu.Lock()
-		h := run.hosts[name]
-		h.windowOpened, h.step, h.reason = true, infrav1alpha1.HostStepApplied, reason
-		x.mu.Unlock()
+		at, err := time.Parse(time.RFC3339, w.value)
+		fresh := err == nil && !at.After(now.Add(hostActionRekeySkew)) && now.Before(at.Add(hostActionRekeyWindow))
+		if !fresh && !mutationOff(guardHostActionReenrolExactValue) {
+			apply("the record's re-key request time passed before the window was taken; file a new request", true)
+			continue
+		}
+		host := &infrav1beta1.Host{}
+		if err := x.Client.Get(ctx, types.NamespacedName{Namespace: run.provider.Namespace, Name: w.name}, host); err != nil {
+			continue
+		}
+		cur := host.Annotations[infrav1beta1.HostRekeyRequestAnnotation]
+		if cur != "" && (cur == w.value || mutationOff(guardHostActionReenrolExactValue)) {
+			apply("the re-key window is requested; the host is enrolled again through a HostEnrolmentRequest", false)
+			continue
+		}
+		if host.Annotations == nil {
+			host.Annotations = map[string]string{}
+		}
+		host.Annotations[infrav1beta1.HostRekeyRequestAnnotation] = w.value
+		if err := x.Client.Update(ctx, host); err != nil {
+			continue
+		}
+		apply("the re-key window is requested; the host is enrolled again through a HostEnrolmentRequest", false)
 	}
 }
 
 // status is the request's status from the run's hosts: Executing while a
 // host is pending (and the request's notAfter has not passed), then
-// Completed when every host is applied, Failed otherwise.
-func (p *hostActionPass) status(run *hostActionRun) RecoveryEvaluation {
+// Completed when every host is applied, Failed otherwise. The end is
+// recorded in the authority log (the finished record) before the status
+// says so; until it lands the request stays Executing.
+func (p *hostActionPass) status(ctx context.Context, run *hostActionRun) RecoveryEvaluation {
 	x := p.x
 	now := x.clock()
 	x.mu.Lock()
@@ -610,12 +665,17 @@ func (p *hostActionPass) status(run *hostActionRun) RecoveryEvaluation {
 			msg += fmt.Sprintf(" (the fence's counter floor is %d)", run.fence)
 		}
 		return p.out(infrav1alpha1.PhaseExecuting, metav1.ConditionFalse, ReasonHostActionsPending, msg, hostActionRequeue)
-	case failed > 0:
-		x.forget(run.uid)
+	}
+	if !mutationOff(guardHostActionFinishedRecorded) {
+		if _, err := x.Authority.FinishHostAction(ctx, run.provider.UID, run.uid, run.digest, run.action, failed == 0); err != nil {
+			return p.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("record the request's end in the authority log: %w", err))
+		}
+	}
+	x.forget(run.uid)
+	if failed > 0 {
 		return p.out(infrav1alpha1.PhaseFailed, metav1.ConditionFalse, ReasonHostActionFailed,
 			fmt.Sprintf("the action failed on %d of %d hosts; see status.hosts", failed, len(names)), 0)
 	}
-	x.forget(run.uid)
 	return p.out(infrav1alpha1.PhaseCompleted, metav1.ConditionTrue, ReasonCompleted,
 		fmt.Sprintf("the action took effect on every host (%d)", len(names)), 0)
 }
@@ -733,6 +793,9 @@ func (x *HostActionExecutor) ensureRecord(ctx context.Context, run *hostActionRu
 	}
 	if run.action == HostActionFence {
 		ha.Counter = fence
+	}
+	if run.action == HostActionReenrol {
+		ha.RekeyRequest = x.clock().UTC().Truncate(time.Second).Format(time.RFC3339)
 	}
 	rec, err := x.Authority.AppendHostAction(ctx, run.provider.UID, LogRecord{HostID: host,
 		EnrolmentID: hex.EncodeToString(v.EnrolmentID), HostAction: ha})

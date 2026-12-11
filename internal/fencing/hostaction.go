@@ -29,15 +29,20 @@ import (
 // a request before its consumption is in the log.
 var ErrRequestNotConsumed = errors.New("the recovery request is not consumed in the authority log")
 
+// ErrHostActionFinished reports a host action record for a request the log
+// records as finished: nothing more is done for it.
+var ErrHostActionFinished = errors.New("the log records the host action request as finished")
+
 // AppendHostAction appends the host action record rec (its HostID,
 // EnrolmentID and HostAction set) to providerUID's authority log after the
 // head, the log first, then raises the floor record's applied position as a
 // consumed request record does. The request must be consumed in the log
 // already (ErrRequestNotConsumed otherwise). A host action record of the
-// same request and host already among the records read from the newest
-// checkpoint is returned as it is, whatever it names: the record written
-// first is the one the action follows. It fails closed as ConsumeRequest
-// does and needs a current term.
+// same request and host already in the log (among the records read from the
+// newest checkpoint, or carried by it) is returned as it is, whatever it
+// names: the record written first is the one the action follows. A request
+// the log records as finished takes no record (ErrHostActionFinished). It
+// fails closed as ConsumeRequest does and needs a current term.
 func (a *Authority) AppendHostAction(ctx context.Context, providerUID string, rec LogRecord) (LogRecord, error) {
 	rec.Kind = LogRecordHostAction
 	if err := checkHostAction(rec); err != nil {
@@ -51,6 +56,9 @@ func (a *Authority) AppendHostAction(ctx context.Context, providerUID string, re
 		if existing := hostActionIn(v.recs, h.RequestUID, rec.HostID); existing != nil && !mutationOff(guardHostActionOnce) {
 			return nil, existing, nil
 		}
+		if _, done := finishedIn(v.recs, h.RequestUID); done && !mutationOff(guardHostActionFinishedRecorded) {
+			return nil, nil, fmt.Errorf("append host action for request %s: %w", h.RequestUID, ErrHostActionFinished)
+		}
 		out := LogRecord{Kind: LogRecordHostAction, HostID: rec.HostID, EnrolmentID: rec.EnrolmentID, HostAction: &h}
 		return &out, nil, nil
 	})
@@ -61,19 +69,84 @@ func (a *Authority) AppendHostAction(ctx context.Context, providerUID string, re
 func hostActionIn(recs []LogRecord, requestUID, host string) *LogRecord {
 	for i := range recs {
 		r := recs[i]
-		if r.Kind == LogRecordHostAction && r.HostAction != nil && r.HostAction.RequestUID == requestUID && r.HostID == host {
+		if r.Kind == LogRecordCheckpoint && r.Checkpoint != nil {
+			for _, s := range r.Checkpoint.HostActions {
+				if s.HostAction.RequestUID == requestUID && s.HostID == host {
+					out := s.record()
+					return &out
+				}
+			}
+		}
+		if r.Kind == LogRecordHostAction && r.HostAction != nil && r.HostAction.RequestUID == requestUID && r.HostID == host &&
+			host != "" {
 			return &r
 		}
 	}
 	return nil
 }
 
+// finishedIn reports whether recs (from the newest checkpoint on) record
+// request requestUID's host actions as finished, and then whether they
+// completed.
+func finishedIn(recs []LogRecord, requestUID string) (completed, finished bool) {
+	for _, r := range recs {
+		switch {
+		case r.Kind == LogRecordCheckpoint && r.Checkpoint != nil:
+			for _, f := range r.Checkpoint.FinishedHostActions {
+				if f.RequestUID == requestUID {
+					return f.Completed, true
+				}
+			}
+		case r.Kind == LogRecordHostAction && r.HostAction != nil && r.HostID == "" && r.HostAction.Finished &&
+			r.HostAction.RequestUID == requestUID:
+			return r.HostAction.Completed, true
+		}
+	}
+	return false, false
+}
+
+// HostActionFinished reports whether providerUID's log records request
+// requestUID's host actions as finished, and then whether they completed. It
+// fails closed as RecoveryHistory does.
+func (a *Authority) HostActionFinished(ctx context.Context, providerUID, requestUID string) (completed, finished bool, err error) {
+	mu := a.lockProvider(providerUID)
+	defer mu.Unlock()
+	v, err := a.readHistory(ctx, providerUID)
+	if err != nil {
+		return false, false, err
+	}
+	completed, finished = finishedIn(v.recs, requestUID)
+	return completed, finished, nil
+}
+
+// FinishHostAction appends the finished record of request requestUID (a
+// Provider-level host action record naming the outcome) to providerUID's
+// log, the log first as AppendHostAction does: from then on nothing more is
+// done for the request, and checkpoints carry only that it finished. A
+// finished record already in the log is returned as it is.
+func (a *Authority) FinishHostAction(ctx context.Context, providerUID, requestUID, specDigest, action string, completed bool) (LogRecord,
+	error) {
+	h := HostActionRecord{Action: action, RequestUID: requestUID, SpecDigest: specDigest, Finished: true, Completed: completed}
+	if err := checkHostAction(LogRecord{HostAction: &h}); err != nil {
+		return LogRecord{}, fmt.Errorf("finish host action: %w", err)
+	}
+	return a.appendLogRecord(ctx, providerUID, true, func(v view, hist RecoveryHistory) (*LogRecord, *LogRecord, error) {
+		if !hist.Consumed[requestUID] {
+			return nil, nil, fmt.Errorf("finish host action for request %s: %w", requestUID, ErrRequestNotConsumed)
+		}
+		if c, done := finishedIn(v.recs, requestUID); done {
+			hh := h
+			hh.Completed = c
+			return nil, &LogRecord{Kind: LogRecordHostAction, HostAction: &hh}, nil
+		}
+		return &LogRecord{Kind: LogRecordHostAction, HostAction: &h}, nil, nil
+	})
+}
+
 // HostActionRecords returns the per-host host action records of request
 // requestUID in providerUID's authority log (from the newest checkpoint on),
-// by host: the first one of each host. Records before the newest checkpoint
-// are not returned: what a restarted run needs from them is carried another
-// way (a fence's floor by the checkpoint, a re-key window by the Host, and a
-// quarantine or jump approval by the host's own journal of the request). It fails closed as RecoveryHistory does.
+// by host: the first one of each host, whether it lies after the newest
+// checkpoint or the checkpoint carries it. It fails closed as RecoveryHistory does.
 func (a *Authority) HostActionRecords(ctx context.Context, providerUID, requestUID string) (map[string]LogRecord, error) {
 	mu := a.lockProvider(providerUID)
 	defer mu.Unlock()
@@ -83,6 +156,13 @@ func (a *Authority) HostActionRecords(ctx context.Context, providerUID, requestU
 	}
 	out := map[string]LogRecord{}
 	for _, r := range v.recs {
+		if r.Kind == LogRecordCheckpoint && r.Checkpoint != nil {
+			for _, s := range r.Checkpoint.HostActions {
+				if _, ok := out[s.HostID]; !ok && s.HostAction.RequestUID == requestUID {
+					out[s.HostID] = s.record()
+				}
+			}
+		}
 		if r.Kind != LogRecordHostAction || r.HostAction == nil || r.HostAction.RequestUID != requestUID || r.HostID == "" {
 			continue
 		}
@@ -192,6 +272,9 @@ func (a *Authority) AcquireFence(ctx context.Context, providerUID, requestUID, s
 	}
 	if !historyOf(v.recs).Consumed[requestUID] && !mutationOff(guardHostActionAfterConsumed) {
 		return 0, fmt.Errorf("fence for request %s: %w", requestUID, ErrRequestNotConsumed)
+	}
+	if _, done := finishedIn(v.recs, requestUID); done && !mutationOff(guardHostActionFinishedRecorded) {
+		return 0, fmt.Errorf("fence for request %s: %w", requestUID, ErrHostActionFinished)
 	}
 	floor, ok := fenceFloorIn(v.recs, requestUID)
 	if !ok {

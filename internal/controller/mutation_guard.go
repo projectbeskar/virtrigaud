@@ -210,6 +210,10 @@ const (
 	// guardHostActionAgentUnsupported: an agent that does not serve
 	// administrative grants is reported as such, and retried.
 	guardHostActionAgentUnsupported mutationGuard = "host-action-agent-unsupported"
+	// guardHostActionJumpUsed: a jump approval the host refuses as a
+	// request it journalled counts as applied only once the host activated
+	// at or above its target.
+	guardHostActionJumpUsed mutationGuard = "host-action-jump-used"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -226,6 +230,6 @@ func mutationGuards() []mutationGuard {
 		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale, guardRetireAfterCeremony,
 		guardCeremonyRetiresEnrolments, guardGenerationRecordAttached, guardGenerationObserved, guardGenerationAttestFirst,
 		guardGenerationAgentUnsupported, guardHostActionActivatedScoped, guardHostActionJudgeAction, guardHostActionFencingOnly,
-		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported,
+		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported, guardHostActionJumpUsed,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
 }

@@ -814,6 +814,12 @@ func main() {
 		// re-enrolment) are carried out by the host action executor; the
 		// host attestation driver hands it every verified answer.
 		hostActions := newHostActionExecutor(mgr.GetClient(), authority, authorityLog)
+		if hostActions != nil && hostEnrolment != nil {
+			reader, cfg := mgr.GetAPIReader(), hostEnrolment
+			hostActions.RekeyTaken = func(ctx context.Context, namespace, name, value string) (bool, error) {
+				return controller.HostRekeyTaken(ctx, reader, cfg, namespace, name, value)
+			}
+		}
 		if hostActions != nil && hostAnswers != nil {
 			hostAnswers.HostActions = hostActions
 		}

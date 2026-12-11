@@ -110,6 +110,14 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 	consumed := map[string]bool{}
 	certified := map[uint64]IssuerCertification{}
 	fences := map[string]uint64{}
+	hostActions := map[[2]string]HostActionSummary{}
+	finished := map[string]bool{}
+	noteHostAction := func(s HostActionSummary) {
+		k := [2]string{s.HostAction.RequestUID, s.HostID}
+		if _, ok := hostActions[k]; !ok {
+			hostActions[k] = s
+		}
+	}
 	for _, r := range recs {
 		cp.HighestGeneration = max(cp.HighestGeneration, r.Generation)
 		switch r.Kind {
@@ -137,12 +145,31 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 						}
 					}
 				}
+				if !mutationOff(guardHostActionsCarried) {
+					for _, s := range c.HostActions {
+						noteHostAction(s)
+					}
+				}
+				for _, f := range c.FinishedHostActions {
+					if _, ok := finished[f.RequestUID]; !ok {
+						finished[f.RequestUID] = f.Completed
+					}
+				}
 			}
 		case LogRecordHostAction:
-			if h := r.HostAction; h != nil && r.HostID == "" && h.Action == HostActionFence {
+			h := r.HostAction
+			switch {
+			case h == nil:
+			case r.HostID == "" && h.Finished:
+				if _, ok := finished[h.RequestUID]; !ok {
+					finished[h.RequestUID] = h.Completed
+				}
+			case r.HostID == "" && h.Action == HostActionFence:
 				if _, ok := fences[h.RequestUID]; !ok {
 					fences[h.RequestUID] = h.Counter
 				}
+			case r.HostID != "":
+				noteHostAction(HostActionSummary{Position: r.Position, HostID: r.HostID, EnrolmentID: r.EnrolmentID, HostAction: *h})
 			}
 		case LogRecordReserve:
 			cp.HighestCounter = max(cp.HighestCounter, r.Counter)
@@ -197,10 +224,32 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 		cp.CertifiedIssuers = append(cp.CertifiedIssuers, ic)
 	}
 	slices.SortFunc(cp.CertifiedIssuers, func(a, b IssuerCertification) int { return cmp.Compare(a.Generation, b.Generation) })
+	// A finished request needs neither its fence floor nor its per-host
+	// records any more: only that it finished, and how, is carried.
+	prune := !mutationOff(guardHostActionsPruned)
 	for u, c := range fences {
+		if _, done := finished[u]; done && prune {
+			continue
+		}
 		cp.FenceFloors = append(cp.FenceFloors, FenceFloor{RequestUID: u, Counter: c})
 	}
 	slices.SortFunc(cp.FenceFloors, func(a, b FenceFloor) int { return cmp.Compare(a.RequestUID, b.RequestUID) })
+	for _, s := range hostActions {
+		if _, done := finished[s.HostAction.RequestUID]; done && prune {
+			continue
+		}
+		cp.HostActions = append(cp.HostActions, s)
+	}
+	slices.SortFunc(cp.HostActions, func(a, b HostActionSummary) int {
+		if c := cmp.Compare(a.HostAction.RequestUID, b.HostAction.RequestUID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.HostID, b.HostID)
+	})
+	for u, c := range finished {
+		cp.FinishedHostActions = append(cp.FinishedHostActions, FinishedHostAction{RequestUID: u, Completed: c})
+	}
+	slices.SortFunc(cp.FinishedHostActions, func(a, b FinishedHostAction) int { return cmp.Compare(a.RequestUID, b.RequestUID) })
 	return cp
 }
 

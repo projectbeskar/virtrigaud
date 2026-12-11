@@ -21,11 +21,14 @@ import (
 	"context"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -128,15 +131,27 @@ func (h *HostAnswers) deliverAdmin(ctx context.Context, provider *infravirtrigau
 	if err != nil {
 		return false, false, fmt.Sprintf("the answer to the administrative grant did not verify: %v", err)
 	}
-	return judgeAdminAnswer(a.Action, va.Authority)
+	return judgeAdminAnswer(a.Action, va.Authority, h.hostActivated(provider, hostID, a.EnrolmentID), a.Epoch.Counter)
+}
+
+// hostActivated is the epoch the host activated under enrolment, as this
+// process verified it (zero when not known).
+func (h *HostAnswers) hostActivated(provider *infravirtrigaudiov1beta1.Provider, hostID string, enrolment []byte) operation.Epoch {
+	if fs := h.fencingOf(provider, hostID); bytes.Equal(fs.enrolment, enrolment) {
+		return fs.activated
+	}
+	return operation.Epoch{}
 }
 
 // judgeAdminAnswer judges a verified answer to an administrative grant of
 // action: a quarantine is applied when the host answers QUARANTINED, a jump
-// approval when it answers APPLIED or ALREADY_APPLIED; a refusal the host
-// repeats whenever the grant is sent (another store, a request already
-// used), or a quarantined host asked for a jump approval, is final.
-func judgeAdminAnswer(action string, a *providerv1.AuthorityAnswer) (applied, final bool, reason string) {
+// approval when it answers APPLIED or ALREADY_APPLIED, or REQUEST_CONSUMED
+// once the host activated at or above the approval's counter target (it
+// used the approval); a refusal the host repeats whenever the grant is sent
+// (another store, a request already used), or a quarantined host asked for
+// a jump approval, is final.
+func judgeAdminAnswer(action string, a *providerv1.AuthorityAnswer, activated operation.Epoch, target uint64) (applied, final bool,
+	reason string) {
 	out := a.GetOutcome()
 	switch {
 	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED && action == fencing.HostActionQuarantine:
@@ -155,8 +170,32 @@ func judgeAdminAnswer(action string, a *providerv1.AuthorityAnswer) (applied, fi
 		// executed the grant (an agent applies a journalled quarantine
 		// again and answers QUARANTINED; one that answers this executed it).
 		return true, false, "the host executed the quarantine already"
+	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED && a.GetOutcomeReason() == "REQUEST_CONSUMED" &&
+		action == fencing.HostActionJumpApproval && target != 0 && activated.Counter >= target && !mutationOff(guardHostActionJumpUsed):
+		return true, false, fmt.Sprintf("the host used the jump approval (activated epoch counter %d)", activated.Counter)
 	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED:
 		return false, finalAdminRefusals[a.GetOutcomeReason()], fmt.Sprintf("the host refused (%s)", a.GetOutcomeReason())
 	}
 	return false, false, fmt.Sprintf("the host answered %s (%s)", out, a.GetOutcomeReason())
+}
+
+// HostRekeyTaken reports whether the enrolment state of Host
+// namespace/name (its pins Secret, which only the manager writes) took the
+// exact re-key request value: the open window's value, or the last value it
+// used or refused. The host action executor judges a re-enrolment's window
+// requested only by that, or by a fresh annotation of that very value.
+func HostRekeyTaken(ctx context.Context, c client.Reader, cfg *HostEnrolmentConfig, namespace, name, value string) (bool, error) {
+	if cfg == nil {
+		return false, nil
+	}
+	host := &infravirtrigaudiov1beta1.Host{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, host); err != nil {
+		return false, err
+	}
+	l, err := loadHostEnrolment(ctx, c, cfg, host)
+	if err != nil {
+		return false, err
+	}
+	st := l.state
+	return value != "" && ((st.Rekey != nil && st.Rekey.Value == value) || st.LastRekeyRequest == value), nil
 }

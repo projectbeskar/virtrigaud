@@ -292,8 +292,15 @@ type LogCheckpoint struct {
 	// every older incarnation, one per generation, ascending.
 	CertifiedIssuers []IssuerCertification
 	// FenceFloors are the counter floors of every fence recorded in this and
-	// every older incarnation, one per request, ascending by request uid.
+	// every older incarnation and not finished, one per request, ascending
+	// by request uid.
 	FenceFloors []FenceFloor
+	// HostActions are the first per-host host action record of each host of
+	// every request recorded and not finished, ascending by (request, host).
+	HostActions []HostActionSummary
+	// FinishedHostActions are the host action requests recorded as
+	// finished, ascending by request uid.
+	FinishedHostActions []FinishedHostAction
 }
 
 // FenceFloor is a fence a checkpoint carries forward: its request and its

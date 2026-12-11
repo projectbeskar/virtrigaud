@@ -45,10 +45,6 @@ const (
 	// guardHostActionFenceEpoch: a fenced host is applied only once it
 	// activated the fence's epoch or a later one.
 	guardHostActionFenceEpoch mutationGuard = "fencing-host-action-fence-epoch"
-	// guardHostActionReenrolWindowOnce: a re-key window a Host already shows
-	// as requested at or after the request's creation is not requested
-	// again (after a restart that no longer sees the host's record).
-	guardHostActionReenrolWindowOnce mutationGuard = "fencing-host-action-reenrol-window-once"
 	// guardFenceFloorCarried: a checkpoint carries every fence floor forward.
 	guardFenceFloorCarried mutationGuard = "fencing-fence-floor-carried"
 	// guardFenceOnce: a fence whose counter floor the term's epoch already
@@ -57,6 +53,20 @@ const (
 	// guardFenceFloorBeforeAcquire: a fence's counter floor is recorded
 	// before its forced acquisition.
 	guardFenceFloorBeforeAcquire mutationGuard = "fencing-fence-floor-before-acquire"
+	// guardHostActionsCarried: a checkpoint carries the per-host records of
+	// every request not finished.
+	guardHostActionsCarried mutationGuard = "fencing-host-actions-carried"
+	// guardHostActionsPruned: a checkpoint drops a finished request's fence
+	// floor and per-host records.
+	guardHostActionsPruned mutationGuard = "fencing-host-actions-pruned"
+	// guardHostActionFinishedRecorded: a request's end is recorded in the
+	// log before its status says so, and a request the log records as
+	// finished is never acted on again.
+	guardHostActionFinishedRecorded mutationGuard = "fencing-host-action-finished-recorded"
+	// guardHostActionReenrolExactValue: a re-enrolled host is applied only
+	// when its record's exact re-key request value was taken by the
+	// enrolment state, or is the Host's annotation and still fresh.
+	guardHostActionReenrolExactValue mutationGuard = "fencing-host-action-reenrol-exact-value"
 	// guardHostActionRefusalFinal: a refusal the host will repeat fails the
 	// host for good instead of being retried until notAfter.
 	guardHostActionRefusalFinal mutationGuard = "fencing-host-action-refusal-final"
@@ -66,6 +76,7 @@ const (
 func hostActionMutationGuards() []mutationGuard {
 	return []mutationGuard{guardHostActionAfterConsumed, guardHostActionOnce, guardForceAcquireForgets, guardHostActionConsumedSpec,
 		guardHostActionHostOfProvider, guardHostActionJumpTarget, guardHostActionAPIService, guardHostActionDeadline,
-		guardHostActionFenceEpoch, guardHostActionReenrolWindowOnce, guardHostActionRefusalFinal, guardFenceFloorCarried,
-		guardFenceOnce, guardFenceFloorBeforeAcquire}
+		guardHostActionFenceEpoch, guardHostActionRefusalFinal, guardFenceFloorCarried,
+		guardFenceOnce, guardFenceFloorBeforeAcquire, guardHostActionsCarried, guardHostActionsPruned, guardHostActionFinishedRecorded,
+		guardHostActionReenrolExactValue}
 }

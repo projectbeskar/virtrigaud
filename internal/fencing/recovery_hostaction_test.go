@@ -45,6 +45,8 @@ type hostActionFixture struct {
 	x    *HostActionExecutor
 	mono time.Time
 	now  time.Time
+	// taken are the re-key request values the enrolment state took.
+	taken map[string]bool
 }
 
 // The enrolments and stores of the host action tests.
@@ -68,7 +70,7 @@ func newHostActionFixture(t *testing.T) *hostActionFixture {
 		})
 	})
 	require.NoError(t, hostErr)
-	f := &hostActionFixture{recFixture: newRecFixture(t), mono: time.Now(), now: time.Now()}
+	f := &hostActionFixture{recFixture: newRecFixture(t), mono: time.Now(), now: time.Now(), taken: map[string]bool{}}
 	for name, provider := range map[string]string{"h1": f.provider.Name, "h2": f.provider.Name, "h-other": "elsewhere"} {
 		require.NoError(t, f.cl.Create(context.Background(), &infrav1beta1.Host{ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: name},
 			Spec: infrav1beta1.HostSpec{ProviderRef: infrav1beta1.LocalObjectReference{Name: provider},
@@ -81,7 +83,8 @@ func newHostActionFixture(t *testing.T) *hostActionFixture {
 // restart replaces the executor (a manager restart keeps nothing in memory).
 func (f *hostActionFixture) restart() {
 	f.x = &HostActionExecutor{Authority: f.auth, Records: f.log.log, Client: f.cl,
-		Now: func() time.Time { return f.now }, Monotonic: func() time.Time { return f.mono }}
+		Now: func() time.Time { return f.now }, Monotonic: func() time.Time { return f.mono },
+		RekeyTaken: func(_ context.Context, _, _, value string) (bool, error) { return f.taken[value], nil }}
 	f.r.HostActions = f.x
 }
 
@@ -484,56 +487,209 @@ func TestHostAction_JumpApproval(t *testing.T) {
 	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, execCond(t, req).Message)
 }
 
-// A re-enrolment writes the host's record and then requests its re-key
-// window (the Host's re-key request annotation); the host is applied once
-// the window is requested. After a restart behind a checkpoint, where the
-// host's record is no longer seen, a Host whose window was requested at or
-// after the request's creation is not asked again (guard
-// fencing-host-action-reenrol-window-once).
+// annotation is the Host's re-key request annotation.
+func (f *hostActionFixture) annotation(t *testing.T, name string) string {
+	t.Helper()
+	h := &infrav1beta1.Host{}
+	require.NoError(t, f.cl.Get(context.Background(), client.ObjectKey{Namespace: f.ns, Name: name}, h))
+	return h.Annotations[infrav1beta1.HostRekeyRequestAnnotation]
+}
+
+// setAnnotation sets the Host's re-key request annotation (as an operator
+// could).
+func (f *hostActionFixture) setAnnotation(t *testing.T, name, value string) {
+	t.Helper()
+	h := &infrav1beta1.Host{}
+	require.NoError(t, f.cl.Get(context.Background(), client.ObjectKey{Namespace: f.ns, Name: name}, h))
+	h.Annotations = map[string]string{infrav1beta1.HostRekeyRequestAnnotation: value}
+	require.NoError(t, f.cl.Update(context.Background(), h))
+}
+
+// A re-enrolment's record names the exact re-key request value, written
+// before the Host is touched; the window is requested by setting the Host's
+// annotation to that value, and the host is applied (window requested, not
+// re-enrolled). Another annotation value proves nothing (guard
+// fencing-host-action-reenrol-exact-value): a forged far-future value and a
+// stale value already used are overwritten. A restart behind a checkpoint
+// reuses the carried record's value: no other window is requested.
 func TestHostAction_Reenrol(t *testing.T) {
 	ctx := context.Background()
 	f := newHostActionFixture(t)
 	uid := string(f.provider.UID)
-	req := f.fileApproved("reenrol", infrav1alpha1.ActionReenrol, []string{"h1"}, nil)
+	value := f.now.UTC().Truncate(time.Second).Format(time.RFC3339)
+	f.setAnnotation(t, "h1", f.now.Add(240*time.Hour).UTC().Format(time.RFC3339))
+	stale := f.now.Add(-3 * time.Hour).UTC().Format(time.RFC3339)
+	f.taken[stale] = true
+	f.setAnnotation(t, "h2", stale)
+	req := f.fileApproved("reenrol", infrav1alpha1.ActionReenrol, []string{"h1", "h2"}, nil)
 	f.reconcile(req)
 	f.settle()
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, execCond(t, req).Message)
-	host := &infrav1beta1.Host{}
-	require.NoError(t, f.cl.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "h1"}, host))
-	assert.Empty(t, host.Annotations[infrav1beta1.HostRekeyRequestAnnotation], "no window before the host's record")
+	assert.NotEqual(t, value, f.annotation(t, "h1"), "no window before the host's record")
 
 	f.x.Observe(ctx, uid, "h1", haView(haEnrolment, haStore))
+	recs, err := f.auth.HostActionRecords(ctx, uid, string(req.UID))
+	require.NoError(t, err)
+	assert.Equal(t, value, recs["h1"].HostAction.RekeyRequest, "the record names the exact value")
 	req = f.reconcile(req)
-	require.NoError(t, f.cl.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "h1"}, host))
-	opened := f.now.UTC().Truncate(time.Second).Format(time.RFC3339)
-	assert.Equal(t, opened, host.Annotations[infrav1beta1.HostRekeyRequestAnnotation])
-	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
+	assert.Equal(t, value, f.annotation(t, "h1"), "a forged far-future value is overwritten")
+	assert.Equal(t, infrav1alpha1.HostStepApplied, hostStep(req, "h1"))
+	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, "h2 has no record yet")
 
-	// Another request whose run requested the window and stopped; restarted
-	// behind a checkpoint (its host's record is no longer seen), half an
-	// hour later: no second window.
-	again := f.fileApproved("reenrol-again", infrav1alpha1.ActionReenrol, []string{"h2"}, nil)
-	f.reconcile(again)
-	f.settle()
-	again = f.reconcile(again)
-	require.Equal(t, infrav1alpha1.PhaseExecuting, again.Status.Phase, execCond(t, again).Message)
+	// h2's record is written, then a checkpoint, then a restart: the
+	// carried record's value is the one requested.
 	f.x.Observe(ctx, uid, "h2", haView(haEnrolment2, haStore2))
 	checkpointNow(t, f)
-	h2 := &infrav1beta1.Host{}
-	require.NoError(t, f.cl.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "h2"}, h2))
-	// The run requested the window, then stopped before it saw it.
-	requested := time.Now().UTC().Format(time.RFC3339)
-	h2.Annotations = map[string]string{infrav1beta1.HostRekeyRequestAnnotation: requested}
-	require.NoError(t, f.cl.Update(ctx, h2))
 	f.restart()
-	f.now = f.now.Add(30 * time.Minute)
-	again = f.reconcile(again)
+	f.now = f.now.Add(10 * time.Minute)
+	f.x.Observe(ctx, uid, "h2", haView(haEnrolment, haStore))
+	req = f.reconcile(req)
+	assert.Equal(t, value, f.annotation(t, "h2"), "a stale used value is overwritten by the record's")
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
+}
+
+// A record value the enrolment state took applies the host without touching
+// the Host; a record value that is no longer fresh and was never taken can
+// open no window: the host fails and a new request is needed.
+func TestHostAction_ReenrolTakenAndStale(t *testing.T) {
+	ctx := context.Background()
+	f := newHostActionFixture(t)
+	uid := string(f.provider.UID)
+	value := f.now.UTC().Truncate(time.Second).Format(time.RFC3339)
+	req := f.fileApproved("reenrol-ts", infrav1alpha1.ActionReenrol, []string{"h1", "h2"}, nil)
+	f.reconcile(req)
+	f.settle()
+	f.reconcile(req)
+	f.x.Observe(ctx, uid, "h1", haView(haEnrolment, haStore))
 	f.x.Observe(ctx, uid, "h2", haView(haEnrolment2, haStore2))
-	again = f.reconcile(again)
-	require.Equal(t, infrav1alpha1.PhaseCompleted, again.Status.Phase, execCond(t, again).Message)
-	require.NoError(t, f.cl.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "h2"}, h2))
-	assert.Equal(t, requested, h2.Annotations[infrav1beta1.HostRekeyRequestAnnotation], "the window is not requested again")
+	f.taken[value] = true
+	req = f.reconcile(req)
+	assert.Equal(t, infrav1alpha1.HostStepApplied, hostStep(req, "h1"))
+	assert.Empty(t, f.annotation(t, "h1"), "a taken value needs no annotation")
+
+	g := newHostActionFixture(t)
+	req = g.fileApproved("reenrol-stale", infrav1alpha1.ActionReenrol, []string{"h1"}, nil)
+	g.reconcile(req)
+	g.settle()
+	g.reconcile(req)
+	g.x.Observe(ctx, string(g.provider.UID), "h1", haView(haEnrolment, haStore))
+	g.restart()
+	g.now = g.now.Add(2 * time.Hour)
+	g.x.Observe(ctx, string(g.provider.UID), "h1", haView(haEnrolment, haStore))
+	req = g.reconcile(req)
+	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, execCond(t, req).Message)
+	assert.Empty(t, g.annotation(t, "h1"), "a stale value opens no window")
+}
+
+// A quarantined host re-enrolled with a new store while the request still
+// runs, then a checkpoint, then a restart: the checkpoint carries the host's
+// first record (guard fencing-host-actions-carried), so the grant still
+// names the store the request was approved for, which the new store
+// refuses; the new store is never named.
+func TestHostAction_QuarantineAfterReenrolAcrossCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	f := newHostActionFixture(t)
+	uid := string(f.provider.UID)
+	req := f.fileApproved("quarantine-reenrol", infrav1alpha1.ActionQuarantine, []string{"h1"}, nil)
+	f.reconcile(req)
+	f.settle()
+	f.reconcile(req)
+	_, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
+	require.True(t, ok)
+	f.x.Delivered(uid, "h1", false, false, "no signed answer")
+	checkpointNow(t, f)
+	// A second checkpoint carries the record from the first.
+	other := hex.EncodeToString(make([]byte, 32))
+	_, err := f.auth.ConsumeRequest(ctx, uid, ConsumedRequest{RequestUID: "req-other", SpecDigest: other,
+		Approvals: []LogApproval{{ApprovalUID: "req-other", ApprovalDigest: other, IdentityDigest: IdentityDigest(testInstallID, "x", "")},
+			{ApprovalUID: "a", ApprovalDigest: other, IdentityDigest: IdentityDigest(testInstallID, "y", "")}}})
+	require.NoError(t, err)
+	checkpointNow(t, f)
+	f.restart()
+	f.mono = f.mono.Add(hostActionRetryMax)
+	req = f.reconcile(req)
+	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, execCond(t, req).Message)
+	a, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment2, haStore2))
+	require.True(t, ok)
+	assert.Equal(t, haStore, a.StoreID, "the approved store, never the new one")
+	assert.Equal(t, haEnrolment, a.EnrolmentID)
+}
+
+// A finished request: its end is recorded in the log before its status
+// (guard fencing-host-action-finished-recorded); the next checkpoint drops
+// its per-host records and keeps only that it finished (guard
+// fencing-host-actions-pruned); a run that finds it finished in the log,
+// whatever the status says, ends it from the log and acts on no host.
+func TestHostAction_FinishedRecordedAndPruned(t *testing.T) {
+	ctx := context.Background()
+	f := newHostActionFixture(t)
+	uid := string(f.provider.UID)
+	req := f.fileApproved("quarantine-done", infrav1alpha1.ActionQuarantine, []string{"h1"}, nil)
+	f.reconcile(req)
+	f.settle()
+	f.reconcile(req)
+	_, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
+	require.True(t, ok)
+	f.x.Delivered(uid, "h1", true, false, "quarantined")
+	req = f.reconcile(req)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase)
+	completed, finished, err := f.auth.HostActionFinished(ctx, uid, string(req.UID))
+	require.NoError(t, err)
+	require.True(t, finished)
+	assert.True(t, completed)
+
+	checkpointNow(t, f)
+	recs, err := f.log.log.Records(ctx, uid)
+	require.NoError(t, err)
+	cp := recs[0].Checkpoint
+	for _, s := range cp.HostActions {
+		assert.NotEqual(t, string(req.UID), s.HostAction.RequestUID, "a finished request's records are dropped")
+	}
+	assert.Contains(t, cp.FinishedHostActions, FinishedHostAction{RequestUID: string(req.UID), Completed: true})
+
+	// A status that says otherwise (a write that never landed) is not
+	// believed: the run ends the request from the log.
+	req = f.get(req)
+	req.Status.Phase = infrav1alpha1.PhaseExecuting
+	require.NoError(t, f.cl.Status().Update(ctx, req))
+	f.restart()
+	req = f.reconcile(req)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
+	assert.False(t, f.x.Pending(uid, "h1"))
+	_, err = f.auth.AppendHostAction(ctx, uid, LogRecord{HostID: "h2", EnrolmentID: hex.EncodeToString(haEnrolment),
+		HostAction: &HostActionRecord{Action: HostActionQuarantine, RequestUID: string(req.UID), SpecDigest: req.Status.SpecDigest,
+			StoreID: hex.EncodeToString(haStore)}})
+	require.ErrorIs(t, err, ErrHostActionFinished)
+}
+
+// A jump approval re-sent after a restart (the host used it, the first
+// answer was lost) ends Completed once the answer counts.
+func TestHostAction_JumpResentAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	f := newHostActionFixture(t)
+	uid := string(f.provider.UID)
+	te, _, ok := f.auth.TermEpoch(uid)
+	require.True(t, ok)
+	req := f.fileApproved("jump-resent", infrav1alpha1.ActionJumpApproval, nil, func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Spec.Parameters = &infrav1alpha1.RecoveryParameters{JumpApproval: &infrav1alpha1.JumpApprovalParameters{Host: "h1",
+			TargetCounter: int64(te.Counter)}} // #nosec G115 -- test counters are small
+	})
+	f.reconcile(req)
+	f.settle()
+	f.reconcile(req)
+	first, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
+	require.True(t, ok)
+	f.x.Delivered(uid, "h1", false, false, "no signed answer")
+	f.restart()
+	f.mono = f.mono.Add(hostActionRetryMax)
+	f.reconcile(req)
+	again, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
+	require.True(t, ok)
+	assert.Equal(t, first.Record, again.Record, "the same record is sent again")
+	f.x.Delivered(uid, "h1", true, false, "the host used the jump approval")
+	req = f.reconcile(req)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
 }
 
 // A request the log consumed with another spec digest is never executed
@@ -621,7 +777,7 @@ func TestHostActionRecord_Shape(t *testing.T) {
 		"quarantine": {Action: HostActionQuarantine, StoreID: store},
 		"jump":       {Action: HostActionJumpApproval, StoreID: store, TargetCounter: 9},
 		"fence":      {Action: HostActionFence, Counter: 7},
-		"reenrol":    {Action: HostActionReenrol},
+		"reenrol":    {Action: HostActionReenrol, RekeyRequest: "2026-12-14T09:00:00Z"},
 	}
 	prev := make([]byte, 32)
 	for name, h := range good {
@@ -643,21 +799,25 @@ func TestHostActionRecord_Shape(t *testing.T) {
 		"fence without counter":    base(HostActionRecord{Action: HostActionFence}),
 		"jump without target":      base(HostActionRecord{Action: HostActionJumpApproval, StoreID: store}),
 		"target on a quarantine":   base(HostActionRecord{Action: HostActionQuarantine, StoreID: store, TargetCounter: 3}),
-		"counter on a reenrol":     base(HostActionRecord{Action: HostActionReenrol, Counter: 3}),
+		"counter on a reenrol":     base(HostActionRecord{Action: HostActionReenrol, Counter: 3, RekeyRequest: "2026-12-14T09:00:00Z"}),
+		"reenrol without a value":  base(HostActionRecord{Action: HostActionReenrol}),
+		"reenrol, not a time":      base(HostActionRecord{Action: HostActionReenrol, RekeyRequest: "soon"}),
+		"value on a quarantine":    base(HostActionRecord{Action: HostActionQuarantine, StoreID: store, RekeyRequest: "2026-12-14T09:00:00Z"}),
+		"a finished per-host":      base(HostActionRecord{Action: HostActionQuarantine, StoreID: store, Finished: true}),
 	}
-	noHost := base(HostActionRecord{Action: HostActionReenrol})
+	noHost := base(HostActionRecord{Action: HostActionReenrol, RekeyRequest: "2026-12-14T09:00:00Z"})
 	noHost.HostID = ""
 	bad["no host"] = noHost
-	noEnrol := base(HostActionRecord{Action: HostActionReenrol})
+	noEnrol := base(HostActionRecord{Action: HostActionReenrol, RekeyRequest: "2026-12-14T09:00:00Z"})
 	noEnrol.EnrolmentID = ""
 	bad["no enrolment"] = noEnrol
-	providerReenrol := base(HostActionRecord{Action: HostActionReenrol})
+	providerReenrol := base(HostActionRecord{Action: HostActionReenrol, RekeyRequest: "2026-12-14T09:00:00Z"})
 	providerReenrol.HostID, providerReenrol.EnrolmentID = "", ""
 	bad["a Provider-level record that is not a fence"] = providerReenrol
 	halfFence := base(HostActionRecord{Action: HostActionFence, Counter: 7})
 	halfFence.EnrolmentID = ""
 	bad["a fence naming a host but no enrolment"] = halfFence
-	noReq := base(HostActionRecord{Action: HostActionReenrol})
+	noReq := base(HostActionRecord{Action: HostActionReenrol, RekeyRequest: "2026-12-14T09:00:00Z"})
 	noReq.HostAction.RequestUID = ""
 	bad["no request"] = noReq
 	for name, rec := range bad {

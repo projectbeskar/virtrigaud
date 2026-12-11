@@ -106,9 +106,12 @@ func TestFencingManager_HostActionsHandAnswers(t *testing.T) {
 }
 
 // An administrative answer counts as the effect only for its own action
-// (guard host-action-judge-action); a refusal the host repeats is final,
-// any other is retried.
+// (guard host-action-judge-action); a jump approval the host refuses as
+// used counts once the host activated at or above its target (guard
+// host-action-jump-used); a refusal the host repeats is final, any other is
+// retried.
 func TestFencingManager_HostActionsJudgeAdminAnswer(t *testing.T) {
+	used := operation.Epoch{Counter: 50}
 	ans := func(out providerv1.AuthorityOutcome, reason string) *providerv1.AuthorityAnswer {
 		return &providerv1.AuthorityAnswer{Outcome: out, OutcomeReason: reason}
 	}
@@ -116,6 +119,7 @@ func TestFencingManager_HostActionsJudgeAdminAnswer(t *testing.T) {
 	for name, tc := range map[string]struct {
 		action         string
 		a              *providerv1.AuthorityAnswer
+		activated      operation.Epoch
 		applied, final bool
 	}{
 		"quarantined":              {action: q, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""), applied: true},
@@ -125,13 +129,15 @@ func TestFencingManager_HostActionsJudgeAdminAnswer(t *testing.T) {
 		"jump on a quarantined":    {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""), final: true},
 		"another store":            {action: q, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "PRECONDITION_FAILED"), final: true},
 		"request used":             {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "REQUEST_CONSUMED"), final: true},
+		"jump used":                {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "REQUEST_CONSUMED"), activated: used, applied: true},
+		"jump consumed, below":     {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "REQUEST_CONSUMED"), activated: operation.Epoch{Counter: 49}, final: true},
 		"quarantine executed":      {action: q, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "REQUEST_CONSUMED"), applied: true},
 		"journal full":             {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "REQUEST_JOURNAL_FULL"), final: true},
 		"stale epoch, retried":     {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "STALE_EPOCH")},
 		"not applicable, retried":  {action: q, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, "")},
 		"unspecified, not applied": {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_UNSPECIFIED, "")},
 	} {
-		applied, final, reason := judgeAdminAnswer(tc.action, tc.a)
+		applied, final, reason := judgeAdminAnswer(tc.action, tc.a, tc.activated, used.Counter)
 		assert.Equal(t, tc.applied, applied, name)
 		assert.Equal(t, tc.final, final, name)
 		assert.NotEmpty(t, reason, name)
