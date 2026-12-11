@@ -65,7 +65,24 @@ type walkOpts struct {
 	// when the flags say O_DIRECTORY (RESOLVE_NO_SYMLINKS without
 	// O_NOFOLLOW, as the strict root path is resolved).
 	strict bool
+	// hook, when non-nil, is called at the points of the walk where a
+	// concurrent change can matter: ("step", i) once intermediate component i
+	// is open and checked, ("final", 0) just before the final component is
+	// opened (after the containment check of a create), and ("opened", 0)
+	// right after it is. Only tests set it.
+	hook func(stage string, i int)
 }
+
+// at calls the test hook, if any.
+func (o walkOpts) at(stage string, i int) {
+	if o.hook != nil {
+		o.hook(stage, i)
+	}
+}
+
+// climbSlack is how many ascents beyond the number of path components the
+// containment check allows before it counts the directory as outside.
+const climbSlack = 4
 
 // open resolves rel under dirfd with openat2 (flags and mode are those of the
 // final component, resolve is the restriction set), or, once openat2 has
@@ -103,9 +120,13 @@ const walkResolveMask = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.R
 // results, no lexical check, nothing added. After kernel has answered ENOSYS
 // (and only then; no other error selects the walk) it resolves with the
 // component walk this package uses for its own roots, and remembers that. The
-// walk enforces RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS (required in
-// how.Resolve), RESOLVE_NO_XDEV when how.Resolve has it, and always stays
-// beneath dirfd: it refuses absolute paths, dot-dot, empty components and
+// walk enforces RESOLVE_NO_SYMLINKS (required in how.Resolve; it is the only
+// one of the two symbolic link flags the walk checks for: it opens every
+// component with O_NOFOLLOW, so a magic link is refused whether or not the
+// caller also set RESOLVE_NO_MAGICLINKS, and a caller that did not set it
+// gets that refusal too), RESOLVE_NO_XDEV when how.Resolve has it, and always
+// stays beneath dirfd, which it verifies after the walk like openat2's own
+// final check (see walkOpen): it refuses absolute paths, dot-dot, empty components and
 // NUL bytes before any system call, which is at least as strict as a resolve
 // set without RESOLVE_BENEATH for the clean relative paths such callers
 // pass. The errors are the errnos openat2 returns (ELOOP, EXDEV, ENOTDIR,
@@ -197,7 +218,7 @@ func walkOpen(sys syscalls, dirfd int, rel string, flags int, mode uint32, o wal
 		return -1, err
 	}
 
-	for _, c := range comps[:last] {
+	for i, c := range comps[:last] {
 		nfd, err := retryInt(func() (int, error) {
 			return unix.Openat(cur, c, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		})
@@ -217,9 +238,20 @@ func walkOpen(sys syscalls, dirfd int, rel string, flags int, mode uint32, o wal
 			release()
 		}
 		cur = nfd
+		o.at("step", i)
 	}
 
 	name := comps[last]
+	create := flags&(unix.O_CREAT|unix.O_TMPFILE) != 0
+	checked := cur != dirfd
+	if checked && create && !guard.Off(guard.FsxWalkContainedBeforeCreate) {
+		// Nothing is created in a directory that has been moved out of the
+		// start directory since the walk entered it.
+		if cerr := checkContained(sys, dirfd, cur, len(comps)); cerr != nil {
+			return fail(cerr)
+		}
+	}
+	o.at("final", 0)
 	fflags := flags | unix.O_CLOEXEC
 	if !guard.Off(guard.FsxWalkNoFollowFinal) {
 		fflags |= unix.O_NOFOLLOW
@@ -238,13 +270,25 @@ func walkOpen(sys syscalls, dirfd int, rel string, flags int, mode uint32, o wal
 		}
 		return fail(err)
 	}
-	if o.strict && flags&unix.O_PATH != 0 && !guard.Off(guard.FsxWalkStrictFinalSymlink) && fdIsSymlink(sys, fd) {
+	o.at("opened", 0)
+	if o.strict && flags&unix.O_PATH != 0 && !guard.Off(guard.FsxWalkStrictFinalSymlink) {
 		// An O_PATH open of a symbolic link succeeds; openat2 with
-		// RESOLVE_NO_SYMLINKS and no O_NOFOLLOW refuses it.
-		if !guard.Off(guard.FsxWalkCloseOnError) {
-			_ = unix.Close(fd)
+		// RESOLVE_NO_SYMLINKS and no O_NOFOLLOW refuses it. A descriptor
+		// whose type cannot be read is refused too, never assumed not to be
+		// a link.
+		link, linkErr := fdIsSymlink(sys, fd)
+		if linkErr != nil && guard.Off(guard.FsxWalkStrictStatxFailClosed) {
+			linkErr = nil
 		}
-		return fail(unix.ELOOP)
+		if link || linkErr != nil {
+			if !guard.Off(guard.FsxWalkCloseOnError) {
+				_ = unix.Close(fd)
+			}
+			if linkErr != nil {
+				return fail(linkErr)
+			}
+			return fail(unix.ELOOP)
+		}
 	}
 	if o.xdev && !guard.Off(guard.FsxWalkXdevFinal) {
 		id, idErr := mountID(sys, fd)
@@ -258,10 +302,97 @@ func walkOpen(sys syscalls, dirfd int, rel string, flags int, mode uint32, o wal
 			return fail(idErr)
 		}
 	}
+	if checked && !guard.Off(guard.FsxWalkContained) {
+		// The final check of openat2's RESOLVE_BENEATH (path_is_under): the
+		// directory the final component was opened in is still beneath the
+		// start directory.
+		if cerr := checkContained(sys, dirfd, cur, len(comps)); cerr != nil {
+			_ = unix.Close(fd)
+			if flags&unix.O_CREAT != 0 && flags&unix.O_EXCL != 0 && !guard.Off(guard.FsxWalkUnlinkEscapedCreate) {
+				// The exclusive create made this entry, so it is ours to
+				// take back.
+				_ = sys.unlinkat(cur, name, 0)
+			}
+			return fail(cerr)
+		}
+	}
 	if !guard.Off(guard.FsxWalkCloseIntermediate) {
 		release()
 	}
 	return fd, nil
+}
+
+// dirID is the identity of a directory: its device and inode.
+type dirID struct{ dev, ino uint64 }
+
+// idOf returns the identity of the directory descriptor fd.
+func idOf(sys syscalls, fd int) (dirID, error) {
+	var st unix.Statx_t
+	if err := sys.statx(fd, ".", unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT, unix.STATX_INO, &st); err != nil {
+		return dirID{}, walkStatxError(err)
+	}
+	if st.Mask&unix.STATX_INO == 0 {
+		return dirID{}, fmt.Errorf("%w: the walk needs the inode number from statx: %w", ErrNoOpenat2, unix.ENOSYS)
+	}
+	return dirID{dev: unix.Mkdev(st.Dev_major, st.Dev_minor), ino: st.Ino}, nil
+}
+
+// checkContained returns EXDEV unless the directory descriptor dir is the
+// start directory root or beneath it. It climbs from dir with
+// openat(fd, "..", O_PATH|O_DIRECTORY|O_NOFOLLOW), comparing (device, inode)
+// with root's at each step. It stops with success at root, and with EXDEV at
+// a directory that is its own parent (the top of its filesystem: the walk
+// left root) or after comps+climbSlack ascents (a directory that cannot
+// reach root in that many steps is not beneath it at a depth the path can
+// have). A failure to climb or to identify a directory is an error, never
+// success.
+//
+// The check is a snapshot: a rename completing after it returns is not seen.
+// That is the window openat2's own final check (path_is_under) has too, once
+// the walk it follows has finished.
+func checkContained(sys syscalls, root, dir, comps int) error {
+	want, err := idOf(sys, root)
+	if err != nil {
+		return err
+	}
+	limit := comps + climbSlack
+	cur := dir
+	defer func() {
+		if cur != dir {
+			_ = unix.Close(cur)
+		}
+	}()
+	for i := 0; ; i++ {
+		id, idErr := idOf(sys, cur)
+		if idErr != nil {
+			return idErr
+		}
+		if id == want {
+			return nil
+		}
+		if i >= limit && !guard.Off(guard.FsxWalkClimbBounded) {
+			return unix.EXDEV
+		}
+		up, upErr := retryInt(func() (int, error) {
+			return unix.Openat(cur, "..", unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		})
+		if upErr != nil {
+			return fmt.Errorf("climb to the start directory: %w", upErr)
+		}
+		upID, upIDErr := idOf(sys, up)
+		if upIDErr != nil {
+			_ = unix.Close(up)
+			return upIDErr
+		}
+		if upID == id {
+			_ = unix.Close(up)
+			return unix.EXDEV
+		}
+		if cur != dir {
+			_ = unix.Close(cur)
+		}
+		cur = up
+	}
 }
 
 // checkStep checks the descriptor of an intermediate component: a directory,
@@ -319,13 +450,17 @@ func coveredByOtherMount(sys syscalls, dirfd int, name string, want uint64) bool
 }
 
 // fdIsSymlink reports whether the descriptor is a symbolic link (an O_PATH
-// descriptor of one).
-func fdIsSymlink(sys syscalls, fd int) bool {
+// descriptor of one). When its type cannot be read it returns an error, never
+// false: the caller refuses.
+func fdIsSymlink(sys syscalls, fd int) (bool, error) {
 	var st unix.Statx_t
 	if err := sys.statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_TYPE, &st); err != nil {
-		return false
+		return false, walkStatxError(err)
 	}
-	return st.Mask&unix.STATX_TYPE != 0 && st.Mode&unix.S_IFMT == unix.S_IFLNK
+	if st.Mask&unix.STATX_TYPE == 0 {
+		return false, fmt.Errorf("%w: the walk needs the file type from statx: %w", ErrNoOpenat2, unix.ENOSYS)
+	}
+	return st.Mode&unix.S_IFMT == unix.S_IFLNK, nil
 }
 
 // isSymlink reports whether name under dirfd is a symbolic link (not
