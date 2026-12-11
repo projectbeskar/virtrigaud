@@ -3846,20 +3846,23 @@ workload, with the `cloud-hypervisor` profile
 ([below](#the-cloud-hypervisor-profile-development-builds)). The agent's
 contract, verb by verb, is the GoDoc of `internal/agent/hostsup`.
 
-**VM uids.** `CREATE_LEAF` of a VM leaf (`vms/<vm>`, `[0-9a-z-]{1,128}`)
-binds the VM to one uid of `vmUIDs` and answers it (`vm_uid`): the uid the
-VMM runs as and its primary group, and the uid the VM's disk and seed files
-grant access to. The binding is written to
+**VM uids.** The agent claims each VM's uid (its per-host uid claim) and
+names it in `CREATE_LEAF` of the VM leaf (`vms/<vm>`, `[0-9a-z-]{1,128}`) or
+in the first `SPAWN`. The helper binds it to the leaf only when it lies in
+`vmUIDs`, is bound to no other VM leaf and is run by no process of another
+VM leaf; a leaf already bound accepts only the same uid (`OUT_OF_RANGE`
+outside the range, `TARGET_MISMATCH` otherwise). The VMM runs as that uid
+(also its primary group), and the VM's binding directory and files grant it
+access. The binding is written to
 `/var/lib/virtrigaud-helper-vmm/vm-uids.json` (the unit's state directory,
-root only) and synced before `CREATE_LEAF` answers; a failed write binds
-nothing. It is the same on every `CREATE_LEAF` of the VM and lasts until
-`REMOVE_LEAF` finds the leaf gone (an absent leaf releases it too), so
-neither a helper restart nor a reboot hands a uid that still owns a VM's
-files to another VM. A uid that any process in a VM leaf runs as is never
-bound to another VM, and among the free uids the one released longest ago is
-bound first. A record that names a leaf outside the grammar, a uid outside
-the range or a uid twice is refused whole: every VM verb then answers
-`INTERNAL` until an operator repairs it.
+root only) and synced before the verb answers; a failed write binds nothing
+and starts nothing. It lasts until `REMOVE_LEAF` finds the leaf gone (an
+absent leaf releases it too), so neither a helper restart nor a reboot lets
+a second VM run as a uid that still owns another VM's files. `CREATE_LEAF`
+without a uid leaves the binding as it is and answers it (`vm_uid`, 0 for
+none). A record that names a leaf outside the grammar, a uid outside the
+range or a uid twice is refused whole: every VM verb then answers `INTERNAL`
+until an operator repairs it.
 
 **Leaves.** A VM leaf's `memory.max` and `pids.max` are the request's (the
 configured VM maxima by default, `OUT_OF_RANGE` above them), and its
@@ -3869,8 +3872,8 @@ configured VM maxima by default, `OUT_OF_RANGE` above them), and its
 `CREATE_LEAF` of a populated VM leaf answers `LEAF_BUSY`.
 
 **SPAWN of a VMM.** `SPAWN` with `kind` `LEAF_KIND_VM` names the leaf and the
-VM's uid (`vm_uid`, which must be the bound one: `TARGET_MISMATCH`
-otherwise), carries no reservation and no limits (the leaf's are set), and
+VM's uid (`vm_uid`, bound as above under the VM's lock right before the
+start), carries no reservation and no limits (the leaf's are set), and
 starts the VMM only in a leaf that exists (`LEAF_UNKNOWN` otherwise: it never
 creates one). Only a profile whose uid source is the VM's may run there, and
 a VM's profile never runs in a helper leaf (`BAD_REQUEST`). The launcher
@@ -3878,11 +3881,22 @@ gets `--uid` and `--gid` set to the VM uid and `--sgid` set to `kvmGID`; the
 helper checks that the ready record names that group and the profile's
 asset, and that every thread of the running VMM shows exactly that one
 supplementary group. A VMM must be sampled running: one that exited before
-the sample is `READINESS_FAILED`. Regular-file descriptors must carry exactly
-one named-user access ACL entry, for the VM uid; the API socket descriptor
-must be a listening `AF_UNIX` stream socket. The answer carries the pid, the
-start time, the VM uid and a pidfd. There is no `WAIT`: the helper reaps the
-VMM when it exits and keeps no status; the agent watches its pidfd.
+the sample is `READINESS_FAILED`. The standard output and error may be the
+agent's write-only files as well as pipes (the serial console is a file);
+the binding directory must be on a configured pool and carry exactly one
+named-user access ACL entry, for the VM uid, granting search only; the API
+socket descriptor must be a listening `AF_UNIX` stream socket. The answer
+carries the pid, the start time, the VM uid and a pidfd. There is no `WAIT`:
+the helper reaps the VMM when it exits and keeps no status; the agent
+watches its pidfd.
+
+**A start and the agent's death.** A start whose requester hung up before
+its last check (under the VM's lock) is abandoned: nothing runs and nothing
+is bound. Past that check, the start is in flight: `SCAN_VMM` lists the VM
+with pid 0 until its process is in the leaf, and from then the leaf reads
+populated and every later scan lists the process (a VMM start drops the
+scan's shared result). So an agent that finds a VM by its leaf and the scan
+never reads it as without a VMM while one is being started for it.
 
 **One VMM per VM.** A `SPAWN` while the VM leaf holds a process, or while the
 helper knows the VM's VMM runs (one that left its leaf included), answers
@@ -3929,29 +3943,29 @@ host installs them, root-owned, at
 `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/54.0/cloud-hypervisor` and
 `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd`.
 
-**Descriptors.** 1 the serial console (a write-only pipe the agent reads:
-`--serial tty`), 2 the VMM's log (a write-only pipe), 3 the API socket (a
+**Descriptors.** 0 `/dev/null`, 1 the serial console (the agent's serial
+file or a pipe, write-only: the serial port in Tty mode writes to standard
+output), 2 the VMM's log (a file or pipe, write-only), 3 the API socket (a
 listening `AF_UNIX` stream socket the agent made and bound in its own
-directory: `--api-socket fd=3`, so the VMM never creates, binds or removes a
-socket path), 4 the root disk (raw, read-write; Landlock read and write, no
-truncate), 5 the NoCloud seed (raw, read-only; Landlock read), and 6 the
-firmware, which the launcher opens itself (an asset, below). The VMM
-reopens 4, 5 and 6 through `/proc/self/fd/N`.
+directory, so the VMM never creates, binds or removes a socket path and the
+agent reaches it through its own permissions), 4 the VM's binding directory
+(read-only), and 5 the firmware, which the launcher opens itself (an asset,
+below).
 
-**Arguments.** Two decimal parameters: `vcpus` (1 to 64) and `memory-mib`
-(128 to 1,048,576). The command line is fixed apart from them:
+**Arguments.** The VM is configured through the API (`vm.create`, then
+`vm.boot`): the command line is only
 
 ```text
-cloud-hypervisor --api-socket fd=3 --cpus boot=<vcpus> --memory size=<memory-mib>M
-  --firmware /proc/self/fd/6
-  --disk path=/proc/self/fd/4,image_type=raw,_disable_io_uring=on,_disable_aio=on
-         path=/proc/self/fd/5,readonly=on,image_type=raw,_disable_io_uring=on,_disable_aio=on
-  --rng src=/dev/urandom --serial tty --console off --seccomp true
+cloud-hypervisor --api-socket fd=3
 ```
 
-`image_type=raw` is explicit (v54 refuses a disk without it); the disks use
-synchronous I/O, so the filter denies io_uring and asynchronous I/O and the
-VMM never probes them.
+(Cloud Hypervisor v54.0's argument parser accepts `fd=` beside `path=`).
+The two decimal parameters, `vcpus` (1 to 64) and `memory-mib` (128 to
+1,048,576), size the VMM's limits only; the agent names the same values in
+`vm.create`, with the disks by path inside the binding directory (raw), the
+firmware at its installed path, serial `Tty`, console `Off` and no network
+device. The filter denies io_uring and asynchronous I/O, whose probes fail,
+so the disks fall back to synchronous I/O.
 
 **Limits.** `RLIMIT_FSIZE` 16 TiB (the largest disk offset written),
 `RLIMIT_CORE` 0, `RLIMIT_NPROC` the vCPUs plus 64 (the uid is the VM's
@@ -3960,10 +3974,15 @@ memory, and a lockable budget would let a compromised VMM pin host memory)
 and `RLIMIT_AS` the guest memory plus 4 GiB; no CPU limit. The leaf's
 `memory.max` bounds what is resident.
 
-**Landlock.** Required. Rules on the descriptors, the firmware (read) and
-two paths: `/dev/kvm` (read, write and, on ABI 5 and later, device ioctls)
-and `/dev/urandom` (read, the entropy device). Nothing else on the host can
-be opened.
+**Landlock.** Required. Read and write of existing files beneath the
+binding directory (the VMM opens the disks and the seed by path; their ACL
+entries for the VM uid decide which may be written), read of the firmware
+(the rule is keyed on the file the launcher verified, so `vm.create` must
+name that path), and two paths: `/dev/kvm` (read, write and, on ABI 5 and
+later, device ioctls) and `/dev/urandom` (read, the entropy device). No rule
+lets anything be created, removed, renamed, linked, truncated, listed or
+executed beyond the workload, so the VM uid has no writable location at all
+(no `/tmp`, no `/dev/shm`); nothing else on the host can be opened.
 
 **Seccomp.** The allow-list is derived from Cloud Hypervisor v54.0's own
 per-thread filters (its main, VMM, vCPU, HTTP API, signal and device
@@ -3996,7 +4015,9 @@ descriptors and reported in the ready record), a **supplementary group**
 (`--sgid`, required exactly when the profile names the kvm group, never the
 primary group, set with `setgroups` in step 7 and reported in the ready
 record), **socket descriptors** (checked as listening `AF_UNIX` stream
-sockets in step 0), and argv suffixes and slot-derived rlimits (`(slot <<
+sockets in step 0), **directory descriptors** (read-only, with a Landlock
+rule beneath them that grants reading and writing existing files only), and
+argv suffixes and slot-derived rlimits (`(slot <<
 shift) + value`, which the generator refuses when the largest slot value
 would overflow).
 
@@ -4008,7 +4029,8 @@ asset, the group, the parameters and limits, Landlock, the real filter) up
 to the exec, which the kernel refuses with `ENOEXEC`, and check the
 refusals (a missing or primary group, a group for a profile without one, a
 memory size out of range, a regular file or connected socket as the API
-socket, a tampered, group-writable or missing firmware). They skip on a host
+socket, a regular file as the binding directory, a tampered, group-writable
+or missing firmware). They skip on a host
 without Landlock. Booting a VM is validated separately, under nested KVM.
 
 ### The helper workload runner (development builds)
