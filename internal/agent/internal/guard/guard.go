@@ -1627,6 +1627,8 @@ const (
 	VMMVMLeafCPUMax Name = "vmm-vm-leaf-cpu-max"
 	// ScopeVMsMemoryBudget: vms/ carries the configured memory budget of every VM together as its memory.max.
 	ScopeVMsMemoryBudget Name = "scope-vms-memory-budget"
+	// VMMScanVMMBudgetApart: the VMMs in their leaves have a scan bound of their own; a full VMM list never stops the walk for escapes.
+	VMMScanVMMBudgetApart Name = "vmm-scan-vmm-budget-apart"
 )
 
 // All lists every guard, in a fixed order.
@@ -1824,6 +1826,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
+		VMMScanVMMBudgetApart,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

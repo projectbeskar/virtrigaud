@@ -130,8 +130,11 @@ type ScanResult struct {
 	// Unknown: the scan could not complete; nothing can be concluded.
 	Unknown bool
 	// VMMs are the processes inside VM leaves (cgroup
-	// /vrtg.slice/vrtg-vms.scope/vms/<vm>), for adopting a VMM.
+	// /vrtg.slice/vrtg-vms.scope/vms/<vm>) and the starts in flight (PID
+	// 0), for adopting a VMM.
 	VMMs []ScanEntry
+	// VMMsOverflow: VMMs is incomplete; a VM missing from it is unknown.
+	VMMsOverflow bool
 }
 
 // Scope is the scope role.
@@ -334,7 +337,7 @@ func (c *Client) ScanVMM(ctx context.Context) (ScanResult, error) {
 	if s == nil {
 		return ScanResult{}, fmt.Errorf("scan answer without a result: %w", ErrProtocol)
 	}
-	out := ScanResult{Overflow: s.GetOverflow(), Unknown: s.GetUnknown()}
+	out := ScanResult{Overflow: s.GetOverflow(), Unknown: s.GetUnknown(), VMMsOverflow: s.GetVmmsOverflow()}
 	for _, e := range s.GetEntries() {
 		out.Entries = append(out.Entries, ScanEntry{PID: e.GetPid(), StartTime: e.GetStartTime(), UID: e.GetUid(), Cgroup: e.GetCgroup(), Comm: e.GetComm()})
 	}

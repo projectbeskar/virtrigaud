@@ -1141,3 +1141,23 @@ func TestVMsMemoryBudget(t *testing.T) {
 		t.Fatalf("vms/ memory.max after the repair %s", got)
 	}
 }
+
+// TestScanVMMBudgetApart: a VMM list at its bound marks its own overflow
+// and the walk still reports every escape after it.
+func TestScanVMMBudgetApart(t *testing.T) {
+	h, _ := newVMHarness(t, func(c *config.Config) { c.VMLeaves.MaxVMLeaves = 4 }, nil)
+	for i := 0; i < maxVMMEntries+5; i++ {
+		h.placeVMProcess(fmt.Sprintf("vm-%d", i), 70000+i, h.cfg.VMUIDs.Base+uint32(i)) // #nosec G115 -- a test index
+	}
+	// An escape whose pid sorts after every VMM.
+	st := &procState{uid: fmt.Sprint(h.cfg.VMUIDs.Base + 9999), gid: "1", caps: map[string]string{}, cgroup: "/user.slice",
+		startTime: 9, limits: map[string][2]string{}}
+	h.l.writeProc(99999, st)
+	res := scanProc(h.l.proc, h.cfg, time.Now().Add(time.Minute), time.Now)
+	if !res.GetVmmsOverflow() || len(res.GetVmms()) > maxVMMEntries {
+		t.Fatalf("vmms %d, overflow %v", len(res.GetVmms()), res.GetVmmsOverflow())
+	}
+	if res.GetOverflow() || res.GetUnknown() || len(res.GetEntries()) != 1 || res.GetEntries()[0].GetPid() != 99999 {
+		t.Fatalf("entries %+v overflow %v unknown %v", res.GetEntries(), res.GetOverflow(), res.GetUnknown())
+	}
+}
