@@ -31,6 +31,11 @@ POOL_SIZE=${POOL_SIZE:-24G}
 # needs an ioctl on a readable descriptor): with xfs the VM scope can be
 # created only before the pool is registered.
 POOL_FS=${POOL_FS:-ext4}
+# POOL_QUOTA=yes formats and mounts the pool with project quotas. An ext4
+# pool needs the kernel's quota modules for that (quota_v2, quota_tree),
+# which some cloud kernels leave out; the standard profile does not require
+# quotas, so the default is no.
+POOL_QUOTA=${POOL_QUOTA:-no}
 POOL_IMG=/var/lib/vrtg-lab/$POOL.img
 VG=vrtglab
 VMUID_BASE=${VMUID_BASE:-1000000}
@@ -79,12 +84,14 @@ if ! lvs "$VG/$POOL" >/dev/null 2>&1; then
   vgcreate -q "$VG" "$loop"
   lvcreate -q -y -l 100%FREE -n "$POOL" "$VG"
   case "$POOL_FS" in
-    ext4) mkfs.ext4 -q -O quota,project "/dev/$VG/$POOL" ;;
+    ext4) if [ "$POOL_QUOTA" = yes ]; then mkfs.ext4 -q -O quota,project "/dev/$VG/$POOL"; else mkfs.ext4 -q "/dev/$VG/$POOL"; fi ;;
     xfs) mkfs.xfs -q -m reflink=1 "/dev/$VG/$POOL" ;;
     *) echo "POOL_FS must be ext4 or xfs" >&2; exit 1 ;;
   esac
 fi
 unit=$(systemd-escape -p --suffix=mount "$POOL_MNT")
+opts=nosuid,nodev
+if [ "$POOL_QUOTA" = yes ] || [ "$POOL_FS" = xfs ]; then opts=prjquota,$opts; fi
 install -d -m 0755 /srv/vrtg "$POOL_MNT"
 cat > "/etc/systemd/system/$unit" <<EOF
 [Unit]
@@ -93,7 +100,7 @@ Description=VirtRigaud lab storage pool $POOL
 What=/dev/$VG/$POOL
 Where=$POOL_MNT
 Type=$POOL_FS
-Options=prjquota,nosuid,nodev
+Options=$opts
 EOF
 systemctl daemon-reload
 systemctl start "$unit"
