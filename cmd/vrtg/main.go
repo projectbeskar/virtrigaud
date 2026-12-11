@@ -137,8 +137,8 @@ func newRootCmd() *cobra.Command {
 			Short: "Request a reboot of a virtual machine",
 			Long: "Request a reboot of a virtual machine: sets its spec.rebootRequestedAt to the current time. " +
 				"The operator reboots the VM once for that value if it is On, and records the request as not applied " +
-				"if it is Off or being powered off; see 'vrtg vm describe' and 'vrtg vm events'. What a reboot does "+
-				"depends on the Provider: on libvirt it is a hard reset (the domain is destroyed and started again, "+
+				"if it is Off or being powered off; see 'vrtg vm describe' and 'vrtg vm events'. What a reboot does " +
+				"depends on the Provider: on libvirt it is a hard reset (the domain is destroyed and started again, " +
 				"without a guest shutdown); on vSphere a guest reboot through VMware Tools; on Proxmox the PVE reboot.",
 			Args: cobra.ExactArgs(1),
 			RunE: opts.rebootVM,
