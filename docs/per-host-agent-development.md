@@ -2396,7 +2396,10 @@ type VMM interface {
 
 `VMSpawn` carries the VM UID (the leaf name), the VM's unix uid, its vCPUs
 and memory, the API listener, the firmware, the root disk, the data disks,
-the seed and the serial output file. No VMM implementation is wired
+the seed and the serial output file. An implementation must keep two
+promises: the VMM never calls `listen()` again on the inherited API
+descriptor (nor binds another socket at its path), and the uid it runs the
+VMM under is never the agent's uid. No VMM implementation is wired
 in this build yet: the agent refuses to start the executor
 (`StorageConfigInvalid`) rather than run it without one, and the executor
 refuses every step without one.
@@ -2488,14 +2491,16 @@ a switch between this executor and any other.
 **Mutation guards.** `ch-vmm-required`, `ch-socket-path-checked`,
 `ch-response-bounded`, `ch-launch-refuses-live`,
 `ch-relaunch-kill-confirmed`, `ch-serial-bounded`,
-`ch-uid-claim-exclusive`, `ch-held-boot-unknown`, `ch-api-peer-checked` and
-`ch-firmware-root-owned`, each with a test that fails when it is switched
+`ch-uid-claim-exclusive`, `ch-held-boot-unknown`, `ch-api-peer-checked`,
+`ch-firmware-root-owned`, `ch-reboot-confirms-held` and
+`ch-path-parents-private`, each with a test that fails when it is switched
 off.
 
 **Unconfirmed boots.** While a boot handle of a VM is kept (its lock
 confirmation did not finish, or a failed VMM could not be confirmed gone),
 the inspection of a boot, reboot or wait-running step is unknown, never
-done, even though the VMM runs: the operation ends `OutcomeUnknown` and the
+done, even though the VMM runs, and a reboot of that running VM confirms it
+first or fails: the operation ends `OutcomeUnknown` and the
 binding stays locked. The kill that cleans up a failed launch or boot runs
 even after the step's deadline, bounded by 10 s.
 

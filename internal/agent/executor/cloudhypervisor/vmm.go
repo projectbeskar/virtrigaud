@@ -50,7 +50,10 @@ type VMSpawn struct {
 	// VMUID is the VirtualMachine metadata.uid; it names the VM's leaf.
 	VMUID string
 	// UnixUID is the uid the VMM runs as: the subject of the access
-	// entries of the VM's disks and seed. It is inside the VM uid range.
+	// entries of the VM's disks and seed. It is inside the VM uid range
+	// and is never the agent's uid (the executor refuses a range that
+	// holds it, and the implementation must refuse it too): the agent
+	// trusts an API socket whose listener runs under its own uid.
 	UnixUID uint32
 	// VCPUs and MemoryMiB are the VM's size; an implementation may use
 	// them for the leaf's limits. The VM's configuration itself is the
@@ -61,9 +64,12 @@ type VMSpawn struct {
 	// created, bound at <runtimeDir>/<vm-uid>/api/api.sock (a directory
 	// the agent owns, mode 0700, that the VM uid need not write) and
 	// listens on. The implementation passes it to the VMM
-	// (cloud-hypervisor --api-socket fd=N), must not keep it after Spawn,
-	// and the VMM must not listen() on it again: the agent checks that
-	// every connection's peer is the process that listened (itself).
+	// (cloud-hypervisor --api-socket fd=N) and must not keep it after
+	// Spawn. The VMM must never call listen() on the inherited descriptor
+	// again (nor bind or listen on another socket at the path): the
+	// credentials of a unix stream socket are those of the process that
+	// listened, and the agent refuses every connection whose peer uid is
+	// not its own.
 	APIListener *os.File
 	// Firmware is the firmware file, opened read-only.
 	Firmware string
