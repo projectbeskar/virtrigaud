@@ -53,7 +53,7 @@ Other outcomes:
 | `RebootFailed` | The Provider answered the reboot with an error, or its task failed. Whether the guest rebooted is not known. |
 | `RebootOutcomeUnknown` | The operator cannot tell whether a reboot it recorded was performed. This happens when it restarted after recording the reboot and before it stored the Provider's answer, or when a signed Reboot attempt ended `FailedDirty` or `Superseded`. The reboot is not sent again for that request. |
 | `RebootExpired` | The request was older than the manager's `--reboot-request-max-age` (Helm `manager.rebootRequestMaxAge`, default `15m`; `0` sets no limit) when it would have been acted on: the VM had been waiting (Suspended, Unknown, the source of a migration in progress), or a reboot the Provider did not perform was still being sent again. It is recorded and nothing is rebooted, so a reboot never happens long after it was asked for. |
-| `RebootNotAppliedPredatesVM` | The request is not later than the VirtualMachine's `metadata.creationTimestamp`, so it was made before this VM existed (a manifest applied again with an old value, for example). It is recorded and nothing is rebooted. |
+| `RebootNotAppliedPredatesVM` | The request is not later than the VirtualMachine's `metadata.creationTimestamp` (at whole seconds), so it was made before this VM existed (a manifest applied again with an old value, for example). It is recorded and nothing is rebooted. |
 | `RebootNotAppliedFuture` | The value was more than five minutes ahead of the operator's clock when the operator first saw it. It is recorded as not applied: `status.lastRebootRequestedAt` is set to it, so it never fires when the clock reaches it. A further request is acted on only once it is later than that value. |
 
 A reboot that the Provider proves it did not perform (the request never
@@ -75,6 +75,13 @@ not-applied reason, set `spec.rebootRequestedAt` to the current time.
   is not later than `status.lastRebootRequestedAt`, so it asks for nothing.
 - **Clearing the field** is always allowed and does nothing. A reboot already
   sent is still finished and recorded.
+
+**Precision.** Kubernetes stores these times at whole seconds, and the operator
+compares them at whole seconds: with each other, and with the VM's
+`metadata.creationTimestamp`. A request made in the same second as the one
+before it asks for nothing, and a request made in the same second the
+VirtualMachine was created is recorded as `RebootNotAppliedPredatesVM`. Wait a
+second and ask again (`vrtg vm reboot` warns in both cases).
 
 ## Never twice for one value
 
