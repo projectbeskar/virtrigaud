@@ -1410,6 +1410,46 @@ const (
 	CacheHashBeforeDetach Name = "cache-hash-before-detach"
 )
 
+// The guards of the filesystem primitives' path resolution (development
+// builds only): the lexical refusals shared by both resolvers and the
+// component walk used when openat2 answers ENOSYS.
+const (
+	// FsxRelNotEmpty: an empty relative path is refused before any system call.
+	FsxRelNotEmpty Name = "fsx-rel-not-empty"
+	// FsxRelNotAbsolute: an absolute relative path is refused before any system call.
+	FsxRelNotAbsolute Name = "fsx-rel-not-absolute"
+	// FsxRelNoNUL: a path with a NUL byte is refused before any system call.
+	FsxRelNoNUL Name = "fsx-rel-no-nul"
+	// FsxRelNoDotDot: a path with a dot-dot component is refused before any system call.
+	FsxRelNoDotDot Name = "fsx-rel-no-dot-dot"
+	// FsxRelNoEmptyComponent: a path with an empty component (a double or trailing slash) is refused before any system call.
+	FsxRelNoEmptyComponent Name = "fsx-rel-no-empty-component"
+	// FsxWalkOnlyENOSYS: the component walk replaces openat2 only when openat2 answers ENOSYS, never for another error.
+	FsxWalkOnlyENOSYS Name = "fsx-walk-only-enosys"
+	// FsxWalkSymlinkRefused: the walk refuses a symbolic link at an intermediate component with ELOOP.
+	FsxWalkSymlinkRefused Name = "fsx-walk-symlink-refused"
+	// FsxWalkNoFollowFinal: the walk opens the final component without following a symbolic link.
+	FsxWalkNoFollowFinal Name = "fsx-walk-no-follow-final"
+	// FsxWalkStrictFinalSymlink: the strict-path walk refuses a symbolic link as the final component with ELOOP.
+	FsxWalkStrictFinalSymlink Name = "fsx-walk-strict-final-symlink"
+	// FsxWalkXdevStep: the walk refuses an intermediate component on another mount than the start directory.
+	FsxWalkXdevStep Name = "fsx-walk-xdev-step"
+	// FsxWalkXdevFinal: the walk refuses a final component on another mount than the start directory.
+	FsxWalkXdevFinal Name = "fsx-walk-xdev-final"
+	// FsxWalkXdevExisting: the walk refuses an exclusive create whose name exists as a mount point on another mount.
+	FsxWalkXdevExisting Name = "fsx-walk-xdev-existing"
+	// FsxWalkMountIDRequired: the walk is refused when the kernel does not report mount ids.
+	FsxWalkMountIDRequired Name = "fsx-walk-mount-id-required"
+	// FsxWalkCloseIntermediate: the walk closes each intermediate descriptor once the next is open.
+	FsxWalkCloseIntermediate Name = "fsx-walk-close-intermediate"
+	// FsxWalkCloseOnError: the walk closes its descriptors on every refusal and error.
+	FsxWalkCloseOnError Name = "fsx-walk-close-on-error"
+	// FsxWalkModeChecked: the walk refuses a creation mode that openat2 would refuse.
+	FsxWalkModeChecked Name = "fsx-walk-mode-checked"
+	// FsxOpenat2ResolveSupported: the exported openat2 replacement refuses to walk when the caller's resolve flags are ones the walk cannot enforce.
+	FsxOpenat2ResolveSupported Name = "fsx-openat2-resolve-supported"
+)
+
 // The guards of the VM scope, its leaves and the real fence (development
 // builds only).
 const (
@@ -1750,5 +1790,9 @@ func All() []Name {
 		StorageOnlineGrowPermanentHold, StorageGrowUnenforcedRefused, HelperFSQuotaLive,
 		ConvertVirtualSizeCap, CacheConvertedACLCheck, CacheConvertReservesOutput,
 		ConvertRefusalSoleError, CacheRollForwardRawDigest, CacheHashBeforeDetach,
+		FsxRelNotEmpty, FsxRelNotAbsolute, FsxRelNoNUL, FsxRelNoDotDot, FsxRelNoEmptyComponent,
+		FsxWalkOnlyENOSYS, FsxWalkSymlinkRefused, FsxWalkNoFollowFinal, FsxWalkStrictFinalSymlink,
+		FsxWalkXdevStep, FsxWalkXdevFinal, FsxWalkXdevExisting, FsxWalkMountIDRequired,
+		FsxWalkCloseIntermediate, FsxWalkCloseOnError, FsxWalkModeChecked, FsxOpenat2ResolveSupported,
 	}
 }

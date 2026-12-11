@@ -1181,6 +1181,35 @@ The agent does not start the pool manager or its admin socket yet: that comes
 with the first executor that keeps storage records. Until then the package
 and the `vrtg-agent pool` command exist and are tested on their own.
 
+**Path resolution.** Every path under a pool, and under the agent's state
+directory, is resolved relative to an open directory descriptor with
+`openat2` and the `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`,
+`RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_XDEV` restrictions
+(`internal/agent/storage/fsx`). The packaged unit sets
+`RestrictSUIDSGID=yes`, and systemd implements that with a seccomp filter
+that cannot read the mode inside `openat2`'s argument struct, so it answers
+`ENOSYS` to every `openat2`. When, and only when, `openat2` answers `ENOSYS`,
+`fsx` resolves the same path with an equivalent walk from the same directory
+descriptor, remembered per root. It refuses, before any system call,
+absolute paths, `..`, empty components (a double or trailing slash) and NUL
+bytes. (The helpers' `openat2` calls use the same walk through
+`fsx.NewOpenat2`, a drop-in for `unix.Openat2` that is the kernel call until
+it answers `ENOSYS`; a resolve set the walk cannot enforce, such as
+`RESOLVE_IN_ROOT`, is refused, not weakened.) It then opens each intermediate component with `openat` (`O_PATH`,
+`O_DIRECTORY`, `O_NOFOLLOW`) and checks the new descriptor with `statx`: a
+symbolic link is `ELOOP`, anything but a directory `ENOTDIR`, and a mount id
+other than the start directory's is `EXDEV`. The final component is opened
+with the caller's flags plus `O_NOFOLLOW`, so `O_CREAT|O_EXCL` behaves as
+with `openat2`, and its mount id is checked after the open. Every error and
+sentinel is the one the `openat2` path returns, and every descriptor opened
+on the way is closed on every path. The walk is not a degraded mode: the unit
+keeps `RestrictSUIDSGID=yes` and no setting is relaxed. Any other error from
+`openat2` (`EPERM`, `EINVAL`, `E2BIG`, and so on) is returned as it is and
+never selects the walk. A kernel that reports no mount ids from `statx`
+(before Linux 5.8) cannot enforce the mount rule, so with `openat2` filtered
+the pool is refused with `ErrNoOpenat2` rather than walked without it. The
+`fsx` tests run twice, once per resolver.
+
 **Layout.** Registration creates, on the pool's root (mode `0711`, owned by
 the agent's user):
 
@@ -1209,7 +1238,7 @@ unless:
 
 - the path is a mount point of the root of a filesystem (not a subdirectory,
   not a bind mount of one), resolved with no symbolic link in any component
-  (`openat2` from `/` with `RESOLVE_NO_SYMLINKS`), and the opened root is on
+  (`openat2` from `/` with `RESOLVE_NO_SYMLINKS`, or the equivalent walk when `openat2` is filtered), and the opened root is on
   the device the mount table names and carries `STATX_ATTR_MOUNT_ROOT`
   (`NOT_MOUNTED`);
 - the filesystem is XFS or ext4; btrfs, ZFS, tmpfs, overlay, NFS, CIFS, Ceph
@@ -3215,7 +3244,12 @@ mount id is refused `UNSUPPORTED_HOST` (`probe`). A mismatch is
 
 **Target.** The path is resolved with `openat2` beneath the pool (no
 symbolic or magic links, no mount crossing) to a path-only (`O_PATH`)
-descriptor, which never blocks. `statx` on it must show a directory or a
+descriptor, which never blocks. The helper's unit sets `RestrictSUIDSGID=yes`
+too, so its `openat2` calls (this one and the pool's mount point, resolved
+from `/` with no link in any component) go through `fsx.NewOpenat2`: the
+kernel call while it works, and, after it answers `ENOSYS`, the same
+component walk the agent's storage uses (see Path resolution above), with the
+same refusals and the same errnos. `statx` on it must show a directory or a
 regular file as the request says (a FIFO, a device or a symbolic link is
 refused before anything opens it), the request's device, inode and birth
 time, the agent as owner and, for a file, one link; otherwise

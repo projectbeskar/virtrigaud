@@ -17,11 +17,13 @@ limitations under the License.
 */
 
 // Package fsx holds the filesystem primitives of the agent's local storage:
-// fd-relative path resolution with openat2 (no fallback), verify and mutate
-// on one fd, durable helpers with a sticky fsync-fault latch, statx with a
-// mandatory birth time, extended attributes, exact POSIX ACLs in the
-// agent-owned-file model, a label hook, reflink and sparse copy, OFD byte
-// locks and pins, and a pre-allocated marker write.
+// fd-relative path resolution with openat2, or the equivalent component walk
+// when the kernel call is unavailable under a seccomp filter such as
+// systemd's RestrictSUIDSGID, verify and mutate on one fd, durable helpers
+// with a sticky fsync-fault latch, statx with a mandatory birth time,
+// extended attributes, exact POSIX ACLs in the agent-owned-file model, a
+// label hook, reflink and sparse copy, OFD byte locks and pins, and a
+// pre-allocated marker write.
 //
 // The whole package is part of the development build (virtrigaud_dev): no
 // release binary links it. It is Linux-only; on other platforms OpenRoot

@@ -26,6 +26,8 @@ import (
 	"sync"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 )
 
 // resolveFlags are the openat2 resolution restrictions applied to every
@@ -80,7 +82,10 @@ func realSyscalls() syscalls {
 
 // Root is a directory (a pool root or the agent's state directory) under
 // which every path is resolved with openat2 and the BENEATH, NO_SYMLINKS,
-// NO_MAGICLINKS and NO_XDEV restrictions. There is no fallback resolver.
+// NO_MAGICLINKS and NO_XDEV restrictions, or, when openat2 answers ENOSYS
+// (a seccomp filter such as systemd's RestrictSUIDSGID), with the equivalent
+// component walk (see resolver). No other resolver exists, and no other
+// error from openat2 selects the walk.
 type Root struct {
 	mu    sync.RWMutex
 	fd    int
@@ -88,6 +93,7 @@ type Root struct {
 	latch *Latch
 	trace func(Event)
 	sys   syscalls
+	res   *resolver
 
 	// afterCopyChunk, when non-nil, runs after each chunk CopySparse writes
 	// (a test hook that lets a source change mid-copy).
@@ -96,8 +102,9 @@ type Root struct {
 
 // OpenRoot opens path (the only path-based open of the package) as an
 // O_PATH directory fd, without following a final symlink, and probes that
-// openat2 works. ENOSYS yields ErrNoOpenat2: the pool is refused, never
-// walked by hand.
+// paths can be resolved under it: with openat2, or with the equivalent
+// component walk when openat2 answers ENOSYS. A kernel that can do neither
+// (no mount ids from statx) yields ErrNoOpenat2.
 func OpenRoot(path string, opts Options) (*Root, error) {
 	return openRoot(path, opts, realSyscalls())
 }
@@ -115,7 +122,7 @@ func openRoot(path string, opts Options, sys syscalls) (*Root, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open root %q: %w", path, err)
 	}
-	r := &Root{fd: fd, path: path, latch: opts.Latch, trace: opts.Trace, sys: sys}
+	r := &Root{fd: fd, path: path, latch: opts.Latch, trace: opts.Trace, sys: sys, res: newResolver()}
 	if r.latch == nil {
 		r.latch = NewLatch(nil)
 	}
@@ -130,7 +137,8 @@ func openRoot(path string, opts Options, sys syscalls) (*Root, error) {
 
 // openStrict opens the absolute, clean path as an O_PATH directory with
 // openat2 from "/", refusing a symbolic link (or magic link) anywhere in it.
-// ENOSYS is ErrNoOpenat2.
+// When openat2 answers ENOSYS the same restrictions are enforced by the
+// component walk.
 func openStrict(path string, sys syscalls) (int, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return -1, fmt.Errorf("%w: %q is not a clean absolute path", ErrEscape, path)
@@ -146,11 +154,12 @@ func openStrict(path string, sys syscalls) (int, error) {
 	if rel == "" {
 		rel = "."
 	}
-	how := unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS}
-	fd, err := retryInt(func() (int, error) { return sys.openat2(slash, rel, &how) })
+	flags := unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC
+	fd, err := newResolver().open(sys, slash, rel, flags, 0, unix.RESOLVE_NO_SYMLINKS|unix.RESOLVE_NO_MAGICLINKS,
+		func() (int, error) { return walkOpen(sys, slash, rel, flags, 0, walkOpts{strict: true}) })
 	switch {
-	case errors.Is(err, unix.ENOSYS):
-		return -1, ErrNoOpenat2
+	case errors.Is(err, ErrNoOpenat2):
+		return -1, err
 	case errors.Is(err, unix.ELOOP):
 		return -1, fmt.Errorf("%w: a component of %q is a symbolic link: %w", ErrEscape, path, err)
 	}
@@ -252,17 +261,25 @@ func (r *Root) note(op, rel string) {
 }
 
 // checkRel refuses paths that cannot be beneath a root before the kernel is
-// asked: absolute paths, NUL bytes and dot-dot components.
+// asked: empty paths, absolute paths, NUL bytes, dot-dot components and empty
+// components (a double or trailing slash). It runs before either resolver, so
+// the component walk, which has no kernel to refuse a dot-dot, relies on it.
 func checkRel(rel string) error {
-	if rel == "" {
+	if rel == "" && !guard.Off(guard.FsxRelNotEmpty) {
 		return fmt.Errorf("%w: empty path", ErrEscape)
 	}
-	if strings.HasPrefix(rel, "/") || strings.IndexByte(rel, 0) >= 0 {
+	if strings.HasPrefix(rel, "/") && !guard.Off(guard.FsxRelNotAbsolute) {
+		return fmt.Errorf("%w: %q", ErrEscape, rel)
+	}
+	if strings.IndexByte(rel, 0) >= 0 && !guard.Off(guard.FsxRelNoNUL) {
 		return fmt.Errorf("%w: %q", ErrEscape, rel)
 	}
 	for _, c := range strings.Split(rel, "/") {
-		if c == ".." {
+		if c == ".." && !guard.Off(guard.FsxRelNoDotDot) {
 			return fmt.Errorf("%w: %q has a dot-dot component", ErrEscape, rel)
+		}
+		if c == "" && rel != "" && !strings.HasPrefix(rel, "/") && !guard.Off(guard.FsxRelNoEmptyComponent) {
+			return fmt.Errorf("%w: %q has an empty component", ErrEscape, rel)
 		}
 	}
 	return nil
@@ -278,24 +295,22 @@ func checkName(name string) error {
 }
 
 // openAt is the only lookup primitive: openat2 relative to dirfd with the
-// full restriction set. ENOSYS is a refusal; the kernel's escape errors are
-// mapped to ErrEscape.
+// full restriction set, or the equivalent component walk once openat2 has
+// answered ENOSYS. The kernel's escape errors (and the walk's, which are the
+// same errnos) are mapped to ErrEscape.
 func (r *Root) openAt(dirfd int, rel string, flags int, mode uint32) (int, error) {
 	if err := checkRel(rel); err != nil {
 		return -1, err
 	}
 	r.note("openat2", rel)
-	how := unix.OpenHow{
-		Flags:   uint64(flags | unix.O_CLOEXEC | unix.O_NOFOLLOW),
-		Mode:    uint64(mode),
-		Resolve: resolveFlags,
-	}
-	fd, err := retryInt(func() (int, error) { return r.sys.openat2(dirfd, rel, &how) })
+	flags |= unix.O_CLOEXEC | unix.O_NOFOLLOW
+	fd, err := r.res.open(r.sys, dirfd, rel, flags, mode, resolveFlags,
+		func() (int, error) { return walkOpen(r.sys, dirfd, rel, flags, mode, walkOpts{xdev: true}) })
 	switch {
 	case err == nil:
 		return fd, nil
-	case errors.Is(err, unix.ENOSYS):
-		return -1, ErrNoOpenat2
+	case errors.Is(err, ErrNoOpenat2):
+		return -1, err
 	case errors.Is(err, unix.EXDEV), errors.Is(err, unix.ELOOP):
 		return -1, fmt.Errorf("%w: %q: %w", ErrEscape, rel, err)
 	}
