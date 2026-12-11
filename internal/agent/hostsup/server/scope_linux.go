@@ -651,6 +651,11 @@ func (b *scopeBackend) completeLayout(sd cgroupfs.Dir, repair bool) (bool, error
 			okMax, err = ensureMax(c, d.max, repair)
 			ok = ok && okMax
 		}
+		if err == nil && d.name == layout.VMsDir {
+			var okMem bool
+			okMem, err = ensureVMsMemory(c, b.cfg, repair)
+			ok = ok && okMem
+		}
 		_ = c.Close()
 		if err != nil {
 			return false, err
@@ -708,6 +713,32 @@ func ensureMax(d cgroupfs.Dir, n int, repair bool) (bool, error) {
 		return false, nil
 	}
 	if err := d.Write(layout.FileMaxDescendants, strconv.Itoa(n)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ensureVMsMemory checks (and sets) vms/memory.max to the configured memory
+// budget of every VM together ("max" without VM leaves).
+func ensureVMsMemory(d cgroupfs.Dir, cfg *config.Config, repair bool) (bool, error) {
+	if guard.Off(guard.ScopeVMsMemoryBudget) {
+		return true, nil
+	}
+	want := "max"
+	if cfg.VMEnabled() {
+		want = strconv.FormatUint(cfg.VMLeaves.HostMemoryBytes, 10)
+	}
+	b, err := d.Read(layout.FileMemoryMax)
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(string(b)) == want {
+		return true, nil
+	}
+	if !repair {
+		return false, nil
+	}
+	if err := d.Write(layout.FileMemoryMax, want); err != nil {
 		return false, err
 	}
 	return true, nil

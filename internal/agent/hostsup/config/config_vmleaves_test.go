@@ -34,7 +34,7 @@ func TestConfigVMLeaves(t *testing.T) {
 	if c.VMEnabled() || c.VMLeafCapacity() != 0 || c.VMLeaves != nil || c.KVMGID != 0 {
 		t.Fatalf("the sample enables VM leaves: %+v %d", c.VMLeaves, c.KVMGID)
 	}
-	leaves := map[string]any{"maxVMLeaves": 8, "memoryMaxBytes": 1 << 34, "pidsMax": 512}
+	leaves := map[string]any{"maxVMLeaves": 8, "memoryMaxBytes": 1 << 34, "pidsMax": 512, "hostMemoryBytes": 1 << 37}
 	good := edited(t, func(m map[string]any) { m["vmLeaves"], m["kvmGID"] = leaves, 992 })
 	g, err := Parse(good)
 	if err != nil {
@@ -58,6 +58,12 @@ func TestConfigVMLeaves(t *testing.T) {
 		},
 		"zero pids": func(m map[string]any) {
 			m["vmLeaves"], m["kvmGID"] = map[string]any{"maxVMLeaves": 1, "memoryMaxBytes": 1, "pidsMax": 0}, 992
+		},
+		"no host budget": func(m map[string]any) {
+			m["vmLeaves"], m["kvmGID"] = map[string]any{"maxVMLeaves": 8, "memoryMaxBytes": 1 << 34, "pidsMax": 512}, 992
+		},
+		"leaves above the host budget": func(m map[string]any) {
+			m["vmLeaves"], m["kvmGID"] = map[string]any{"maxVMLeaves": 8, "memoryMaxBytes": 1 << 34, "pidsMax": 512, "hostMemoryBytes": 1<<37 - 1}, 992
 		},
 		"cap above the limit": func(m map[string]any) {
 			m["vmLeaves"], m["kvmGID"] = map[string]any{"maxVMLeaves": MaxVMLeavesLimit + 1, "memoryMaxBytes": 1, "pidsMax": 1}, 992

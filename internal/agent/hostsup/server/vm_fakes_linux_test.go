@@ -80,6 +80,7 @@ func (k *fakeCgroupTree) initDir(dir string) {
 		layout.FileProcs: "", layout.FileEvents: "populated 0\nfrozen 0\n", layout.FileKill: "",
 		layout.FileSubtreeControl: "", layout.FileControllers: "cpu io memory pids", layout.FileMaxDescendants: "max",
 		layout.FileMemoryMax: "max", layout.FilePidsMax: "max", layout.FileCPUWeight: "100",
+		layout.FileCPUMax: "max 100000", layout.FileMemorySwapMax: "max",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte(v), 0o600); err != nil {
 			k.t.Fatal(err)

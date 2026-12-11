@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -320,6 +321,10 @@ func (v *vmmBackend) createVMLeafLocked(gen uint64, parentName, name string, cla
 	writes := []struct{ file, val string }{
 		{layout.FileMemoryMax, strconv.FormatUint(mem, 10)}, {layout.FilePidsMax, strconv.FormatUint(uint64(pids), 10)},
 	}
+	if !guard.Off(guard.VMMVMLeafNoSwap) {
+		// A VM never swaps around its memory.max.
+		writes = append(writes, struct{ file, val string }{layout.FileMemorySwapMax, "0"})
+	}
 	if weight != 0 {
 		writes = append(writes, struct{ file, val string }{layout.FileCPUWeight, strconv.FormatUint(uint64(weight), 10)})
 	}
@@ -481,6 +486,11 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 			unlock()
 		}
 	}()
+	// The VMM's CPU bandwidth: its vCPUs and a small allowance for its own
+	// threads, set on the leaf before anything runs in it.
+	if o := v.setVMCPUMax(gen, name, prof, sp.GetParams()); o != nil {
+		return spawnOutcome{status: o.status, reason: o.reason, err: o.err, pidfd: -1, target: target}
+	}
 	var doneStart func()
 	check := func() *leafOutcome {
 		// An agent that died with its request in flight gets no VMM: the
@@ -569,6 +579,73 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	out.started.SlotUid, out.started.VmUid = 0, uid
 	out.pidfd, out.target = pidfd, target
 	return out
+}
+
+// cpuPeriod is the cgroup CPU bandwidth period (µs); cpuAllowance is the
+// quota beyond one period per vCPU (half a CPU for the VMM's own threads).
+const (
+	cpuPeriod    = 100000
+	cpuAllowance = cpuPeriod / 2
+)
+
+// setVMCPUMax writes the VM leaf's cpu.max from the spawn's vcpus parameter
+// (a profile without one sets nothing); an absent leaf is the start's to
+// refuse.
+func (v *vmmBackend) setVMCPUMax(gen uint64, name string, prof *profile.Profile, params []*pb.SpawnParam) *leafOutcome {
+	if guard.Off(guard.VMMVMLeafCPUMax) {
+		return nil
+	}
+	idx := slices.IndexFunc(prof.Slots, func(s profile.Slot) bool { return s.Name == vcpusSlot })
+	if idx < 0 {
+		return nil
+	}
+	var vcpus uint64
+	for _, p := range params {
+		if int(p.GetSlot()) == idx {
+			vcpus = p.GetNumber()
+		}
+	}
+	if vcpus == 0 || vcpus > uint64(profile.MaxVCPUs) {
+		o := leafFail(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("no vCPU count"))
+		return &o
+	}
+	quota := vcpus*cpuPeriod + cpuAllowance
+	return v.withVMLeaf(gen, name, func(leaf cgroupfs.Dir) *leafOutcome {
+		if err := leaf.Write(layout.FileCPUMax, fmt.Sprintf("%d %d", quota, cpuPeriod)); err != nil {
+			o := leafFail(pb.Status_INTERNAL, role.ReasonInternal, err)
+			return &o
+		}
+		return nil
+	})
+}
+
+// vcpusSlot is the typed parameter that names a VMM's vCPU count.
+const vcpusSlot = "vcpus"
+
+// withVMLeaf opens the VM leaf (the scope's generation checked) and runs fn;
+// an absent leaf runs nothing (the start then refuses it).
+func (v *vmmBackend) withVMLeaf(gen uint64, name string, fn func(cgroupfs.Dir) *leafOutcome) *leafOutcome {
+	sd, bad := v.openScope(gen)
+	if bad != nil {
+		return bad
+	}
+	defer func() { _ = sd.Close() }()
+	vms, err := sd.Open(layout.VMsDir)
+	if err != nil {
+		o := leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+		return &o
+	}
+	defer func() { _ = vms.Close() }()
+	leaf, err := vms.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		o := leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+		return &o
+	}
+	defer func() { _ = leaf.Close() }()
+	return fn(leaf)
 }
 
 // requesterKey carries, in a SPAWN's context, whether its requester hung up.

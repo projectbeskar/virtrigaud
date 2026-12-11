@@ -3224,7 +3224,9 @@ of these UUIDs is empty or still the placeholder.
 VM leaves are off unless the file enables them with both `vmLeaves`
 (`maxVMLeaves`, at most 4,096 and no more than the VM uid range holds;
 `memoryMaxBytes` and `pidsMax`, the largest `memory.max` and `pids.max` of
-one VM leaf) and `kvmGID`, the group that owns `/dev/kvm` on the host (`stat
+one VM leaf; `hostMemoryBytes`, the memory budget of every VM together,
+which `memoryMaxBytes` × `maxVMLeaves` may not exceed and which the `scope`
+role writes as the `memory.max` of `vms/`) and `kvmGID`, the group that owns `/dev/kvm` on the host (`stat
 -c %g /dev/kvm`), which may not fall in the slot or VM uid range. The sample
 enables neither: the kvm group differs per host. With VM leaves enabled the
 `scope` role gives `vms/` (and the scope's own bound) room for exactly
@@ -4175,8 +4177,11 @@ range or a uid twice is refused whole: every VM verb then answers `INTERNAL`
 until an operator repairs it.
 
 **Leaves.** A VM leaf's `memory.max` and `pids.max` are the request's (the
-configured VM maxima by default, `OUT_OF_RANGE` above them), and its
-`cpu.weight` the request's when it names one (1 to 10,000). At most
+configured VM maxima by default, `OUT_OF_RANGE` above them), its
+`memory.swap.max` 0 (a VM never swaps around its memory limit), and its
+`cpu.weight` the request's when it names one (1 to 10,000). Before its VMM
+starts, its `cpu.max` is set to the spawn's vCPUs plus half a CPU for the
+VMM's own threads. At most
 `vmLeaves.maxVMLeaves` VM leaves and bindings (`OUT_OF_RANGE`,
 `leaf_count`). A running VM's limits are never rewritten under it:
 `CREATE_LEAF` of a populated VM leaf answers `LEAF_BUSY`.

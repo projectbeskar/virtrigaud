@@ -1621,6 +1621,12 @@ const (
 	VMMVMStartScanOrder Name = "vmm-vm-start-scan-order"
 	// VMMVMSpawnLockHeld: a VMM spawn holds the VM's lock until the VMM is recorded as running or, refused, killed, so its cleanup never reaches a later VMM.
 	VMMVMSpawnLockHeld Name = "vmm-vm-spawn-lock-held"
+	// VMMVMLeafNoSwap: a VM leaf's memory.swap.max is 0.
+	VMMVMLeafNoSwap Name = "vmm-vm-leaf-no-swap"
+	// VMMVMLeafCPUMax: a VM leaf's cpu.max is its vCPUs plus a small allowance, set before its VMM starts.
+	VMMVMLeafCPUMax Name = "vmm-vm-leaf-cpu-max"
+	// ScopeVMsMemoryBudget: vms/ carries the configured memory budget of every VM together as its memory.max.
+	ScopeVMsMemoryBudget Name = "scope-vms-memory-budget"
 )
 
 // All lists every guard, in a fixed order.
@@ -1817,7 +1823,7 @@ func All() []Name {
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
-		VMMVMStartScanOrder, VMMVMSpawnLockHeld,
+		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

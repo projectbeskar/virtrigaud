@@ -278,7 +278,8 @@ func TestEnsureScopeRepairsLayout(t *testing.T) {
 	h.k.place(filepath.Join(h.k.scopePath(), layout.VMsDir, "vm-1"), workload)
 	helpers := filepath.Join(h.k.scopePath(), layout.HelpersDir)
 	for _, f := range []string{layout.FileProcs, layout.FileEvents, layout.FileKill, layout.FileSubtreeControl,
-		layout.FileControllers, layout.FileMaxDescendants, layout.FileMemoryMax, layout.FilePidsMax, layout.FileCPUWeight} {
+		layout.FileControllers, layout.FileMaxDescendants, layout.FileMemoryMax, layout.FilePidsMax, layout.FileCPUWeight,
+		layout.FileCPUMax, layout.FileMemorySwapMax} {
 		_ = os.Remove(filepath.Join(helpers, f))
 	}
 	if err := os.Remove(helpers); err != nil {

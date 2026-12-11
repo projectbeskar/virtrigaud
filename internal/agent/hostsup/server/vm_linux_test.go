@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
@@ -49,7 +50,7 @@ const testKVMGID = 992
 // enableVMs enables VM leaves in a test configuration: four leaves of at
 // most 8 GiB and 256 tasks, the kvm group 992.
 func enableVMs(c *config.Config) {
-	c.VMLeaves = &config.VMLeaves{MaxVMLeaves: 4, MemoryMaxBytes: 8 << 30, PidsMax: 256}
+	c.VMLeaves = &config.VMLeaves{MaxVMLeaves: 4, MemoryMaxBytes: 8 << 30, PidsMax: 256, HostMemoryBytes: 32 << 30}
 	c.KVMGID = testKVMGID
 }
 
@@ -194,7 +195,8 @@ func TestVMLeafCreateBindsUID(t *testing.T) {
 	if o.leaf.GetVmUid() != a {
 		t.Fatalf("bound %d, claimed %d", o.leaf.GetVmUid(), a)
 	}
-	for f, want := range map[string]string{layout.FileMemoryMax: strconv.Itoa(4 << 30), layout.FilePidsMax: "128", layout.FileCPUWeight: "200"} {
+	for f, want := range map[string]string{layout.FileMemoryMax: strconv.Itoa(4 << 30), layout.FilePidsMax: "128", layout.FileCPUWeight: "200",
+		layout.FileMemorySwapMax: "0"} {
 		if got := h.k.read(t, filepath.Join(layout.ScopeUnit, layout.VMsDir, "vm-a", f)); got != want {
 			t.Errorf("%s = %s, want %s", f, got, want)
 		}
@@ -1103,5 +1105,39 @@ func TestVMRefusedStartNeverKillsLaterVMM(t *testing.T) {
 	pid := int(o2.started.GetPid())
 	if h.l.child(pid).wasKilled() || h.k.where(pid) != h.vmLeaf("vm-a") {
 		t.Fatal("the refused start's cleanup killed the later VMM")
+	}
+}
+
+// TestVMLeafCPUMax: a VMM's leaf gets cpu.max of its vCPUs plus half a CPU
+// before the VMM starts.
+func TestVMLeafCPUMax(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	var seen string
+	h.l.arrive = func() { seen = h.k.read(t, filepath.Join(layout.ScopeUnit, layout.VMsDir, "vm-a", layout.FileCPUMax)) }
+	o, _ := h.spawnVM("vm-a")
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	if seen != "250000 100000" {
+		t.Fatalf("cpu.max at the start %q, want 2 vCPUs and half a CPU", seen)
+	}
+}
+
+// TestVMsMemoryBudget: the scope gives vms/ the configured memory budget of
+// every VM together, and repairs it.
+func TestVMsMemoryBudget(t *testing.T) {
+	h := newScopeHarness(t)
+	enableVMs(h.cfg)
+	h.b = newScopeBackend(h.options(), h.cfg, logr.Discard())
+	expectOutcome(t, "create", h.ensure(t), pb.Status_OK, "")
+	path := filepath.Join(layout.ScopeUnit, layout.VMsDir, layout.FileMemoryMax)
+	if got := h.k.read(t, path); got != strconv.Itoa(32<<30) {
+		t.Fatalf("vms/ memory.max %s", got)
+	}
+	if err := os.WriteFile(filepath.Join(h.k.root, path), []byte("max"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectOutcome(t, "repair", h.ensure(t), pb.Status_OK, "")
+	if got := h.k.read(t, path); got != strconv.Itoa(32<<30) {
+		t.Fatalf("vms/ memory.max after the repair %s", got)
 	}
 }

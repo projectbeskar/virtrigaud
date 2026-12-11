@@ -81,31 +81,38 @@ const (
 	FilePidsMax = "pids.max"
 	// FileCPUWeight is the CPU weight.
 	FileCPUWeight = "cpu.weight"
+	// FileCPUMax is the CPU bandwidth limit ("<quota> <period>").
+	FileCPUMax = "cpu.max"
+	// FileMemorySwapMax is the swap limit.
+	FileMemorySwapMax = "memory.swap.max"
 )
 
 // writable is the allow-list of control files a helper writes.
 var writable = map[string]bool{
 	FileProcs: true, FileKill: true, FileSubtreeControl: true, FileMaxDescendants: true,
-	FileMemoryMax: true, FilePidsMax: true, FileCPUWeight: true,
+	FileMemoryMax: true, FilePidsMax: true, FileCPUWeight: true, FileCPUMax: true, FileMemorySwapMax: true,
 }
 
 // readable is the allow-list of control files a helper or the agent reads.
 var readable = map[string]bool{
 	FileProcs: true, FileEvents: true, FileSubtreeControl: true, FileControllers: true,
-	FileMaxDescendants: true, FileMemoryMax: true, FilePidsMax: true, FileCPUWeight: true,
+	FileMaxDescendants: true, FileMemoryMax: true, FilePidsMax: true, FileCPUWeight: true, FileCPUMax: true,
+	FileMemorySwapMax: true,
 }
 
 // Writable reports whether a helper may write the control file name.
 func Writable(name string) bool { return writable[name] }
 
 // scopeWritable are the control files the scope role writes: moving the
-// anchor, controllers, descendant bounds, and the scope root's kill of a
-// lone anchor.
-var scopeWritable = map[string]bool{FileProcs: true, FileSubtreeControl: true, FileMaxDescendants: true, FileKill: true}
+// anchor, controllers, descendant bounds, the scope root's kill of a lone
+// anchor, and the memory budget of every VM together (vms/memory.max).
+var scopeWritable = map[string]bool{FileProcs: true, FileSubtreeControl: true, FileMaxDescendants: true, FileKill: true,
+	FileMemoryMax: true}
 
 // vmmWritable are the control files the vmm role writes: a leaf's kill and
 // limits.
-var vmmWritable = map[string]bool{FileKill: true, FileMemoryMax: true, FilePidsMax: true, FileCPUWeight: true}
+var vmmWritable = map[string]bool{FileKill: true, FileMemoryMax: true, FilePidsMax: true, FileCPUWeight: true,
+	FileCPUMax: true, FileMemorySwapMax: true}
 
 // ScopeWritable reports whether the scope role may write name.
 func ScopeWritable(name string) bool { return scopeWritable[name] && writable[name] }
