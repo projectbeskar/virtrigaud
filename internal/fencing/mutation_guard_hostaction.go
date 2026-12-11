@@ -45,9 +45,18 @@ const (
 	// guardHostActionFenceEpoch: a fenced host is applied only once it
 	// activated the fence's epoch or a later one.
 	guardHostActionFenceEpoch mutationGuard = "fencing-host-action-fence-epoch"
-	// guardHostActionReenrolChanged: a re-enrolled host is applied only once
-	// it answers under another enrolment than its record's.
-	guardHostActionReenrolChanged mutationGuard = "fencing-host-action-reenrol-changed"
+	// guardHostActionReenrolWindowOnce: a re-key window a Host already shows
+	// as requested at or after the request's creation is not requested
+	// again (after a restart that no longer sees the host's record).
+	guardHostActionReenrolWindowOnce mutationGuard = "fencing-host-action-reenrol-window-once"
+	// guardFenceFloorCarried: a checkpoint carries every fence floor forward.
+	guardFenceFloorCarried mutationGuard = "fencing-fence-floor-carried"
+	// guardFenceOnce: a fence whose counter floor the term's epoch already
+	// reaches is not acquired again.
+	guardFenceOnce mutationGuard = "fencing-fence-once"
+	// guardFenceFloorBeforeAcquire: a fence's counter floor is recorded
+	// before its forced acquisition.
+	guardFenceFloorBeforeAcquire mutationGuard = "fencing-fence-floor-before-acquire"
 	// guardHostActionRefusalFinal: a refusal the host will repeat fails the
 	// host for good instead of being retried until notAfter.
 	guardHostActionRefusalFinal mutationGuard = "fencing-host-action-refusal-final"
@@ -57,5 +66,6 @@ const (
 func hostActionMutationGuards() []mutationGuard {
 	return []mutationGuard{guardHostActionAfterConsumed, guardHostActionOnce, guardForceAcquireForgets, guardHostActionConsumedSpec,
 		guardHostActionHostOfProvider, guardHostActionJumpTarget, guardHostActionAPIService, guardHostActionDeadline,
-		guardHostActionFenceEpoch, guardHostActionReenrolChanged, guardHostActionRefusalFinal}
+		guardHostActionFenceEpoch, guardHostActionReenrolWindowOnce, guardHostActionRefusalFinal, guardFenceFloorCarried,
+		guardFenceOnce, guardFenceFloorBeforeAcquire}
 }

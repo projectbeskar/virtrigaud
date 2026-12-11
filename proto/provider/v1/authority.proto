@@ -392,6 +392,21 @@ message EALCheckpoint {
   // EAL_RECORD_KIND_ISSUER_CERTIFIED record in this and every older
   // incarnation, one per generation, in ascending generation order.
   repeated IssuerCertified certified_issuers = 9;
+  // fence_floors are the counter floors of every fence the log records (a
+  // Provider-level EAL_RECORD_KIND_HOST_ACTION record of action "fence") in
+  // this and every older incarnation, one per request, in ascending
+  // request_uid order, so that a fence is never acquired twice after the
+  // records before the checkpoint expire. Additive.
+  repeated EALFenceFloor fence_floors = 10;
+}
+
+// EALFenceFloor is one fence a checkpoint carries forward.
+message EALFenceFloor {
+  // request_uid is the metadata.uid of the fence's approved request.
+  string request_uid = 1;
+  // counter is the fence's counter floor: every epoch acquired at or above
+  // it was acquired after the fence was recorded.
+  uint64 counter = 2;
 }
 
 // RecoveryPolicyObject is one admission or schema object of the recovery
@@ -490,8 +505,10 @@ message EALRecord {
 // HostAction is the payload of an EAL_RECORD_KIND_HOST_ACTION record: one
 // host's part of an approved recovery request, written before the manager
 // acts on the host. The record's host_id and enrolment_id name the host and
-// the enrolment the action is for; request_uid, spec_digest and approvals
-// name the request.
+// the enrolment the action is for; request_uid and spec_digest name the
+// request. A fence also has one Provider-level record, with no host_id and
+// no enrolment_id, written before its forced acquisition: its counter is
+// the fence's counter floor.
 message HostAction {
   // action is the request's action, from a closed set of lower-case words
   // joined by underscores: "quarantine", "fence", "jump_approval" or
@@ -503,7 +520,7 @@ message HostAction {
   // target_counter is, for a jump approval, the one epoch counter the host
   // may activate at beyond its jump bound; 0 otherwise.
   uint64 target_counter = 3;
-  // counter is, for a fence, the epoch counter of the forced acquisition
-  // the host is re-activated at; 0 otherwise.
+  // counter is, for a fence, its counter floor: the forced acquisition, and
+  // every epoch the hosts must activate, is at or above it; 0 otherwise.
   uint64 counter = 4;
 }

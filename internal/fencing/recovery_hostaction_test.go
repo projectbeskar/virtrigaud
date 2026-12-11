@@ -270,11 +270,13 @@ func TestHostAction_HostsOfTheProvider(t *testing.T) {
 	}
 }
 
-// A fence forces a new acquisition after the consumption (guard
-// fencing-force-acquire-forgets: the term's epoch counter rises), writes
-// each host's record naming the new counter, and a host is applied only once
-// it activated that epoch or a later one (guard
-// fencing-host-action-fence-epoch). A fence carries no administrative grant.
+// A fence records its counter floor in a Provider-level record before it
+// forces a new acquisition (guard fencing-fence-floor-before-acquire); the
+// term's epoch rises to at least the floor (guard
+// fencing-force-acquire-forgets); each host's record names the floor, and a
+// host is applied only once it activated an epoch at or above it (guard
+// fencing-host-action-fence-epoch). A fence carries no administrative
+// grant.
 func TestHostAction_Fence(t *testing.T) {
 	ctx := context.Background()
 	f := newHostActionFixture(t)
@@ -290,6 +292,9 @@ func TestHostAction_Fence(t *testing.T) {
 	require.True(t, ok)
 	require.Greater(t, after.Counter, before.Counter, "a new epoch was acquired")
 	assert.NotEqual(t, before.Holder, after.Holder)
+	floor := fenceFloorOf(t, f, req)
+	assert.Greater(t, floor, before.Counter)
+	assert.GreaterOrEqual(t, after.Counter, floor)
 
 	_, ok = f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	assert.False(t, ok, "a fence sends no administrative grant")
@@ -297,7 +302,7 @@ func TestHostAction_Fence(t *testing.T) {
 	recs, err := f.auth.HostActionRecords(ctx, uid, string(req.UID))
 	require.NoError(t, err)
 	require.Contains(t, recs, "h1")
-	assert.Equal(t, after.Counter, recs["h1"].HostAction.Counter)
+	assert.Equal(t, floor, recs["h1"].HostAction.Counter)
 	assert.Empty(t, recs["h1"].HostAction.StoreID, "a fence names no store")
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, "the host still runs the old epoch")
@@ -305,13 +310,120 @@ func TestHostAction_Fence(t *testing.T) {
 	f.x.Observe(ctx, uid, "h1", HostActionView{EnrolmentID: haEnrolment, StoreID: haStore, Activated: after})
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
+}
 
-	// A restart after the records: no second acquisition is needed for the
-	// run (the counter comes from the records).
-	f.restart()
-	run, err := f.x.runOf(ctx, req, req.Status.SpecDigest)
+// fenceFloorOf reads req's fence floor from the Provider's log (its record,
+// or the newest checkpoint).
+func fenceFloorOf(t *testing.T, f *hostActionFixture, req *infrav1alpha1.FencingRecoveryRequest) uint64 {
+	t.Helper()
+	recs, err := f.log.log.Records(context.Background(), string(f.provider.UID))
 	require.NoError(t, err)
-	assert.Equal(t, after.Counter, run.fence)
+	floor, ok := fenceFloorIn(recs, string(req.UID))
+	require.True(t, ok, "the fence's floor is in the log")
+	return floor
+}
+
+// checkpointNow makes the next evaluation of the fixture's Provider write a
+// checkpoint, so every record so far lies behind it.
+func checkpointNow(t *testing.T, f *hostActionFixture) {
+	t.Helper()
+	uid := string(f.provider.UID)
+	f.auth.cfg.CheckpointEvery = 1
+	requireEpoch(t, f.auth, uid)
+	f.auth.cfg.CheckpointEvery = DefaultCheckpointEvery
+	recs, err := f.log.log.Records(context.Background(), uid)
+	require.NoError(t, err)
+	require.Equal(t, LogRecordCheckpoint, recs[0].Kind, "the log reads from a new checkpoint")
+	require.Len(t, recs, 1, "every record lies behind the checkpoint")
+}
+
+// A fence is acquired at most once across a restart after checkpoints:
+// each checkpoint carries the fence's floor (guard
+// fencing-fence-floor-carried) and the term's epoch already reaches it
+// (guard fencing-fence-once), so a restarted run acquires nothing more.
+func TestHostAction_FenceRestartAcrossCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	f := newHostActionFixture(t)
+	uid := string(f.provider.UID)
+	req := f.fileApproved("fence-cp", infrav1alpha1.ActionFence, []string{"h1"}, nil)
+	f.reconcile(req)
+	f.settle()
+	req = f.reconcile(req)
+	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, execCond(t, req).Message)
+	floor := fenceFloorOf(t, f, req)
+	fenced, _, ok := f.auth.TermEpoch(uid)
+	require.True(t, ok)
+
+	checkpointNow(t, f)
+	assert.Equal(t, floor, fenceFloorOf(t, f, req), "the checkpoint carries the floor")
+	// A second checkpoint carries it from the first.
+	other := hex.EncodeToString(make([]byte, 32))
+	_, err := f.auth.ConsumeRequest(ctx, uid, ConsumedRequest{RequestUID: "req-other", SpecDigest: other,
+		Approvals: []LogApproval{{ApprovalUID: "req-other", ApprovalDigest: other, IdentityDigest: IdentityDigest(testInstallID, "x", "")},
+			{ApprovalUID: "a", ApprovalDigest: other, IdentityDigest: IdentityDigest(testInstallID, "y", "")}}})
+	require.NoError(t, err)
+	checkpointNow(t, f)
+	assert.Equal(t, floor, fenceFloorOf(t, f, req), "the second checkpoint carries the floor")
+	f.restart()
+	req = f.reconcile(req)
+	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, execCond(t, req).Message)
+	now, _, ok := f.auth.TermEpoch(uid)
+	require.True(t, ok)
+	assert.Equal(t, fenced, now, "no second acquisition")
+	f.x.Observe(ctx, uid, "h1", HostActionView{EnrolmentID: haEnrolment, StoreID: haStore, Activated: now})
+	req = f.reconcile(req)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
+}
+
+// A manager that stopped after recording the fence's floor and before (or
+// right after) the forced acquisition, before any host's record: the
+// restarted run acquires only when the term's epoch is below the floor, so
+// it never acquires twice and never leaves the fence unacquired.
+func TestHostAction_FenceCrashBetweenFloorAndAcquire(t *testing.T) {
+	ctx := context.Background()
+	f := newHostActionFixture(t)
+	uid := string(f.provider.UID)
+	req := f.fileApproved("fence-crash", infrav1alpha1.ActionFence, []string{"h1"}, nil)
+	// The consumption alone (a manager that stopped right after it).
+	c, err := ConsumedRecord(testInstallID, req, f.r.Evaluate(ctx, req))
+	require.NoError(t, err)
+	_, err = f.auth.ConsumeRequest(ctx, uid, c)
+	require.NoError(t, err)
+	digest, err := SpecDigest(req.Spec)
+	require.NoError(t, err)
+	before, _, ok := f.auth.TermEpoch(uid)
+	require.True(t, ok)
+
+	// The floor is recorded, then the manager stops before acquiring.
+	floor := max(before.Counter, f.floorIssued(t)) + 1
+	_, err = f.auth.appendLogRecord(ctx, uid, true, func(view, RecoveryHistory) (*LogRecord, *LogRecord, error) {
+		return &LogRecord{Kind: LogRecordHostAction, HostAction: &HostActionRecord{Action: HostActionFence,
+			RequestUID: string(req.UID), SpecDigest: digest, Counter: floor}}, nil, nil
+	})
+	require.NoError(t, err)
+	f.restart()
+	req = f.reconcile(req)
+	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, execCond(t, req).Message)
+	acquired, _, ok := f.auth.TermEpoch(uid)
+	require.True(t, ok)
+	require.GreaterOrEqual(t, acquired.Counter, floor, "the fence was acquired after the restart")
+	assert.Equal(t, floor, fenceFloorOf(t, f, req), "the recorded floor is kept")
+
+	// Stopped again right after the acquisition: nothing more is acquired.
+	f.restart()
+	f.reconcile(req)
+	again, _, ok := f.auth.TermEpoch(uid)
+	require.True(t, ok)
+	assert.Equal(t, acquired, again)
+}
+
+// floorIssued is the floor record's issued counter of the fixture's
+// Provider.
+func (f *hostActionFixture) floorIssued(t *testing.T) uint64 {
+	t.Helper()
+	st := f.auth.Evaluate(context.Background(), string(f.provider.UID))
+	require.False(t, st.Held, "%s: %s", st.Reason, st.Message)
+	return st.IssuedFloor
 }
 
 // A jump approval is consumed only while the term's epoch counter is the
@@ -372,10 +484,12 @@ func TestHostAction_JumpApproval(t *testing.T) {
 	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, execCond(t, req).Message)
 }
 
-// A re-enrolment writes the host's record and then opens its re-key window
-// (the Host's re-key request annotation); the host is applied once it
-// answers under another enrolment than its record's (guard
-// fencing-host-action-reenrol-changed).
+// A re-enrolment writes the host's record and then requests its re-key
+// window (the Host's re-key request annotation); the host is applied once
+// the window is requested. After a restart behind a checkpoint, where the
+// host's record is no longer seen, a Host whose window was requested at or
+// after the request's creation is not asked again (guard
+// fencing-host-action-reenrol-window-once).
 func TestHostAction_Reenrol(t *testing.T) {
 	ctx := context.Background()
 	f := newHostActionFixture(t)
@@ -392,15 +506,34 @@ func TestHostAction_Reenrol(t *testing.T) {
 	f.x.Observe(ctx, uid, "h1", haView(haEnrolment, haStore))
 	req = f.reconcile(req)
 	require.NoError(t, f.cl.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "h1"}, host))
-	assert.Equal(t, f.now.UTC().Truncate(time.Second).Format(time.RFC3339), host.Annotations[infrav1beta1.HostRekeyRequestAnnotation])
-	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase)
-
-	f.x.Observe(ctx, uid, "h1", haView(haEnrolment, haStore))
-	req = f.reconcile(req)
-	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, "the same enrolment")
-	f.x.Observe(ctx, uid, "h1", haView(haEnrolment2, haStore))
-	req = f.reconcile(req)
+	opened := f.now.UTC().Truncate(time.Second).Format(time.RFC3339)
+	assert.Equal(t, opened, host.Annotations[infrav1beta1.HostRekeyRequestAnnotation])
 	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
+
+	// Another request whose run requested the window and stopped; restarted
+	// behind a checkpoint (its host's record is no longer seen), half an
+	// hour later: no second window.
+	again := f.fileApproved("reenrol-again", infrav1alpha1.ActionReenrol, []string{"h2"}, nil)
+	f.reconcile(again)
+	f.settle()
+	again = f.reconcile(again)
+	require.Equal(t, infrav1alpha1.PhaseExecuting, again.Status.Phase, execCond(t, again).Message)
+	f.x.Observe(ctx, uid, "h2", haView(haEnrolment2, haStore2))
+	checkpointNow(t, f)
+	h2 := &infrav1beta1.Host{}
+	require.NoError(t, f.cl.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "h2"}, h2))
+	// The run requested the window, then stopped before it saw it.
+	requested := time.Now().UTC().Format(time.RFC3339)
+	h2.Annotations = map[string]string{infrav1beta1.HostRekeyRequestAnnotation: requested}
+	require.NoError(t, f.cl.Update(ctx, h2))
+	f.restart()
+	f.now = f.now.Add(30 * time.Minute)
+	again = f.reconcile(again)
+	f.x.Observe(ctx, uid, "h2", haView(haEnrolment2, haStore2))
+	again = f.reconcile(again)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, again.Status.Phase, execCond(t, again).Message)
+	require.NoError(t, f.cl.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "h2"}, h2))
+	assert.Equal(t, requested, h2.Annotations[infrav1beta1.HostRekeyRequestAnnotation], "the window is not requested again")
 }
 
 // A request the log consumed with another spec digest is never executed
@@ -518,6 +651,12 @@ func TestHostActionRecord_Shape(t *testing.T) {
 	noEnrol := base(HostActionRecord{Action: HostActionReenrol})
 	noEnrol.EnrolmentID = ""
 	bad["no enrolment"] = noEnrol
+	providerReenrol := base(HostActionRecord{Action: HostActionReenrol})
+	providerReenrol.HostID, providerReenrol.EnrolmentID = "", ""
+	bad["a Provider-level record that is not a fence"] = providerReenrol
+	halfFence := base(HostActionRecord{Action: HostActionFence, Counter: 7})
+	halfFence.EnrolmentID = ""
+	bad["a fence naming a host but no enrolment"] = halfFence
 	noReq := base(HostActionRecord{Action: HostActionReenrol})
 	noReq.HostAction.RequestUID = ""
 	bad["no request"] = noReq
@@ -526,9 +665,47 @@ func TestHostActionRecord_Shape(t *testing.T) {
 		require.Error(t, err, name)
 	}
 
+	// A Provider-level fence record (no host, no enrolment) round-trips.
+	pf := base(HostActionRecord{Action: HostActionFence, Counter: 7})
+	pf.HostID, pf.EnrolmentID = "", ""
+	body, err := encodeRecord(pf, testInstallID, prev, time.Unix(1_800_000_000, 0))
+	require.NoError(t, err)
+	pm := &providerv1.EALRecord{}
+	require.NoError(t, proto.Unmarshal(body, pm))
+	got, err := logRecordOf(pm, testInstallHex)
+	require.NoError(t, err)
+	assert.Equal(t, pf.HostAction, got.HostAction)
+	assert.Empty(t, got.HostID)
+
+	// A checkpoint carries fence floors, in request order, each with a
+	// counter.
+	cpRec := LogRecord{Kind: LogRecordCheckpoint, InstallID: testInstallHex, ProviderUID: "p-uid", Position: LogPosition{Incarnation: 1,
+		Seq: 6}, Generation: 1, TermNonce: testNonce, Checkpoint: &LogCheckpoint{Head: LogPosition{Incarnation: 1, Seq: 5},
+		HeadDigest: hex.EncodeToString(prev), HighestGeneration: 1,
+		FenceFloors: []FenceFloor{{RequestUID: "a", Counter: 3}, {RequestUID: "b", Counter: 9}}}}
+	body, err = encodeRecord(cpRec, testInstallID, prev, time.Unix(1_800_000_000, 0))
+	require.NoError(t, err)
+	cm := &providerv1.EALRecord{}
+	require.NoError(t, proto.Unmarshal(body, cm))
+	gotCP, err := logRecordOf(cm, testInstallHex)
+	require.NoError(t, err)
+	assert.Equal(t, cpRec.Checkpoint.FenceFloors, gotCP.Checkpoint.FenceFloors)
+	for name, floors := range map[string][]FenceFloor{
+		"out of order": {{RequestUID: "b", Counter: 3}, {RequestUID: "a", Counter: 9}},
+		"no counter":   {{RequestUID: "a"}},
+		"no request":   {{Counter: 3}},
+	} {
+		bad := cpRec
+		c := *cpRec.Checkpoint
+		c.FenceFloors = floors
+		bad.Checkpoint = &c
+		_, err := encodeRecord(bad, testInstallID, prev, time.Unix(1_800_000_000, 0))
+		require.Error(t, err, name)
+	}
+
 	// A decoded host action record with an approval list, or a payload on
 	// another kind, is refused.
-	body, err := encodeRecord(base(good["reenrol"]), testInstallID, prev, time.Unix(1_800_000_000, 0))
+	body, err = encodeRecord(base(good["reenrol"]), testInstallID, prev, time.Unix(1_800_000_000, 0))
 	require.NoError(t, err)
 	m := &providerv1.EALRecord{}
 	require.NoError(t, proto.Unmarshal(body, m))

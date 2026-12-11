@@ -109,6 +109,7 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 	revoked := map[string]bool{}
 	consumed := map[string]bool{}
 	certified := map[uint64]IssuerCertification{}
+	fences := map[string]uint64{}
 	for _, r := range recs {
 		cp.HighestGeneration = max(cp.HighestGeneration, r.Generation)
 		switch r.Kind {
@@ -128,6 +129,19 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 				}
 				for _, ic := range c.CertifiedIssuers {
 					certified[ic.Generation] = ic
+				}
+				if !mutationOff(guardFenceFloorCarried) {
+					for _, f := range c.FenceFloors {
+						if _, ok := fences[f.RequestUID]; !ok {
+							fences[f.RequestUID] = f.Counter
+						}
+					}
+				}
+			}
+		case LogRecordHostAction:
+			if h := r.HostAction; h != nil && r.HostID == "" && h.Action == HostActionFence {
+				if _, ok := fences[h.RequestUID]; !ok {
+					fences[h.RequestUID] = h.Counter
 				}
 			}
 		case LogRecordReserve:
@@ -183,6 +197,10 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 		cp.CertifiedIssuers = append(cp.CertifiedIssuers, ic)
 	}
 	slices.SortFunc(cp.CertifiedIssuers, func(a, b IssuerCertification) int { return cmp.Compare(a.Generation, b.Generation) })
+	for u, c := range fences {
+		cp.FenceFloors = append(cp.FenceFloors, FenceFloor{RequestUID: u, Counter: c})
+	}
+	slices.SortFunc(cp.FenceFloors, func(a, b FenceFloor) int { return cmp.Compare(a.RequestUID, b.RequestUID) })
 	return cp
 }
 

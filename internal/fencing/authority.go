@@ -262,6 +262,12 @@ func (a *Authority) Evaluate(ctx context.Context, providerUID string) State {
 	mu, _ := v.(*sync.Mutex)
 	mu.Lock()
 	defer mu.Unlock()
+	return a.evaluateLocked(ctx, providerUID)
+}
+
+// evaluateLocked is Evaluate for a caller that holds providerUID's
+// evaluation lock.
+func (a *Authority) evaluateLocked(ctx context.Context, providerUID string) State {
 	st := a.evaluate(ctx, providerUID)
 	st.Generation = a.gen()
 	st.LogConfigured = a.cfg.Log != nil

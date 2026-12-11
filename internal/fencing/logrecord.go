@@ -403,6 +403,13 @@ func checkpointMessage(c LogCheckpoint) (*providerv1.EALCheckpoint, error) {
 		return nil, err
 	}
 	m.CertifiedIssuers = certified
+	for i, f := range c.FenceFloors {
+		if f.RequestUID == "" || len(f.RequestUID) > maxRequestUIDLen || f.Counter == 0 ||
+			(i > 0 && c.FenceFloors[i-1].RequestUID >= f.RequestUID) {
+			return nil, fmt.Errorf("%w: the checkpoint's fence floors are not distinct requests in order with a counter", errRecordInvalid)
+		}
+		m.FenceFloors = append(m.FenceFloors, &providerv1.EALFenceFloor{RequestUid: f.RequestUID, Counter: f.Counter})
+	}
 	return m, nil
 }
 
@@ -634,6 +641,14 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 			return rec, err
 		}
 		c.CertifiedIssuers = certified
+		floors := cp.GetFenceFloors()
+		for i, f := range floors {
+			if f.GetRequestUid() == "" || len(f.GetRequestUid()) > maxRequestUIDLen || f.GetCounter() == 0 ||
+				(i > 0 && floors[i-1].GetRequestUid() >= f.GetRequestUid()) {
+				return rec, fmt.Errorf("%w: the checkpoint's fence floors are not distinct requests in order with a counter", errRecordInvalid)
+			}
+			c.FenceFloors = append(c.FenceFloors, FenceFloor{RequestUID: f.GetRequestUid(), Counter: f.GetCounter()})
+		}
 		if (!bytes.Equal(cp.GetHeadDigest(), m.GetPrevDigest()) || c.Head.Next() != rec.Position) && !mutationOff(guardLogCheckpointHead) {
 			return rec, fmt.Errorf("%w: the checkpoint does not summarise the record before it", errRecordInvalid)
 		}

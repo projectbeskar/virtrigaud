@@ -68,9 +68,12 @@ func hostActionIn(recs []LogRecord, requestUID, host string) *LogRecord {
 	return nil
 }
 
-// HostActionRecords returns the host action records of request requestUID
-// in providerUID's authority log (from the newest checkpoint on), by host:
-// the first one of each host. It fails closed as RecoveryHistory does.
+// HostActionRecords returns the per-host host action records of request
+// requestUID in providerUID's authority log (from the newest checkpoint on),
+// by host: the first one of each host. Records before the newest checkpoint
+// are not returned: what a restarted run needs from them is carried another
+// way (a fence's floor by the checkpoint, a re-key window by the Host, and a
+// quarantine or jump approval by the host's own journal of the request). It fails closed as RecoveryHistory does.
 func (a *Authority) HostActionRecords(ctx context.Context, providerUID, requestUID string) (map[string]LogRecord, error) {
 	mu := a.lockProvider(providerUID)
 	defer mu.Unlock()
@@ -80,7 +83,7 @@ func (a *Authority) HostActionRecords(ctx context.Context, providerUID, requestU
 	}
 	out := map[string]LogRecord{}
 	for _, r := range v.recs {
-		if r.Kind != LogRecordHostAction || r.HostAction == nil || r.HostAction.RequestUID != requestUID {
+		if r.Kind != LogRecordHostAction || r.HostAction == nil || r.HostAction.RequestUID != requestUID || r.HostID == "" {
 			continue
 		}
 		if _, ok := out[r.HostID]; !ok {
@@ -95,28 +98,126 @@ func (a *Authority) HostActionRecords(ctx context.Context, providerUID, requestU
 var errNoNewEpoch = errors.New("the forced acquisition did not commit a new epoch")
 
 // ForceAcquire makes this term acquire a new epoch for providerUID now,
-// without a ceremony: the term forgets the epoch it holds for the Provider
-// and evaluates it again, which reserves the next counter in the authority
-// log, raises the floor record first and commits the counter on the Lease
-// with a fresh holder (acquisition steps 4 to 8). Every host then has to
-// activate the new epoch before it runs anything, so a grant at the old
-// epoch is refused at every host that did. It returns the new epoch; a held
-// Provider, or an evaluation that kept the old epoch, is an error.
+// without a ceremony: under the Provider's evaluation lock (so no
+// evaluation runs in between), the term forgets the epoch it holds for the
+// Provider and evaluates it again, which reserves the next counter in the
+// authority log, raises the floor record first and commits the counter on
+// the Lease with a fresh holder (acquisition steps 4 to 8). Every host then
+// has to activate the new epoch before it runs anything, so a grant at the
+// old epoch is refused at every host that did. It returns the new epoch; a
+// held Provider, or an evaluation that kept the old epoch, is an error.
 func (a *Authority) ForceAcquire(ctx context.Context, providerUID string) (operation.Epoch, error) {
-	old, _, had := a.TermEpoch(providerUID)
+	mu := a.lockProvider(providerUID)
+	defer mu.Unlock()
+	return a.forceAcquireLocked(ctx, providerUID, 0)
+}
+
+// forceAcquireLocked is ForceAcquire for a caller that holds providerUID's
+// evaluation lock; the new epoch must also reach floor.
+func (a *Authority) forceAcquireLocked(ctx context.Context, providerUID string, floor uint64) (operation.Epoch, error) {
+	old, had := a.termEpochLocked(providerUID)
 	if !mutationOff(guardForceAcquireForgets) {
 		a.mu.Lock()
 		delete(a.terms, providerUID)
 		a.mu.Unlock()
 	}
-	st := a.Evaluate(ctx, providerUID)
+	st := a.evaluateLocked(ctx, providerUID)
 	switch {
 	case st.Held:
 		return operation.Epoch{}, fmt.Errorf("the Provider is held (%s): %s", st.Reason, st.Message)
-	case st.Epoch.Counter == 0, had && st.Epoch.Counter <= old.Counter:
+	case st.Epoch.Counter == 0, had && st.Epoch.Counter <= old.Counter, st.Epoch.Counter < floor:
 		return operation.Epoch{}, errNoNewEpoch
 	}
 	return copyEpoch(st.Epoch), nil
+}
+
+// termEpochLocked is this term's epoch for providerUID, without reading
+// anything (ok only while the manager holds the term it was committed in).
+func (a *Authority) termEpochLocked(providerUID string) (operation.Epoch, bool) {
+	nonce, ok := a.cfg.Lock.Term()
+	if !ok {
+		return operation.Epoch{}, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	te, have := a.terms[providerUID]
+	if !have || te.nonce != nonce {
+		return operation.Epoch{}, false
+	}
+	return copyEpoch(te.epoch), true
+}
+
+// fenceFloorIn returns the counter floor of request requestUID's fence among
+// recs (from the newest checkpoint on): its Provider-level host action
+// record, or the floor a checkpoint carries.
+func fenceFloorIn(recs []LogRecord, requestUID string) (uint64, bool) {
+	for _, r := range recs {
+		switch {
+		case r.Kind == LogRecordCheckpoint && r.Checkpoint != nil:
+			for _, f := range r.Checkpoint.FenceFloors {
+				if f.RequestUID == requestUID {
+					return f.Counter, true
+				}
+			}
+		case r.Kind == LogRecordHostAction && r.HostAction != nil && r.HostID == "" && r.HostAction.Action == HostActionFence &&
+			r.HostAction.RequestUID == requestUID:
+			return r.HostAction.Counter, true
+		}
+	}
+	return 0, false
+}
+
+// AcquireFence carries out the forced acquisition of request requestUID's
+// fence on providerUID, at most once whatever restarts and checkpoints come
+// between, and returns the fence's counter floor: every epoch at or above
+// it was acquired after the fence was recorded, so a host that activated
+// such an epoch refuses every grant of an epoch from before the fence.
+//
+// Under the Provider's evaluation lock: the request must be consumed in the
+// log (ErrRequestNotConsumed). Without a fence record for the request, the
+// Provider-level host action record is appended first, naming the counter
+// floor (one above the highest counter the floor record and the Lease
+// name, so the next reservation reaches it). Then, only when this term's
+// epoch for the Provider is below the floor, the term forgets its epoch and
+// acquires a new one (ForceAcquire). A manager that restarts after the
+// record holds a new term whose epoch was reserved after it, at or above
+// the floor, so it acquires nothing more; checkpoints carry the floor
+// forward. It fails closed as ConsumeRequest does and needs a current term.
+func (a *Authority) AcquireFence(ctx context.Context, providerUID, requestUID, specDigest string) (uint64, error) {
+	mu := a.lockProvider(providerUID)
+	defer mu.Unlock()
+	v, err := a.readHistory(ctx, providerUID)
+	if err != nil {
+		return 0, err
+	}
+	if !historyOf(v.recs).Consumed[requestUID] && !mutationOff(guardHostActionAfterConsumed) {
+		return 0, fmt.Errorf("fence for request %s: %w", requestUID, ErrRequestNotConsumed)
+	}
+	floor, ok := fenceFloorIn(v.recs, requestUID)
+	if !ok {
+		floor = max(v.floor.issued, v.lease.epoch) + 1
+		if !mutationOff(guardFenceFloorBeforeAcquire) {
+			rec, err := a.appendLogRecordLocked(ctx, providerUID, true, func(v view, _ RecoveryHistory) (*LogRecord, *LogRecord, error) {
+				if c, ok := fenceFloorIn(v.recs, requestUID); ok {
+					return nil, &LogRecord{Kind: LogRecordHostAction, HostAction: &HostActionRecord{Action: HostActionFence,
+						RequestUID: requestUID, SpecDigest: specDigest, Counter: c}}, nil
+				}
+				return &LogRecord{Kind: LogRecordHostAction, HostAction: &HostActionRecord{Action: HostActionFence,
+					RequestUID: requestUID, SpecDigest: specDigest, Counter: floor}}, nil, nil
+			})
+			if err != nil {
+				return 0, fmt.Errorf("record the fence's counter floor: %w", err)
+			}
+			floor = rec.HostAction.Counter
+		}
+	}
+	if te, have := a.termEpochLocked(providerUID); have && te.Counter >= floor && !mutationOff(guardFenceOnce) {
+		return floor, nil
+	}
+	if _, err := a.forceAcquireLocked(ctx, providerUID, floor); err != nil {
+		return 0, fmt.Errorf("force a new acquisition: %w", err)
+	}
+	return floor, nil
 }
 
 // RecordBlob returns the exact stored SignedBlob at pos of providerUID's log,

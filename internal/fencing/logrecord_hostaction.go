@@ -40,7 +40,9 @@ const (
 // HostActionRecord is the content of a host_action record: one host's part
 // of an approved recovery request, written before the manager acts on the
 // host. The record's HostID and EnrolmentID name the host and the enrolment
-// it held when the record was written.
+// it held when the record was written. A fence also has one Provider-level
+// record (no HostID, no EnrolmentID) written before its forced acquisition,
+// whose Counter is the fence's counter floor; checkpoints carry it forward.
 type HostActionRecord struct {
 	// Action is the request's action (a HostAction constant).
 	Action string
@@ -53,8 +55,9 @@ type HostActionRecord struct {
 	// TargetCounter is the one epoch counter a jump approval lets the host
 	// activate at beyond its jump bound (jump approvals only).
 	TargetCounter uint64
-	// Counter is the epoch counter of a fence's forced acquisition (fences
-	// only).
+	// Counter is a fence's counter floor (fences only): its forced
+	// acquisition, and every epoch its hosts must activate, is at or above
+	// it.
 	Counter uint64
 }
 
@@ -79,11 +82,14 @@ func checkHostAction(rec LogRecord) error {
 	default:
 		return fmt.Errorf("%w: a host action record names the unknown action %q", errRecordInvalid, h.Action)
 	}
-	if rec.HostID == "" || len(rec.HostID) > maxHostActionNameLen {
-		return fmt.Errorf("%w: a host action record names no host", errRecordInvalid)
-	}
-	if id, err := decodeHexID("enrolment id", rec.EnrolmentID); err != nil || len(id) != recordIDLen {
-		return fmt.Errorf("%w: a host action record names no host enrolment", errRecordInvalid)
+	providerLevel := rec.HostID == "" && rec.EnrolmentID == "" && h.Action == HostActionFence
+	if !providerLevel {
+		if rec.HostID == "" || len(rec.HostID) > maxHostActionNameLen {
+			return fmt.Errorf("%w: a host action record names no host", errRecordInvalid)
+		}
+		if id, err := decodeHexID("enrolment id", rec.EnrolmentID); err != nil || len(id) != recordIDLen {
+			return fmt.Errorf("%w: a host action record names no host enrolment", errRecordInvalid)
+		}
 	}
 	if h.RequestUID == "" || len(h.RequestUID) > maxRequestUIDLen {
 		return fmt.Errorf("%w: a host action record names no request", errRecordInvalid)

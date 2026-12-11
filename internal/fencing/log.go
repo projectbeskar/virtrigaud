@@ -291,6 +291,18 @@ type LogCheckpoint struct {
 	// CertifiedIssuers are the issuer certifications recorded in this and
 	// every older incarnation, one per generation, ascending.
 	CertifiedIssuers []IssuerCertification
+	// FenceFloors are the counter floors of every fence recorded in this and
+	// every older incarnation, one per request, ascending by request uid.
+	FenceFloors []FenceFloor
+}
+
+// FenceFloor is a fence a checkpoint carries forward: its request and its
+// counter floor.
+type FenceFloor struct {
+	// RequestUID is the fence's approved request.
+	RequestUID string
+	// Counter is the fence's counter floor.
+	Counter uint64
 }
 
 // LogRecord is one authority log record, as far as acquisition reads it.

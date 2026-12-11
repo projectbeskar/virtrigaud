@@ -586,7 +586,7 @@ func sameSummary(a, b LogCheckpoint) bool {
 	return a.HighestCounter == b.HighestCounter && a.HighestGeneration == b.HighestGeneration &&
 		a.ProviderRetired == b.ProviderRetired && slices.Equal(a.RevokedEnrolments, b.RevokedEnrolments) &&
 		slices.Equal(a.ConsumedRequests, b.ConsumedRequests) && samePolicy(a.Policy, b.Policy) &&
-		slices.Equal(a.CertifiedIssuers, b.CertifiedIssuers)
+		slices.Equal(a.CertifiedIssuers, b.CertifiedIssuers) && slices.Equal(a.FenceFloors, b.FenceFloors)
 }
 
 // samePolicy reports whether a and b are the same recovery policy (both
