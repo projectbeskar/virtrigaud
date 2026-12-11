@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 12:00] - VMM output survives agent restarts; per-VM scans; bounded, rate-limited output drains (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/systemd/`: The agent can keep descriptors in systemd's file descriptor store (`FDSTORE=1` with `FDNAME=`, `FDSTOREREMOVE=1`) and reads back the ones systemd passes at start (`LISTEN_FDS`, `LISTEN_FDNAMES`), made close-on-exec before anything starts a child.
+- `internal/agent/executor/cloudhypervisor/outputs_linux.go`, `internal/agent/daemon/`, `cmd/vrtg-agent/run.go`: The read ends of each VM's serial and log pipes are kept in the store as `<vm-uid>-serial` and `<vm-uid>-log`, so a running VMM's output keeps a reader across agent restarts. At start, a returned descriptor is drained into its file again only when it is a pipe's read end of a VM with a record on the host; any other is closed and dropped. Forgetting a VM drops its pipes. Without a store, behaviour is unchanged: the VMM's writes fail with `EPIPE` while the agent is down.
+- `packaging/systemd/vrtg-agent.service`: `FileDescriptorStoreMax=512` (systemd keeps the store across the unit's automatic restarts; `FileDescriptorStorePreserve=yes`, systemd 254 and later, is documented as a host drop-in, since the supported floor is systemd 252).
+- `internal/agent/hostsup/hostsuppb/hostsup.proto`: `ScanVMM.vm` (additive). A scan about one VM lists only that VM leaf's processes and its start in flight, so no other VM can crowd its VMM out; the agent's `Find` uses it.
+
+### Changed
+- `internal/agent/hostsup/server/vm_linux.go`: A VM leaf's `cpu.max` is written only while the leaf is empty; a SPAWN that finds the leaf populated answers `LEAF_BUSY` without touching the running VMM's bandwidth.
+- `internal/agent/hostsup/server/vmm_scan_linux.go`: A full list of processes outside their leaves no longer stops the walk; each VM leaf's processes are kept apart for per-VM answers.
+- `internal/agent/executor/cloudhypervisor/serial_linux.go`: The drain of a VMM's serial output and log keeps its file to the bound itself (a hole punched every 64 KiB written), whatever the periodic trim does. It reads at most 64 KiB a second per output (bursts of 256 KiB); out of that budget it stops reading until the budget refills, so a flooding VMM fills its own pipe and its non-blocking writes fail, at no CPU cost to the agent, and a marker line says the output was paused (at most one a second). A read that answers `EAGAIN` is retried after a short wait and logged, never taken for the pipe's end. Output pipes ask for a 1 MiB capacity.
+- `internal/agent/executor/cloudhypervisor/serial_linux.go`, `internal/agent/daemon/chvmm_dev.go`: The serial and log pipe write ends handed to a VMM are non-blocking, and the adapter passes them without making them blocking: a full pipe (the agent down past the buffered 1 MiB) fails the VMM's write with `EAGAIN` instead of stalling the vCPU, and Cloud Hypervisor drops that byte.
+- `internal/agent/hostsup/server/vm_linux.go`, `internal/agent/hostsup/server/vmm_scan_linux.go`: A process that exits during a `/proc` read (`ESRCH`) is skipped like a gone one.
+- `docs/per-host-agent-development.md`: The per-VM scan, the drain's bound and rate, the file descriptor store and what a VMM's writes meet while the agent is down, with and without the store.
+
+### Why
+These close gaps in the VMM path. A refused spawn could change a running VMM's CPU bandwidth. A host with many VMs could crowd one VM's VMM out of a scan. Guest output was bounded only by a periodic trim. An agent restart closed the pipes a running VMM writes to, and a full pipe could stall a guest.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 17:00] - VirtualMachine reboot request
 **Author:** @wrkode (William Rizzo)
 

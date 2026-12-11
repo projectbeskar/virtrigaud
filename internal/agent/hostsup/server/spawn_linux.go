@@ -749,8 +749,10 @@ func (v *vmmBackend) checkFDs(fds []int, p *profile.Profile, uid uint32) *spawnO
 	// Standard output and error are pipes the agent drains, for every
 	// workload, a VMM's serial console and log included: a regular file
 	// would let the workload fill a file system (it may also clear
-	// O_APPEND on it), whereas a pipe nobody drains only blocks or fails
-	// the writer.
+	// O_APPEND on it), whereas a pipe nobody drains only fails the writer
+	// (EAGAIN on the non-blocking write ends the agent hands over; a
+	// blocking one would stall only the writer). A non-blocking write-only
+	// pipe is accepted, and the start never changes the flag.
 	for i, fd := range fds[:stdioFDs] {
 		err := fdShape(fd, profile.FDPipe, profile.AccessWrite)
 		if err != nil {

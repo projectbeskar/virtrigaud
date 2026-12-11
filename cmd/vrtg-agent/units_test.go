@@ -709,3 +709,18 @@ func TestStartLimits(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentFDStore: the agent unit keeps a file descriptor store for the
+// VMs' output pipes, with room for two per VM, and sets nothing newer than
+// the supported systemd floor (252): FileDescriptorStorePreserve= (254) is
+// left to a host drop-in.
+func TestAgentFDStore(t *testing.T) {
+	u := parseUnit(t, "vrtg-agent.service")
+	n, err := strconv.Atoi(u.one(t, "Service", "FileDescriptorStoreMax"))
+	if err != nil || n < 2 {
+		t.Fatalf("FileDescriptorStoreMax %d (%v)", n, err)
+	}
+	if v, set := u["Service"]["FileDescriptorStorePreserve"]; set {
+		t.Fatalf("FileDescriptorStorePreserve=%v needs systemd 254", v)
+	}
+}

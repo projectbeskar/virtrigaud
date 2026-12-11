@@ -189,7 +189,13 @@ message Spawn {
 }
 
 // ScanVMM asks for the host-wide scan of VMM processes.
-message ScanVMM {}
+message ScanVMM {
+  // vm, when set, asks about that VM leaf alone: vmms then holds only the
+  // processes in that leaf and its start in flight, entries is empty, and
+  // no other VM can make the answer overflow (vmms_overflow means this
+  // leaf's list is incomplete, or the walk is).
+  string vm = 1;
+}
 
 // Wait waits for the workload of Request.op_id to exit.
 message Wait {

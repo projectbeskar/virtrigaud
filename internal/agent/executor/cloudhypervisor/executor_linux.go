@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
@@ -135,6 +136,10 @@ type Options struct {
 	// SerialMaxBytes bounds a VM's serial output; zero means
 	// DefaultSerialMaxBytes.
 	SerialMaxBytes int64
+	// SerialRateBytes is the rate (bytes per second) a VM's serial output
+	// and its VMM log are each written at; zero means
+	// DefaultSerialRateBytes.
+	SerialRateBytes int64
 	// The bounded waits; zero means the defaults.
 	SocketWait, BootWait, ShutdownWait, PowerOffWait, LockWait, Poll time.Duration
 	// SerialTrimEvery is the period of RunMaintenance's trim.
@@ -165,6 +170,9 @@ func (o *Options) defaults() {
 	if o.SerialMaxBytes <= 0 {
 		o.SerialMaxBytes = DefaultSerialMaxBytes
 	}
+	if o.SerialRateBytes <= 0 {
+		o.SerialRateBytes = DefaultSerialRateBytes
+	}
 }
 
 // held is a boot handle the launch step left for the boot step.
@@ -183,6 +191,11 @@ type Executor struct {
 	j       *journal.Store
 	vmm     VMM
 	held    map[string]*held
+	// outputs keeps the VMs' output pipes outside the agent (nil: none).
+	outputs OutputStore
+	// log reports the output drains' waits and ends (discards before
+	// AttachOutputs).
+	log logr.Logger
 }
 
 var (
@@ -709,13 +722,14 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = api.Close() }()
-	serial, err := startSerial(dir)
+	lim := e.outputLimits()
+	serial, err := startSerial(dir, lim, e.keepOutput(vm, serialFDSuffix))
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = serial.Close() }()
-	vlog, err := startLog(dir)
+	vlog, err := startLog(dir, lim, e.keepOutput(vm, logFDSuffix))
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
@@ -1102,6 +1116,7 @@ func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("cloudhypervisor: remove the runtime directory: %w", err)
 	}
+	e.dropOutputs(vm)
 	// The leaf goes before the uid claim: the helper's binding of the uid
 	// to this VM is released only once nothing of the VM is left.
 	if err := v.Remove(ctx, vm); err != nil {

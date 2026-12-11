@@ -177,7 +177,9 @@ limitations under the License.
 // (client.ScanResult.VMMs) holds every process inside a VM leaf with its
 // pid, start time, uid and cgroup (/vrtg.slice/vrtg-vms.scope/vms/<vm>); the
 // agent opens a pidfd of the pid and scans again to see the same (pid,
-// start time) before trusting it.
+// start time) before trusting it. A scan about one VM (ScanVMM.vm,
+// client.ScanVMMFor) lists only that VM leaf's processes and its start in
+// flight, so no other VM can crowd its VMM out of the answer.
 //
 // # Refusals
 //

@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -982,11 +984,11 @@ func TestScanListsStartInFlight(t *testing.T) {
 	h, _ := newVMHarness(t, nil, func(o *VMMOptions) { o.ScanEvery = time.Hour })
 	uid := h.mustCreateVM("vm-a")
 	h.aclDirFor(uid)
-	if before := h.b.scan(); len(before.GetVmms()) != 0 {
+	if before := h.b.scan(""); len(before.GetVmms()) != 0 {
 		t.Fatalf("vmms before the start %+v", before.GetVmms())
 	}
 	var during *pb.ScanResult
-	h.l.arrive = func() { during = h.b.scan() }
+	h.l.arrive = func() { during = h.b.scan("") }
 	fds := h.vmFDs()
 	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
 	expectSpawn(t, "spawn", o, pb.Status_OK, "")
@@ -995,7 +997,7 @@ func TestScanListsStartInFlight(t *testing.T) {
 		during.GetVmms()[0].GetCgroup() != layout.ScopeCgroupPath+"/"+layout.VMsDir+"/vm-a" {
 		t.Fatalf("vmms during the start %+v", during.GetVmms())
 	}
-	after := h.b.scan()
+	after := h.b.scan("")
 	if len(after.GetVmms()) != 1 || after.GetVmms()[0].GetPid() != o.started.GetPid() {
 		t.Fatalf("vmms after the start %+v", after.GetVmms())
 	}
@@ -1108,9 +1110,9 @@ func TestScanAtStartEnd(t *testing.T) {
 	h, _ := newVMHarness(t, nil, func(o *VMMOptions) { o.ScanEvery = time.Hour })
 	uid := h.mustCreateVM("vm-a")
 	h.aclDirFor(uid)
-	_ = h.b.scan() // the shared result, read before the start
+	_ = h.b.scan("") // the shared result, read before the start
 	var mid *pb.ScanResult
-	h.b.betweenStartSteps = func() { mid = h.b.scan() }
+	h.b.betweenStartSteps = func() { mid = h.b.scan("") }
 	fds := h.vmFDs()
 	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
 	expectSpawn(t, "spawn", o, pb.Status_OK, "")
@@ -1140,7 +1142,7 @@ func TestScanConcurrentWithStart(t *testing.T) {
 			default:
 			}
 			was := marked.Load()
-			if res := h.b.scan(); was && len(res.GetVmms()) == 0 {
+			if res := h.b.scan(""); was && len(res.GetVmms()) == 0 {
 				n++
 			}
 		}
@@ -1150,7 +1152,7 @@ func TestScanConcurrentWithStart(t *testing.T) {
 	expectSpawn(t, "spawn", o, pb.Status_OK, "")
 	_ = unix.Close(o.pidfd)
 	for i := 0; i < 50; i++ {
-		_ = h.b.scan()
+		_ = h.b.scan("")
 	}
 	close(stop)
 	if n := <-misses; n != 0 {
@@ -1207,6 +1209,25 @@ func TestVMLeafCPUMax(t *testing.T) {
 	_ = unix.Close(o.pidfd)
 	if seen != "250000 100000" {
 		t.Fatalf("cpu.max at the start %q, want 2 vCPUs and half a CPU", seen)
+	}
+}
+
+// TestVMLeafCPUMaxKeptWhileRunning: a SPAWN refused because the VM's VMM
+// runs leaves that VMM's cpu.max as it was.
+func TestVMLeafCPUMaxKeptWhileRunning(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	o, uid := h.spawnVM("vm-a")
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	path := filepath.Join(layout.ScopeUnit, layout.VMsDir, "vm-a", layout.FileCPUMax)
+	before := h.k.read(t, path)
+	fds := h.vmFDs()
+	req := vmReq("vm-a", uid, len(fds))
+	req.Params[0] = &pb.SpawnParam{Slot: 0, Value: &pb.SpawnParam_Number{Number: 8}}
+	o = h.b.spawn(context.Background(), h.gen, nil, req, fds)
+	expectSpawn(t, "second spawn", o, pb.Status_LEAF_BUSY, role.ReasonLeafPopulated)
+	if got := h.k.read(t, path); got != before {
+		t.Fatalf("a refused SPAWN changed the running VMM's cpu.max from %q to %q", before, got)
 	}
 }
 
@@ -1379,4 +1400,111 @@ func eventPidfd(int) (*os.File, error) {
 		return nil, err
 	}
 	return os.NewFile(uintptr(d), "pidfd"), nil
+}
+
+// TestScanPerVM: a scan about one VM lists that VM's VMM even when the
+// host-wide VMM list overflows (no other VM can crowd it out), holds no
+// escape entries and no other VM, and is unknown only when the walk keeps
+// fewer VM leaves apart than the host has.
+func TestScanPerVM(t *testing.T) {
+	h, _ := newVMHarness(t, func(c *config.Config) { c.VMLeaves.MaxVMLeaves = 256 }, nil)
+	for i := 0; i < maxVMMEntries+5; i++ {
+		h.placeVMProcess(fmt.Sprintf("vm-%d", i), 70000+i, h.cfg.VMUIDs.Base+uint32(i)) // #nosec G115 -- a test index
+	}
+	h.placeVMProcess("vm-target", 79999, h.cfg.VMUIDs.Base+200)
+	st := &procState{uid: fmt.Sprint(h.cfg.VMUIDs.Base + 9999), gid: "1", caps: map[string]string{}, cgroup: "/user.slice",
+		startTime: 9, limits: map[string][2]string{}}
+	h.l.writeProc(99999, st)
+	if all := h.b.scan(""); !all.GetVmmsOverflow() {
+		t.Fatal("the host-wide VMM list did not overflow; the test proves nothing")
+	}
+	one := h.b.scan("vm-target")
+	if one.GetVmmsOverflow() || one.GetUnknown() || one.GetOverflow() || len(one.GetEntries()) != 0 ||
+		len(one.GetVmms()) != 1 || one.GetVmms()[0].GetPid() != 79999 {
+		t.Fatalf("the answer about vm-target: %+v", one)
+	}
+	if none := h.b.scan("vm-absent"); len(none.GetVmms()) != 0 || none.GetVmmsOverflow() {
+		t.Fatalf("the answer about a VM without a process: %+v", none)
+	}
+	t.Run("more VM leaves than kept", func(t *testing.T) {
+		h, _ := newVMHarness(t, func(c *config.Config) { c.VMLeaves.MaxVMLeaves = 2 }, nil)
+		for i := 0; i < 3; i++ {
+			h.placeVMProcess(fmt.Sprintf("vm-%d", i), 71000+i, h.cfg.VMUIDs.Base+uint32(i)) // #nosec G115 -- a test index
+		}
+		if res := h.b.scan("vm-2"); !res.GetVmmsOverflow() {
+			t.Fatalf("an answer from an incomplete per-VM view: %+v", res)
+		}
+	})
+}
+
+// TestProcGone: a process that exited during a /proc read (its directory
+// gone, or ESRCH from a file of a process being reaped) is skipped; any
+// other read error is not.
+func TestProcGone(t *testing.T) {
+	for _, err := range []error{fs.ErrNotExist, &fs.PathError{Op: "open", Path: "/proc/1/status", Err: syscall.ENOENT},
+		&fs.PathError{Op: "read", Path: "/proc/1/cgroup", Err: syscall.ESRCH}, fmt.Errorf("status: %w", syscall.ESRCH)} {
+		if !procGone(err) {
+			t.Errorf("%v: not gone", err)
+		}
+	}
+	for _, err := range []error{nil, syscall.EACCES, errors.New("short read")} {
+		if procGone(err) {
+			t.Errorf("%v: gone", err)
+		}
+	}
+}
+
+// TestVMSpawnKeepsStdioNonblock: non-blocking serial and log write ends
+// (what the agent hands over) are accepted, and are still non-blocking once
+// the VMM is started: the helper's start never puts them in blocking mode
+// (the fake launcher, like the process start, reads each file's
+// descriptor).
+func TestVMSpawnKeepsStdioNonblock(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	fds := h.vmFDs()
+	for _, fd := range fds[:stdioFDs] {
+		if err := unix.SetNonblock(fd, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := fdShape(fd, profile.FDPipe, profile.AccessWrite); err != nil {
+			t.Fatalf("a non-blocking write-only pipe refused: %v", err)
+		}
+	}
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	for i, fd := range fds[:stdioFDs] {
+		fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+		if err != nil || fl&unix.O_NONBLOCK == 0 {
+			t.Fatalf("standard stream %d is blocking after the start (%v)", i+1, err)
+		}
+	}
+}
+
+// TestReceivedNonblockSurvivesFd: the process start passes each file by
+// (*os.File).Fd. For a descriptor the helper received already non-blocking
+// and wrapped with os.NewFile (as childFiles does), Fd leaves the flag
+// alone, so the VMM gets the agent's non-blocking write end.
+func TestReceivedNonblockSurvivesFd(t *testing.T) {
+	var p [2]int
+	if err := unix.Pipe2(p[:], unix.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(p[0]); _ = unix.Close(p[1]) }()
+	if err := unix.SetNonblock(p[1], true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := unix.FcntlInt(uintptr(p[1]), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := os.NewFile(uintptr(d), "spawn")
+	defer func() { _ = f.Close() }()
+	_ = f.Fd()
+	fl, err := unix.FcntlInt(uintptr(p[1]), unix.F_GETFL, 0)
+	if err != nil || fl&unix.O_NONBLOCK == 0 {
+		t.Fatalf("Fd made the received write end blocking (%v)", err)
+	}
 }

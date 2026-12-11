@@ -160,6 +160,8 @@ type VMM interface {
 	RemoveLeaf(ctx context.Context, gen uint64, k layout.Kind, name string) error
 	// ScanVMM runs the host-wide VMM scan.
 	ScanVMM(ctx context.Context) (ScanResult, error)
+	// ScanVMMFor runs the VMM scan about the VM leaf vm alone.
+	ScanVMMFor(ctx context.Context, vm string) (ScanResult, error)
 }
 
 var (
@@ -329,7 +331,22 @@ func (c *Client) RemoveLeaf(ctx context.Context, gen uint64, k layout.Kind, name
 
 // ScanVMM implements VMM.
 func (c *Client) ScanVMM(ctx context.Context) (ScanResult, error) {
-	resp, err := c.call(ctx, role.VMM, &pb.Request{Verb: &pb.Request_ScanVmm{ScanVmm: &pb.ScanVMM{}}})
+	return c.scanVMM(ctx, "")
+}
+
+// ScanVMMFor implements VMM: the answer holds only the processes in vm's
+// leaf and its start in flight (no escape entries), and no other VM can make
+// it overflow.
+func (c *Client) ScanVMMFor(ctx context.Context, vm string) (ScanResult, error) {
+	if !layout.ValidName(layout.KindVM, vm) {
+		return ScanResult{}, fmt.Errorf("%q is not a VM leaf name: %w", vm, ErrProtocol)
+	}
+	return c.scanVMM(ctx, vm)
+}
+
+// scanVMM runs SCAN_VMM, about vm alone when it is set.
+func (c *Client) scanVMM(ctx context.Context, vm string) (ScanResult, error) {
+	resp, err := c.call(ctx, role.VMM, &pb.Request{Verb: &pb.Request_ScanVmm{ScanVmm: &pb.ScanVMM{Vm: vm}}})
 	if err != nil {
 		return ScanResult{}, err
 	}

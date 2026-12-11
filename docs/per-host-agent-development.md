@@ -2598,7 +2598,8 @@ contract in the GoDoc of `internal/agent/hostsup`:
   be the profile's. The pidfd of the answer is not kept: the VMM is
   identified by its pid and start time and found through its leaf.
 - `Find` reads the leaf through the real fence: an empty or absent leaf is
-  not found. A populated leaf is found with the one process `SCAN_VMM` lists
+  not found. A populated leaf is found with the one process `SCAN_VMM` (about
+  this VM alone) lists
   in it (its pid and start time), running as the uid the VM claims (the
   executor passes it; the helper bound it to the leaf). A start in flight
   (pid 0), no listed process, several, a process of another uid (or any
@@ -2693,11 +2694,71 @@ uid. `forget` releases it.
 **Serial output.** The VMM writes the guest's serial output to a pipe
 (its standard output; the helper refuses a file there) that the agent drains
 into `<runtimeDir>/<vm-uid>/serial.log` (mode 0600, owned by the agent, opened
-without following a symbolic link). The VMM never holds the file. Once a
-second, every byte older than the newest `serialMaxBytes` is deallocated, so
-the space the file holds stays bounded whatever the guest writes; while no
-agent drains the pipe (the agent is down), the VMM's serial writes block or
-fail and nothing grows. The tail is available to the agent
+without following a symbolic link). The VMM never holds the file. The drain
+itself keeps the file bounded: after every 64 KiB it writes, every byte older
+than the newest `serialMaxBytes` (rounded down to a page) is deallocated (a
+hole is punched; a file system without holes gets the file truncated to
+zero), so the space the file holds never exceeds `serialMaxBytes` plus about
+100 KiB, whatever the guest writes. (A periodic trim once a second does the
+same, but it is not what bounds the file.) The drain also reads at most
+64 KiB a second per output (bursts of 256 KiB). Out of that budget it stops
+reading until the budget refills: a flooding VMM's output waits in its own
+pipe, and once the pipe is full the VMM's writes fail (below) and it drops
+them, so a flood costs the agent no CPU. When the drain resumes after such
+a pause it writes a marker line, `[virtrigaud: output paused, limited to N
+bytes/s; the VMM may have dropped output meanwhile]` (at most one a
+second). A read that answers `EAGAIN` is retried after a short wait (and
+logged once), never taken for the pipe's end. Nothing grows while the agent
+is down.
+
+The write ends the VMM gets are non-blocking (`O_NONBLOCK`, set by the agent
+before it hands them over, without ever putting them in blocking mode; the
+`vmm` helper accepts a non-blocking write-only pipe and starts the VMM
+without changing the flag). A serial write therefore never stalls the vCPU
+that makes it. Three cases:
+
+- **With the file descriptor store** (the packaged unit sets
+  `FileDescriptorStoreMax=512`), the agent keeps the read end of each pipe
+  in systemd's store when it launches the VMM, named `<vm-uid>-serial` and
+  `<vm-uid>-log`. systemd keeps the store across the unit's automatic
+  restarts (`Restart=`, after the agent exits or fails), so the pipe keeps a
+  reader and, while the agent is down, the VMM's output waits in the pipe (its capacity is raised to 1 MiB where the
+  host allows it). At start, the agent takes the descriptors systemd gives
+  back (`LISTEN_FDS`, `LISTEN_FDNAMES`) and drains each one into its file
+  again, but only when its name is a VM's serial or log pipe, it is the read
+  end of a pipe, and the VM has a record on this host. Any other descriptor
+  is closed and dropped from the store (`FDSTOREREMOVE=1`). Forgetting a VM
+  drops its two pipes from the store, a relaunch replaces them, and systemd
+  drops a pipe by itself once its VMM has exited (the pipe hangs up).
+- **A full pipe** (the agent down for longer than 1 MiB of output takes):
+  the VMM's writes fail with `EAGAIN` and never block. Cloud Hypervisor
+  v54.0 drops the byte of a failed serial write, so output past the
+  buffered 1 MiB is lost and the guest keeps running.
+- **Without the store** (no notification socket, or a unit without
+  `FileDescriptorStoreMax=`), the read ends live only in the agent: when it
+  stops, the VMM's serial and log writes fail with `EPIPE`, never block, and
+  what the VMM writes until its next launch is lost.
+
+The flag belongs to the open file description the VMM holds, so a VMM could
+clear it; that only lets its own writes block on a full pipe, stalling
+itself and no one else.
+
+An explicit `systemctl stop` or `systemctl restart` of the agent empties the
+store, and the running VMMs' writes then fail with `EPIPE` as without it.
+The packaged unit supports systemd 252 and later, so it does not set
+`FileDescriptorStorePreserve=`, which systemd 254 added. On a host with
+systemd 254 or later, a drop-in keeps the store across explicit stops and
+restarts too:
+
+```ini
+# /etc/systemd/system/vrtg-agent.service.d/fdstore-preserve.conf
+[Service]
+FileDescriptorStorePreserve=yes
+```
+
+followed by `systemctl daemon-reload`.
+
+The tail is available to the agent
 for debugging and evidence; it is never put into a Kubernetes status. The
 VMM's own log (its standard error) is another pipe the agent drains into
 `<runtimeDir>/<vm-uid>/vmm.log`, opened and bounded the same way.
@@ -3747,9 +3808,21 @@ leaf is reached from that one descriptor.
   it runs as root under a workload's command name; never another uid by its
   command name alone (any process can set its name). A second list, `vmms`,
   holds every other process inside a VM leaf (its pid, start time, uid and
-  cgroup), for an agent to adopt a VMM it lost track of. At most 256 entries
-  in both lists together (`overflow` beyond), 2 s (`unknown` beyond, or on
-  any unreadable process), and callers within one second share one scan.
+  cgroup), for an agent to adopt a VMM it lost track of. The two lists have
+  bounds of their own: at most 256 entries of processes outside their
+  leaves (`overflow` beyond), and at most 128 VMMs within half a response
+  (`vmms_overflow` beyond); a full list never stops the walk. 2 s
+  (`unknown` beyond, or on any unreadable process), and callers within one
+  second share one walk. `SCAN_VMM` with `vm` set asks about that VM leaf
+  alone: `vmms` holds only the processes in that leaf (at most 8) and its
+  start in flight, there are no other entries, and no other VM can make the
+  answer overflow, however many VMs the host runs; `vmms_overflow` then
+  means that this leaf held more than 8 processes, the walk saw processes
+  in more VM leaves than `vmLeaves.maxVMLeaves`, or the walk is incomplete.
+  The agent's `Find` uses this form. (A per-VM answer is used rather than
+  capping `maxVMLeaves` at the host-wide list's 128 entries: VM names of up
+  to 128 characters fit only about 30 entries in the list's half of a
+  response, so a cap would not keep a VM's VMM from being crowded out.)
 
 ### Workload slots, SPAWN and WAIT (development builds)
 
@@ -4345,7 +4418,8 @@ configured VM maxima by default, `OUT_OF_RANGE` above them), its
 `memory.swap.max` 0 (a VM never swaps around its memory limit), and its
 `cpu.weight` the request's when it names one (1 to 10,000). Before its VMM
 starts, its `cpu.max` is set to the spawn's vCPUs plus half a CPU for the
-VMM's own threads. At most
+VMM's own threads, only while the leaf is empty: a `SPAWN` that finds the
+leaf populated answers `LEAF_BUSY` without touching it. At most
 `vmLeaves.maxVMLeaves` VM leaves and bindings (`OUT_OF_RANGE`,
 `leaf_count`). A running VM's limits are never rewritten under it:
 `CREATE_LEAF` of a populated VM leaf answers `LEAF_BUSY`.

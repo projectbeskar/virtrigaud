@@ -163,6 +163,27 @@ func TestClientLeafVerbs(t *testing.T) {
 	}
 }
 
+// TestClientScanFor asks about one VM leaf; a name outside the VM grammar is
+// refused without a request.
+func TestClientScanFor(t *testing.T) {
+	rc := &recorder{resp: func(role.Role, *pb.Request) *pb.Response {
+		return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Scan{Scan: &pb.ScanResult{}}}
+	}}
+	c := vmClient(t, rc)
+	if _, err := c.ScanVMMFor(context.Background(), "vm-a"); err != nil {
+		t.Fatal(err)
+	}
+	rc.mu.Lock()
+	reqs := rc.reqs[role.VMM]
+	rc.mu.Unlock()
+	if len(reqs) != 1 || reqs[0].GetScanVmm().GetVm() != "vm-a" {
+		t.Fatalf("requests %v", reqs)
+	}
+	if _, err := c.ScanVMMFor(context.Background(), "../x"); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a bad name: %v", err)
+	}
+}
+
 // TestClientScan converts the scan answer.
 func TestClientScan(t *testing.T) {
 	rc := &recorder{resp: func(role.Role, *pb.Request) *pb.Response {

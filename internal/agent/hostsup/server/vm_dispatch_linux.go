@@ -82,7 +82,11 @@ func (s *Server) dispatchVM(x *exchange) (status pb.Status, reason string, resp 
 		if s.vmm == nil {
 			return 0, "", nil, false
 		}
-		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Scan{Scan: s.vmm.scan()}}, true
+		vm := x.req.GetScanVmm().GetVm()
+		if vm != "" && !layout.ValidName(layout.KindVM, vm) {
+			return pb.Status_BAD_REQUEST, role.ReasonInvalid, nil, true
+		}
+		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Scan{Scan: s.vmm.scan(vm)}}, true
 	case role.VerbReserveSlot, role.VerbWait, role.VerbSpawn:
 		if s.vmm == nil {
 			return 0, "", nil, false

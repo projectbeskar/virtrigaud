@@ -62,6 +62,10 @@ type fakeCHHelper struct {
 	dirFlags  int    // its access flags
 	pidfd     int    // the pidfd the spawn answered
 	gotRemove []string
+	scanVM    string // the VM the last scan asked about
+	// stdoutFlags and stderrFlags are the standard streams' status flags at
+	// the spawn.
+	stdoutFlags, stderrFlags int
 }
 
 func (f *fakeCHHelper) CreateVMLeaf(_ context.Context, gen uint64, name string, l client.LeafLimits, uid uint32) (client.LeafInfo, error) {
@@ -78,6 +82,8 @@ func (f *fakeCHHelper) CreateVMLeaf(_ context.Context, gen uint64, name string, 
 
 func (f *fakeCHHelper) Spawn(_ context.Context, r client.SpawnRequest) (client.Started, error) {
 	f.gotSpawn = r
+	f.stdoutFlags, _ = unix.FcntlInt(uintptr(r.Stdout), unix.F_GETFL, 0)
+	f.stderrFlags, _ = unix.FcntlInt(uintptr(r.Stderr), unix.F_GETFL, 0)
 	if len(r.Files) == 2 {
 		var st unix.Stat_t
 		if unix.Fstat(r.Files[1], &st) == nil {
@@ -105,8 +111,9 @@ func (f *fakeCHHelper) RemoveLeaf(_ context.Context, gen uint64, k layout.Kind, 
 	return f.removeErr
 }
 
-func (f *fakeCHHelper) ScanVMM(context.Context) (client.ScanResult, error) {
+func (f *fakeCHHelper) ScanVMMFor(_ context.Context, vm string) (client.ScanResult, error) {
 	f.scans++
+	f.scanVM = vm
 	return f.scan, f.scanErr
 }
 
@@ -304,6 +311,7 @@ func TestCHVMMFind(t *testing.T) {
 	p, found, err := x.v.Find(ctx, "vm-a", 300001)
 	require.NoError(t, err)
 	assert.True(t, found)
+	assert.Equal(t, "vm-a", x.h.scanVM, "the scan asks about this VM alone")
 	assert.Equal(t, chexec.Process{PID: 4711, StartTime: 99}, p)
 
 	for name, scan := range map[string]client.ScanResult{
@@ -368,4 +376,21 @@ func TestCHVMMRequiresDependencies(t *testing.T) {
 	assert.Error(t, err)
 	_, err = newCHVMMOver(&fakeCHHelper{}, &fakeCHFence{}, g, "")
 	assert.Error(t, err)
+}
+
+// The serial and log write ends reach the helper non-blocking, as the
+// executor made them: the adapter never puts them in blocking mode.
+func TestCHVMMSpawnKeepsOutputsNonblocking(t *testing.T) {
+	x := newCHHarness(t)
+	sp := x.spawnFiles(t)
+	for _, f := range []**os.File{&sp.Serial, &sp.Log} {
+		r, w, err := os.Pipe() // a Go pipe: both ends non-blocking
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+		*f = w
+	}
+	_, err := x.v.Spawn(context.Background(), sp)
+	require.NoError(t, err)
+	assert.NotZero(t, x.h.stdoutFlags&unix.O_NONBLOCK, "the serial write end stays non-blocking")
+	assert.NotZero(t, x.h.stderrFlags&unix.O_NONBLOCK, "the log write end stays non-blocking")
 }

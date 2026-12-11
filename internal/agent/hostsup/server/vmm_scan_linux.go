@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -95,8 +96,23 @@ func (v *vmmBackend) invalidateScan() {
 	v.scanMu.Unlock()
 }
 
-// scan serves SCAN_VMM.
-func (v *vmmBackend) scan() *pb.ScanResult {
+// scanWalk is one walk of the proc file system: the host-wide answer
+// (bounded to one response) and, apart from it, the processes of each VM
+// leaf, for an answer about one VM that no other VM can crowd out.
+type scanWalk struct {
+	// res is the host-wide answer.
+	res *pb.ScanResult
+	// perVM holds, by VM leaf name, the processes in that leaf (at most
+	// maxVMProcs each); perVMOver marks a leaf with more.
+	perVM     map[string][]*pb.ScanEntry
+	perVMOver map[string]bool
+	// vmsOver: processes in more VM leaves than the walk keeps apart; an
+	// answer about any VM is then unknown.
+	vmsOver bool
+}
+
+// scan serves SCAN_VMM; vm, when set, asks about that VM leaf alone.
+func (v *vmmBackend) scan(vm string) *pb.ScanResult {
 	v.scanMu.Lock()
 	defer v.scanMu.Unlock()
 	// The starts in flight before the walk and after it: a start that ends
@@ -104,12 +120,33 @@ func (v *vmmBackend) scan() *pb.ScanResult {
 	// second (and its process, once born, in the next walk).
 	before := v.vms.inFlight()
 	now := v.o.Now()
-	res := v.lastScan
-	if res == nil || now.Sub(v.lastAt) >= v.o.ScanEvery {
-		res = scanProc(v.o.Proc, v.cfg, now.Add(v.o.ScanBudget), v.o.Now)
-		v.lastScan, v.lastAt = res, now
+	w := v.lastScan
+	if w == nil || now.Sub(v.lastAt) >= v.o.ScanEvery {
+		w = walkProc(v.o.Proc, v.cfg, now.Add(v.o.ScanBudget), v.o.Now)
+		v.lastScan, v.lastAt = w, now
 	}
-	return v.withStarting(res, before)
+	if vm != "" && !guard.Off(guard.VMMScanPerVM) {
+		return v.scanOne(w, vm, before)
+	}
+	return v.withStarting(w.res, before)
+}
+
+// scanOne is the answer about the VM leaf vm alone: the processes in its
+// leaf and its start in flight (pid 0), with no escape entries. However many
+// other VMs the host runs, they never make this answer overflow: only an
+// incomplete walk, more than maxVMProcs processes in this leaf, or more VM
+// leaves than the walk keeps apart do (vmms_overflow, unknown).
+func (v *vmmBackend) scanOne(w *scanWalk, vm string, before []string) *pb.ScanResult {
+	out := &pb.ScanResult{Unknown: w.res.GetUnknown(), VmmsOverflow: w.res.GetUnknown() || w.perVMOver[vm] || w.vmsOver}
+	for _, e := range w.perVM[vm] {
+		if c, ok := proto.Clone(e).(*pb.ScanEntry); ok {
+			out.Vmms = append(out.Vmms, c)
+		}
+	}
+	if !guard.Off(guard.VMMVMStartInFlight) && (slices.Contains(before, vm) || slices.Contains(v.vms.inFlight(), vm)) {
+		out.Vmms = append(out.Vmms, &pb.ScanEntry{Cgroup: layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + vm})
+	}
+	return out
 }
 
 // withStarting adds, to a copy of res, one entry with pid 0 for every VMM
@@ -145,22 +182,29 @@ func (v *vmmBackend) withStarting(res *pb.ScanResult, before []string) *pb.ScanR
 	return out
 }
 
-// scanProc walks a proc file system until deadline.
+// scanProc walks a proc file system until deadline: the host-wide answer.
 func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() time.Time) *pb.ScanResult {
+	return walkProc(proc, cfg, deadline, now).res
+}
+
+// walkProc walks a proc file system until deadline.
+func walkProc(proc string, cfg *config.Config, deadline time.Time, now func() time.Time) *scanWalk {
 	res := &pb.ScanResult{}
+	w := &scanWalk{res: res, perVM: map[string][]*pb.ScanEntry{}, perVMOver: map[string]bool{}}
 	// Two bounds: the entries (escapes) and the VMMs inside their leaves.
-	// A full VMM list only marks its own overflow; the walk for escapes
-	// goes on.
+	// A full list of either only marks its own overflow; the walk goes on
+	// (each VM's processes are kept apart too).
 	size, vmmSize := 0, 0
+	maxVMs := cfg.VMLeafCapacity()
 	defer func() {
-		if res.Unknown || res.Overflow {
+		if res.Unknown {
 			res.VmmsOverflow = true
 		}
 	}()
 	ents, err := os.ReadDir(proc)
 	if err != nil {
 		res.Unknown = true
-		return res
+		return w
 	}
 	for _, e := range ents {
 		pid, err := strconv.Atoi(e.Name())
@@ -169,10 +213,10 @@ func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 		}
 		if !now().Before(deadline) {
 			res.Unknown = true
-			return res
+			return w
 		}
 		p, err := readProc(proc, pid)
-		if errors.Is(err, fs.ErrNotExist) {
+		if procGone(err) {
 			continue // the process exited
 		}
 		if err != nil {
@@ -196,6 +240,7 @@ func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 		// bytes for an entry under 16 KiB).
 		n := proto.Size(e) + 3
 		if inVMLeaf {
+			w.keep(p.cgroup, e, maxVMs)
 			if len(res.Vmms) == maxVMMEntries || vmmSize+n > vmmScanBudget {
 				res.VmmsOverflow = true
 				if guard.Off(guard.VMMScanVMMBudgetApart) {
@@ -209,16 +254,35 @@ func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 		}
 		if len(res.Entries) == maxScanEntries {
 			res.Overflow = true
-			break
+			continue
 		}
 		if size+n > scanBudget && !guard.Off(guard.VMMScanEncodedSize) {
 			res.Overflow = true
-			break
+			continue
 		}
 		size += n
 		res.Entries = append(res.Entries, e)
 	}
-	return res
+	return w
+}
+
+// keep records e, a process in the VM leaf its cgroup names, apart for
+// answers about that VM: at most maxVMProcs per leaf and maxVMs leaves.
+func (w *scanWalk) keep(cgroup string, e *pb.ScanEntry, maxVMs int) {
+	rest, _ := strings.CutPrefix(cgroup, layout.ScopeCgroupPath+"/"+layout.VMsDir+"/")
+	name, _, _ := strings.Cut(rest, "/")
+	if !layout.ValidName(layout.KindVM, name) {
+		return
+	}
+	if _, seen := w.perVM[name]; !seen && len(w.perVM) >= maxVMs {
+		w.vmsOver = true
+		return
+	}
+	if len(w.perVM[name]) == maxVMProcs {
+		w.perVMOver[name] = true
+		return
+	}
+	w.perVM[name] = append(w.perVM[name], e)
 }
 
 // The scan's bounds within one response (the response bound less room for
@@ -230,6 +294,10 @@ const (
 	inFlightSlack = 2048
 	vmmScanBudget = (wire.MaxResponse-256)/2 - inFlightSlack
 	maxVMMEntries = 128
+	// maxVMProcs bounds the processes kept of one VM leaf for an answer
+	// about that VM (a VMM is one process: the launcher execs it, and the
+	// filter lets it create threads only).
+	maxVMProcs = 8
 )
 
 // maxComm bounds a rendered command name (15 bytes, each escaped to 4).
@@ -294,6 +362,13 @@ func reportable(p procInfo, cfg *config.Config) bool {
 		return !helperLeaf
 	}
 	return !vmLeaf && !helperLeaf
+}
+
+// procGone reports whether a read of a process's /proc files failed because
+// the process exited during the read: its directory is gone (ENOENT), or a
+// file of a process being reaped answers ESRCH.
+func procGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
 // inLeaf reports whether a cgroup path is a leaf (or below one) of the
