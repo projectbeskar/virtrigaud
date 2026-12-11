@@ -44,6 +44,11 @@ mkext virtrigaud-helper "$DEV_VERSION" "/usr/lib/virtrigaud/vrtg-helper:usr/lib/
 mkext virtrigaud-launcher "$DEV_VERSION" "/usr/lib/virtrigaud/vrtg-launcher:usr/lib/virtrigaud/vrtg-launcher"
 systemd-sysext merge
 systemd-sysext status --no-pager || true
+# The helpers verified their own binary and the launcher at start; the merge
+# put other files (the same content, other inodes) at those paths, and a
+# helper refuses to spawn once its binary changed on disk. Stop them: their
+# sockets start them again, on the merged files, at the next request.
+systemctl stop vrtg-helper-scope.service vrtg-helper-vmm.service vrtg-helper-fs.service
 
 # 2. Manifests.
 install -d -m 0755 "$MAN"
