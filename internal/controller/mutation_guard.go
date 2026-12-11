@@ -188,6 +188,10 @@ const (
 	// generation is re-attested with the ceremony record, never activated
 	// across the ceremony.
 	guardGenerationAttestFirst mutationGuard = "generation-attest-first"
+	// guardGenerationAgentUnsupported: an attempt an agent refuses for not
+	// supporting ceremony records is reported as such, not as a silent
+	// failure.
+	guardGenerationAgentUnsupported mutationGuard = "generation-agent-unsupported"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -203,5 +207,6 @@ func mutationGuards() []mutationGuard {
 		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk, guardStorageDefaultPoolReady,
 		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale, guardRetireAfterCeremony,
 		guardCeremonyRetiresEnrolments, guardGenerationRecordAttached, guardGenerationObserved, guardGenerationAttestFirst,
+		guardGenerationAgentUnsupported,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
 }

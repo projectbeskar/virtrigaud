@@ -40,12 +40,13 @@ import (
 
 // fakeAttestor is a GenerationAttestor recording what it is told.
 type fakeAttestor struct {
-	pending  map[string]bool
-	attempt  fencing.GenerationAttempt
-	takes    int
-	observed []uint64
-	active   []bool
-	failures []string
+	pending     map[string]bool
+	attempt     fencing.GenerationAttempt
+	takes       int
+	observed    []uint64
+	active      []bool
+	failures    []string
+	unsupported int
 }
 
 func (f *fakeAttestor) Pending(_, host string) bool { return f.pending[host] }
@@ -61,6 +62,8 @@ func (f *fakeAttestor) Observe(_, _ string, minGeneration uint64, activated bool
 }
 
 func (f *fakeAttestor) Fail(_, _, reason string) { f.failures = append(f.failures, reason) }
+
+func (f *fakeAttestor) Unsupported(string, string) { f.unsupported++ }
 
 // TestFencingManager_GenerationRecordAttached: the version 3 attestation of
 // a host at a new generation carries the ceremony record it was given; an
@@ -125,6 +128,23 @@ type unreachableHost struct {
 func (u *unreachableHost) Challenge(context.Context, contracts.ChallengeQuery) (contracts.AuthorityRead, error) {
 	u.challenges++
 	return contracts.AuthorityRead{}, errors.New("the host is down")
+}
+
+// TestFencingManager_GenerationAgentUnsupported: an agent that refuses the
+// ceremony record as an invalid request is reported as needing an upgrade,
+// not as a silent failure.
+func TestFencingManager_GenerationAgentUnsupported(t *testing.T) {
+	f := newActivationFixture(t)
+	g := &fakeAttestor{}
+	f.h.Generations = g
+	ok := f.h.generationRefusedRecord(f.provider, trusttest.HostName, []byte("record"),
+		contracts.NewInvalidSpecError("attest: refused", errors.New("InvalidArgument")))
+	require.True(t, ok)
+	assert.Equal(t, 1, g.unsupported)
+	assert.False(t, f.h.generationRefusedRecord(f.provider, trusttest.HostName, nil,
+		contracts.NewInvalidSpecError("attest: refused", errors.New("InvalidArgument"))), "an ordinary attestation")
+	assert.False(t, f.h.generationRefusedRecord(f.provider, trusttest.HostName, []byte("record"), errors.New("the host is down")))
+	assert.Equal(t, 1, g.unsupported)
 }
 
 // TestFencingManager_GenerationAttemptFails: an attempt at a host that is

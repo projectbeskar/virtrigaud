@@ -195,6 +195,29 @@ func TestGenerationDriver_Completion(t *testing.T) {
 	require.Error(t, d.Begin(ctx, CeremonyOutcome{}))
 }
 
+// TestGenerationDriver_AgentUnsupported: a host whose agent refuses
+// ceremony records stays pending with a condition that says the agent must
+// be upgraded; a deleted Host is no longer waited for.
+func TestGenerationDriver_AgentUnsupported(t *testing.T) {
+	ctx := context.Background()
+	d, _, c, _ := genDriver(t, 7)
+	_, ok := d.Take(ctx, "p-uid", "h1")
+	require.True(t, ok)
+	d.Unsupported("p-uid", "h1")
+	require.NoError(t, d.Flush(ctx))
+	hc := hostCondition(t, c, "h1")
+	require.NotNil(t, hc)
+	assert.Equal(t, metav1.ConditionTrue, hc.Status)
+	assert.Equal(t, HostReasonAgentUpgradeNeeded, hc.Reason)
+	assert.Contains(t, hc.Message, GenerationAgentUnsupported)
+	assert.True(t, d.Pending("p-uid", "h1"))
+
+	require.NoError(t, c.Delete(ctx, &infrav1beta1.Host{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "h2"}}))
+	d.Fail("p-uid", "h2", "no signed answer")
+	require.NoError(t, d.Flush(ctx))
+	assert.False(t, d.Pending("p-uid", "h2"), "a deleted Host is dropped")
+}
+
 // TestGenerationDriver_RecordUnreadable: a record that cannot be read fails
 // the attempt; the host is retried after its back-off.
 func TestGenerationDriver_RecordUnreadable(t *testing.T) {
@@ -270,21 +293,40 @@ func TestRestore_GenerationAttestation(t *testing.T) {
 	assert.Equal(t, infrav1alpha1.HostStepFailed, steps["h-other"])
 	assert.Equal(t, infrav1alpha1.HostStepExcluded, steps["h-away"])
 
-	// A restarted manager: the task resumes from the Host conditions; the
-	// records are found again in the logs.
+	// The Host conditions are only a hint: someone clears h-other's.
+	host := &infrav1beta1.Host{}
+	require.NoError(t, f.cl.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "h-other"}, host))
+	base := host.DeepCopy()
+	meta.RemoveStatusCondition(&host.Status.Conditions, HostConditionAwaitingGenerationAttestation)
+	require.NoError(t, f.cl.Status().Patch(ctx, host, client.MergeFrom(base)))
+
+	// More records than a search from the head would cover land in the
+	// other log before the manager restarts.
+	head := floorOf(t, f.admin, f.ns, other).applied
+	for i := uint64(1); i <= maxScanForAdvance+4; i++ {
+		_, err := f.olog.Append(ctx, LogRecord{Kind: LogRecordReserve, InstallID: testInstallHex, ProviderUID: other,
+			Position: LogPosition{Incarnation: head.Incarnation, Seq: head.Seq + i}, Generation: g, Counter: 1000 + i, TermNonce: testNonce})
+		require.NoError(t, err)
+	}
+
+	// A restarted manager: every host of every fencing Provider is pending
+	// again until its own answer shows the generation (the conditions are
+	// not trusted, a cleared one included); the records are found where
+	// the ceremony recorded them, past any search from the head.
 	f.start(g)
 	d2 := newDriver()
 	d2.Authority = f.auth
 	require.NoError(t, d2.Resync(ctx))
 	assert.Equal(t, g, d2.Generation())
-	assert.False(t, d2.Pending(uid, "h-ch"), "attested before the restart")
-	assert.True(t, d2.Pending(other, "h-other"))
+	assert.True(t, d2.Pending(uid, "h-ch"), "no answer at the generation verified since the restart")
+	assert.True(t, d2.Pending(other, "h-other"), "a cleared condition is only a hint")
 	assert.True(t, d2.Pending(other, "h-away"))
 	a, ok = d2.Take(ctx, other, "h-away")
-	require.True(t, ok)
+	require.True(t, ok, "the record is found past %d records after it", maxScanForAdvance)
 	r = openCeremony(t, f, a.Record)
 	require.Equal(t, LogRecordGenerationAdvance, r.Kind)
 	assert.Equal(t, g, r.Advance.Generation)
+	d2.Observe(uid, "h-ch", g, true)
 	d2.Observe(other, "h-away", g, true)
 	d2.Observe(other, "h-other", g, true)
 	require.NoError(t, d2.Flush(ctx))
@@ -293,6 +335,11 @@ func TestRestore_GenerationAttestation(t *testing.T) {
 		assert.Contains(t, []infrav1alpha1.RecoveryHostStep{infrav1alpha1.HostStepActivated, infrav1alpha1.HostStepAttested}, hs.Step, hs.Name)
 	}
 	assert.Equal(t, infrav1alpha1.PhaseCompleted, cur.Status.Phase)
+	steps = map[string]infrav1alpha1.RecoveryHostStep{}
+	for _, hs := range cur.Status.Hosts {
+		steps[hs.Name] = hs.Step
+	}
+	assert.Equal(t, infrav1alpha1.HostStepActivated, steps["h-away"])
 
 	// The record of another generation is not the one asked for.
 	_, err := f.olog.CeremonyRecord(ctx, uid, g+1, at(g, 1))

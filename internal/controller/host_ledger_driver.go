@@ -583,7 +583,9 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 	ar, fe, err := h.sendAttest(ctx, provider, auth, hostID, t, begun, nonce, ga.Record)
 	if ar.Answer == nil {
 		logger.Info("No signed answer to the attestation", "error", errString(err))
-		h.generationFailed(provider, hostID, ga.Record, "no signed answer to the attestation")
+		if !h.generationRefusedRecord(provider, hostID, ga.Record, err) {
+			h.generationFailed(provider, hostID, ga.Record, "no signed answer to the attestation")
+		}
 		return
 	}
 	expA := t.expectation(provider, hostID, hostidentity.BodyTypeAuthorityAnswer, ar.Nonce, h.now())

@@ -22,6 +22,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 )
 
 // The attestation of a host in fencing mode at a new authority generation
@@ -48,6 +49,9 @@ type GenerationAttestor interface {
 	Observe(providerUID, host string, minGeneration uint64, activated bool)
 	// Fail reports an attempt that did not complete.
 	Fail(providerUID, host, reason string)
+	// Unsupported reports an attempt the host's agent refused because it
+	// does not support ceremony records.
+	Unsupported(providerUID, host string)
 }
 
 // Compile-time assertion: the generation driver is the attestor.
@@ -73,6 +77,18 @@ func (h *HostAnswers) noteGeneration(provider *infravirtrigaudiov1beta1.Provider
 		return
 	}
 	h.Generations.Observe(string(provider.UID), hostID, minGeneration, activated)
+}
+
+// generationRefusedRecord reports, for an attempt carrying a ceremony
+// record that got no signed answer, whether the agent refused the request
+// itself as invalid: an agent that does not support ceremony records refuses
+// a request that carries one. It reports it to the generation driver.
+func (h *HostAnswers) generationRefusedRecord(provider *infravirtrigaudiov1beta1.Provider, hostID string, record []byte, err error) bool {
+	if h.Generations == nil || record == nil || !contracts.IsInvalidSpec(err) || mutationOff(guardGenerationAgentUnsupported) {
+		return false
+	}
+	h.Generations.Unsupported(string(provider.UID), hostID)
+	return true
 }
 
 // generationFailed reports that an attempt carrying a ceremony record did

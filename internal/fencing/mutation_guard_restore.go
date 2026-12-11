@@ -138,6 +138,14 @@ const (
 	// guardRestoreOldHeadGeneration: a restore record carries the old head
 	// record's authority generation.
 	guardRestoreOldHeadGeneration mutationGuard = "fencing-restore-old-head-generation"
+	// guardCeremonyRecordPositionKept: the ceremony records where each
+	// Provider's ceremony record sits in its floor record, and a restarted
+	// manager reads it there.
+	guardCeremonyRecordPositionKept mutationGuard = "fencing-ceremony-record-position-kept"
+	// guardGenAttestPendingFromCeremony: a restarted manager waits for every
+	// host of every fencing Provider after a ceremony, whatever the Host
+	// conditions say.
+	guardGenAttestPendingFromCeremony mutationGuard = "fencing-gen-attest-pending-from-ceremony"
 )
 
 // restoreMutationGuards lists the guards declared in this file.
@@ -151,5 +159,6 @@ func restoreMutationGuards() []mutationGuard {
 		guardExecTakenNames, guardTailAckExact, guardExecFloorNotBehind, guardExecCertBeforeNotAfter, guardToolCountsLogs,
 		guardToolOwnSurveyMargin, guardExecResumeNeedsLogEvidence, guardExecApprovalBeforeCutoff, guardGenAttestRateLimited,
 		guardGenAttestBackoff, guardGenAttestDoneAtGeneration, guardGenAttestExcludedStep, guardGenAttestBegun,
-		guardCeremonyRecordAtGeneration, guardRestoreOldHeadGeneration}
+		guardCeremonyRecordAtGeneration, guardRestoreOldHeadGeneration,
+		guardCeremonyRecordPositionKept, guardGenAttestPendingFromCeremony}
 }

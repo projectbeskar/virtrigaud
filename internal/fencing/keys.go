@@ -49,15 +49,18 @@ const (
 	RetiredConfigMapPrefix = "virtrigaud-authority-retired-"
 
 	// Floor record data keys.
-	floorKeyProviderUID     = "providerUID"
-	floorKeyIssued          = "issued"
-	floorKeyGeneration      = "generation"
-	floorKeyAppliedInc      = "ealAppliedIncarnation"
-	floorKeyAppliedSeq      = "ealAppliedSeq"
-	floorKeyWriteCounter    = "writeCounter"
-	floorKeyPending         = "pendingRevocations"
-	floorKeyCheckpoint      = "ealCheckpointDigest"
-	floorKeyCeremonyAt      = "ceremonyAt"
+	floorKeyProviderUID  = "providerUID"
+	floorKeyIssued       = "issued"
+	floorKeyGeneration   = "generation"
+	floorKeyAppliedInc   = "ealAppliedIncarnation"
+	floorKeyAppliedSeq   = "ealAppliedSeq"
+	floorKeyWriteCounter = "writeCounter"
+	floorKeyPending      = "pendingRevocations"
+	floorKeyCheckpoint   = "ealCheckpointDigest"
+	floorKeyCeremonyAt   = "ceremonyAt"
+	// floorKeyCeremonyRecord is where the Provider's ceremony record of the
+	// last restore ceremony sits: "<generation>:<incarnation>/<seq>".
+	floorKeyCeremonyRecord  = "ceremonyRecord"
 	markerKeyProviderUID    = "providerUID"
 	markerKeyInstallID      = "installID"
 	markerKeyCreatedGen     = "createdGeneration"

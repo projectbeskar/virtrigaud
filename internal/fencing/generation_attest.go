@@ -34,6 +34,7 @@ import (
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 )
 
 // The attestation of every host at a new authority generation after a
@@ -125,6 +126,9 @@ type genHost struct {
 	// written is the condition reason and message last written to the
 	// Host (empty: nothing yet).
 	written string
+	// unsupported reports that the host's agent refused its last attempt
+	// for not supporting ceremony records.
+	unsupported bool
 }
 
 // GenerationDriver attests every host of every fencing Provider at the new
@@ -330,6 +334,12 @@ func (d *GenerationDriver) Take(ctx context.Context, providerUID, host string) (
 	h.nextAt = now.Add(h.backoff)
 	d.mu.Unlock()
 	if rec == nil {
+		if at.IsZero() && d.Authority != nil && !mutationOff(guardCeremonyRecordPositionKept) {
+			// A restarted manager: where the ceremony recorded the record.
+			if fg, pos, ok, err := d.Authority.CeremonyRecordPosition(ctx, providerUID); err == nil && ok && fg == g {
+				at = pos
+			}
+		}
 		var err error
 		if rec, err = d.Records.CeremonyRecord(ctx, providerUID, g, at); err != nil {
 			d.Fail(providerUID, host, "the ceremony record of the host's Provider cannot be read: "+err.Error())
@@ -380,12 +390,36 @@ func (d *GenerationDriver) Fail(providerUID, host, reason string) {
 	if h == nil || genDone(h) {
 		return
 	}
-	h.step = infrav1alpha1.HostStepFailed
+	h.step, h.unsupported = infrav1alpha1.HostStepFailed, false
 	if len(reason) > maxGenerationReasonLen {
 		reason = reason[:maxGenerationReasonLen]
 	}
 	h.reason = fmt.Sprintf("attempt %d did not complete (%s); retried when the host next answers after %s", h.attempts, reason,
 		h.backoff)
+}
+
+// GenerationAgentUnsupported is the failure reason of an attempt the host's
+// agent refused because it does not support ceremony records (an agent
+// built before them refuses the request that carries one): the agent must
+// be upgraded before it can follow the new generation.
+const GenerationAgentUnsupported = "the host's agent does not support ceremony records; upgrade the agent"
+
+// HostReasonAgentUpgradeNeeded is the reason of
+// HostConditionAwaitingGenerationAttestation while the host's agent refuses
+// ceremony records.
+const HostReasonAgentUpgradeNeeded = "AgentUpgradeNeeded"
+
+// Unsupported records that host of providerUID refused its attempt because
+// its agent does not support ceremony records: it stays pending, with that
+// reason in its condition, and is retried after its back-off (an upgraded
+// agent completes it).
+func (d *GenerationDriver) Unsupported(providerUID, host string) {
+	d.Fail(providerUID, host, GenerationAgentUnsupported)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if h := d.hosts[genHostKey{providerUID: providerUID, host: host}]; h != nil && !genDone(h) {
+		h.unsupported = true
+	}
 }
 
 // Start implements manager.Runnable: until ctx ends it re-reads the pending
@@ -414,10 +448,18 @@ func (d *GenerationDriver) Start(ctx context.Context) error {
 func (d *GenerationDriver) NeedLeaderElection() bool { return true }
 
 // Resync re-reads the pending hosts from the cluster when the driver knows
-// none for the authority's generation (a restarted manager): every Host of a
-// fencing Provider whose condition AwaitingGenerationAttestation is True,
-// and the completed request whose proposed generation it is (for its
-// status). It does nothing while the generation's hosts are known.
+// none for the authority's generation g (a restarted manager, or a new
+// leader). Nothing is pending unless a restore ceremony moved the install to
+// g: some fencing Provider's floor record (an authority object only the
+// manager writes) names its ceremony record at g. Then every Host of every
+// fencing Provider is pending: the manager has verified no answer of it at
+// g yet, and the Host conditions, which anyone allowed to write Host status
+// can change, are only a hint (a host's own signed answer at g completes it,
+// for a host already there through its next challenge). The request the
+// ceremony executed is the one its records name (the request's spec names
+// the excluded hosts); without it, the Completed request proposing g, and
+// the conditions say which hosts are excluded. It does nothing while the
+// generation's hosts are known.
 func (d *GenerationDriver) Resync(ctx context.Context) error {
 	g := d.Authority.Generation()
 	d.mu.Lock()
@@ -434,29 +476,45 @@ func (d *GenerationDriver) Resync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	positions := map[string]LogPosition{}
+	for _, p := range providers {
+		fg, pos, ok, err := d.Authority.CeremonyRecordPosition(ctx, p.UID)
+		if err != nil {
+			return err
+		}
+		if ok && fg == g {
+			positions[p.UID] = pos
+		}
+	}
 	type found struct {
 		ref      ProviderRef
 		host     string
 		excluded bool
 	}
 	var pending []found
-	for _, p := range providers {
-		hosts := &infrav1beta1.HostList{}
-		if err := d.Client.List(ctx, hosts, client.InNamespace(p.Namespace)); err != nil {
-			if meta.IsNoMatchError(err) {
-				break
+	if len(positions) > 0 || mutationOff(guardGenAttestPendingFromCeremony) {
+		for _, p := range providers {
+			hosts := &infrav1beta1.HostList{}
+			if err := d.Client.List(ctx, hosts, client.InNamespace(p.Namespace)); err != nil {
+				if meta.IsNoMatchError(err) {
+					break
+				}
+				return fmt.Errorf("list the Hosts of Provider %s/%s: %w", p.Namespace, p.Name, err)
 			}
-			return fmt.Errorf("list the Hosts of Provider %s/%s: %w", p.Namespace, p.Name, err)
-		}
-		for _, h := range hosts.Items {
-			c := meta.FindStatusCondition(h.Status.Conditions, HostConditionAwaitingGenerationAttestation)
-			if h.Spec.ProviderRef.Name != p.Name || c == nil || c.Status != metav1.ConditionTrue {
-				continue
+			for _, h := range hosts.Items {
+				if h.Spec.ProviderRef.Name != p.Name {
+					continue
+				}
+				c := meta.FindStatusCondition(h.Status.Conditions, HostConditionAwaitingGenerationAttestation)
+				if mutationOff(guardGenAttestPendingFromCeremony) && (c == nil || c.Status != metav1.ConditionTrue) {
+					continue
+				}
+				pending = append(pending, found{ref: p, host: h.Name, excluded: c != nil && c.Reason == HostReasonExcluded})
 			}
-			pending = append(pending, found{ref: p, host: h.Name, excluded: c.Reason == HostReasonExcluded})
 		}
 	}
-	req, err := d.requestOf(ctx, g)
+	uid := d.requestUIDOf(ctx, g, positions)
+	req, excluded, err := d.requestOf(ctx, g, uid)
 	if err != nil {
 		return err
 	}
@@ -467,8 +525,14 @@ func (d *GenerationDriver) Resync(ctx context.Context) error {
 		return nil
 	}
 	d.synced, d.request = true, req
+	for uid, pos := range positions {
+		d.positions[uid] = pos
+	}
 	for _, f := range pending {
 		k := genHostKey{providerUID: f.ref.UID, host: f.host}
+		if excluded != nil {
+			f.excluded = excluded[f.host]
+		}
 		if _, ok := d.hosts[k]; !ok {
 			d.hosts[k] = &genHost{provider: f.ref, excluded: f.excluded, step: pendingStep(f.excluded)}
 		}
@@ -476,19 +540,57 @@ func (d *GenerationDriver) Resync(ctx context.Context) error {
 	return nil
 }
 
-// requestOf names the completed authority restore request whose proposed
-// generation is g (the newest; none when no request is found).
-func (d *GenerationDriver) requestOf(ctx context.Context, g uint64) (types.NamespacedName, error) {
+// requestUIDOf is the uid of the request the ceremony at g executed, as one
+// of the ceremony records names it ("" when none can be read).
+func (d *GenerationDriver) requestUIDOf(ctx context.Context, g uint64, positions map[string]LogPosition) string {
+	for uid, pos := range positions {
+		blob, err := d.Records.CeremonyRecord(ctx, uid, g, pos)
+		if err != nil {
+			continue
+		}
+		if r := ceremonyRequestUID(blob); r != "" {
+			return r
+		}
+	}
+	return ""
+}
+
+// ceremonyRequestUID is the request uid a stored ceremony record names (""
+// when it does not decode).
+func ceremonyRequestUID(blob []byte) string {
+	sb, _, err := operation.CeremonyRecordOf(blob)
+	if err != nil {
+		return ""
+	}
+	m, err := operation.DecodeAuthorityRecord(sb.GetBody())
+	if err != nil {
+		return ""
+	}
+	if a := m.GetGenerationAdvance(); a != nil {
+		return a.GetCauseRequestUid()
+	}
+	return m.GetRequestUid()
+}
+
+// requestOf names the authority restore request of the ceremony at g: the
+// one whose uid the ceremony records name (uid), or else the newest
+// Completed request proposing g; none when no request is found. excluded
+// are the hosts its spec excludes (nil without a request).
+func (d *GenerationDriver) requestOf(ctx context.Context, g uint64, uid string) (types.NamespacedName, map[string]bool, error) {
 	list := &infrav1alpha1.FencingRecoveryRequestList{}
 	if err := d.Client.List(ctx, list); err != nil {
 		if meta.IsNoMatchError(err) {
-			return types.NamespacedName{}, nil
+			return types.NamespacedName{}, nil, nil
 		}
-		return types.NamespacedName{}, fmt.Errorf("list the recovery requests: %w", err)
+		return types.NamespacedName{}, nil, fmt.Errorf("list the recovery requests: %w", err)
 	}
 	var best *infrav1alpha1.FencingRecoveryRequest
 	for i := range list.Items {
 		r := &list.Items[i]
+		if uid != "" && string(r.UID) == uid {
+			best = r
+			break
+		}
 		gs := r.Status.Generation
 		if r.Status.Phase != infrav1alpha1.PhaseCompleted || gs == nil || gs.Proposed <= 0 || uint64(gs.Proposed) != g { // #nosec G115 -- checked positive
 			continue
@@ -498,9 +600,13 @@ func (d *GenerationDriver) requestOf(ctx context.Context, g uint64) (types.Names
 		}
 	}
 	if best == nil {
-		return types.NamespacedName{}, nil
+		return types.NamespacedName{}, nil, nil
 	}
-	return types.NamespacedName{Namespace: best.Namespace, Name: best.Name}, nil
+	excluded := map[string]bool{}
+	for _, h := range best.Spec.ExcludedHosts {
+		excluded[h] = true
+	}
+	return types.NamespacedName{Namespace: best.Namespace, Name: best.Name}, excluded, nil
 }
 
 // genSnapshot is a copy of one host's progress for Flush.
@@ -541,8 +647,18 @@ func (d *GenerationDriver) Flush(ctx context.Context) error {
 		if want.Reason+"\x00"+want.Message == h.written {
 			continue
 		}
-		if err := d.writeHost(ctx, h, want); err != nil {
+		gone, err := d.writeHost(ctx, h, want)
+		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if gone {
+			// The Host was deleted: it is no longer waited for.
+			d.mu.Lock()
+			if d.gen == g {
+				delete(d.hosts, h.key)
+			}
+			d.mu.Unlock()
 			continue
 		}
 		d.mu.Lock()
@@ -575,30 +691,35 @@ func conditionOf(g uint64, h genHost) metav1.Condition {
 	if h.reason != "" {
 		msg += "; " + h.reason
 	}
+	reason := HostReasonGenerationAdvanced
+	if h.unsupported {
+		reason = HostReasonAgentUpgradeNeeded
+	}
 	return metav1.Condition{Type: HostConditionAwaitingGenerationAttestation, Status: metav1.ConditionTrue,
-		Reason: HostReasonGenerationAdvanced, Message: msg}
+		Reason: reason, Message: msg}
 }
 
-// writeHost sets want on the Host of h (a missing Host is skipped).
-func (d *GenerationDriver) writeHost(ctx context.Context, h genSnapshot, want metav1.Condition) error {
+// writeHost sets want on the Host of h; gone reports that the Host does not
+// exist.
+func (d *GenerationDriver) writeHost(ctx context.Context, h genSnapshot, want metav1.Condition) (gone bool, err error) {
 	host := &infrav1beta1.Host{}
 	if err := d.Client.Get(ctx, client.ObjectKey{Namespace: h.provider.Namespace, Name: h.key.host}, host); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil
+			return true, nil
 		}
-		return fmt.Errorf("read Host %s/%s: %w", h.provider.Namespace, h.key.host, err)
+		return false, fmt.Errorf("read Host %s/%s: %w", h.provider.Namespace, h.key.host, err)
 	}
 	cur := meta.FindStatusCondition(host.Status.Conditions, HostConditionAwaitingGenerationAttestation)
 	if cur != nil && cur.Status == want.Status && cur.Reason == want.Reason && cur.Message == want.Message {
-		return nil
+		return false, nil
 	}
 	base := host.DeepCopy()
 	want.ObservedGeneration = host.Generation
 	meta.SetStatusCondition(&host.Status.Conditions, want)
 	if err := d.Client.Status().Patch(ctx, host, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-		return fmt.Errorf("write Host %s/%s: %w", h.provider.Namespace, h.key.host, err)
+		return false, fmt.Errorf("write Host %s/%s: %w", h.provider.Namespace, h.key.host, err)
 	}
-	return nil
+	return false, nil
 }
 
 // writeRequest sets the steps of hosts in the request's status.hosts (its
