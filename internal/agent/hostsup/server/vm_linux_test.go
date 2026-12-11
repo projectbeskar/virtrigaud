@@ -1210,6 +1210,25 @@ func TestVMLeafCPUMax(t *testing.T) {
 	}
 }
 
+// TestVMLeafCPUMaxKeptWhileRunning: a SPAWN refused because the VM's VMM
+// runs leaves that VMM's cpu.max as it was.
+func TestVMLeafCPUMaxKeptWhileRunning(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	o, uid := h.spawnVM("vm-a")
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	path := filepath.Join(layout.ScopeUnit, layout.VMsDir, "vm-a", layout.FileCPUMax)
+	before := h.k.read(t, path)
+	fds := h.vmFDs()
+	req := vmReq("vm-a", uid, len(fds))
+	req.Params[0] = &pb.SpawnParam{Slot: 0, Value: &pb.SpawnParam_Number{Number: 8}}
+	o = h.b.spawn(context.Background(), h.gen, nil, req, fds)
+	expectSpawn(t, "second spawn", o, pb.Status_LEAF_BUSY, role.ReasonLeafPopulated)
+	if got := h.k.read(t, path); got != before {
+		t.Fatalf("a refused SPAWN changed the running VMM's cpu.max from %q to %q", before, got)
+	}
+}
+
 // TestVMsMemoryBudget: the scope gives vms/ the configured memory budget of
 // every VM together, and repairs it.
 func TestVMsMemoryBudget(t *testing.T) {

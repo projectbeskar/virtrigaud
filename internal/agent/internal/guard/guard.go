@@ -1715,6 +1715,8 @@ const (
 	CHFindOverflowUnknown Name = "ch-find-overflow-unknown"
 	// CHFindBoundUID: the cloudhypervisor VMM's Find accepts a VMM only when it runs as the uid the VM claims.
 	CHFindBoundUID Name = "ch-find-bound-uid"
+	// VMMVMCPUMaxEmptyLeaf: a VM leaf's cpu.max is written only while the leaf is empty, never under a running VMM.
+	VMMVMCPUMaxEmptyLeaf Name = "vmm-vm-cpu-max-empty-leaf"
 )
 
 // All lists every guard, in a fixed order.
@@ -1914,7 +1916,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

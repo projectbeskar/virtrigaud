@@ -625,6 +625,25 @@ func (v *vmmBackend) setVMCPUMax(gen uint64, name string, prof *profile.Profile,
 	}
 	quota := vcpus*cpuPeriod + cpuAllowance
 	return v.withVMLeaf(gen, name, func(leaf cgroupfs.Dir) *leafOutcome {
+		// Never on a populated leaf: a SPAWN refused because the VM's VMM
+		// runs must not change that VMM's bandwidth. Under the VM's lock no
+		// start can populate the leaf between this read and the write.
+		if !guard.Off(guard.VMMVMCPUMaxEmptyLeaf) {
+			ev, err := cgroupfs.ReadEvents(leaf)
+			if err != nil {
+				o := leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+				return &o
+			}
+			procs, err := cgroupfs.ReadProcs(leaf)
+			if err != nil {
+				o := leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+				return &o
+			}
+			if ev.Populated || len(procs) != 0 {
+				o := leafFail(pb.Status_LEAF_BUSY, role.ReasonLeafPopulated, errors.New("the leaf holds a process"))
+				return &o
+			}
+		}
 		if err := leaf.Write(layout.FileCPUMax, fmt.Sprintf("%d %d", quota, cpuPeriod)); err != nil {
 			o := leafFail(pb.Status_INTERNAL, role.ReasonInternal, err)
 			return &o

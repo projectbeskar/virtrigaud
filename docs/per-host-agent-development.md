@@ -4345,7 +4345,8 @@ configured VM maxima by default, `OUT_OF_RANGE` above them), its
 `memory.swap.max` 0 (a VM never swaps around its memory limit), and its
 `cpu.weight` the request's when it names one (1 to 10,000). Before its VMM
 starts, its `cpu.max` is set to the spawn's vCPUs plus half a CPU for the
-VMM's own threads. At most
+VMM's own threads, only while the leaf is empty: a `SPAWN` that finds the
+leaf populated answers `LEAF_BUSY` without touching it. At most
 `vmLeaves.maxVMLeaves` VM leaves and bindings (`OUT_OF_RANGE`,
 `leaf_count`). A running VM's limits are never rewritten under it:
 `CREATE_LEAF` of a populated VM leaf answers `LEAF_BUSY`.
