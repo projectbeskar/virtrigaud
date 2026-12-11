@@ -90,6 +90,10 @@ type Options struct {
 	Generation uint64
 	// Now is the signer's clock; nil means time.Now.
 	Now func() time.Time
+	// IssuerRoles gives the issuer the grant-issuer and authority log roles,
+	// as the ceremony principal certifies an issuer; SignAuthorityRecord
+	// then signs records a host accepts.
+	IssuerRoles bool
 }
 
 // New returns a Signer for installID whose issuer anchorKey certifies under
@@ -123,9 +127,15 @@ func New(anchor *x509.Certificate, anchorKey crypto.Signer, installID []byte, o 
 		return nil, fmt.Errorf("signtest: issuer key: %w", err)
 	}
 	t := now()
+	var policies []x509.OID
+	if o.IssuerRoles {
+		if policies, err = grantverify.IssuerRolePolicies(grantverify.IssuerRoleGrantIssuer, grantverify.IssuerRoleEAL); err != nil {
+			return nil, fmt.Errorf("signtest: %w", err)
+		}
+	}
 	issuer, err := mint(&x509.Certificate{Subject: pkix.Name{CommonName: "signtest grant issuer"},
 		NotBefore: t.Add(-issuerLifetime), NotAfter: t.Add(issuerLifetime), IsCA: true, BasicConstraintsValid: true,
-		MaxPathLen: 0, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign, URIs: []*url.URL{issuerURI}},
+		MaxPathLen: 0, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign, URIs: []*url.URL{issuerURI}, Policies: policies},
 		anchor, &ik.PublicKey, anchorKey)
 	if err != nil {
 		return nil, fmt.Errorf("signtest: issuer: %w", err)
@@ -153,6 +163,22 @@ func (s *Signer) InstallID() []byte { return append([]byte(nil), s.installID...)
 
 // AuthorityGeneration implements operation.Signer.
 func (s *Signer) AuthorityGeneration() uint64 { return s.generation }
+
+// SignAuthorityRecord signs input, the authority signature input of an
+// external authority log record (operation.AuthorityRecordSignatureInput),
+// with the issuer's key, and returns the low-S signature and the issuer's
+// DER certificate, as the custody signs a record of its generation.
+func (s *Signer) SignAuthorityRecord(_ context.Context, input []byte) ([]byte, []byte, error) {
+	d := sha256.Sum256(input)
+	sig, err := ecdsa.SignASN1(rand.Reader, s.issuerKey, d[:])
+	if err != nil {
+		return nil, nil, fmt.Errorf("signtest: sign record: %w", err)
+	}
+	if sig, err = grantverify.NormalizeLowS(sig, elliptic.P256()); err != nil {
+		return nil, nil, fmt.Errorf("signtest: sign record: %w", err)
+	}
+	return sig, append([]byte(nil), s.issuer.Raw...), nil
+}
 
 // Issuer returns the issuer certificate.
 func (s *Signer) Issuer() *x509.Certificate { return s.issuer }

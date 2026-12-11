@@ -801,4 +801,10 @@ message FencingState {
   // minimum generation forward only from one of the same Provider and
   // installation.
   bytes install_id = 10;
+  // applied_ceremony_digest is the SHA-256 digest of the body of the last
+  // restore ceremony record (a restore record or a generation advance) an
+  // attestation or activation applied under this enrolment; empty when none.
+  // Its request uid is in consumed_request_uids: a record of that request
+  // with another digest is refused as a replay.
+  bytes applied_ceremony_digest = 11;
 }

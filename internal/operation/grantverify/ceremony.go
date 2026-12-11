@@ -130,6 +130,10 @@ type CeremonyRecord struct {
 	VerifiedCurrent bool
 	// CounterFloor is a restore record's counter floor (0 for an advance).
 	CounterFloor uint64
+	// OldHeadGeneration and OldHeadSeq are a restore record's old head: the
+	// last record of the incarnation the new one chains to (0 for an
+	// advance).
+	OldHeadGeneration, OldHeadSeq uint64
 	// Tails are a restore record's acknowledged tails.
 	Tails []CeremonyTail
 }
@@ -308,6 +312,7 @@ func ceremonyRestoreOf(m *providerv1.EALRecord, g uint64, out *CeremonyRecord) *
 	}
 	out.Kind, out.RequestUID, out.VerifiedCurrent = CeremonyRestore, m.GetRequestUid(), p.GetVerifiedCurrent()
 	out.CounterFloor, out.Tails = p.GetCounterFloor(), tails
+	out.OldHeadGeneration, out.OldHeadSeq = p.GetOldHead().GetGeneration(), p.GetOldHead().GetSeq()
 	return nil
 }
 

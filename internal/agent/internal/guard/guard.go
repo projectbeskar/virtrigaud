@@ -530,6 +530,24 @@ const (
 	// GenerationJumpBound: a grant's authority generation exceeds the
 	// host's minimum by at most the generation jump bound.
 	GenerationJumpBound Name = "generation-jump-bound"
+	// CeremonyGenerationBound: a ceremony record raises the generation jump
+	// bound to the margin bound only when its ceremony took the margin (a
+	// record that verified its head current keeps the ordinary bound).
+	CeremonyGenerationBound Name = "ceremony-generation-bound"
+	// CeremonyEpochBound: only a restore record lets the activated epoch
+	// jump beyond the ordinary bound, and only to just above its counter
+	// floor.
+	CeremonyEpochBound Name = "ceremony-epoch-bound"
+	// CeremonyReplay: a ceremony record of a request the enrolment executed
+	// under another record is refused.
+	CeremonyReplay Name = "ceremony-replay"
+	// CeremonyConsumed: an applied ceremony record's request is journalled
+	// in the same commit as the fencing state it sets.
+	CeremonyConsumed Name = "ceremony-consumed"
+	// CeremonyHostPosition: the host's authority log position past a
+	// restore record's old head, in an incarnation it does not acknowledge
+	// exactly, refuses the record.
+	CeremonyHostPosition Name = "ceremony-host-position"
 	// GenerationEveryGrant: an operation, ledger mark or retirement grant of a
 	// fencing-mode enrolment passes the minimum generation and its jump
 	// bound too, not only an activation.
@@ -1500,7 +1518,8 @@ func All() []Name {
 		StorageHeldBindingCreated, StorageFoldAllHolds, StorageFoldReferencedKept, StorageFoldSkipsBadRecords,
 		StoragePutOpOwnerMatch,
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
-		GenerationJumpBound, GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
+		GenerationJumpBound, CeremonyGenerationBound, CeremonyEpochBound, CeremonyReplay, CeremonyConsumed, CeremonyHostPosition,
+		GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 		ClockFloorVerifyAtFeff, ClockFloorDerate, ClockFloorTickNoRebase, ClockFloorNoWallRaise, ClockCatchUpFresh, ClockCatchUpAgree,
 		ClockCatchUpBudget, ClockBudgetCap, ClockCorroborationOverdue, ClockUncorroboratedFirst, ClockCatchUpCommitted,

@@ -233,7 +233,7 @@ func (s *Server) attestDecide(ctx context.Context, req *providerv1.AttestRequest
 	}
 	var plan *clockfloor.CatchUpPlan
 	if s.fencingMode() {
-		g, err := authorityGrant(got.Body, req.GetGrant())
+		g, err := authorityGrant(got, req.GetGrant())
 		if err != nil {
 			return refused, answer.ReasonGrantInvalid, opstore.AttestResult{}
 		}

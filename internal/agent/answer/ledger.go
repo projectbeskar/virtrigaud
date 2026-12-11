@@ -103,7 +103,8 @@ var outcomeReasons = []string{ReasonGrantInvalid, ReasonChallengeUnknown, Reason
 // grant version 3 (host-scoped fencing), signed only by a host in fencing
 // mode.
 var fencingOutcomeReasons = []string{opstore.ReasonStaleEpoch, opstore.ReasonStaleIssued, opstore.ReasonEpochNotActivated,
-	opstore.ReasonJumpTooLarge, opstore.ReasonEALBehind, opstore.ReasonHWRegressed, opstore.ReasonClockUncorroborated}
+	opstore.ReasonJumpTooLarge, opstore.ReasonEALBehind, opstore.ReasonHWRegressed, opstore.ReasonClockUncorroborated,
+	opstore.ReasonRequestConsumed, opstore.ReasonRequestJournalFull}
 
 // ledgerAware reports whether h answers a request of the host ledger
 // protocol: one that asked for a ledger version, or a host authority
