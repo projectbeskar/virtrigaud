@@ -229,6 +229,10 @@ func (d *GenerationDriver) Begin(_ context.Context, o CeremonyOutcome) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.moveTo(o.Generation)
+	if o.Generation != d.gen {
+		// An older ceremony's outcome: the task is at a newer generation.
+		return nil
+	}
 	d.synced = true
 	if o.RequestName != "" {
 		d.request = types.NamespacedName{Namespace: o.RequestNamespace, Name: o.RequestName}

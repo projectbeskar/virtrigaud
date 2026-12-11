@@ -189,6 +189,9 @@ func TestGenerationDriver_Completion(t *testing.T) {
 	assert.False(t, d.Pending("p-uid", "h1"))
 	require.NoError(t, d.Begin(ctx, CeremonyOutcome{Generation: 8, Hosts: []CeremonyHost{{Provider: ProviderRef{UID: "p-uid"}, Name: "h1"}}}))
 	assert.True(t, d.Pending("p-uid", "h1"))
+	require.NoError(t, d.Begin(ctx, CeremonyOutcome{Generation: 7, Hosts: []CeremonyHost{{Provider: ProviderRef{UID: "p-uid"}, Name: "h9"}}}))
+	assert.False(t, d.Pending("p-uid", "h9"), "an older ceremony's outcome is ignored")
+	assert.Equal(t, uint64(8), d.Generation())
 	require.Error(t, d.Begin(ctx, CeremonyOutcome{}))
 }
 
