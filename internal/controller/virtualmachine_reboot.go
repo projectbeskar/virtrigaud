@@ -42,10 +42,15 @@ import (
 // (status.lastRebootRequestedAt). The request is decided after the VM was
 // described, before its power state and size are reconciled:
 //
+//   - more than RebootRequestMaxFutureSkew in the future: recorded as not
+//     applied (RebootNotAppliedFuture), so it never fires later;
+//   - not later than the VM's creation: recorded (RebootNotAppliedPredatesVM);
 //   - spec.powerState Off or OffGraceful: the power change wins; the request
 //     is recorded as not applied (RebootNotAppliedPowerOff);
+//   - older than --reboot-request-max-age: recorded (RebootExpired);
+//   - the VM is the source of a VMMigration in progress, or Suspended or
+//     Unknown: the request waits (RebootWaiting);
 //   - the VM observed Off: recorded as not applied (RebootNotAppliedVMOff);
-//   - Suspended or Unknown: the request waits (RebootWaiting);
 //   - On: one reboot is sent through the Provider's power operation, as a
 //     signed Reboot attempt for a Provider that requires operation identity.
 //
@@ -68,9 +73,13 @@ import (
 //     RebootOutcomeUnknown and not sent again.
 //
 // status.lastRebootRequestedAt is written only once the reboot completed,
-// was definitely refused, or its outcome cannot be learned. A request whose
-// reboot the Provider proved it did not perform (IsNothingDone) is kept and
-// sent again later.
+// was definitely refused, or its outcome cannot be learned, and never moves
+// backwards. A request whose reboot the Provider proved it did not perform
+// (IsNothingDone) is kept and sent again after a backoff, until it expires.
+// A stale copy of the VM never decides an outcome: a record without a task is
+// confirmed with the API server first (rebootAnswerLost), and a conflicting
+// write is applied only over the record this reconcile decided from
+// (writeRebootStatus).
 
 // rebootEventMessages are the messages of the RebootRequested condition and of
 // the events, by reason.
