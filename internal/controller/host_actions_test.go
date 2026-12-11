@@ -71,7 +71,7 @@ func hostActionProvider() *infravirtrigaudiov1beta1.Provider {
 // activated under the answer's enrolment, never one of an earlier
 // enrolment (guard host-action-activated-scoped). A grant the executor asks
 // for that the Provider client cannot deliver is reported, not dropped.
-func TestHostActions_DriverHandsAnswers(t *testing.T) {
+func TestFencingManager_HostActionsHandAnswers(t *testing.T) {
 	ctx := context.Background()
 	p := hostActionProvider()
 	enrolment := []byte("enrolment-0001ab")
@@ -107,7 +107,7 @@ func TestHostActions_DriverHandsAnswers(t *testing.T) {
 // An administrative answer counts as the effect only for its own action
 // (guard host-action-judge-action); a refusal the host repeats is final,
 // any other is retried.
-func TestHostActions_JudgeAdminAnswer(t *testing.T) {
+func TestFencingManager_HostActionsJudgeAdminAnswer(t *testing.T) {
 	ans := func(out providerv1.AuthorityOutcome, reason string) *providerv1.AuthorityAnswer {
 		return &providerv1.AuthorityAnswer{Outcome: out, OutcomeReason: reason}
 	}

@@ -202,7 +202,7 @@ if [ -z "${operation_guards}" ]; then
 	echo "agent-mutation: no verifier or custody guards found" >&2
 	exit 1
 fi
-fencing_guards="$(guard_names mutationGuard internal/fencing/mutation_guard.go internal/fencing/mutation_guard_restore.go)"
+fencing_guards="$(guard_names mutationGuard internal/fencing/mutation_guard.go internal/fencing/mutation_guard_restore.go internal/fencing/mutation_guard_hostaction.go)"
 if [ -z "${fencing_guards}" ]; then
 	echo "agent-mutation: no fencing guards found" >&2
 	exit 1

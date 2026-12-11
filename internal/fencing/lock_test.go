@@ -241,12 +241,13 @@ func TestLeaseLock_TermLocalGuard(t *testing.T) {
 	assert.Zero(t, log.Appends(), "nothing is written after the term")
 }
 
-// Every mutationGuard constant declared in mutation_guard.go and
-// mutation_guard_restore.go is listed by mutationGuards exactly once, and an
+// Every mutationGuard constant declared in mutation_guard.go,
+// mutation_guard_restore.go and mutation_guard_hostaction.go is listed by
+// mutationGuards exactly once, and an
 // ordinary build switches none off.
 func TestMutationGuardsListed(t *testing.T) {
 	var decls []ast.Decl
-	for _, name := range []string{"mutation_guard.go", "mutation_guard_restore.go"} {
+	for _, name := range []string{"mutation_guard.go", "mutation_guard_restore.go", "mutation_guard_hostaction.go"} {
 		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 		require.NoError(t, err)
 		decls = append(decls, f.Decls...)
