@@ -2609,7 +2609,12 @@ other kind runs from the VM record.
 
 **State.** Describe reports a VM that exists while its record or its VMM
 does, and powered on while `vm.info` reports `Running` or `Paused`. A VMM
-whose API does not answer is unknown: nothing is decided from it.
+whose API does not answer is unknown: nothing is decided from it. The agent's
+`Describe` of an existing VM then reports the power state `Unknown`
+(likewise while the VM scope is not verified, so the fence cannot read the
+leaf), never an empty one: the manager acts on no power state it cannot
+classify, where an empty state read as a mismatch and powered the VM on.
+Guard: `describe-unknown-power`.
 
 **VM unix uids.** Each VM gets a uid of its own from the configured range
 (`vmUIDBase`, `vmUIDCount`), claimed exclusively on this host: the claim is a
