@@ -774,6 +774,18 @@ then changes the rules, and nothing else does:
 The manager sends records only on attestations
 ([Attestation at the new generation](fencing-recovery-requests.md#attestation-at-the-new-generation)).
 
+### Restored mode after a site restore
+
+A site restore's restore record (action `site_restore`) is verified like an authority
+restore's and reported as a site restore; any other restore action is refused. When the
+host applies it (in an attestation or an activation), its enrolment enters restored
+mode in the same commit: every operation of the enrolment that is accepted or executing
+and has no runner in the agent becomes `OutcomeUnknown{site_restore}` (it keeps holding
+its VM), and from then on a retire-if-unknown of an operation minted below the epoch of
+the grant that carried the record is refused `SITE_RESTORED`. The mode is recorded in
+the fencing state (the request and that epoch) and survives a restart; the same record
+again changes nothing.
+
 ### Administrative grants
 
 A host in fencing mode serves `HostAuthority/Admin`: an `ADMIN` grant at grant version 3

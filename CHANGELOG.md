@@ -5,6 +5,34 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 09:00] - Site restore with restored mode at the hosts, and an etcd restore harness (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/fencing/restore_executor.go`, `internal/fencing/recovery_controller.go`: The restore executor carries out approved `site_restore` requests as it does authority restores. Their records name `site_restore`: the restore record of each restored Provider's new incarnation, and every other Provider's generation advance.
+- `internal/operation/grantverify/ceremony.go`: The agent's ceremony verifier accepts a site restore's restore record and reports it as one; any other restore action is still refused.
+- `internal/agent/opstore/fencing.go`, `internal/agent/opstore/attest.go`, `internal/agent/opstore/retire.go`, `internal/agent/journal/journalpb/journal.proto`: Restored mode. A host that applies a site restore's record (in an attestation or an activation) records, in the same commit:
+  - the mode itself, in its fencing state (the request and the grant's epoch; an additive internal journal field);
+  - every accepted or executing operation of the enrolment without a runner in the agent as `OutcomeUnknown{site_restore}`, holding its VM.
+  From then on a retire-if-unknown of an operation minted before that epoch is refused `SITE_RESTORED`. No VM is stopped.
+- `internal/hostidentity/ledger.go`, `internal/agent/answer/ledger.go`: `SITE_RESTORED` is a version 3 outcome reason.
+- Mutation guards `fencing-site-restore-recorded`, `verify-ceremony-site-restore`, `site-restore-mode`, `site-restore-marks-ops` and `site-restore-retire-refused`, each killed by a test.
+- `internal/fencing/restore_etcd_harness_test.go`: An etcd restore harness without downloads. A control plane's etcd keeps its data in a directory the test owns; the stopped member's directory is copied (the snapshot); the cluster moves on; a control plane started from the copy is the restored cluster. A manager started against it holds the Provider, and the restore ceremony completes end to end against the restored API server. It simulates a restore without `--bump-revision` and does not cover `etcdutl` itself, live-member snapshots, managers whose caches outlive the restore, multi-member etcd, or agent stores.
+
+### Changed
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `charts/virtrigaud/files/dev-crds/`: `parameters.authorityRestore` is allowed for `site_restore` too.
+- `internal/fencing/recovery_env_test.go`, `internal/fencing/restore_executor_test.go`: The recovery objects and the restore fixture can be installed on any control plane.
+- `docs/fencing-recovery-requests.md`, `docs/per-host-agent-development.md`: The site restore, restored mode, the harness and what it does not cover.
+
+### Why
+A joint restore of etcd and the hosts' stores leaves both agreeing on a past the world has moved beyond, which nothing local can detect; the site restore ceremony is the procedural anchor for it, and the hosts must stop trusting their stores' continuity. The restore ceremony had not been shown against an API server started from restored etcd data.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 10:00] - VirtualMachine admission checks no longer depend on the maximum disk size
 **Author:** @wrkode (William Rizzo)
 
