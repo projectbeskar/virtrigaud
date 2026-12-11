@@ -576,7 +576,7 @@ the recovery policy and its continuity, and distinct people.
 | `quarantine` | An administrative grant tells the host to quarantine its operation store. The grant is bound to the store the host's own signed answer named, so a host whose store was replaced since refuses it. A quarantined store refuses every operation until the host is enrolled again. The grant carries no authority log record: the host acts on the manager-signed grant, its request uid and spec digest, and journals the request uid; the `host_action` record stays in the manager's log. | The host answers the grant `QUARANTINED` (or `REQUEST_CONSUMED`: it journalled the request already). |
 | `fence` | The manager first records the fence's counter floor (one above every counter the floor record and the Lease name) in a Provider-level `host_action` record, then forces a new acquisition of the Provider's epoch, without a ceremony, if the term's epoch is below the floor. The acquisition reserves the next counter in the authority log, raises the floor record and commits the counter on the Lease with a fresh holder. Every host must activate the new epoch before it runs anything, so a grant issued under an epoch from before the fence is refused at every host that did. Checkpoints carry the floor, and a restarted manager's new term reserves its epoch after the record, so a fence is acquired at most once. Use it when a manager term may have leaked or been taken over. | The host has activated an epoch at or above the fence's counter floor. |
 | `jump_approval` | An administrative grant lets the host activate once, at exactly the term's epoch, beyond its activation jump bound (2^20 counters above its activated epoch). It is meant for rebase drills: a host whose activated epoch lies far below the term's refuses the activation with `JUMP_TOO_LARGE`, and the approval lifts that once. `parameters.jumpApproval.targetCounter` must be the term's epoch counter. The grant carries its host action record, which the host verifies like a ceremony record. | The host answers the grant `APPLIED` or `ALREADY_APPLIED`. Its next activation, at that epoch, then succeeds. |
-| `reenrol` | The manager writes the exact re-key request value (the current time, RFC 3339) into the host's record, then requests the Host's re-key window by setting its `enrolment.virtrigaud.io/rekey-requested` annotation to that value. Any other annotation value (a time in the future, a value already used, an expired one) proves nothing and is overwritten. A record value that is no longer fresh (its hour passed) and was never taken can open no window: the host fails and a new request is needed. A new enrolment is then requested and approved as every re-key is (a `HostEnrolmentRequest` by someone allowed the `rekey` verb, with the fencing floor drawn and checked again at approval). Use it for a host that refuses a restore record because it missed an earlier ceremony. | The window is requested: the enrolment state took the record's exact value, or the annotation is that value and still fresh. `applied` means "window requested", not "enrolled again". |
+| `reenrol` | The manager writes the exact re-key request value (the current time, RFC 3339) into the host's record, then requests the Host's re-key window by setting its `enrolment.virtrigaud.io/rekey-requested` annotation to that value. Any other annotation value (a time in the future, a value already used, an expired one) proves nothing and is overwritten. A record value that is no longer fresh (its hour passed) and was never taken can open no window: the host fails and a new request is needed. A new enrolment is then requested and approved as every re-key is (a `HostEnrolmentRequest` by someone allowed the `rekey` verb, with the fencing floor drawn and checked again at approval). Use it for a host that refuses a restore record because it missed an earlier ceremony. | The enrolment state took the record's exact value (the window it opened, or the last value it used). While the value is fresh but not taken yet the host stays `pending`; once it can no longer be taken the host fails. A manager without host enrolment cannot confirm a window and fails the host. `applied` means "window requested and taken", not "enrolled again". |
 
 **Preconditions, checked before anything is consumed:**
 
@@ -648,8 +648,8 @@ carry them, see below), and every host is `pending` again until its next answer:
 - a host that holds its jump approval answers `ALREADY_APPLIED`;
 - the fence's floor is read from the log (or the checkpoint that carries it), and a new
   term re-activates every host at an epoch above it; nothing is acquired again;
-- a re-enrolment requests the window again by its record's exact value, which the
-  enrolment state shows taken or the annotation still holds.
+- a re-enrolment requests the window again by its record's exact value, and is applied
+  once the enrolment state shows that value taken.
 
 Checkpoints carry each request's first per-host records (host, enrolment, store,
 counters, the re-key value) and its fence floor until its finished record, and only
@@ -804,6 +804,11 @@ Against envtest's API server (`internal/fencing`):
   must make one of these tests fail.
 
 ## Not implemented yet
+
+- Pruning of finished host action requests from checkpoints. A checkpoint drops a
+  finished request's fence floor and per-host records, but keeps the request's uid and
+  outcome for good, as it keeps consumed request uids: dropping them too would need an
+  age derived from the log itself, which checkpoints do not have yet.
 
 - `site_restore`.
 - A real etcd restore exercised end to end: the restore executor is tested against the

@@ -508,8 +508,9 @@ func (f *hostActionFixture) setAnnotation(t *testing.T, name, value string) {
 // A re-enrolment's record names the exact re-key request value, written
 // before the Host is touched; the window is requested by setting the Host's
 // annotation to that value, and the host is applied (window requested, not
-// re-enrolled). Another annotation value proves nothing (guard
-// fencing-host-action-reenrol-exact-value): a forged far-future value and a
+// re-enrolled) only once the enrolment state took that exact value (guard
+// fencing-host-action-reenrol-exact-value): until then it stays pending.
+// Another annotation value proves nothing: a forged far-future value and a
 // stale value already used are overwritten. A restart behind a checkpoint
 // reuses the carried record's value: no other window is requested.
 func TestHostAction_Reenrol(t *testing.T) {
@@ -534,8 +535,16 @@ func TestHostAction_Reenrol(t *testing.T) {
 	assert.Equal(t, value, recs["h1"].HostAction.RekeyRequest, "the record names the exact value")
 	req = f.reconcile(req)
 	assert.Equal(t, value, f.annotation(t, "h1"), "a forged far-future value is overwritten")
-	assert.Equal(t, infrav1alpha1.HostStepApplied, hostStep(req, "h1"))
+	assert.Equal(t, infrav1alpha1.HostStepPending, hostStep(req, "h1"), "requested, not taken yet")
+	f.setAnnotation(t, "h1", f.now.Add(240*time.Hour).UTC().Format(time.RFC3339))
+	req = f.reconcile(req)
+	assert.Equal(t, value, f.annotation(t, "h1"), "a value forged after the request is overwritten again")
+	assert.Equal(t, infrav1alpha1.HostStepPending, hostStep(req, "h1"))
+	f.taken[value] = true
+	req = f.reconcile(req)
+	assert.Equal(t, infrav1alpha1.HostStepApplied, hostStep(req, "h1"), "the enrolment state took the exact value")
 	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, "h2 has no record yet")
+	delete(f.taken, value)
 
 	// h2's record is written, then a checkpoint, then a restart: the
 	// carried record's value is the one requested.
@@ -546,6 +555,9 @@ func TestHostAction_Reenrol(t *testing.T) {
 	f.x.Observe(ctx, uid, "h2", haView(haEnrolment, haStore))
 	req = f.reconcile(req)
 	assert.Equal(t, value, f.annotation(t, "h2"), "a stale used value is overwritten by the record's")
+	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, "not taken yet")
+	f.taken[value] = true
+	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
 }
 

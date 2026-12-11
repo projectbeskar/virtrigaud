@@ -282,7 +282,10 @@ per generation, ascending), and, for host actions, the counter floor of every fe
 the first per-host `host_action` record of each host of every request not finished
 (ascending by request, then host), and every finished request with its outcome. A
 finished request's fence floor and per-host records are dropped: what is carried is
-derived from the log alone, never from a clock. A consumed request therefore stays
+derived from the log alone, never from a clock. The finished requests themselves are
+kept for good, as consumed request uids are (one uid and one outcome per host action
+request): dropping them would need an age derived from the log, which checkpoints do
+not carry yet. A consumed request therefore stays
 consumed, the policy in force stays known, a fence is never acquired twice, and a host
 is only ever acted on as its first record says, after the records before the
 checkpoint expire. The manager writes one

@@ -544,26 +544,31 @@ func (x *HostActionExecutor) runOf(ctx context.Context, fr *infrav1alpha1.Fencin
 	return run, nil
 }
 
-// Re-key request freshness, as the enrolment controller judges an
-// annotation value: a time at most hostActionRekeySkew in the future, whose
-// window (hostActionRekeyWindow long) has not passed.
+// Re-key request freshness: a Host's re-key request annotation value opens
+// a window only when it names a time at most RekeyRequestSkew in the future
+// and its window (RekeyWindow long) has not passed. The enrolment controller
+// and the host action executor both use these, so they cannot drift.
 const (
-	hostActionRekeyWindow = time.Hour
-	hostActionRekeySkew   = 5 * time.Minute
+	// RekeyWindow is how long a re-key window stays open after the time
+	// named in the Host's re-key request annotation.
+	RekeyWindow = time.Hour
+	// RekeyRequestSkew is how far in the future a re-key request time may
+	// be (clock skew between the requester and the manager).
+	RekeyRequestSkew = 5 * time.Minute
 )
 
 // openWindows requests the re-key window of every host of a re-enrolment
 // run whose record is written, by the exact value its record names (written
-// into the record before the Host is touched). The host is applied (its
-// window requested, not yet re-enrolled) when the enrolment state shows
-// that exact value taken (RekeyTaken), or when the Host's annotation is
-// that value and the value is still fresh; with a fresh value the
-// annotation is set to it. Any other annotation value (one in the future,
-// one already used or expired) proves nothing. A record value that is no
-// longer fresh and was never taken can open no window: the host fails, and
-// a new request is needed. A failure to read or write is retried at the next
-// pass. The new enrolment itself is requested and approved as every re-key
-// is.
+// into the record before the Host is touched): while the value is fresh the
+// Host's annotation is set to it (any other value, one in the future, one
+// already used or expired, is overwritten). The host is applied (its window
+// requested, not yet re-enrolled) only once the enrolment state took that
+// exact value (RekeyTaken); until then it stays pending and is looked at
+// again. A value that is no longer fresh and was never taken can open no
+// window, and an executor without the enrolment state cannot confirm one:
+// the host fails, and a new request is needed. A failure to read or write
+// is retried at the next pass. The new enrolment itself is requested and
+// approved as every re-key is.
 func (x *HostActionExecutor) openWindows(ctx context.Context, run *hostActionRun) {
 	x.mu.Lock()
 	type want struct{ name, value string }
@@ -577,49 +582,45 @@ func (x *HostActionExecutor) openWindows(ctx context.Context, run *hostActionRun
 	sort.Slice(todo, func(i, j int) bool { return todo[i].name < todo[j].name })
 	now := x.clock()
 	for _, w := range todo {
-		apply := func(reason string, final bool) {
+		set := func(step infrav1alpha1.RecoveryHostStep, final bool, reason string) {
 			x.mu.Lock()
 			defer x.mu.Unlock()
 			h := run.hosts[w.name]
-			if final {
-				h.step, h.final, h.reason = infrav1alpha1.HostStepFailed, true, reason
-				return
-			}
-			h.windowOpened, h.step, h.reason = true, infrav1alpha1.HostStepApplied, reason
+			h.step, h.final, h.reason = step, final, reason
+			h.windowOpened = step == infrav1alpha1.HostStepApplied
 		}
-		if x.RekeyTaken != nil {
-			taken, err := x.RekeyTaken(ctx, run.provider.Namespace, w.name, w.value)
-			if err != nil {
-				continue
-			}
-			if taken {
-				apply("the enrolment controller took the re-key request; the host is enrolled again through a HostEnrolmentRequest", false)
-				continue
-			}
+		if x.RekeyTaken == nil {
+			set(infrav1alpha1.HostStepFailed, true, "the manager runs without host enrolment and cannot confirm a re-key window")
+			continue
+		}
+		taken, err := x.RekeyTaken(ctx, run.provider.Namespace, w.name, w.value)
+		if err != nil {
+			continue
+		}
+		if taken || mutationOff(guardHostActionReenrolExactValue) {
+			set(infrav1alpha1.HostStepApplied, false,
+				"the enrolment controller took the re-key request; the host is enrolled again through a HostEnrolmentRequest")
+			continue
 		}
 		at, err := time.Parse(time.RFC3339, w.value)
-		fresh := err == nil && !at.After(now.Add(hostActionRekeySkew)) && now.Before(at.Add(hostActionRekeyWindow))
-		if !fresh && !mutationOff(guardHostActionReenrolExactValue) {
-			apply("the record's re-key request time passed before the window was taken; file a new request", true)
+		if err != nil || at.After(now.Add(RekeyRequestSkew)) || !now.Before(at.Add(RekeyWindow)) {
+			set(infrav1alpha1.HostStepFailed, true, "the record's re-key request time passed before the window was taken; file a new request")
 			continue
 		}
 		host := &infrav1beta1.Host{}
 		if err := x.Client.Get(ctx, types.NamespacedName{Namespace: run.provider.Namespace, Name: w.name}, host); err != nil {
 			continue
 		}
-		cur := host.Annotations[infrav1beta1.HostRekeyRequestAnnotation]
-		if cur != "" && (cur == w.value || mutationOff(guardHostActionReenrolExactValue)) {
-			apply("the re-key window is requested; the host is enrolled again through a HostEnrolmentRequest", false)
-			continue
+		if host.Annotations[infrav1beta1.HostRekeyRequestAnnotation] != w.value {
+			if host.Annotations == nil {
+				host.Annotations = map[string]string{}
+			}
+			host.Annotations[infrav1beta1.HostRekeyRequestAnnotation] = w.value
+			if err := x.Client.Update(ctx, host); err != nil {
+				continue
+			}
 		}
-		if host.Annotations == nil {
-			host.Annotations = map[string]string{}
-		}
-		host.Annotations[infrav1beta1.HostRekeyRequestAnnotation] = w.value
-		if err := x.Client.Update(ctx, host); err != nil {
-			continue
-		}
-		apply("the re-key window is requested; the host is enrolled again through a HostEnrolmentRequest", false)
+		set(infrav1alpha1.HostStepPending, false, "the re-key window is requested; waiting for the enrolment controller to take it")
 	}
 }
 
