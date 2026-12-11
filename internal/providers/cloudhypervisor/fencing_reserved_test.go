@@ -23,11 +23,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -92,12 +89,6 @@ func TestFencingReserved_AdminRouted(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, raw, got[0].raw, "forwarded byte for byte")
 	assert.Equal(t, providerv1.HostAuthority_Admin_FullMethodName, got[0].method)
-}
-
-func assertReservedUnimplemented(t *testing.T, err error, method string) {
-	t.Helper()
-	assert.Equal(t, codes.Unimplemented, status.Code(err), "%s: %v", method, err)
-	assert.False(t, contracts.HasErrorInfoReason(err, contracts.HostAuthorityUnsupportedReason), "%s: not an agent-version refusal", method)
 }
 
 func mustMarshal(t *testing.T, m proto.Message) []byte {

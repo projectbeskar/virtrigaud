@@ -43,8 +43,8 @@ const (
 	AdminActionJumpApproval = grantverify.AdminActionJumpApproval
 )
 
-// ReasonPreconditionFailed: an administrative grant names another operation
-// store than this one.
+// ReasonPreconditionFailed is the fencing reason of an administrative grant
+// whose precondition names another operation store than this one.
 const ReasonPreconditionFailed = "PRECONDITION_FAILED"
 
 // AdminRequest is what one verified administrative grant asks of the store.
