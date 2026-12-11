@@ -1192,7 +1192,10 @@ that cannot read the mode inside `openat2`'s argument struct, so it answers
 `fsx` resolves the same path with an equivalent walk from the same directory
 descriptor, remembered per root. It refuses, before any system call,
 absolute paths, `..`, empty components (a double or trailing slash) and NUL
-bytes. It then opens each intermediate component with `openat` (`O_PATH`,
+bytes. (The helpers' `openat2` calls use the same walk through
+`fsx.NewOpenat2`, a drop-in for `unix.Openat2` that is the kernel call until
+it answers `ENOSYS`; a resolve set the walk cannot enforce, such as
+`RESOLVE_IN_ROOT`, is refused, not weakened.) It then opens each intermediate component with `openat` (`O_PATH`,
 `O_DIRECTORY`, `O_NOFOLLOW`) and checks the new descriptor with `statx`: a
 symbolic link is `ELOOP`, anything but a directory `ENOTDIR`, and a mount id
 other than the start directory's is `EXDEV`. The final component is opened
@@ -3241,7 +3244,12 @@ mount id is refused `UNSUPPORTED_HOST` (`probe`). A mismatch is
 
 **Target.** The path is resolved with `openat2` beneath the pool (no
 symbolic or magic links, no mount crossing) to a path-only (`O_PATH`)
-descriptor, which never blocks. `statx` on it must show a directory or a
+descriptor, which never blocks. The helper's unit sets `RestrictSUIDSGID=yes`
+too, so its `openat2` calls (this one and the pool's mount point, resolved
+from `/` with no link in any component) go through `fsx.NewOpenat2`: the
+kernel call while it works, and, after it answers `ENOSYS`, the same
+component walk the agent's storage uses (see Path resolution above), with the
+same refusals and the same errnos. `statx` on it must show a directory or a
 regular file as the request says (a FIFO, a device or a symbolic link is
 refused before anything opens it), the request's device, inode and birth
 time, the agent as owner and, for a file, one link; otherwise
