@@ -109,6 +109,25 @@ type VirtualMachineSpec struct {
 	// +optional
 	PowerState PowerState `json:"powerState,omitempty"`
 
+	// RebootRequestedAt asks for one reboot of the VM, in the style of
+	// `kubectl rollout restart`: set it to the current time (for example
+	// with `vrtg vm reboot <name>`) and the operator reboots the VM once for
+	// that value. The value it has acted on is recorded in
+	// status.lastRebootRequestedAt; a value equal to that one, or earlier,
+	// is accepted and ignored (moving the time backwards never reboots). A
+	// VM observed On is rebooted through its Provider's power operation; a
+	// VM that is Off, or whose spec.powerState asks for Off or OffGraceful
+	// (the power change wins), has the request recorded as not applied; a
+	// VM in a Suspended or Unknown state, or with another operation in
+	// flight, waits. The RebootRequested condition and the VM's events say
+	// what was done. A value more than five minutes in the future is refused
+	// by the VirtualMachine validating webhook and, where that webhook is
+	// not configured, is not acted on by the operator (RebootRequested=False,
+	// reason RebootRequestInFuture). Clearing the field is always allowed and
+	// does nothing.
+	// +optional
+	RebootRequestedAt *metav1.Time `json:"rebootRequestedAt,omitempty"`
+
 	// Tags are sent to the provider with the create request. No provider applies
 	// them to the hypervisor VM in this release.
 	// +optional
@@ -417,6 +436,27 @@ type VirtualMachineStatus struct {
 	// +optional
 	LastTaskRef string `json:"lastTaskRef,omitempty"`
 
+	// LastRebootRequestedAt is the spec.rebootRequestedAt value the operator
+	// has acted on: the VM was rebooted for it, or the request was recorded
+	// as not applied (the VM was off or being powered off, its Provider does
+	// not support a reboot, the reboot failed, or its outcome is not known).
+	// The RebootRequested condition says which. A spec.rebootRequestedAt
+	// later than this value asks for a new reboot. Written only by the
+	// operator.
+	// +optional
+	LastRebootRequestedAt *metav1.Time `json:"lastRebootRequestedAt,omitempty"`
+
+	// RebootInProgress records a reboot the operator is issuing, or has
+	// issued, for a spec.rebootRequestedAt value and whose outcome it has
+	// not recorded yet. It is written before the reboot is sent, so a
+	// restarted operator never sends a second reboot for the same value: it
+	// finishes the recorded one or, when it cannot tell whether the reboot
+	// was sent, records the request with the reason RebootOutcomeUnknown.
+	// Cleared when status.lastRebootRequestedAt is set. Written only by the
+	// operator.
+	// +optional
+	RebootInProgress *RebootInProgress `json:"rebootInProgress,omitempty"`
+
 	// Provider contains provider-specific details the provider reported when it
 	// last described the VM (and, for an adopted VM, when it was adopted).
 	// +optional
@@ -510,6 +550,30 @@ type VirtualMachineStatus struct {
 	// +listMapKey=kind
 	// +kubebuilder:validation:MaxItems=18
 	OperationAttempts []OperationAttempt `json:"operationAttempts,omitempty"`
+}
+
+// RebootInProgress is the operator's durable record of a reboot it issued
+// for a spec.rebootRequestedAt value and whose outcome is not recorded yet
+// (status.rebootInProgress).
+type RebootInProgress struct {
+	// RequestedAt is the spec.rebootRequestedAt value the reboot is for.
+	RequestedAt metav1.Time `json:"requestedAt"`
+
+	// IssuedAt is when the operator recorded the reboot, before sending it.
+	IssuedAt metav1.Time `json:"issuedAt"`
+
+	// PreviousAttempt is, for a Provider that requires operation identity,
+	// the number of the VM's latest Reboot attempt before this reboot (0 for
+	// none): the reboot is the attempt after it. Unused for other Providers.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	PreviousAttempt int64 `json:"previousAttempt,omitempty"`
+
+	// TaskRef is the Provider's task reference when it runs the reboot
+	// asynchronously.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	TaskRef string `json:"taskRef,omitempty"`
 }
 
 // OperationAttemptKind is the kind of operation an OperationAttempt records.
