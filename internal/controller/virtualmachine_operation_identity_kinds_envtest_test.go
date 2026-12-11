@@ -208,8 +208,8 @@ var _ = Describe("Operation identity: power, Reconfigure and serialisation again
 			key := e.settledVM(ctx, "reboot", infravirtrigaudiov1beta1.PowerStateOn)
 			before := e.target.AcceptedOperations(providerv1.OperationKind_OPERATION_KIND_REBOOT)
 
-			// No VirtualMachine field asks for a Reboot: the attempt is started
-			// directly, by a reconciler on the API server whose hook stops it
+			// The attempt is started directly (spec.rebootRequestedAt has its own
+			// specs), by a reconciler on the API server whose hook stops it
 			// at point.
 			var fired atomic.Bool
 			r := &VirtualMachineReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), APIReader: k8sClient,

@@ -709,6 +709,12 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// Check if we have an active task
 	if vm.Status.LastTaskRef != "" {
 		done, err := providerInstance.IsTaskComplete(ctx, vm.Status.LastTaskRef)
+		if done && rebootTaskRecorded(vm) {
+			// The task of a reboot spec.rebootRequestedAt asked for is over:
+			// the request is recorded (completed, or failed with the task's
+			// error), never sent again, and the VM is described next.
+			return r.rebootTaskDone(ctx, vm, err)
+		}
 		if err != nil && done && (powerAdjusting(vm) || r.isPowerTask(vm)) {
 			// The power task ended in failure (a failed task is answered
 			// done together with its error): surface it and settle the
@@ -992,6 +998,15 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	desiredPowerState := vm.Spec.PowerState
 	if desiredPowerState == "" {
 		desiredPowerState = infravirtrigaudiov1beta1.PowerStateOn
+	}
+
+	// A reboot spec.rebootRequestedAt asks for is decided now, before the
+	// power state: sent once to a VM that is On and asked to stay On,
+	// recorded as not applied to one that is Off or being powered off, and
+	// kept waiting while the VM is Suspended or Unknown
+	// (virtualmachine_reboot.go).
+	if res, handled, err := r.reconcileReboot(ctx, vm, provider, providerInstance, ref, desc, desiredPowerState); handled {
+		return res, err
 	}
 
 	// A VM the provider reports Suspended (paused, suspended to RAM) or Unknown
