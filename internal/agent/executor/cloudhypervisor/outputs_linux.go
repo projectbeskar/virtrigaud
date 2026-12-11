@@ -87,12 +87,19 @@ func (e *Executor) adoptOutput(h HeldOutput, lim outputLimits) bool {
 		return false
 	}
 	if !guard.Off(guard.CHHeldOutputChecked) {
-		var st unix.Stat_t
-		if err := unix.Fstat(int(h.File.Fd()), &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFIFO { // #nosec G115 -- a descriptor number
+		// Read through the raw descriptor: (*os.File).Fd would change the
+		// mode of the open file description systemd's copy shares.
+		rc, err := h.File.SyscallConn()
+		if err != nil {
 			return false
 		}
-		fl, err := unix.FcntlInt(h.File.Fd(), unix.F_GETFL, 0)
-		if err != nil || fl&unix.O_ACCMODE != unix.O_RDONLY {
+		shaped := false
+		if err := rc.Control(func(fd uintptr) {
+			var st unix.Stat_t
+			fl, ferr := unix.FcntlInt(fd, unix.F_GETFL, 0)
+			shaped = unix.Fstat(int(fd), &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFIFO && // #nosec G115 -- a descriptor number
+				ferr == nil && fl&unix.O_ACCMODE == unix.O_RDONLY
+		}); err != nil || !shaped {
 			return false
 		}
 		if _, known, err := e.rec.read(vm); err != nil || !known {

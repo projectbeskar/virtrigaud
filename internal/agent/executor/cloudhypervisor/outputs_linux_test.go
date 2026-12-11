@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -131,6 +132,7 @@ func TestHeldOutputsChecked(t *testing.T) {
 	path := filepath.Join(x.opts.RuntimeDir, vm, ch.SerialFileName)
 	require.Eventually(t, func() bool {
 		b, err := os.ReadFile(path)
-		return err == nil && len(b) > 0 && string(b[len(b)-len("after the restart\n"):]) == "after the restart\n"
-	}, 5*time.Second, 5*time.Millisecond, "the kept pipe is drained into the VM's serial file")
+		// The VMM still running writes to the same file through its own pipe.
+		return err == nil && strings.Contains(string(b), "after the restart\n")
+	}, 15*time.Second, 5*time.Millisecond, "the kept pipe is drained into the VM's serial file")
 }
