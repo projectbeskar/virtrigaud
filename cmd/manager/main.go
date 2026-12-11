@@ -206,6 +206,11 @@ func main() {
 			"such as 500Gi (use binary units: 500G is about 465.7Gi), or empty (the default) for no ceiling beyond the "+
 			"CRD's bounds. A Provider's "+infrav1beta1.ProviderMaxDiskSizeAnnotation+" annotation can only lower it. "+
 			"Disks already larger are kept and never shrunk; only new disks and growth beyond it are refused.")
+	var rebootRequestMaxAge time.Duration
+	flag.DurationVar(&rebootRequestMaxAge, "reboot-request-max-age", controller.DefaultRebootRequestMaxAge,
+		"A VirtualMachine reboot request (spec.rebootRequestedAt) older than this when it would be acted on (the VM "+
+			"was waiting, or the reboot is being sent again) is recorded as not applied, reason RebootExpired. "+
+			"0 sets no limit.")
 	var devProviderTypes string
 	flag.StringVar(&devProviderTypes, infrav1beta1.DevProviderTypesFlagName, "",
 		"DEVELOPMENT ONLY. Comma-separated development-only provider types to admit and run (only "+
@@ -331,6 +336,10 @@ func main() {
 	// The administrator's disk-size ceiling, checked before anything else
 	// starts: an invalid value stops the manager rather than running without
 	// the cap it was asked to enforce.
+	if rebootRequestMaxAge < 0 {
+		setupLog.Error(fmt.Errorf("%s is negative", rebootRequestMaxAge), "invalid --reboot-request-max-age")
+		os.Exit(1)
+	}
 	maxDiskSizeLimit, err := controller.ParseMaxDiskSizeFlag(maxDiskSize)
 	if err != nil {
 		setupLog.Error(err, "invalid --max-disk-size")
@@ -838,6 +847,9 @@ func main() {
 		ImageCRDFeatures: vmCRDCheck,
 		APIReader:        mgr.GetAPIReader(),
 		MaxDiskSize:      maxDiskSizeLimit,
+		// A reboot request older than this when it would be acted on is
+		// recorded as RebootExpired.
+		RebootRequestMaxAge: rebootRequestMaxAge,
 		// Development builds only, with per-host agent enrolment: the
 		// trust, store positions and host answers of the hosts of
 		// Providers whose type requires operation identity (nil: nothing

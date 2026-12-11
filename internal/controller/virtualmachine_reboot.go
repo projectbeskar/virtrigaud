@@ -85,6 +85,8 @@ var rebootEventMessages = map[string]string{
 		"the reboot request is recorded as not applied",
 	k8s.ReasonRebootNotAppliedPredatesVM: "spec.rebootRequestedAt is not later than the VirtualMachine's creation: " +
 		"the request is recorded as not applied",
+	k8s.ReasonRebootExpired: "The reboot request was older than the manager's --reboot-request-max-age when it would " +
+		"have been acted on: it is recorded and not applied; set spec.rebootRequestedAt to the current time to ask again",
 	k8s.ReasonRebootUnsupported: "The VM's Provider does not support a reboot: the request is recorded and not applied",
 	k8s.ReasonRebootRefused: "The Provider did not perform the reboot: the request is recorded and not applied; " +
 		"set spec.rebootRequestedAt to the current time to ask again",
@@ -106,6 +108,7 @@ var rebootEventTypes = map[string]string{
 	k8s.ReasonRebootNotAppliedPowerOff:   corev1.EventTypeNormal,
 	k8s.ReasonRebootNotAppliedPredatesVM: corev1.EventTypeNormal,
 	k8s.ReasonRebootNotAppliedFuture:     corev1.EventTypeWarning,
+	k8s.ReasonRebootExpired:              corev1.EventTypeWarning,
 	k8s.ReasonRebootUnsupported:          corev1.EventTypeWarning,
 	k8s.ReasonRebootRefused:              corev1.EventTypeWarning,
 	k8s.ReasonRebootFailed:               corev1.EventTypeWarning,
@@ -115,8 +118,23 @@ var rebootEventTypes = map[string]string{
 // setRebootCondition sets vm's RebootRequested condition to status with
 // reason and its message.
 func setRebootCondition(vm *infravirtrigaudiov1beta1.VirtualMachine, status metav1.ConditionStatus, reason string) {
-	k8s.SetCondition(&vm.Status.Conditions, k8s.ConditionRebootRequested, status, reason, rebootEventMessages[reason], vm.Generation)
+	setRebootConditionMessage(vm, status, reason, rebootEventMessages[reason])
 }
+
+// setRebootConditionMessage sets vm's RebootRequested condition to status
+// with reason and msg.
+func setRebootConditionMessage(vm *infravirtrigaudiov1beta1.VirtualMachine, status metav1.ConditionStatus, reason, msg string) {
+	k8s.SetCondition(&vm.Status.Conditions, k8s.ConditionRebootRequested, status, reason, msg, vm.Generation)
+}
+
+// DefaultRebootRequestMaxAge is the default of the manager's
+// --reboot-request-max-age: a reboot request older than this when it would
+// be acted on is recorded as RebootExpired instead.
+const DefaultRebootRequestMaxAge = 15 * time.Minute
+
+// rebootRetryMaxInterval caps the backoff of a reboot the Provider proved it
+// did not perform.
+const rebootRetryMaxInterval = 2 * time.Minute
 
 // finishReboot records the request at as acted on with reason: it becomes
 // status.lastRebootRequestedAt, status.rebootInProgress is cleared, the
@@ -130,6 +148,7 @@ func (r *VirtualMachineReconciler) finishReboot(ctx context.Context, vm *infravi
 		vm.Status.LastRebootRequestedAt = &done
 	}
 	vm.Status.RebootInProgress = nil
+	r.rebootRetry.reset(vmSchedulingUID(vm))
 	setRebootCondition(vm, metav1.ConditionFalse, reason)
 	log.FromContext(ctx).Info("Reboot request recorded", "requestedAt", at.UTC(), "reason", reason)
 	eventType := rebootEventTypes[reason]
@@ -439,7 +458,7 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 		vm.Status.RebootInProgress, rec = nil, nil
 	}
 
-	if reason, wait := rebootNotSent(vm, want, desired, desc.PowerState, r.now()); reason != "" {
+	if reason, wait := rebootNotSent(vm, want, desired, desc.PowerState, r.now(), r.RebootRequestMaxAge); reason != "" {
 		if wait {
 			// Not decided yet: the request is shown, and kept.
 			setRebootCondition(vm, metav1.ConditionTrue, reason)
@@ -454,6 +473,14 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 		return ctrl.Result{}, false, nil
 	}
 
+	// A reboot the Provider proved it did not perform is sent again only
+	// once its backoff is over (sendReboot). Its RebootWaiting condition was
+	// set when the Provider answered.
+	if wait := r.rebootRetry.remaining(vmSchedulingUID(vm), r.now()); wait > 0 && rec == nil {
+		// The rest of the VM is reconciled meanwhile.
+		return ctrl.Result{}, false, nil
+	}
+
 	// The VM is On and asked to stay On: record the reboot, durably, before
 	// it is sent.
 	if rec == nil {
@@ -464,6 +491,12 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 		vm.Status.RebootInProgress = rec
 		setRebootCondition(vm, metav1.ConditionTrue, k8s.ReasonRebootInProgress)
 		if err := r.writeStatus(ctx, vm); err != nil {
+			if apierrors.IsConflict(err) {
+				// vm is not the stored VM (a stale copy, or it changed):
+				// nothing is sent, and it is decided again from what is
+				// stored.
+				return ctrl.Result{RequeueAfter: rebootRecordChangedRetry}, true, nil
+			}
 			return ctrl.Result{}, true, fmt.Errorf("record the reboot of VirtualMachine %s/%s before sending it: %w", vm.Namespace, vm.Name, err)
 		}
 		r.recordEvent(vm, corev1.EventTypeNormal, k8s.ReasonRebootInProgress, rebootEventMessages[k8s.ReasonRebootInProgress])
@@ -482,8 +515,10 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 // reason it is recorded with (wait false), or the reason it waits with (wait
 // true). "" means the VM is On and asked to stay On: the reboot is sent.
 // Nothing is recorded while the VM is in a state no decision can be made in.
+// A request older than maxAge (0: no limit) when it would be acted on is
+// recorded as RebootExpired.
 func rebootNotSent(vm *infravirtrigaudiov1beta1.VirtualMachine, want metav1.Time, desired infravirtrigaudiov1beta1.PowerState,
-	reported string, now time.Time) (reason string, wait bool) {
+	reported string, now time.Time, maxAge time.Duration) (reason string, wait bool) {
 	switch {
 	case infravirtrigaudiov1beta1.RebootRequestInFuture(&want, now):
 		// Recorded, so that it can never fire once the clock reaches it.
@@ -493,6 +528,10 @@ func rebootNotSent(vm *infravirtrigaudiov1beta1.VirtualMachine, want metav1.Time
 	case desired != infravirtrigaudiov1beta1.PowerStateOn:
 		// A power change to Off or OffGraceful wins over the reboot.
 		return k8s.ReasonRebootNotAppliedPowerOff, false
+	case maxAge > 0 && now.Sub(want.Time) > maxAge:
+		// Too old to act on: a reboot long after it was asked for would
+		// surprise its owner.
+		return k8s.ReasonRebootExpired, false
 	case powerStateUnmanaged(reported):
 		return k8s.ReasonRebootWaiting, true
 	case reported == string(contracts.PowerStateOff):
@@ -538,13 +577,25 @@ func (r *VirtualMachineReconciler) sendReboot(ctx context.Context, vm *infravirt
 	case err != nil && contracts.IsNothingDone(err):
 		// Proven not performed: nothing was rebooted, so the request is
 		// kept, the record dropped, and the reboot sent again later.
-		logger.Info("The reboot was not performed; it is sent again later", "error", providerFailureDetail(err))
+		// It is sent again after a backoff (5 s doubling to
+		// rebootRetryMaxInterval), and only while the request has not
+		// expired (--reboot-request-max-age).
+		wait := r.rebootRetry.nextWithin(vmSchedulingUID(vm), r.now(), providerErrorRetryInterval, rebootRetryMaxInterval)
+		logger.Info("The reboot was not performed; it is sent again later", "error", providerFailureDetail(err), "wait", wait)
 		vm.Status.RebootInProgress = nil
-		if res, handled := r.handleRoutedOpError(ctx, vm, ref, err, errReasonProviderPower); handled {
-			return res, true, nil
+		setRebootConditionMessage(vm, metav1.ConditionTrue, k8s.ReasonRebootWaiting, fmt.Sprintf(
+			"The Provider did not perform the reboot; it is sent again in %s", wait.Round(time.Second)))
+		res, handled := r.handleRoutedOpError(ctx, vm, ref, err, errReasonProviderPower)
+		if werr := r.writeRebootStatus(ctx, vm); werr != nil {
+			return rebootResult(werr)
 		}
-		r.updateStatus(ctx, vm)
-		return ctrl.Result{RequeueAfter: routedCallRetryAfter(ref, err)}, true, nil
+		if !handled {
+			res = ctrl.Result{RequeueAfter: routedCallRetryAfter(ref, err)}
+		}
+		if res.RequeueAfter < wait {
+			res.RequeueAfter = wait
+		}
+		return res, true, nil
 	case err != nil:
 		logger.Error(err, "The reboot failed")
 		r.finishReboot(ctx, vm, rec.RequestedAt, k8s.ReasonRebootFailed)

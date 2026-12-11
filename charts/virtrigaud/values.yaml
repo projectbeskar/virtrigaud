@@ -142,6 +142,14 @@ manager:
   # is set.
   maxDiskSize: ""
 
+  # Maximum age of a VirtualMachine reboot request (the manager's
+  # --reboot-request-max-age, a Go duration such as 15m or 1h; 0 sets no
+  # limit). A spec.rebootRequestedAt older than this when it would be acted on
+  # (the VM was waiting, for example Suspended or the source of a migration in
+  # progress, or the reboot is being sent again) is recorded as not applied
+  # with reason RebootExpired. Empty keeps the manager's default (15m).
+  rebootRequestMaxAge: "15m"
+
   # Client-side rate limits of the manager's Kubernetes API requests (the
   # manager's --client-qps and --client-burst). They are enforced by the
   # manager on its own requests, separately for each REST client it builds

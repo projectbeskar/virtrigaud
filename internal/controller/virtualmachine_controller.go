@@ -293,6 +293,11 @@ type VirtualMachineReconciler struct {
 	// is created, and no disk is grown beyond it (disk_size_limit.go).
 	MaxDiskSize *resource.Quantity
 
+	// RebootRequestMaxAge is the manager's --reboot-request-max-age: a reboot
+	// request (spec.rebootRequestedAt) older than this when it would be acted
+	// on is recorded as RebootExpired, not applied. 0 sets no limit.
+	RebootRequestMaxAge time.Duration
+
 	// diskLimitWarned remembers, per VM UID, the message of the last
 	// DiskSizeExceedsLimit Warning recorded for a Reconfigure whose disk growth
 	// was withheld, so it is recorded once (warnDiskGrowthWithheld).
@@ -329,6 +334,9 @@ type VirtualMachineReconciler struct {
 	// failure, per VM: from providerErrorRetryInterval doubling to
 	// reconfigureRetryMaxInterval. A power operation that succeeds resets it.
 	powerRetry unschedulableBackoff
+	// rebootRetry paces re-sending a reboot the Provider proved it did not
+	// perform, per VM (virtualmachine_reboot.go).
+	rebootRetry unschedulableBackoff
 	// revertNotPerformed paces re-sending a snapshot revert the provider
 	// answered it did not perform, per VM and VMSnapshot
 	// (snapshotRevertNotPerformedKey): from snapshotRevertNotPerformedRetryBase
@@ -2681,6 +2689,7 @@ func (r *VirtualMachineReconciler) forgetPowerState(vm *infravirtrigaudiov1beta1
 	r.powerRetry.reset(uid)
 	r.reconfigureRetry.reset(uid)
 	r.forgetIdentityRepeats(vm)
+	r.rebootRetry.reset(uid)
 }
 
 // powerRetryWait returns how long the power operation of vm must still wait

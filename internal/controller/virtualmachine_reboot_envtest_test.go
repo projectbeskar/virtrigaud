@@ -378,21 +378,75 @@ var _ = Describe("VirtualMachine reboot request (envtest)", func() {
 		Expect(ready.Status).To(Equal(metav1.ConditionTrue), "the VM is not failed")
 	})
 
-	It("sends a reboot the provider proved it did not perform again, once", func() {
+	It("sends a reboot the provider proved it did not perform again after a backoff, once", func() {
 		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
 		e.rp.set(func(p *rebootTestProvider) { p.powerErr = fmt.Errorf("power: %w", contracts.ErrRequestNotSent) })
 		at := e.request(1)
 		r := e.reconciler()
+		var offset time.Duration
+		r.clock = func() time.Time { return time.Now().Add(offset) }
 		e.reconcile(r)
 		got := e.get()
 		Expect(got.Status.LastRebootRequestedAt).To(BeNil(), "nothing was done: the request is kept")
 		Expect(got.Status.RebootInProgress).To(BeNil())
+		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootWaiting))
 
+		// Refused again: the backoff doubles.
+		offset = 6 * time.Second
+		e.reconcile(r)
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(2))
+
+		// Within the backoff (10 s now): nothing is sent.
 		e.rp.set(func(p *rebootTestProvider) { p.powerErr = nil })
+		offset = 12 * time.Second
+		e.reconcile(r)
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(2), "not sent within the backoff")
+
+		offset = 20 * time.Second
 		e.reconcile(r)
 		e.reconcile(r)
-		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(2), "one refused delivery, one reboot")
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(3), "two refused deliveries, one reboot")
 		Expect(recordedAt(e.get(), at)).To(BeTrue())
+		Expect(rebootReason(e.get())).To(Equal(k8s.ReasonRebootCompleted))
+	})
+
+	It("records a request older than --reboot-request-max-age as expired, also while it is being retried", func() {
+		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
+		r := e.reconciler()
+		r.RebootRequestMaxAge = DefaultRebootRequestMaxAge
+		var offset time.Duration
+		r.clock = func() time.Time { return time.Now().Add(offset) }
+
+		// Waiting while Suspended until it is too old.
+		e.rp.set(func(p *rebootTestProvider) {
+			p.describe.PowerState = string(infravirtrigaudiov1beta1.ObservedPowerStateSuspended)
+		})
+		first := e.request(1)
+		e.reconcile(r)
+		Expect(rebootReason(e.get())).To(Equal(k8s.ReasonRebootWaiting))
+		offset = DefaultRebootRequestMaxAge + time.Minute
+		e.reconcile(r)
+		got := e.get()
+		Expect(recordedAt(got, first)).To(BeTrue())
+		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootExpired))
+		Expect(e.hasEvent(k8s.ReasonRebootExpired)).To(BeTrue())
+
+		// Refused (nothing done) until it is too old.
+		offset = 0
+		e.rp.set(func(p *rebootTestProvider) {
+			p.describe.PowerState = string(contracts.PowerStateOn)
+			p.powerErr = fmt.Errorf("power: %w", contracts.ErrRequestNotSent)
+		})
+		second := e.request(2)
+		e.reconcile(r)
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1))
+		e.rp.set(func(p *rebootTestProvider) { p.powerErr = nil })
+		offset = DefaultRebootRequestMaxAge + time.Minute
+		e.reconcile(r)
+		got = e.get()
+		Expect(recordedAt(got, second)).To(BeTrue())
+		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootExpired))
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1), "an expired request is never sent")
 	})
 
 	It("records a request that predates the VM, and records one far in the future so that it never fires", func() {

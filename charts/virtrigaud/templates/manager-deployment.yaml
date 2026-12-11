@@ -67,6 +67,16 @@ spec:
         # it.
         - --max-disk-size={{ . }}
         {{- end }}
+        {{- $rebootMaxAge := toString (.Values.manager.rebootRequestMaxAge | default "") }}
+        {{- if eq (toString .Values.manager.rebootRequestMaxAge) "0" }}{{ $rebootMaxAge = "0" }}{{ end }}
+        {{- with $rebootMaxAge }}
+        {{- if not (regexMatch "^(0|([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+)$" (toString .)) }}
+        {{- fail (printf "manager.rebootRequestMaxAge: %q is not a duration such as 15m or 1h (0 sets no limit)" (toString .)) }}
+        {{- end }}
+        # A VirtualMachine reboot request older than this when it would be
+        # acted on is recorded as RebootExpired.
+        - --reboot-request-max-age={{ . }}
+        {{- end }}
         {{- with include "virtrigaud.clientRateLimitValue" (dict "value" .Values.manager.clientQPS "name" "manager.clientQPS" "whole" false) }}
         # Client-side Kubernetes API rate limit (requests per second) of each
         # REST client the manager builds; not an API-server limit.
