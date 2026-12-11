@@ -5,6 +5,27 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 13:00] - Fixes from the first nested Cloud Hypervisor run: host capacity, cgroup modes and the vmm role's pool check (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/server/`: `GetHostInfo` reports the host's logical CPUs and total memory (`allocatable_cpu`, `allocatable_mem_mib`, as the fields define them: before overcommit and before VMs). Without them the manager recorded 0 vCPUs and 0 MiB for every agent host and refused every VM as `insufficient CPU capacity`.
+- `internal/agent/hostsup/cgroupfs/cgroupfs_linux.go`: A cgroup the helpers create is set to 0755 after it is made, whatever their umask. The helper units run with `UMask=0077`, so the VM scope's `helpers/`, `vms/` and every leaf were 0700 root, the agent's real fence could not read their `cgroup.events`, and every launch of a VMM ended not performed.
+- `internal/agent/hostsup/server/scope_linux.go`: `ENSURE_SCOPE` counts a wrong mode on an existing scope's `helpers/` and `vms/` as an incomplete layout and repairs it to 0755, without creating the scope again (`cgroupfs` `Dir.RepairMode`).
+- `internal/agent/hostsup/server/fs_sys_linux.go`, `internal/agent/hostsup/server/spawn_linux.go`: The `vmm` role checks a pool's mount and device through a path descriptor (`O_PATH`, search permission only). It opened a registered pool's root (the agent's, mode `0711`) for reading, which it may not, so every VMM `SPAWN` was refused `INTERNAL`.
+
+### Added
+- `test/agent-lab/ch-boot/`: `components.sh` (Cloud Hypervisor, the helper and the launcher as directory system extensions with versioned extension-release files, their manifests and the agent's, and a pinned component allow-list in the manager, so the host becomes schedulable); `evidence.sh` (the VMM's attributes, the serial output, the status and the clean-up checks); an ext4 pool without quotas by default; the helpers restarted after the extensions are merged.
+
+### Why
+The first nested run of a real Cloud Hypervisor VM through the manager, the clustered Provider and a per-host agent stopped on each of these in turn before the VMM spawn.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 11:00] - Owner-filtered ListVMs hardening: answers only from ready agents, refusing hosts fail the listing (development builds only)
 **Author:** @wrkode (William Rizzo)
 
