@@ -3481,8 +3481,12 @@ scope, `vrtg-vms.scope`, in the static slice `vrtg.slice`:
    `SCOPE_CONFLICT`, and nothing is moved); an empty `anchor/` gets a new
    anchor started directly into it; the controllers (`cpu memory pids`) are
    enabled; `helpers/` (`memory pids`) and `vms/` (`cpu memory pids`) are
-   created; and the descendant bounds are set: `helpers/` slots + 4, `vms/`
-   0 (no VM leaf can exist yet, whatever asks), the scope 3 + slots + 4.
+   created, mode `0755` (an existing one of another mode is set to it: the
+   helpers run with `UMask=0077`, and the agent reads its leaves'
+   `cgroup.events` itself); and the descendant bounds are set: `helpers/`
+   slots + 4, `vms/` 0 (no VM leaf can exist yet, whatever asks), the scope
+   3 + slots + 4. Every cgroup a helper creates, a leaf included, is set to
+   `0755` after it is made.
 2. A scope is created only when it is missing on both signals: systemd has no
    such unit (or has it inactive) and the directory is absent. Any other
    combination is `SCOPE_UNKNOWN` (`unreadable`) or `SCOPE_CONFLICT`.
@@ -4229,7 +4233,10 @@ asset, and that every thread of the running VMM shows exactly that one
 supplementary group. A VMM must be sampled running: one that exited before
 the sample is `READINESS_FAILED`. The standard output and error are pipes the
 agent drains, never files (a VMM could fill a file system through a file, or
-clear its `O_APPEND`); the binding directory must be on a configured pool and carry exactly one
+clear its `O_APPEND`); the binding directory must be on a configured pool (the
+role reads each pool's mount and device through a path descriptor, which needs
+search permission only: a registered pool's root is the agent's, mode `0711`)
+and carry exactly one
 named-user access ACL entry, for the VM uid, granting search only; the API
 socket descriptor must be a listening `AF_UNIX` stream socket. The answer
 carries the pid, the start time, the VM uid and a pidfd. There is no `WAIT`:

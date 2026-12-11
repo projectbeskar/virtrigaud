@@ -284,6 +284,10 @@ type Options struct {
 	LogProviderRefusals bool
 	// Now is the clock for answers; nil uses time.Now.
 	Now func() time.Time
+	// Capacity reports the host's schedulable capacity for GetHostInfo:
+	// its logical CPUs and its total memory in MiB, before overcommit and
+	// before subtracting VMs. Nil uses HostCapacity.
+	Capacity func() (cpus int32, memMiB int64)
 	// Inventory supplies the host inventory for a GetHostInfo that asks for
 	// one; nil answers without an inventory.
 	Inventory InventorySource
@@ -511,6 +515,9 @@ func New(opts Options) (*Server, error) {
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.Capacity == nil {
+		opts.Capacity = HostCapacity
 	}
 	s := &Server{opts: opts, mutating: MutatingMethods(), noAnswer: logGate{every: refusalLogEvery}}
 	s.throttle = newThrottle(opts.Throttle, opts.Log, time.Now)

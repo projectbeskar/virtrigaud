@@ -312,6 +312,40 @@ func TestEnsureScopeRepairsLayout(t *testing.T) {
 	}
 }
 
+// TestEnsureScopeRepairsModes: a scope whose helpers/ and vms/ were made
+// 0700 (under the helpers' umask, before the mode was set explicitly) reads
+// as incomplete, and ENSURE_SCOPE sets them to 0755 without starting a new
+// scope, so the agent can read its leaves' cgroup.events again.
+func TestEnsureScopeRepairsModes(t *testing.T) {
+	h := newScopeHarness(t)
+	expectOutcome(t, "create", h.ensure(t), pb.Status_OK, "")
+	dirs := []string{filepath.Join(h.k.scopePath(), layout.HelpersDir), filepath.Join(h.k.scopePath(), layout.VMsDir)}
+	for _, d := range dirs {
+		if err := os.Chmod(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := h.b.status(context.Background())
+	expectOutcome(t, "status before the repair", st, pb.Status_OK, "")
+	if readbackOf(t, st.info, layoutComplete) != "false" {
+		t.Error("a scope with 0700 leaves' parents reads complete")
+	}
+	o := h.ensure(t)
+	expectOutcome(t, "repair", o, pb.Status_OK, "")
+	if h.m.startCount() != 1 {
+		t.Errorf("the scope was started %d times", h.m.startCount())
+	}
+	for _, d := range dirs {
+		fi, err := os.Stat(d)
+		if err != nil || fi.Mode().Perm() != 0o755 {
+			t.Errorf("%s after the repair: %v, %v", filepath.Base(d), fi.Mode().Perm(), err)
+		}
+	}
+	if readbackOf(t, o.info, layoutComplete) != "true" {
+		t.Error("the repaired layout is reported incomplete")
+	}
+}
+
 // TestEnsureScopeRootProcesses: an anchor-uid process left in the scope
 // root (a crash between the start and the move) is moved into anchor/; a
 // process of any other uid there is a conflict, and nothing is moved.

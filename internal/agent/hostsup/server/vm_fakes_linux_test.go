@@ -203,6 +203,9 @@ func (d *fakeDir) Ino() (uint64, error)             { return d.inner.Ino() }
 func (d *fakeDir) Read(file string) ([]byte, error) { return d.inner.Read(file) }
 func (d *fakeDir) Children() ([]string, error)      { return d.inner.Children() }
 func (d *fakeDir) Close() error                     { return d.inner.Close() }
+func (d *fakeDir) RepairMode(name string, repair bool) (bool, error) {
+	return d.inner.RepairMode(name, repair)
+}
 
 func (d *fakeDir) Open(name string) (cgroupfs.Dir, error) {
 	c, err := d.inner.Open(name)

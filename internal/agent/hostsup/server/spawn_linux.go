@@ -1013,7 +1013,9 @@ func poolDevices(mounts []string, ops *fsOps) (map[uint64]bool, error) {
 	out := map[uint64]bool{}
 	var info []byte
 	for _, m := range mounts {
-		fd, err := ops.openPool(m)
+		// A path descriptor: the vmm role may search a registered pool's
+		// root (the agent's, mode 0711) but not read it.
+		fd, err := ops.openPoolPath(m)
 		if err != nil {
 			return nil, fmt.Errorf("pool %s: %w", m, err)
 		}

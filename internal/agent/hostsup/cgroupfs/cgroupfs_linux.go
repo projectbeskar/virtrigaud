@@ -56,7 +56,9 @@ const (
 	// DefaultPollEvery is the longest a wait goes without re-reading
 	// cgroup.events, even when no change notification arrives.
 	DefaultPollEvery = 100 * time.Millisecond
-	// dirMode is the mode of a created cgroup directory.
+	// dirMode is the mode of a created cgroup directory, whatever the
+	// creator's umask: the agent, which is not root, reads the
+	// cgroup.events of the VM scope's leaves itself (the real fence).
 	dirMode = 0o755
 )
 
@@ -85,6 +87,10 @@ type Dir interface {
 	Mkdir(name string) error
 	// Rmdir removes the child cgroup name.
 	Rmdir(name string) error
+	// RepairMode reports whether the child cgroup name has the mode a
+	// created cgroup gets (0755), and sets it when repair is set; it
+	// reports whether the mode is, or now is, right.
+	RepairMode(name string, repair bool) (bool, error)
 	// Read reads a control file of layout.Readable.
 	Read(file string) ([]byte, error)
 	// Write writes a control file of layout.Writable.
@@ -187,7 +193,35 @@ func (d *fdDir) Mkdir(name string) error {
 	if err := unix.Mkdirat(d.fd, name, dirMode); err != nil {
 		return fmt.Errorf("create cgroup %s/%s: %w", d.path, name, err)
 	}
+	// The helpers run with UMask=0077, which would leave the directory
+	// 0700 and its cgroup.events unreadable to the agent.
+	if err := unix.Fchmodat(d.fd, name, dirMode, 0); err != nil {
+		return fmt.Errorf("set the mode of cgroup %s/%s: %w", d.path, name, err)
+	}
 	return nil
+}
+
+func (d *fdDir) RepairMode(name string, repair bool) (bool, error) {
+	if err := component(name); err != nil {
+		return false, err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstatat(d.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return false, fmt.Errorf("stat cgroup %s/%s: %w", d.path, name, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return false, fmt.Errorf("cgroup %s/%s is not a directory", d.path, name)
+	}
+	if st.Mode&0o7777 == dirMode {
+		return true, nil
+	}
+	if !repair {
+		return false, nil
+	}
+	if err := unix.Fchmodat(d.fd, name, dirMode, 0); err != nil {
+		return false, fmt.Errorf("set the mode of cgroup %s/%s: %w", d.path, name, err)
+	}
+	return true, nil
 }
 
 func (d *fdDir) Rmdir(name string) error {

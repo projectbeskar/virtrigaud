@@ -121,6 +121,64 @@ func TestWriteAllowList(t *testing.T) {
 	}
 }
 
+// TestMkdirModeIgnoresUmask: a created cgroup directory is 0755 even under
+// the helpers' UMask=0077, so the agent can read its cgroup.events.
+func TestMkdirModeIgnoresUmask(t *testing.T) {
+	root := t.TempDir()
+	d, err := Open(root, Options{Statfs: fakeCgroup2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	old := unix.Umask(0o077)
+	err = d.Mkdir("leaf")
+	unix.Umask(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(root, "leaf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o755 {
+		t.Errorf("a created cgroup is %v, want 0755", fi.Mode().Perm())
+	}
+}
+
+// TestRepairMode: an existing cgroup directory left 0700 (created under a
+// umask before the mode was set explicitly) is reported and, with repair,
+// set to 0755.
+func TestRepairMode(t *testing.T) {
+	root := t.TempDir()
+	d, err := Open(root, Options{Statfs: fakeCgroup2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if err := os.Mkdir(filepath.Join(root, "vms"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "vms"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.RepairMode("vms", false); err != nil || ok {
+		t.Errorf("a 0700 cgroup reads right: %v, %v", ok, err)
+	}
+	if ok, err := d.RepairMode("vms", true); err != nil || !ok {
+		t.Fatalf("repair: %v, %v", ok, err)
+	}
+	fi, err := os.Stat(filepath.Join(root, "vms"))
+	if err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("after the repair: %v, %v", fi.Mode().Perm(), err)
+	}
+	if ok, err := d.RepairMode("vms", false); err != nil || !ok {
+		t.Errorf("a 0755 cgroup reads wrong: %v, %v", ok, err)
+	}
+	if _, err := d.RepairMode("../x", true); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("a path outside the directory: %v", err)
+	}
+}
+
 // TestDirOperations: mkdir, children, inode, rmdir, procs.
 func TestDirOperations(t *testing.T) {
 	root := t.TempDir()
