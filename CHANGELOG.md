@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/controller/virtualmachine_reboot_envtest_test.go`, `internal/controller/virtualmachine_reboot_mock_test.go`, `internal/controller/virtualmachine_reboot_test.go`, `internal/controller/virtualmachine_reboot_identity_envtest_test.go`, `api/infra.virtrigaud.io/v1beta1/virtualmachine_reboot_test.go`, `cmd/vrtg/main_test.go`: Tests against an API server. They cover one reboot per value, a new value rebooting again, `Off` and pending power-off, `Suspended`, an asynchronous reboot finished after a manager restart, a lost answer recorded as `RebootOutcomeUnknown`, unsupported, a not-performed reboot sent again, a value that predates the VM or lies in the future, a conflicting status write, the built-in mock provider over gRPC, and signed `Reboot` attempts against the Cloud Hypervisor identity fake, including a manager restarted at each crash point with exactly one reboot executed. Also covered: the webhook rules and the CLI.
 - `docs/vm-reboot.md`, `docs/README.md`, `docs/cli-tools.md`, `docs/vm-status-phase.md`, `README.md`, `examples/graceful-shutdown-examples.yaml`, `examples/README.md`: The reboot request documented: behaviour, condition reasons, the guarantee against a second reboot, admission, what a reboot does on each Provider, the CLI, and a commented example.
 
+### Fixed
+- `internal/providers/mock/provider.go`: `Describe` and `TaskStatus` read a VM's and a task's fields under the provider's lock, and a power task's goroutine writes the VM's IPs under it. The race detector found the unlocked reads and writes while a reboot task ran.
+
 ### Why
 A reboot could not be requested at all: `spec.powerState` has only `On`, `Off` and `OffGraceful`, although every Provider implements a reboot. An edge-triggered timestamp asks for exactly one reboot per request and keeps GitOps manifests idempotent.
 

@@ -384,6 +384,10 @@ func (p *Provider) Power(ctx context.Context, req *providerv1.PowerRequest) (*pr
 	go func() {
 		time.Sleep(1 * time.Second)
 
+		// The VM's fields are written under the lock, which Describe reads
+		// them under.
+		p.mu.Lock()
+		defer p.mu.Unlock()
 		var newState string
 		switch req.Op {
 		case providerv1.PowerOp_POWER_OP_ON:
@@ -405,12 +409,10 @@ func (p *Provider) Power(ctx context.Context, req *providerv1.PowerRequest) (*pr
 			vm.IPs = []string{}
 		}
 
-		p.mu.Lock()
 		vm.PowerState = newState
 		vm.LastUpdated = time.Now()
 		task.Done = true
 		task.Completed = time.Now()
-		p.mu.Unlock()
 	}()
 
 	return &providerv1.TaskResponse{
@@ -469,10 +471,11 @@ func (p *Provider) Describe(ctx context.Context, req *providerv1.DescribeRequest
 		return nil, errors.NewInternal("mock provider configured to fail describe operations", nil)
 	}
 
+	// The VM's fields are read under the lock: a power task's goroutine
+	// writes them under it.
 	p.mu.RLock()
+	defer p.mu.RUnlock()
 	vm, exists := p.vms[req.Id]
-	p.mu.RUnlock()
-
 	if !exists {
 		return &providerv1.DescribeResponse{
 			Exists: false,
@@ -482,7 +485,7 @@ func (p *Provider) Describe(ctx context.Context, req *providerv1.DescribeRequest
 	return &providerv1.DescribeResponse{
 		Exists:     true,
 		PowerState: vm.PowerState,
-		Ips:        vm.IPs,
+		Ips:        append([]string(nil), vm.IPs...),
 		ConsoleUrl: vm.ConsoleURL,
 		ProviderRawJson: fmt.Sprintf(`{"id":"%s","name":"%s","created":"%s","lastUpdated":"%s"}`,
 			vm.ID, vm.Name, vm.Created.Format(time.RFC3339), vm.LastUpdated.Format(time.RFC3339)),
@@ -573,10 +576,11 @@ func (p *Provider) TaskStatus(ctx context.Context, req *providerv1.TaskStatusReq
 		return nil, errors.NewInvalidSpec(taskReferenceRequiredMessage)
 	}
 
+	// The task's fields are read under the lock: the goroutine that
+	// finishes it writes them under it.
 	p.mu.RLock()
+	defer p.mu.RUnlock()
 	task, exists := p.tasks[taskID]
-	p.mu.RUnlock()
-
 	if !exists {
 		// A task the mock does not know (a lost task table): no typed
 		// outcome — the mock cannot prove anything about it — and the
