@@ -740,16 +740,26 @@ batch (see [fencing-authority-log.md](fencing-authority-log.md#generation-batche
    log. Its **lead** is the request with the latest `notAfter`; every request of the
    batch goes to `AwaitingIssuer`, naming the lead.
 4. **Certify.** The ceremony principal certifies g for the lead request
-   (`vrtg authority certify-issuer --request <ns>/<lead>`), exactly as for a restore. If
+   (`vrtg authority certify-issuer --request <ns>/<lead>`). The tool checks what it
+   checks for a restore (the request, its approvals, its consumption, the issuer
+   records and its own recomputation of g) except the restore verdicts, since no log is
+   restored: instead every covered Provider's log must be readable (not jammed) and
+   leave open the batch of generation g, of cause `clock_floor_reset`, led by the
+   request; and its own proposal counts the generation of every other batch the logs
+   name (an abandoned batch's generation is never used again). If
    the lead's `notAfter` passes first, or the certification does not verify, the batch
    is **abandoned**: its close (`abandoned`) is written to every log, nothing was written
    at g, and every request of the batch ends `Expired` or `Failed`.
 5. **Advance.** Every log gets the generation advance to g (cause `clock_floor_reset`,
-   naming the lead request): the commit point. From here the batch always completes.
+   naming the batch as `generation-batch-<g>` rather than one of its requests: a host
+   journals an advance's cause as executed, and a request's own reset must not find it
+   there): the commit point. From here the batch always completes.
 6. **Reset records.** For each request, the host is challenged again (its RESET
    challenge nonce and current floor) and the authenticated time read again; the reset
    record goes into the host's Provider's log. A request whose host now fails a check
-   is left out (it ends `Failed`).
+   is left out (it ends `Failed`), and so is one whose authenticated time cannot be read
+   in 5 runs in a row: past the commit point a time source that stays down must not
+   hold every fencing Provider.
 7. **Close.** Every log gets the batch's close, naming the requests reset.
 8. **Move.** The floor records, the Lease, the authority's record signing and the grant
    key move to g, as after a restore, and the operation markers older than the batch
@@ -760,7 +770,10 @@ batch (see [fencing-authority-log.md](fencing-authority-log.md#generation-batche
 
 Until the close, no record other than the batch's own is written at or above g and no
 grant key at or above g is used; a second batch, and a restore, wait for it. Every step
-lands in the logs first, so a manager that stops anywhere resumes from them.
+lands in the logs first, so a manager that stops anywhere resumes from them. A
+checkpoint carries every closed batch (its open and its close), so a request a closed
+batch names is ended as the batch ended it, and the batch's generation is never used
+again, even after the batch's own records expire behind the checkpoint.
 
 Status: `status.execution.step` goes `Consumed`, `BatchOpened`, `Certified`,
 `ResetsRecorded`, `BatchClosed`, `AuthorityMoved`, `GrantKeyDelegated`, `MarkersGated`.

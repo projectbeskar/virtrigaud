@@ -486,7 +486,7 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 		return err
 	}
 	var own logFindings
-	base, logged, allCurrent, err := checkLogs(ctx, w, logs, req, digest, providers, &own)
+	base, logged, allCurrent, err := checkLogs(ctx, w, logs, req, digest, g, providers, &own)
 	if err != nil {
 		return err
 	}
@@ -512,7 +512,8 @@ func runCertifyIssuer(ctx context.Context, env certifyEnv, co certifyOptions) er
 	// the manager says so as well; the manager's verdict never lowers the
 	// tool's.
 	if err := fencing.CheckRecomputedProposal(g, fencing.RecomputedProposal{MaxCertified: res.MaxCertified,
-		Logged: max(base, own.logMax), Taken: own.takenMax, HiddenRecord: own.unverified, ManagerUnverified: !allCurrent}); err != nil {
+		Logged: max(base, own.logMax, own.batchMax), Taken: own.takenMax, HiddenRecord: own.unverified,
+		ManagerUnverified: !allCurrent}); err != nil {
 		return fmt.Errorf("%w: %w", errCertify, err)
 	}
 	if g == res.MaxCertified+1 {
@@ -768,8 +769,17 @@ func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1
 // before the ceremony's own records, a jammed log with a masked record
 // called current, and an expected head (on the target Provider) that is
 // not that record.
+//
+// A clock_floor_reset request is certified for the generation batch it
+// leads, not for a restore: no log is restored and the manager publishes no
+// verdict on a head. Each covered log must instead be readable (a jammed log
+// holds a reset back) and leave open the batch of generation g, of cause
+// clock_floor_reset, led by the request (checkResetBatch). Every generation
+// a batch record names counts towards the tool's own proposal
+// (logFindings.batchMax), except g, the open batch's own.
 func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav1alpha1.FencingRecoveryRequest, digest string,
-	providers []coveredProvider, own *logFindings) (uint64, map[uint64]string, bool, error) {
+	g uint64, providers []coveredProvider, own *logFindings) (uint64, map[uint64]string, bool, error) {
+	reset := req.Spec.Action == infrav1alpha1.ActionClockFloorReset
 	var base uint64
 	logged := map[uint64]string{}
 	allCurrent := true
@@ -803,6 +813,15 @@ func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav
 		if len(recs) == 0 {
 			return 0, nil, false, fmt.Errorf("%w: Provider %s/%s's authority log is empty", errCertify, p.namespace, p.name)
 		}
+		if reset && jammed {
+			return 0, nil, false, fmt.Errorf("%w: Provider %s/%s's authority log is jammed; a clock-floor reset batch needs every log "+
+				"readable", errCertify, p.namespace, p.name)
+		}
+		for _, bg := range fencing.BatchGenerations(recs) {
+			if !reset || bg != g {
+				own.batchMax = max(own.batchMax, bg)
+			}
+		}
 		h := fencing.SummariseHistory(recs)
 		base = max(base, h.Generation)
 		if !jammed && !h.Consumed[string(req.UID)] {
@@ -828,6 +847,15 @@ func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav
 		}
 		if !shown && !jammed {
 			w.printf("  %q/%q: the request is consumed (kept by a checkpoint)\n", p.namespace, p.name)
+		}
+		if reset {
+			if err := checkResetBatch(w, p, recs, req, g); err != nil {
+				return 0, nil, false, err
+			}
+			if err := noteCertified(logged, h.Certified); err != nil {
+				return 0, nil, false, err
+			}
+			continue
 		}
 		head, ok := fencing.HeadBeforeCeremony(recs, string(req.UID))
 		if !ok {
@@ -866,14 +894,45 @@ func checkLogs(ctx context.Context, w *errWriter, logs recordReader, req *infrav
 		if recs[0].Unverified {
 			w.printf("  %q/%q: the newest checkpoint cannot be verified (the records before it expired)\n", p.namespace, p.name)
 		}
-		for gen, d := range h.Certified {
-			if prev, ok := logged[gen]; ok && prev != d {
-				return 0, nil, false, fmt.Errorf("%w: the authority logs record two certificates for generation %d", errCertify, gen)
-			}
-			logged[gen] = d
+		if err := noteCertified(logged, h.Certified); err != nil {
+			return 0, nil, false, err
 		}
 	}
 	return base, logged, allCurrent, nil
+}
+
+// noteCertified adds a log's issuer certifications to logged, refusing two
+// certificates for one generation.
+func noteCertified(logged map[uint64]string, certified map[uint64]string) error {
+	for gen, d := range certified {
+		if prev, ok := logged[gen]; ok && prev != d {
+			return fmt.Errorf("%w: the authority logs record two certificates for generation %d", errCertify, gen)
+		}
+		logged[gen] = d
+	}
+	return nil
+}
+
+// checkResetBatch refuses Provider p's log recs unless it leaves open the
+// generation batch of generation g, of cause clock_floor_reset, that names
+// and is led by the clock_floor_reset request req.
+func checkResetBatch(w *errWriter, p coveredProvider, recs []fencing.LogRecord, req *infrav1alpha1.FencingRecoveryRequest, g uint64) error {
+	ob := fencing.OpenBatchOf(recs)
+	switch {
+	case ob == nil:
+		return fmt.Errorf("%w: Provider %s/%s's authority log leaves no generation batch open", errCertify, p.namespace, p.name)
+	case ob.Generation != g:
+		return fmt.Errorf("%w: Provider %s/%s's open generation batch is of generation %d, the request proposes %d", errCertify,
+			p.namespace, p.name, ob.Generation, g)
+	case ob.Cause != fencing.CauseClockFloorReset:
+		return fmt.Errorf("%w: Provider %s/%s's open generation batch is of cause %q", errCertify, p.namespace, p.name, ob.Cause)
+	case ob.LeadRequestUID != string(req.UID) || !ob.Has(string(req.UID)):
+		return fmt.Errorf("%w: Provider %s/%s's open generation batch %d is led by request %q, not this one", errCertify,
+			p.namespace, p.name, ob.Generation, ob.LeadRequestUID)
+	}
+	w.printf("  %q/%q open clock-floor reset batch %d of %d requests, led by this request\n", p.namespace, p.name, ob.Generation,
+		len(ob.RequestUIDs))
+	return nil
 }
 
 // logFindings is what the tool finds itself, for its own computation of the
@@ -887,6 +946,10 @@ type logFindings struct {
 	// unverified reports a covered jammed log with a valid record hidden
 	// after its last valid record.
 	unverified bool
+	// batchMax is the highest generation a generation batch of a covered
+	// log names (its open, its close, or a checkpoint's open or finished
+	// batch), the open batch a reset request leads excepted.
+	batchMax uint64
 }
 
 // certifiedIssuers lists the issuer ConfigMaps in the manager namespace and

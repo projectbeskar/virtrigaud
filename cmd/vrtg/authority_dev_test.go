@@ -135,6 +135,13 @@ type certifyFixture struct {
 
 func newCertifyFixture(t *testing.T, proposed int64) *certifyFixture {
 	t.Helper()
+	return newCertifyFixtureWith(t, proposed, nil)
+}
+
+// newCertifyFixtureWith is newCertifyFixture with the request edited by
+// edit before anything is derived from it.
+func newCertifyFixtureWith(t *testing.T, proposed int64, edit func(*infrav1alpha1.FencingRecoveryRequest)) *certifyFixture {
+	t.Helper()
 	now := time.Now()
 	a, err := custody.NewAnchor(now)
 	require.NoError(t, err)
@@ -157,6 +164,9 @@ func newCertifyFixture(t *testing.T, proposed int64) *certifyFixture {
 				UID: testProvUID, Namespace: tenantNS, Name: "ch", Restored: true, VerifiedCurrent: proposed == 2,
 				Reason: "the head is not the floor record's applied position",
 				Head:   &infrav1alpha1.RecoveryLogPosition{Incarnation: 1, Seq: 2, Digest: hexd("r")}}}}},
+	}
+	if edit != nil {
+		edit(req)
 	}
 	digest, err := fencing.SpecDigest(req.Spec)
 	require.NoError(t, err)
@@ -418,4 +428,88 @@ func TestCertifyOptions_Check(t *testing.T) {
 	require.Error(t, co.check())
 	_, _, err := splitRef("a/b/c", flagRequest)
 	require.Error(t, err)
+}
+
+// newResetCertifyFixture is a clock_floor_reset request proposing
+// generation 2 that leads the batch of generation 2 its Provider's log
+// leaves open; the manager publishes no verdict on a head.
+func newResetCertifyFixture(t *testing.T) *certifyFixture {
+	t.Helper()
+	f := newCertifyFixtureWith(t, 2, func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Spec.Action = infrav1alpha1.ActionClockFloorReset
+		r.Spec.Parameters = &infrav1alpha1.RecoveryParameters{ClockFloorReset: &infrav1alpha1.ClockFloorResetParameters{
+			Host: "h1", ObservedFloor: metav1.NewTime(time.Now().Add(365 * 24 * time.Hour).Truncate(time.Second))}}
+		r.Status.Generation.Providers = nil
+	})
+	b := fencing.GenerationBatchOpen{Generation: 2, Cause: fencing.CauseClockFloorReset, RequestUIDs: []string{testReqUID},
+		LeadRequestUID: testReqUID}
+	f.logs.recs[testProvUID] = append(f.logs.recs[testProvUID], fencing.LogRecord{Kind: fencing.LogRecordGenerationBatchOpen,
+		Position: fencing.LogPosition{Incarnation: 1, Seq: 4}, Generation: 1, BatchOpen: &b, Digest: hexd("o")})
+	return f
+}
+
+// A clock_floor_reset request is certified for the generation batch it
+// leads: no restored head, no verdict, but every covered log must leave the
+// batch of the proposed generation open, of cause clock_floor_reset, led by
+// the request; the tool's own proposal counts the generation of every other
+// batch the logs name.
+func TestCertifyIssuer_ResetBatch(t *testing.T) {
+	f := newResetCertifyFixture(t)
+	out, err := f.run()
+	require.NoError(t, err, out)
+	for _, want := range []string{"clock_floor_reset", "open clock-floor reset batch 2 of 1 requests, led by this request",
+		"Certified generation 2"} {
+		assert.Contains(t, out, want)
+	}
+	assert.NotNil(t, f.issuerCM(2))
+
+	for name, mut := range map[string]func(*certifyFixture){
+		"no open batch": func(f *certifyFixture) {
+			recs := f.logs.recs[testProvUID]
+			f.logs.recs[testProvUID] = recs[:len(recs)-1]
+		},
+		"batch of another generation": func(f *certifyFixture) {
+			recs := f.logs.recs[testProvUID]
+			b := *recs[len(recs)-1].BatchOpen
+			b.Generation = 3
+			recs[len(recs)-1].BatchOpen = &b
+		},
+		"batch led by another request": func(f *certifyFixture) {
+			recs := f.logs.recs[testProvUID]
+			b := *recs[len(recs)-1].BatchOpen
+			b.RequestUIDs, b.LeadRequestUID = []string{"other", testReqUID}, "other"
+			recs[len(recs)-1].BatchOpen = &b
+		},
+		"an older batch took the generation": func(f *certifyFixture) {
+			// A batch of generation 2 was abandoned earlier; its
+			// generation is never used again, so the tool computes 3.
+			recs := f.logs.recs[testProvUID]
+			open := recs[len(recs)-1]
+			old := fencing.GenerationBatchOpen{Generation: 2, Cause: fencing.CauseClockFloorReset, RequestUIDs: []string{"old"},
+				LeadRequestUID: "old"}
+			b := *open.BatchOpen
+			b.Generation = 3
+			open.BatchOpen = &b
+			f.logs.recs[testProvUID] = append(recs[:len(recs)-1],
+				fencing.LogRecord{Kind: fencing.LogRecordGenerationBatchOpen, Position: fencing.LogPosition{Incarnation: 1, Seq: 4},
+					Generation: 1, BatchOpen: &old},
+				fencing.LogRecord{Kind: fencing.LogRecordGenerationBatchClose, Position: fencing.LogPosition{Incarnation: 1, Seq: 5},
+					Generation: 1, BatchClose: &fencing.GenerationBatchClose{Generation: 2, Cause: fencing.CauseClockFloorReset,
+						Abandoned: true}})
+			open.Position = fencing.LogPosition{Incarnation: 1, Seq: 6}
+			f.logs.recs[testProvUID] = append(f.logs.recs[testProvUID], open)
+		},
+		"jammed log": func(f *certifyFixture) {
+			f.logs.surveys = map[string]fencing.LogSurvey{testProvUID: {Records: f.logs.recs[testProvUID],
+				Jam: &fencing.LogJamError{Reason: "a record does not verify"}, Consistent: true}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newResetCertifyFixture(t)
+			mut(f)
+			out, err := f.run()
+			require.ErrorIs(t, err, errCertify, out)
+			assert.Nil(t, f.issuerCM(2))
+		})
+	}
 }
