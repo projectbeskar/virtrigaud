@@ -67,7 +67,7 @@ func TestVirtualMachineWebhook_UnattachedDisksWarning(t *testing.T) {
 		{"no reader", vm("kvm", "", data), false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := &VirtualMachineDiskSizeValidator{MaxDiskSize: &ceiling}
+			v := &VirtualMachineValidator{MaxDiskSize: &ceiling}
 			if tc.reader {
 				v.Reader = reader
 			}
@@ -96,7 +96,7 @@ func TestVirtualMachineWebhook_UnattachedDisksWarning(t *testing.T) {
 	}
 
 	// A disk above the ceiling is still refused, with the warning alongside.
-	v := &VirtualMachineDiskSizeValidator{MaxDiskSize: &ceiling, Reader: reader}
+	v := &VirtualMachineValidator{MaxDiskSize: &ceiling, Reader: reader}
 	warnings, err := v.ValidateCreate(context.Background(), vm("kvm", "", DiskSpec{Name: "big", SizeGiB: 500}))
 	if err == nil {
 		t.Fatal("a disk above the ceiling is refused")

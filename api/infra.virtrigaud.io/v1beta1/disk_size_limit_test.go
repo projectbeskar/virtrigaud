@@ -174,9 +174,9 @@ func vmWithDisks(sizes map[string]int32, order ...string) *VirtualMachine {
 	return vm
 }
 
-func TestVirtualMachineDiskSizeValidator(t *testing.T) {
+func TestVirtualMachineValidator(t *testing.T) {
 	limit := resource.MustParse("100Gi")
-	v := &VirtualMachineDiskSizeValidator{MaxDiskSize: &limit}
+	v := &VirtualMachineValidator{MaxDiskSize: &limit}
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name    string
@@ -244,7 +244,7 @@ func TestVirtualMachineDiskSizeValidator(t *testing.T) {
 		t.Fatalf("keeping both same-named disks is admitted, got %v", err)
 	}
 	// Served with no ceiling (webhooks on, --max-disk-size unset): admits all.
-	if _, err := (&VirtualMachineDiskSizeValidator{}).ValidateCreate(ctx, vmWithDisks(map[string]int32{"a": 65536}, "a")); err != nil {
+	if _, err := (&VirtualMachineValidator{}).ValidateCreate(ctx, vmWithDisks(map[string]int32{"a": 65536}, "a")); err != nil {
 		t.Fatalf("no ceiling admits every size: %v", err)
 	}
 	if _, err := (&VMClassDiskSizeValidator{}).ValidateCreate(ctx, classWithDisk("64Ti")); err != nil {

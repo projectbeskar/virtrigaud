@@ -1156,14 +1156,16 @@ func main() {
 			setupLog.Error(err, "unable to create webhook", "webhook", "Provider")
 			os.Exit(1)
 		}
-		// The VirtualMachine and VMClass disk-size webhooks check the
-		// administrator's ceiling. They are served whenever webhooks are on
-		// (with no ceiling they admit everything), so a configuration that
-		// names them never hits an unserved path; the chart renders their
-		// configuration only when manager.maxDiskSize is set, so without a
-		// ceiling VM and VMClass writes gain no admission dependency.
-		if err := infrav1beta1.SetupDiskSizeWebhooksWithManager(mgr, maxDiskSizeLimit); err != nil {
-			setupLog.Error(err, "unable to create webhook", "webhook", "VirtualMachine/VMClass disk size")
+		// The VirtualMachine validating webhook (the reboot-request skew
+		// check always, the administrator's disk-size ceiling when one is
+		// set, and the unattached-disks warning) and the VMClass disk-size
+		// webhook (the ceiling only; admits everything without one). Both are
+		// served whenever webhooks are on, so a configuration that names them
+		// never hits an unserved path. The chart renders the VirtualMachine
+		// one whenever webhooks are on (failurePolicy Ignore without a
+		// ceiling) and the VMClass one only when manager.maxDiskSize is set.
+		if err := infrav1beta1.SetupVirtualMachineWebhooksWithManager(mgr, maxDiskSizeLimit); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "VirtualMachine/VMClass")
 			os.Exit(1)
 		}
 		// The VMClone customization webhook only warns (a secret value in
