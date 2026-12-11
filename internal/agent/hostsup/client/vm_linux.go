@@ -246,6 +246,33 @@ func (c *Client) CreateLeaf(ctx context.Context, gen uint64, k layout.Kind, name
 	return leafInfo(resp)
 }
 
+// CreateVMLeaf creates (or re-limits) the VM leaf name and binds vmUID to
+// it (CREATE_LEAF kind VM with vm_uid): the helper binds the uid durably, or
+// checks that the leaf's binding is the same, before it answers. The answer
+// must name vmUID as the leaf's binding.
+func (c *Client) CreateVMLeaf(ctx context.Context, gen uint64, name string, l LeafLimits, vmUID uint32) (LeafInfo, error) {
+	if !layout.ValidName(layout.KindVM, name) {
+		return LeafInfo{}, fmt.Errorf("%w: %q is not a VM leaf name", layout.ErrName, name)
+	}
+	if vmUID == 0 {
+		return LeafInfo{}, errors.New("a VM leaf is created with the VM's uid")
+	}
+	resp, err := c.call(ctx, role.VMM, &pb.Request{ScopeGeneration: gen, Verb: &pb.Request_CreateLeaf{CreateLeaf: &pb.CreateLeaf{
+		Kind: pb.LeafKind_LEAF_KIND_VM, Name: name, Limits: &pb.LeafLimits{MemoryMax: l.MemoryMax, PidsMax: l.PidsMax}, VmUid: vmUID,
+	}}})
+	if err != nil {
+		return LeafInfo{}, err
+	}
+	li, err := leafInfo(resp)
+	if err != nil {
+		return LeafInfo{}, err
+	}
+	if li.VMUID != vmUID {
+		return LeafInfo{}, fmt.Errorf("leaf answer binds uid %d, not the VM's %d: %w", li.VMUID, vmUID, ErrProtocol)
+	}
+	return li, nil
+}
+
 // killWaitMargin is kept between the helper's kill wait and the caller's
 // deadline, so that the answer arrives in time.
 const killWaitMargin = time.Second

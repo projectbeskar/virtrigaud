@@ -120,6 +120,25 @@ func TestClientLeafVerbs(t *testing.T) {
 	}
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	// A VM leaf carries the VM's uid, and the answer must bind that uid.
+	if _, err := c.CreateVMLeaf(ctx, 42, "vm-1", LeafLimits{}, 0); err == nil {
+		t.Error("a VM leaf without a uid is refused")
+	}
+	if _, err := c.CreateVMLeaf(ctx, 42, "VM_1", LeafLimits{}, 300001); !errors.Is(err, layout.ErrName) {
+		t.Errorf("a bad VM leaf name: %v", err)
+	}
+	if _, err := c.CreateVMLeaf(ctx, 42, "vm-1", LeafLimits{}, 300001); !errors.Is(err, ErrProtocol) {
+		t.Errorf("an answer without the binding: %v", err)
+	}
+	if r := rc.last(role.VMM).GetCreateLeaf(); r.GetKind() != pb.LeafKind_LEAF_KIND_VM || r.GetVmUid() != 300001 || r.GetName() != "vm-1" {
+		t.Errorf("create VM leaf %v", r)
+	}
+	bound := &recorder{resp: func(role.Role, *pb.Request) *pb.Response {
+		return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Leaf{Leaf: &pb.LeafInfo{CgroupId: 6, VmUid: 300001}}}
+	}}
+	if li, err := vmClient(t, bound).CreateVMLeaf(ctx, 42, "vm-1", LeafLimits{MemoryMax: 1 << 30}, 300001); err != nil || li.VMUID != 300001 {
+		t.Errorf("CreateVMLeaf = %+v, %v", li, err)
+	}
 	if err := c.KillLeaf(dctx, 42, layout.KindVM, "vm-1"); err != nil {
 		t.Fatal(err)
 	}
