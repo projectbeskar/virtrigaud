@@ -23,6 +23,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -121,8 +122,11 @@ func setRebootCondition(vm *infravirtrigaudiov1beta1.VirtualMachine, status meta
 // caller writes the status.
 func (r *VirtualMachineReconciler) finishReboot(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, at metav1.Time,
 	reason string) {
-	done := at
-	vm.Status.LastRebootRequestedAt = &done
+	// status.lastRebootRequestedAt never moves backwards.
+	if !laterTime(vm.Status.LastRebootRequestedAt, &at) {
+		done := at
+		vm.Status.LastRebootRequestedAt = &done
+	}
 	vm.Status.RebootInProgress = nil
 	setRebootCondition(vm, metav1.ConditionFalse, reason)
 	log.FromContext(ctx).Info("Reboot request recorded", "requestedAt", at.UTC(), "reason", reason)
@@ -146,15 +150,96 @@ func (r *VirtualMachineReconciler) finishRebootAndWrite(ctx context.Context, vm 
 	return r.writeRebootStatus(ctx, vm)
 }
 
+// rebootFields is a VM's reboot record: status.lastRebootRequestedAt,
+// status.rebootInProgress and status.lastTaskRef (the task of an asynchronous
+// reboot is recorded there too).
+type rebootFields struct {
+	last *metav1.Time
+	rec  *infravirtrigaudiov1beta1.RebootInProgress
+	task string
+}
+
+// rebootFieldsOf is a copy of vm's reboot record.
+func rebootFieldsOf(vm *infravirtrigaudiov1beta1.VirtualMachine) rebootFields {
+	return rebootFields{last: vm.Status.LastRebootRequestedAt.DeepCopy(), rec: vm.Status.RebootInProgress.DeepCopy(),
+		task: vm.Status.LastTaskRef}
+}
+
+// equal reports whether f and o are the same reboot record.
+func (f rebootFields) equal(o rebootFields) bool {
+	return equality.Semantic.DeepEqual(f.last, o.last) && equality.Semantic.DeepEqual(f.rec, o.rec) && f.task == o.task
+}
+
+// rebootBaselineKey is the context key of the reconcile's rebootBaseline.
+type rebootBaselineKey struct{}
+
+// rebootBaseline is the reboot record the reconcile last knew stored: as read
+// at its start (withRebootBaseline), then as written by each of its successful
+// status writes (noteRebootBaseline).
+type rebootBaseline struct {
+	uid    string
+	fields rebootFields
+}
+
+// withRebootBaseline returns ctx carrying vm's reboot record as read.
+func withRebootBaseline(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) context.Context {
+	return context.WithValue(ctx, rebootBaselineKey{}, &rebootBaseline{uid: string(vm.UID), fields: rebootFieldsOf(vm)})
+}
+
+// noteRebootBaseline records vm's reboot record, just stored, as the
+// reconcile's baseline.
+func noteRebootBaseline(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) {
+	if b, ok := ctx.Value(rebootBaselineKey{}).(*rebootBaseline); ok && b.uid == string(vm.UID) {
+		b.fields = rebootFieldsOf(vm)
+	}
+}
+
+// rebootBaselineOf returns the reconcile's baseline for vm, if it has one.
+func rebootBaselineOf(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) (rebootFields, bool) {
+	b, ok := ctx.Value(rebootBaselineKey{}).(*rebootBaseline)
+	if !ok || b.uid != string(vm.UID) {
+		return rebootFields{}, false
+	}
+	return b.fields, true
+}
+
+// errRebootRecordChanged is writeRebootStatus' answer when the stored reboot
+// record is no longer the one this reconcile decided from (another reconcile
+// or another manager changed it, or this one read a stale copy): nothing is
+// written, and the VM is reconciled again from what is stored.
+var errRebootRecordChanged = errors.New("the VirtualMachine's reboot record changed since it was read")
+
+// rebootRecordChangedRetry is how soon a reconcile whose reboot write found
+// the record changed (or whose copy of it is stale) is retried.
+const rebootRecordChangedRetry = time.Second
+
+// rebootResult maps the error of a reboot write to the reconcile's result: a
+// changed record (errRebootRecordChanged) is a requeue, not an error.
+func rebootResult(err error) (ctrl.Result, bool, error) {
+	if errors.Is(err, errRebootRecordChanged) {
+		return ctrl.Result{RequeueAfter: rebootRecordChangedRetry}, true, nil
+	}
+	return ctrl.Result{}, true, err
+}
+
+// laterTime reports whether a is set and later than b (or b is unset).
+func laterTime(a, b *metav1.Time) bool {
+	return a != nil && (b == nil || a.After(b.Time))
+}
+
 // writeRebootStatus writes vm's status after a reboot was sent or its outcome
 // learned. A conflict (the VirtualMachine changed since it was read, typically
 // its spec: a new reboot request) would otherwise leave what the Provider
-// answered unrecorded, and the next reconcile would have to record the reboot
-// as RebootOutcomeUnknown. So on a conflict the VirtualMachine is read again
-// from the API server and only the reboot record (status.lastRebootRequestedAt,
-// status.rebootInProgress, status.lastTaskRef and the RebootRequested
-// condition) is written onto it; the rest of vm's status is written by the
-// next reconcile. vm takes the new resourceVersion.
+// answered unrecorded. So on a conflict the VirtualMachine is read again from
+// the API server and, only while its stored reboot record is still the one
+// this reconcile decided from (the reconcile's baseline), the reboot record
+// (status.lastRebootRequestedAt, status.rebootInProgress, status.lastTaskRef
+// and the RebootRequested condition) is written onto it; the rest of vm's
+// status is written by the next reconcile, and vm takes the new
+// resourceVersion. A stored record that changed (another reconcile or
+// manager moved it on, or vm was a stale copy) is never overwritten: nothing
+// is written and errRebootRecordChanged is returned.
+// status.lastRebootRequestedAt never moves backwards.
 func (r *VirtualMachineReconciler) writeRebootStatus(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) error {
 	err := r.writeStatus(ctx, vm)
 	if err == nil || !apierrors.IsConflict(err) {
@@ -163,22 +248,26 @@ func (r *VirtualMachineReconciler) writeRebootStatus(ctx context.Context, vm *in
 		}
 		return nil
 	}
-	var reader client.Reader = r.Client
-	if r.APIReader != nil {
-		reader = r.APIReader
+	baseline, ok := rebootBaselineOf(ctx, vm)
+	if !ok {
+		return fmt.Errorf("record the reboot request of VirtualMachine %s/%s: %w", vm.Namespace, vm.Name, errRebootRecordChanged)
 	}
+	want := rebootFieldsOf(vm)
 	cond := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionRebootRequested)
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := &infravirtrigaudiov1beta1.VirtualMachine{}
-		if err := reader.Get(ctx, client.ObjectKeyFromObject(vm), fresh); err != nil {
+		if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(vm), fresh); err != nil {
 			return err
 		}
 		if fresh.UID != vm.UID {
 			return errVMRecreated
 		}
-		fresh.Status.LastRebootRequestedAt = vm.Status.LastRebootRequestedAt.DeepCopy()
-		fresh.Status.RebootInProgress = vm.Status.RebootInProgress.DeepCopy()
-		fresh.Status.LastTaskRef = vm.Status.LastTaskRef
+		if !rebootFieldsOf(fresh).equal(baseline) || laterTime(fresh.Status.LastRebootRequestedAt, want.last) {
+			return errRebootRecordChanged
+		}
+		fresh.Status.LastRebootRequestedAt = want.last
+		fresh.Status.RebootInProgress = want.rec
+		fresh.Status.LastTaskRef = want.task
 		if cond != nil {
 			meta.SetStatusCondition(&fresh.Status.Conditions, *cond)
 		}
@@ -186,12 +275,46 @@ func (r *VirtualMachineReconciler) writeRebootStatus(ctx context.Context, vm *in
 			return err
 		}
 		vm.ResourceVersion = fresh.ResourceVersion
+		noteRebootBaseline(ctx, fresh)
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, errRebootRecordChanged) {
+			log.FromContext(ctx).Info("The reboot record changed since it was read; nothing is written, and the VM is reconciled again")
+		}
 		return fmt.Errorf("record the reboot request of VirtualMachine %s/%s: %w", vm.Namespace, vm.Name, err)
 	}
 	return nil
+}
+
+// apiReader is the reader that goes to the API server: APIReader, or the
+// client when none is set.
+func (r *VirtualMachineReconciler) apiReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
+// rebootAnswerLost reports whether the API server confirms that vm's recorded
+// reboot rec (a Provider that does not require operation identity) has no
+// stored answer: the stored VM still records rec, with no task, and
+// status.lastRebootRequestedAt is earlier than rec's request. Anything else
+// (a task recorded, the request already recorded, another record, or a read
+// that failed) means vm is a stale copy or the answer is being written: the
+// reboot must not be recorded as RebootOutcomeUnknown from it.
+func (r *VirtualMachineReconciler) rebootAnswerLost(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	rec *infravirtrigaudiov1beta1.RebootInProgress) bool {
+	fresh := &infravirtrigaudiov1beta1.VirtualMachine{}
+	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(vm), fresh); err != nil || fresh.UID != vm.UID {
+		return false
+	}
+	stored := fresh.Status.RebootInProgress
+	if stored == nil || stored.TaskRef != "" || fresh.Status.LastTaskRef != "" || !stored.RequestedAt.Equal(&rec.RequestedAt) {
+		return false
+	}
+	last := fresh.Status.LastRebootRequestedAt
+	return last == nil || last.Before(&rec.RequestedAt)
 }
 
 // rebootOutcomeOf maps the Terminal outcome of a signed Reboot attempt to the
@@ -253,7 +376,8 @@ func (r *VirtualMachineReconciler) rebootTaskDone(ctx context.Context, vm *infra
 			powerAdjustedMessage, vm.Generation)
 	}
 	if err := r.finishRebootAndWrite(ctx, vm, vm.Status.RebootInProgress.RequestedAt, reason); err != nil {
-		return ctrl.Result{}, err
+		res, _, rerr := rebootResult(err)
+		return res, rerr
 	}
 	return ctrl.Result{RequeueAfter: createdDescribeFallback}, nil
 }
@@ -273,10 +397,14 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 		if !signed {
 			// The task of a recorded reboot is polled (and the record
 			// finished) before Describe; a record without a task found here
-			// is one whose answer was never stored. Whether the reboot was
+			// is one whose answer was never stored, unless vm is a stale
+			// copy: the API server is asked first. Whether the reboot was
 			// sent is unknown, so it is not sent again.
+			if !r.rebootAnswerLost(ctx, vm, rec) {
+				return ctrl.Result{RequeueAfter: rebootRecordChangedRetry}, true, nil
+			}
 			if err := r.finishRebootAndWrite(ctx, vm, rec.RequestedAt, k8s.ReasonRebootOutcomeUnknown); err != nil {
-				return ctrl.Result{}, true, err
+				return rebootResult(err)
 			}
 			rec = nil
 		} else if a := rebootAttemptOf(vm, rec); a != nil {
@@ -286,7 +414,7 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 				return ctrl.Result{RequeueAfter: operationPollInterval}, true, nil
 			}
 			if err := r.finishRebootAndWrite(ctx, vm, rec.RequestedAt, rebootOutcomeOf(a.Outcome)); err != nil {
-				return ctrl.Result{}, true, err
+				return rebootResult(err)
 			}
 			rec = nil
 		}
@@ -323,7 +451,7 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 		// Recorded as not applied, durably, before the power state is
 		// reconciled (so the decision and its event are made once).
 		if err := r.finishRebootAndWrite(ctx, vm, want, reason); err != nil {
-			return ctrl.Result{}, true, err
+			return rebootResult(err)
 		}
 		return ctrl.Result{}, false, nil
 	}
@@ -389,7 +517,7 @@ func (r *VirtualMachineReconciler) startIdentityReboot(ctx context.Context, vm *
 	}
 	if a := rebootAttemptOf(vm, rec); a != nil && a.Phase == infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal {
 		if werr := r.finishRebootAndWrite(ctx, vm, rec.RequestedAt, rebootOutcomeOf(a.Outcome)); werr != nil {
-			return ctrl.Result{}, true, werr
+			return rebootResult(werr)
 		}
 	}
 	return res, true, nil
@@ -405,7 +533,7 @@ func (r *VirtualMachineReconciler) sendReboot(ctx context.Context, vm *infravirt
 	switch {
 	case err != nil && contracts.IsNotSupported(err):
 		if werr := r.finishRebootAndWrite(ctx, vm, rec.RequestedAt, k8s.ReasonRebootUnsupported); werr != nil {
-			return ctrl.Result{}, true, werr
+			return rebootResult(werr)
 		}
 		return ctrl.Result{RequeueAfter: createdDescribeFallback}, true, nil
 	case err != nil && contracts.IsNothingDone(err):
@@ -425,13 +553,13 @@ func (r *VirtualMachineReconciler) sendReboot(ctx context.Context, vm *infravirt
 			return res, true, nil
 		}
 		if werr := r.writeRebootStatus(ctx, vm); werr != nil {
-			return ctrl.Result{}, true, werr
+			return rebootResult(werr)
 		}
 		return ctrl.Result{RequeueAfter: routedCallRetryAfter(ref, err)}, true, nil
 	case taskRef == "":
 		// Performed when the Provider answered.
 		if werr := r.finishRebootAndWrite(ctx, vm, rec.RequestedAt, k8s.ReasonRebootCompleted); werr != nil {
-			return ctrl.Result{}, true, werr
+			return rebootResult(werr)
 		}
 		return ctrl.Result{RequeueAfter: createdDescribeFallback}, true, nil
 	}
@@ -446,7 +574,7 @@ func (r *VirtualMachineReconciler) sendReboot(ctx context.Context, vm *infravirt
 		k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionTrue, k8s.ReasonUpdating, powerAdjustingMessage, vm.Generation)
 	}
 	if werr := r.writeRebootStatus(ctx, vm); werr != nil {
-		return ctrl.Result{}, true, werr
+		return rebootResult(werr)
 	}
 	return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, true, nil
 }

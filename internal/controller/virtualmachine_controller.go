@@ -559,6 +559,10 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 
 	// The status as read, so a refusal that changes nothing is not re-written.
 	persisted := vm.Status.DeepCopy()
+	// The reboot record as read: a reboot write that meets a conflict is
+	// applied to the stored VM only while its record is still this one
+	// (writeRebootStatus).
+	ctx = withRebootBaseline(ctx, vm)
 
 	// Update observed generation
 	vm.Status.ObservedGeneration = vm.Generation
@@ -3304,7 +3308,13 @@ func (r *VirtualMachineReconciler) writeStatus(ctx context.Context, vm *infravir
 	if r.statusUnchanged(ctx, vm) {
 		return nil
 	}
-	return r.Status().Update(ctx, vm)
+	if err := r.Status().Update(ctx, vm); err != nil {
+		return err
+	}
+	// The reboot record as now stored is what a later conflicting reboot
+	// write is checked against (writeRebootStatus).
+	noteRebootBaseline(ctx, vm)
+	return nil
 }
 
 // statusUnchanged reports whether writing vm's status would be a no-op: the

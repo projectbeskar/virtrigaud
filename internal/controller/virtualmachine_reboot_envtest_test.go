@@ -49,8 +49,10 @@ type rebootTestProvider struct {
 	ops       []contracts.PowerOp
 	powerTask string
 	powerErr  error
-	taskDone  bool
-	taskErr   error
+	// onPower, when set, runs as Power is called (before it answers).
+	onPower  func()
+	taskDone bool
+	taskErr  error
 }
 
 func (p *rebootTestProvider) Describe(_ context.Context, _ contracts.VMRef) (contracts.DescribeResponse, error) {
@@ -60,6 +62,12 @@ func (p *rebootTestProvider) Describe(_ context.Context, _ contracts.VMRef) (con
 }
 
 func (p *rebootTestProvider) Power(_ context.Context, _ contracts.VMRef, op contracts.PowerOp) (string, error) {
+	p.mu.Lock()
+	hook := p.onPower
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ops = append(p.ops, op)
@@ -409,5 +417,90 @@ var _ = Describe("VirtualMachine reboot request (envtest)", func() {
 		e.reconcile(r)
 		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1))
 		Expect(recordedAt(e.get(), now)).To(BeTrue())
+	})
+
+	// The specs below feed the reconciler a stale copy of the VM, as an
+	// informer cache that lags the API server, or a second manager, would.
+
+	It("never relabels an asynchronous reboot from a stale copy, and keeps polling its task", func() {
+		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
+		var stale *infravirtrigaudiov1beta1.VirtualMachine
+		e.rp.set(func(p *rebootTestProvider) {
+			p.powerTask = "task-reboot-1"
+			// The record is stored, the task not yet: a cache could still
+			// hold this copy after the task is recorded.
+			p.onPower = func() { stale = e.get() }
+		})
+		at := e.request(1)
+		r := e.reconciler()
+		e.reconcile(r)
+		Expect(stale).NotTo(BeNil())
+		Expect(stale.Status.RebootInProgress).NotTo(BeNil())
+		Expect(stale.Status.RebootInProgress.TaskRef).To(BeEmpty())
+
+		_, err := e.reconciler().reconcileVM(ctx, stale.DeepCopy())
+		Expect(err).NotTo(HaveOccurred())
+		got := e.get()
+		Expect(got.Status.LastRebootRequestedAt).To(BeNil(), "not recorded from the stale copy")
+		Expect(got.Status.RebootInProgress).NotTo(BeNil())
+		Expect(got.Status.RebootInProgress.TaskRef).To(Equal("task-reboot-1"))
+		Expect(got.Status.LastTaskRef).To(Equal("task-reboot-1"), "the task is still polled")
+		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootInProgress))
+
+		e.rp.set(func(p *rebootTestProvider) { p.taskDone = true })
+		e.reconcile(r)
+		got = e.get()
+		Expect(recordedAt(got, at)).To(BeTrue())
+		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootCompleted))
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1))
+	})
+
+	It("never relabels a completed reboot as RebootOutcomeUnknown from a stale copy", func() {
+		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
+		var stale *infravirtrigaudiov1beta1.VirtualMachine
+		e.rp.set(func(p *rebootTestProvider) { p.onPower = func() { stale = e.get() } })
+		at := e.request(1)
+		e.reconcile(e.reconciler())
+		Expect(rebootReason(e.get())).To(Equal(k8s.ReasonRebootCompleted))
+
+		for range 2 {
+			_, err := e.reconciler().reconcileVM(ctx, stale.DeepCopy())
+			Expect(err).NotTo(HaveOccurred())
+		}
+		got := e.get()
+		Expect(recordedAt(got, at)).To(BeTrue())
+		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootCompleted))
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1))
+	})
+
+	It("never moves the recorded request backwards from a stale copy, so a value is never rebooted twice", func() {
+		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
+		e.rp.set(func(p *rebootTestProvider) { p.powerTask = "task-reboot-1" })
+		first := e.request(1)
+		r := e.reconciler()
+		e.reconcile(r)
+		staleFirst := e.get() // the first reboot, its task running
+		Expect(staleFirst.Status.RebootInProgress.TaskRef).To(Equal("task-reboot-1"))
+		e.rp.set(func(p *rebootTestProvider) { p.taskDone = true })
+		e.reconcile(r)
+		Expect(recordedAt(e.get(), first)).To(BeTrue())
+
+		// A second request, rebooted synchronously.
+		e.rp.set(func(p *rebootTestProvider) { p.powerTask = "" })
+		second := e.request(2)
+		e.reconcile(r)
+		Expect(recordedAt(e.get(), second)).To(BeTrue())
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(2))
+
+		// A manager with the first reboot's view finds its task done.
+		_, err := e.reconciler().reconcileVM(ctx, staleFirst.DeepCopy())
+		Expect(err).NotTo(HaveOccurred())
+		got := e.get()
+		Expect(recordedAt(got, second)).To(BeTrue(), "status.lastRebootRequestedAt never moves backwards")
+		for range 3 {
+			e.reconcile(e.reconciler())
+		}
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(2), "no value is rebooted twice")
+		Expect(recordedAt(e.get(), second)).To(BeTrue())
 	})
 })
