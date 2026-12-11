@@ -355,6 +355,9 @@ func (r *VirtualMachineReconciler) writeIdentityStatus(ctx context.Context, vm *
 	vm.Status.Placement = obj.Status.Placement
 	vm.Status.ID = obj.Status.ID
 	vm.Status.CurrentResources = obj.Status.CurrentResources
+	// The Reboot attempt marker as now stored is what a later conflicting
+	// reboot write is checked against (writeRebootStatus).
+	noteRebootAttemptBaseline(ctx, vm)
 	return nil
 }
 

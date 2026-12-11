@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -127,4 +128,54 @@ var _ = Describe("VirtualMachine reboot request against a Provider that requires
 		Entry("after the task's outcome is read", crashAfterReply),
 		Entry("after Terminal", crashAfterTerminal),
 	)
+
+	It("never records a not-sent reason from a stale copy that lacks the Reboot attempt marker", func() {
+		e := newIdentityEnv(ctx)
+		key := e.settledVM(ctx, "reboot-stale", infravirtrigaudiov1beta1.PowerStateOn)
+		before := e.target.AcceptedOperations(providerv1.OperationKind_OPERATION_KIND_REBOOT)
+
+		// A manager records the reboot, writes its Prepared attempt marker
+		// and stops there.
+		crashed := make(chan struct{})
+		stop := e.startManager(ctx, crashAt(crashAfterPrepared, contracts.OperationKindReboot, crashed))
+		at := e.requestIdentityReboot(ctx, key, 1)
+		Eventually(crashed, "30s").Should(BeClosed())
+		stop()
+		stored := getIdentityVM(ctx, Default, key)
+		Expect(stored.Status.RebootInProgress).NotTo(BeNil())
+		Expect(findAttempt(stored, contracts.OperationKindReboot)).NotTo(BeNil())
+
+		// The owner then asks for Off. A copy of the VM from before the marker
+		// was written (a lagging cache) still records the reboot, and sees
+		// no attempt: on its own it would decide that nothing was sent and
+		// record the request as not applied, while the signed Reboot runs.
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff
+		})
+		stale := stored.DeepCopy()
+		stale.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff
+		var attempts []infravirtrigaudiov1beta1.OperationAttempt
+		for _, a := range stale.Status.OperationAttempts {
+			if a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindReboot {
+				attempts = append(attempts, a)
+			}
+		}
+		stale.Status.OperationAttempts = attempts
+
+		provider := &infravirtrigaudiov1beta1.Provider{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(e.provider), provider)).To(Succeed())
+		r := &VirtualMachineReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), APIReader: k8sClient,
+			RemoteResolver: identityResolver{p: e.client}, Recorder: record.NewFakeRecorder(100),
+			HostAnswers: e.hostAnswers(ctx, e.trust), OperationIntentAuth: e.auth}
+		_, err := r.reconcileVM(ctx, stale)
+		Expect(err).NotTo(HaveOccurred())
+		got := getIdentityVM(ctx, Default, key)
+		Expect(got.Status.LastRebootRequestedAt).To(BeNil(), "nothing recorded from the stale copy")
+		Expect(got.Status.RebootInProgress).NotTo(BeNil(), "the record of the reboot in flight is kept")
+
+		// A manager with the stored view finishes the Reboot and records it.
+		e.startManager(ctx, nil)
+		e.waitRebootRecorded(ctx, key, at, k8s.ReasonRebootCompleted)
+		Expect(e.target.AcceptedOperations(providerv1.OperationKind_OPERATION_KIND_REBOOT) - before).To(Equal(1))
+	})
 })

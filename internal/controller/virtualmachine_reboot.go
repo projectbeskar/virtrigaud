@@ -181,23 +181,33 @@ func (r *VirtualMachineReconciler) finishRebootAndWrite(ctx context.Context, vm 
 }
 
 // rebootFields is a VM's reboot record: status.lastRebootRequestedAt,
-// status.rebootInProgress and status.lastTaskRef (the task of an asynchronous
-// reboot is recorded there too).
+// status.rebootInProgress, status.lastTaskRef (the task of an asynchronous
+// reboot is recorded there too) and, for a Provider that requires operation
+// identity, the number and phase of the VM's Reboot attempt marker. A copy of
+// the VM that lacks a just-written marker therefore never matches the stored
+// record: it cannot record a not-sent reason while the signed Reboot runs.
 type rebootFields struct {
-	last *metav1.Time
-	rec  *infravirtrigaudiov1beta1.RebootInProgress
-	task string
+	last         *metav1.Time
+	rec          *infravirtrigaudiov1beta1.RebootInProgress
+	task         string
+	attempt      int64
+	attemptPhase infravirtrigaudiov1beta1.OperationAttemptPhase
 }
 
 // rebootFieldsOf is a copy of vm's reboot record.
 func rebootFieldsOf(vm *infravirtrigaudiov1beta1.VirtualMachine) rebootFields {
-	return rebootFields{last: vm.Status.LastRebootRequestedAt.DeepCopy(), rec: vm.Status.RebootInProgress.DeepCopy(),
+	f := rebootFields{last: vm.Status.LastRebootRequestedAt.DeepCopy(), rec: vm.Status.RebootInProgress.DeepCopy(),
 		task: vm.Status.LastTaskRef}
+	if a := findAttempt(vm, contracts.OperationKindReboot); a != nil {
+		f.attempt, f.attemptPhase = a.Attempt, a.Phase
+	}
+	return f
 }
 
 // equal reports whether f and o are the same reboot record.
 func (f rebootFields) equal(o rebootFields) bool {
-	return equality.Semantic.DeepEqual(f.last, o.last) && equality.Semantic.DeepEqual(f.rec, o.rec) && f.task == o.task
+	return equality.Semantic.DeepEqual(f.last, o.last) && equality.Semantic.DeepEqual(f.rec, o.rec) && f.task == o.task &&
+		f.attempt == o.attempt && f.attemptPhase == o.attemptPhase
 }
 
 // rebootBaselineKey is the context key of the reconcile's rebootBaseline.
@@ -221,6 +231,16 @@ func withRebootBaseline(ctx context.Context, vm *infravirtrigaudiov1beta1.Virtua
 func noteRebootBaseline(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) {
 	if b, ok := ctx.Value(rebootBaselineKey{}).(*rebootBaseline); ok && b.uid == string(vm.UID) {
 		b.fields = rebootFieldsOf(vm)
+	}
+}
+
+// noteRebootAttemptBaseline records the Reboot attempt marker of vm, just
+// written through the operation-attempt patch (writeIdentityStatus, which
+// writes no other reboot field), as the reconcile's baseline.
+func noteRebootAttemptBaseline(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) {
+	if b, ok := ctx.Value(rebootBaselineKey{}).(*rebootBaseline); ok && b.uid == string(vm.UID) {
+		f := rebootFieldsOf(vm)
+		b.fields.attempt, b.fields.attemptPhase = f.attempt, f.attemptPhase
 	}
 }
 
