@@ -80,8 +80,8 @@ const (
 	maxCeremonyGeneration = uint64(1) << 23
 )
 
-// RuleCeremonyRecord: a ceremony record that does not verify, or a grant
-// and a record that do not belong together.
+// RuleCeremonyRecord is the rule of a ceremony record that does not verify,
+// or of a grant and a record that do not belong together.
 const RuleCeremonyRecord Rule = "ceremony_record"
 
 // CeremonyKind is the kind of a verified ceremony record.
