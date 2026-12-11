@@ -528,6 +528,32 @@ var _ = Describe("VirtualMachine reboot request (envtest)", func() {
 		Expect(recordedAt(e.get(), second)).To(BeTrue())
 	})
 
+	DescribeTable("records a reboot the Provider refused as RebootRefused, sets the VM's hold, and never sends it again",
+		func(refusal error, readyReason string) {
+			e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
+			r := e.reconciler()
+			e.reconcile(r)
+			e.rp.set(func(p *rebootTestProvider) { p.powerErr = refusal })
+			at := e.request(1)
+			e.reconcile(r)
+			got := e.get()
+			Expect(recordedAt(got, at)).To(BeTrue())
+			Expect(got.Status.RebootInProgress).To(BeNil())
+			Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootRefused))
+			ready := meta.FindStatusCondition(got.Status.Conditions, k8s.ConditionReady)
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Reason).To(Equal(readyReason), "the hold of a refused power operation")
+
+			e.reconcile(r)
+			Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1))
+			Expect(rebootReason(e.get())).To(Equal(k8s.ReasonRebootRefused))
+		},
+		Entry("the VM is not this VirtualMachine's",
+			contracts.NewNotFoundError("reboot: not owned", contracts.ErrVMNotOwned), k8s.ReasonVMNotOwned),
+		Entry("an image artifact",
+			contracts.NewConflictError("reboot: a template", contracts.ErrVMIsImageArtifact), k8s.ReasonVMIsImageArtifact),
+	)
+
 	// The specs below feed the reconciler a stale copy of the VM, as an
 	// informer cache that lags the API server, or a second manager, would.
 

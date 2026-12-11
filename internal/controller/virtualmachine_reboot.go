@@ -554,6 +554,39 @@ func rebootNotSent(vm *infravirtrigaudiov1beta1.VirtualMachine, want metav1.Time
 	return "", false
 }
 
+// rebootRefusal reports whether err, a Provider's answer to a reboot, proves
+// it was not performed for the reason adjustPowerState holds a VM for: an
+// owner refusal (ownerRefusalHoldFor: the VM is not this VirtualMachine's, or
+// its owner stamp cannot be read) or an image artifact (the object is a
+// template, not a VM).
+func rebootRefusal(err error) bool {
+	if contracts.IsVMIsImageArtifact(err) {
+		return true
+	}
+	_, refused := ownerRefusalHoldFor(err)
+	return refused
+}
+
+// rebootPowerErrorHold sets vm's condition for err, a failed reboot, as
+// adjustPowerState does for a failed power operation, and returns when to
+// reconcile again: a clustered VM's host-scoped answer (handleRoutedOpError),
+// an image artifact (holdImageArtifactPower), an owner refusal
+// (holdOwnerRefusal); any other failure changes nothing more: the
+// RebootRequested condition carries it.
+func (r *VirtualMachineReconciler) rebootPowerErrorHold(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	ref contracts.VMRef, err error) ctrl.Result {
+	if res, handled := r.handleRoutedOpError(ctx, vm, ref, err, errReasonProviderPower); handled {
+		return res
+	}
+	if contracts.IsVMIsImageArtifact(err) {
+		return r.holdImageArtifactPower(ctx, vm, err)
+	}
+	if res, held := r.holdOwnerRefusal(ctx, vm, ref, err, "reboot"); held {
+		return res
+	}
+	return ctrl.Result{RequeueAfter: routedCallRetryAfter(ref, err)}
+}
+
 // activeSourceMigration returns the name of a VMMigration in vm's namespace,
 // in a non-terminal phase (not Ready, and not Failed for good), whose
 // spec.source.vmRef names vm; "" when there is none. A list that fails is
@@ -634,15 +667,27 @@ func (r *VirtualMachineReconciler) sendReboot(ctx context.Context, vm *infravirt
 		}
 		return res, true, nil
 	case err != nil:
-		logger.Error(err, "The reboot failed")
-		r.finishReboot(ctx, vm, rec.RequestedAt, k8s.ReasonRebootFailed)
-		if res, handled := r.handleRoutedOpError(ctx, vm, ref, err, errReasonProviderPower); handled {
-			return res, true, nil
+		// A refusal that proves the reboot was not performed (the VM is
+		// not this VirtualMachine's, its owner stamp cannot be read, or it
+		// is an image artifact) is RebootRefused; any other error leaves
+		// the outcome unknown (RebootFailed). Either way the request is
+		// recorded and never sent again, and the VM's own condition is set
+		// as for any power operation (rebootPowerErrorHold).
+		reason := k8s.ReasonRebootFailed
+		if rebootRefusal(err) {
+			reason = k8s.ReasonRebootRefused
+			logger.Info("The Provider refused the reboot", "error", providerFailureDetail(err))
+		} else {
+			logger.Error(err, "The reboot failed")
 		}
+		r.finishReboot(ctx, vm, rec.RequestedAt, reason)
+		res := r.rebootPowerErrorHold(ctx, vm, ref, err)
+		// The holds write the status without reporting a failure: the
+		// reboot record is written (again) here, so it is never lost.
 		if werr := r.writeRebootStatus(ctx, vm); werr != nil {
 			return rebootResult(werr)
 		}
-		return ctrl.Result{RequeueAfter: routedCallRetryAfter(ref, err)}, true, nil
+		return res, true, nil
 	case taskRef == "":
 		// Performed when the Provider answered.
 		if werr := r.finishRebootAndWrite(ctx, vm, rec.RequestedAt, k8s.ReasonRebootCompleted); werr != nil {
