@@ -64,8 +64,9 @@ import (
 //     markers older than the ceremony are never retired as unknown.
 //
 // Then the request is Completed; every host of every fencing Provider waits
-// to be attested at g (GenerationAttestation, and the Host condition
-// AwaitingGenerationAttestation).
+// to be attested at g, which the GenerationDriver carries on as its own task
+// (GenerationAttestation; the Host condition AwaitingGenerationAttestation
+// and the request's status.hosts show the progress).
 //
 // Every step is idempotent and lands in the authority log or the authority
 // objects before the status, so a manager that stops anywhere resumes from
@@ -114,6 +115,9 @@ type CeremonyHost struct {
 type CeremonyOutcome struct {
 	// RequestUID is the request's uid.
 	RequestUID string
+	// RequestNamespace and RequestName locate the request (its status
+	// lists the hosts' progress).
+	RequestNamespace, RequestName string
 	// Generation is the new authority generation.
 	Generation uint64
 	// VerifiedCurrent reports that no margin was taken.
@@ -127,7 +131,7 @@ type CeremonyOutcome struct {
 }
 
 // GenerationAttestation re-attests every host at a new authority generation
-// after a restore ceremony completed.
+// after a restore ceremony completed (GenerationDriver).
 type GenerationAttestation interface {
 	// Begin starts the attestation of o's hosts at o.Generation. It must
 	// not block; it is called again (idempotently) when the completion is
@@ -606,8 +610,9 @@ func (rr *restoreRun) advance(ctx context.Context, w *restoreWorld, consumed *Co
 	if err := x.markHosts(ctx, rr.r.Client, hosts, g); err != nil {
 		return rr.transient(infrav1alpha1.PhaseExecuting, err)
 	}
-	if x.Attestation != nil {
-		o := CeremonyOutcome{RequestUID: w.uid, Generation: g, VerifiedCurrent: !pl.margin, Records: map[string]LogPosition{}, Hosts: hosts}
+	if x.Attestation != nil && !mutationOff(guardGenAttestBegun) {
+		o := CeremonyOutcome{RequestUID: w.uid, RequestNamespace: fr.Namespace, RequestName: fr.Name, Generation: g,
+			VerifiedCurrent: !pl.margin, Records: map[string]LogPosition{}, Hosts: hosts}
 		for _, p := range w.all() {
 			o.Records[p.UID] = ceremonyRecordOf(w, p, g)
 		}

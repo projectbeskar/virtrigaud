@@ -117,6 +117,24 @@ const (
 	// request keeps it from expiring, an approval counts only when it was
 	// created by the request's notAfter and by that ConfigMap's creation.
 	guardExecApprovalBeforeCutoff mutationGuard = "fencing-exec-approval-before-cutoff"
+	// guardGenAttestRateLimited: the attestations at a new generation draw
+	// from one install-wide token bucket.
+	guardGenAttestRateLimited mutationGuard = "fencing-gen-attest-rate-limited"
+	// guardGenAttestBackoff: a host's next attestation at the new
+	// generation waits for its back-off.
+	guardGenAttestBackoff mutationGuard = "fencing-gen-attest-backoff"
+	// guardGenAttestDoneAtGeneration: a host is done only when its signed
+	// answer shows a minimum generation at or above the new one.
+	guardGenAttestDoneAtGeneration mutationGuard = "fencing-gen-attest-done-at-generation"
+	// guardGenAttestExcludedStep: an excluded host that is not attested
+	// yet stays excluded in the request's status.
+	guardGenAttestExcludedStep mutationGuard = "fencing-gen-attest-excluded-step"
+	// guardGenAttestBegun: a completed ceremony starts the attestation of
+	// every host at its generation.
+	guardGenAttestBegun mutationGuard = "fencing-gen-attest-begun"
+	// guardCeremonyRecordAtGeneration: the record sent to a host is its
+	// Provider's ceremony record at the new generation.
+	guardCeremonyRecordAtGeneration mutationGuard = "fencing-ceremony-record-at-generation"
 )
 
 // restoreMutationGuards lists the guards declared in this file.
@@ -128,5 +146,7 @@ func restoreMutationGuards() []mutationGuard {
 		guardExecUnverifiedAcknowledged, guardExecCertBinding, guardExecCertKeyMatchesCustody, guardExecCertOnce,
 		guardExecCurrentAtOpen, guardAppendAtLogGeneration, guardExecFreshGeneration, guardExecOneCeremony,
 		guardExecTakenNames, guardTailAckExact, guardExecFloorNotBehind, guardExecCertBeforeNotAfter, guardToolCountsLogs,
-		guardToolOwnSurveyMargin, guardExecResumeNeedsLogEvidence, guardExecApprovalBeforeCutoff}
+		guardToolOwnSurveyMargin, guardExecResumeNeedsLogEvidence, guardExecApprovalBeforeCutoff, guardGenAttestRateLimited,
+		guardGenAttestBackoff, guardGenAttestDoneAtGeneration, guardGenAttestExcludedStep, guardGenAttestBegun,
+		guardCeremonyRecordAtGeneration}
 }
