@@ -2704,29 +2704,39 @@ same, but it is not what bounds the file.) The drain also writes at most
 64 KiB a second per output (bursts of 256 KiB): bytes beyond that rate are
 read from the pipe, so the VMM never waits on them, and dropped, and a
 marker line `[virtrigaud: N bytes dropped over the output rate]` records how
-many once writing resumes. Nothing grows while the agent is down, and what
-the VMM's writes meet then depends on the agent's file descriptor store:
+many once writing resumes. Nothing grows while the agent is down.
 
-- With the store (the packaged unit sets `FileDescriptorStoreMax=512` and
-  `FileDescriptorStorePreserve=yes`), the agent keeps the read end of each
-  pipe in systemd's store when it launches the VMM, named
-  `<vm-uid>-serial` and `<vm-uid>-log`. The pipe then keeps a reader across
-  agent restarts and stops. While the agent is down, the VMM's output waits
-  in the pipe (its capacity is raised to 1 MiB where the host allows it);
-  once that is full, the VMM's writes block until the agent is back. At
-  start, the agent takes the descriptors systemd gives back
-  (`LISTEN_FDS`, `LISTEN_FDNAMES`) and drains each one into its file again,
-  but only when its name is a VM's serial or log pipe, it is the read end of
-  a pipe, and the VM has a record on this host. Any other descriptor is
-  closed and dropped from the store (`FDSTOREREMOVE=1`). Forgetting a VM
+The write ends the VMM gets are non-blocking (`O_NONBLOCK`, set by the agent
+before it hands them over, without ever putting them in blocking mode; the
+`vmm` helper accepts a non-blocking write-only pipe and starts the VMM
+without changing the flag). A serial write therefore never stalls the vCPU
+that makes it. Three cases:
+
+- **With the file descriptor store** (the packaged unit sets
+  `FileDescriptorStoreMax=512` and `FileDescriptorStorePreserve=yes`), the
+  agent keeps the read end of each pipe in systemd's store when it launches
+  the VMM, named `<vm-uid>-serial` and `<vm-uid>-log`. The pipe keeps a
+  reader across agent restarts and stops, and while the agent is down the
+  VMM's output waits in the pipe (its capacity is raised to 1 MiB where the
+  host allows it). At start, the agent takes the descriptors systemd gives
+  back (`LISTEN_FDS`, `LISTEN_FDNAMES`) and drains each one into its file
+  again, but only when its name is a VM's serial or log pipe, it is the read
+  end of a pipe, and the VM has a record on this host. Any other descriptor
+  is closed and dropped from the store (`FDSTOREREMOVE=1`). Forgetting a VM
   drops its two pipes from the store, a relaunch replaces them, and systemd
   drops a pipe by itself once its VMM has exited (the pipe hangs up).
-- Without the store (no notification socket, or a unit without
+- **A full pipe** (the agent down for longer than 1 MiB of output takes):
+  the VMM's writes fail with `EAGAIN` and never block. Cloud Hypervisor
+  v54.0 drops the byte of a failed serial write, so output past the
+  buffered 1 MiB is lost and the guest keeps running.
+- **Without the store** (no notification socket, or a unit without
   `FileDescriptorStoreMax=`), the read ends live only in the agent: when it
-  stops, a running VMM's serial and log writes fail with `EPIPE`, and what
-  the VMM writes until its next launch is lost. They do not block. Whether
-  Cloud Hypervisor keeps running after a failed serial or log write is not
-  verified here, which is why the store is the packaged default.
+  stops, the VMM's serial and log writes fail with `EPIPE`, never block, and
+  what the VMM writes until its next launch is lost.
+
+The flag belongs to the open file description the VMM holds, so a VMM could
+clear it; that only lets its own writes block on a full pipe, stalling
+itself and no one else.
 
 `FileDescriptorStorePreserve=` needs systemd 254 or later; an older systemd
 ignores it (with a warning) and keeps the store across restarts only, not

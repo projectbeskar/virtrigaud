@@ -452,3 +452,37 @@ func TestDrainDropMarker(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, strings.Repeat("a", 1000)+"\n[virtrigaud: 2000 bytes dropped over the output rate]\ntail\n", string(b))
 }
+
+// The VMM's write end is non-blocking: with the pipe full (nothing drains
+// it, as while the agent is down), a write fails with EAGAIN at once and
+// never blocks the writer.
+func TestOutputWriteEndNeverBlocks(t *testing.T) {
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	require.NoError(t, pipeWriteEnd(w))
+	raw, err := w.SyscallConn()
+	require.NoError(t, err)
+	var fd int
+	require.NoError(t, raw.Control(func(u uintptr) { fd = int(u) }))
+	fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	require.NoError(t, err)
+	require.NotZero(t, fl&unix.O_NONBLOCK, "the VMM's write end is non-blocking")
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 64<<10)
+		for i := 0; i < 1024; i++ { // far more than any pipe holds
+			if _, err := unix.Write(fd, buf); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, unix.EAGAIN, "a full pipe fails the write")
+	case <-time.After(5 * time.Second):
+		t.Fatal("a write to a full pipe blocked")
+	}
+}

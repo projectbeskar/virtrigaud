@@ -135,12 +135,42 @@ func startOutput(dir, name string, lim outputLimits, keep func(*os.File)) (*os.F
 		_ = out.Close()
 		return nil, fmt.Errorf("cloudhypervisor: the %s pipe: %w", name, err)
 	}
-	_, _ = unix.FcntlInt(w.Fd(), unix.F_SETPIPE_SZ, pipeCapacity)
+	// The VMM's write end is non-blocking: when the pipe is full (no agent
+	// drains it), its writes fail with EAGAIN instead of stalling the vCPU
+	// that writes; the VMM drops the byte. Its descriptor is set through
+	// its raw number: (*os.File).Fd would make it blocking.
+	if err := pipeWriteEnd(w); err != nil {
+		_ = r.Close()
+		_ = w.Close()
+		_ = out.Close()
+		return nil, fmt.Errorf("cloudhypervisor: the %s pipe: %w", name, err)
+	}
 	if keep != nil {
 		keep(r)
 	}
 	go drainOutput(r, out, lim)
 	return w, nil
+}
+
+// pipeWriteEnd raises the capacity of the pipe of w to pipeCapacity where
+// the host allows it and makes w non-blocking, without (*os.File).Fd.
+func pipeWriteEnd(w *os.File) error {
+	rc, err := w.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var serr error
+	if err := rc.Control(func(fd uintptr) {
+		_, _ = unix.FcntlInt(fd, unix.F_SETPIPE_SZ, pipeCapacity)
+		if !guard.Off(guard.CHOutputNonblocking) {
+			serr = unix.SetNonblock(int(fd), true) // #nosec G115 -- a descriptor number
+		} else {
+			serr = unix.SetNonblock(int(fd), false) // #nosec G115 -- a descriptor number
+		}
+	}); err != nil {
+		return err
+	}
+	return serr
 }
 
 // pipeCapacity is the capacity asked for an output pipe (the unprivileged

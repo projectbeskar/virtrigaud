@@ -121,10 +121,19 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 	if s.Serial == nil || s.Log == nil {
 		return ch.Process{}, errors.New("fake: no serial or log pipe")
 	}
-	// Like the helper: the serial output and the log must be pipes, never files.
+	// Like the helper: the serial output and the log must be pipes, never
+	// files; and non-blocking write ends, so that a full pipe never stalls
+	// the VMM.
 	for _, f := range []*os.File{s.Serial, s.Log} {
 		if fi, err := f.Stat(); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
 			return ch.Process{}, errors.New("fake: the serial output or the log is not a pipe")
+		}
+		raw, err := rawFD(f)
+		if err != nil {
+			return ch.Process{}, err
+		}
+		if fl, err := unix.FcntlInt(uintptr(raw), unix.F_GETFL, 0); err != nil || fl&unix.O_NONBLOCK == 0 {
+			return ch.Process{}, errors.New("fake: the serial output or the log is a blocking write end")
 		}
 	}
 	serial, err := dupFile(s.Serial)
@@ -153,8 +162,26 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 	return ch.Process{PID: p.pid, StartTime: uint64(p.pid) * 7}, nil
 }
 
+// rawFD reads f's descriptor number without (*os.File).Fd, which would make
+// a non-blocking descriptor blocking.
+func rawFD(f *os.File) (int, error) {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return -1, err
+	}
+	fd := -1
+	if err := rc.Control(func(u uintptr) { fd = int(u) }); err != nil {
+		return -1, err
+	}
+	return fd, nil
+}
+
 func dupFile(f *os.File) (*os.File, error) {
-	fd, err := unix.Dup(int(f.Fd()))
+	raw, err := rawFD(f)
+	if err != nil {
+		return nil, err
+	}
+	fd, err := unix.Dup(raw)
 	if err != nil {
 		return nil, err
 	}

@@ -1453,3 +1453,32 @@ func TestProcGone(t *testing.T) {
 		}
 	}
 }
+
+// TestVMSpawnKeepsStdioNonblock: non-blocking serial and log write ends
+// (what the agent hands over) are accepted, and are still non-blocking once
+// the VMM is started: the helper's start never puts them in blocking mode
+// (the fake launcher, like the process start, reads each file's
+// descriptor).
+func TestVMSpawnKeepsStdioNonblock(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	fds := h.vmFDs()
+	for _, fd := range fds[:stdioFDs] {
+		if err := unix.SetNonblock(fd, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := fdShape(fd, profile.FDPipe, profile.AccessWrite); err != nil {
+			t.Fatalf("a non-blocking write-only pipe refused: %v", err)
+		}
+	}
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	for i, fd := range fds[:stdioFDs] {
+		fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+		if err != nil || fl&unix.O_NONBLOCK == 0 {
+			t.Fatalf("standard stream %d is blocking after the start (%v)", i+1, err)
+		}
+	}
+}

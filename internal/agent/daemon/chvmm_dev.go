@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
@@ -161,11 +162,22 @@ func (v *chVMM) Spawn(ctx context.Context, s chexec.VMSpawn) (chexec.Process, er
 	if err := v.poolAllowed(dfd); err != nil && !guard.Off(guard.CHSpawnPoolGated) {
 		return chexec.Process{}, fmt.Errorf("cloudhypervisor VMM: %w", err)
 	}
+	// The serial and log write ends are non-blocking (the executor made
+	// them so): their numbers are read without (*os.File).Fd, which would
+	// put them in blocking mode.
+	serial, err := rawFD(s.Serial)
+	if err != nil {
+		return chexec.Process{}, fmt.Errorf("cloudhypervisor VMM: the serial pipe: %w", err)
+	}
+	vlog, err := rawFD(s.Log)
+	if err != nil {
+		return chexec.Process{}, fmt.Errorf("cloudhypervisor VMM: the log pipe: %w", err)
+	}
 	st, err := v.h.Spawn(ctx, client.SpawnRequest{
 		Op: s.OpID, VM: s.VMUID, VMUID: s.UnixUID, Gen: gen,
 		Profile: pb.Profile_PROFILE_CLOUD_HYPERVISOR, ProfileVersion: v.version,
 		Params: []client.SpawnParam{{Slot: chParamVCPUs, Number: uint64(s.VCPUs)}, {Slot: chParamMemoryMiB, Number: s.MemoryMiB}},
-		Stdout: int(s.Serial.Fd()), Stderr: int(s.Log.Fd()), // #nosec G115 -- open descriptors
+		Stdout: serial, Stderr: vlog,
 		Files: []int{int(s.APIListener.Fd()), dfd}, // #nosec G115 -- open descriptors
 	})
 	if err != nil {
@@ -177,6 +189,21 @@ func (v *chVMM) Spawn(ctx context.Context, s chexec.VMSpawn) (chexec.Process, er
 		_ = unix.Close(st.PidFD)
 	}
 	return chexec.Process{PID: st.PID, StartTime: st.StartTime}, nil
+}
+
+// rawFD returns f's descriptor number without changing its mode ((*os.File).Fd
+// would make a non-blocking descriptor blocking). It stays valid while f is
+// open.
+func rawFD(f *os.File) (int, error) {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return -1, err
+	}
+	fd := -1
+	if err := rc.Control(func(u uintptr) { fd = int(u) }); err != nil { // #nosec G115 -- a descriptor number
+		return -1, err
+	}
+	return fd, nil
 }
 
 // poolAllowed checks that the binding directory dfd is on the pool's mount

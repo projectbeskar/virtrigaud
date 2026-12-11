@@ -83,13 +83,15 @@ type VMSpawn struct {
 	// Serial is the write end of a pipe the agent drains into its bounded
 	// serial file: the VMM's standard output, where the guest's serial port
 	// goes (serial mode "Tty"). Never a file: a VMM must not be able to fill
-	// a file system. The implementation passes the descriptor and must not
-	// keep it open after Spawn.
+	// a file system. It is non-blocking, so that a full pipe fails the
+	// VMM's write (EAGAIN) instead of stalling its vCPU: the
+	// implementation passes the descriptor without (*os.File).Fd, which
+	// would make it blocking, and must not keep it open after Spawn.
 	Serial *os.File
 	// Log is the write end of another pipe the agent drains into its
 	// bounded VMM log file: the process's standard error. Never a file,
-	// like Serial. The implementation passes the descriptor and must not
-	// keep it open after Spawn.
+	// and non-blocking, like Serial. The implementation passes the
+	// descriptor and must not keep it open after Spawn.
 	Log *os.File
 }
 
