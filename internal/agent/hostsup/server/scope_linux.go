@@ -645,6 +645,15 @@ func (b *scopeBackend) completeLayout(sd cgroupfs.Dir, repair bool) (bool, error
 		if err != nil {
 			return false, err
 		}
+		// A scope made before the helpers set a cgroup's mode explicitly
+		// has these 0700 (the helpers' umask): the agent, which reads its
+		// leaves' cgroup.events itself, could not reach them.
+		okMode, err := sd.RepairMode(d.name, repair)
+		if err != nil {
+			_ = c.Close()
+			return false, err
+		}
+		complete = complete && okMode
 		ok, err := ensureControllers(c, d.ctrls, repair)
 		if err == nil {
 			var okMax bool
