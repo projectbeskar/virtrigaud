@@ -589,6 +589,30 @@ const (
 	// the generations the record names, never by reading its generation as
 	// an incarnation.
 	CeremonyPositionGeneration Name = "ceremony-position-generation"
+	// AdminPrecondition: an administrative grant naming another operation
+	// store than this one is refused (PRECONDITION_FAILED).
+	AdminPrecondition Name = "admin-precondition"
+	// AdminGeneration: an administrative grant passes the minimum
+	// generation and its jump bound.
+	AdminGeneration Name = "admin-generation"
+	// AdminEpochFloor: an administrative grant whose epoch is below the
+	// activated one (a deposed manager term) is refused STALE_EPOCH.
+	AdminEpochFloor Name = "admin-epoch-floor"
+	// AdminReplay: an administrative grant of a request the enrolment
+	// executed already is refused REQUEST_CONSUMED.
+	AdminReplay Name = "admin-replay"
+	// AdminConsumed: an applied administrative grant's request is
+	// journalled in the same commit.
+	AdminConsumed Name = "admin-consumed"
+	// JumpApprovalAboveHW: a jump approval at or below the activated epoch
+	// (never usable) is refused.
+	JumpApprovalAboveHW Name = "jump-approval-above-hw"
+	// JumpApprovalExact: a held jump approval lifts the activation jump
+	// bound only for exactly its epoch.
+	JumpApprovalExact Name = "jump-approval-exact"
+	// JumpApprovalOnce: an activation that raises the activated epoch to or
+	// past a held jump approval's epoch clears it.
+	JumpApprovalOnce Name = "jump-approval-once"
 	// CeremonyPositionUnjudged: a host position below every incarnation a
 	// restore record names (the host was offline across an earlier
 	// ceremony) refuses the record instead of being accepted unjudged.
@@ -1722,6 +1746,7 @@ func All() []Name {
 		StoragePutOpOwnerMatch,
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, CeremonyGenerationBound, CeremonyEpochBound, CeremonyReplay, CeremonyConsumed, CeremonyHostPosition, CeremonyPositionGeneration,
+		AdminPrecondition, AdminGeneration, AdminEpochFloor, AdminReplay, AdminConsumed, JumpApprovalAboveHW, JumpApprovalExact, JumpApprovalOnce,
 		CeremonyPositionUnjudged, CeremonyTailAfterSeq,
 		GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,

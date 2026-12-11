@@ -69,6 +69,10 @@ const (
 	// the one the store holds: the store lost an activation it had
 	// acknowledged (development builds only).
 	LostHWRegressed LostReason = "hw_regressed"
+	// LostAdminQuarantine: under host-scoped fencing, an approved recovery
+	// request quarantined the store through a verified administrative grant
+	// naming it (development builds only).
+	LostAdminQuarantine LostReason = "admin_quarantine"
 )
 
 // LedgerReasons are the lost reasons the host ledger protocol records (an
@@ -77,7 +81,7 @@ const (
 // a manager only in answers to requests that ask for the ledger protocol;
 // any other answer reports them as LostRolledBack.
 var LedgerReasons = []LostReason{LostLedgerStoreMismatch, LostLedgerAhead, LostLedgerMismatch, LostLedgerUnverifiable,
-	LostUnknownOpTrace, LostHWRegressed}
+	LostUnknownOpTrace, LostHWRegressed, LostAdminQuarantine}
 
 // IsLedgerReason reports whether r is one of LedgerReasons.
 func IsLedgerReason(r LostReason) bool {
@@ -108,6 +112,8 @@ var reasonCodes = map[LostReason]uint16{
 	LostUnknownOpTrace: 12,
 	// Code 13: under host-scoped fencing, an activated epoch was lost.
 	LostHWRegressed: 13,
+	// Code 14: under host-scoped fencing, an approved quarantine.
+	LostAdminQuarantine: 14,
 }
 
 // code returns the reason's anchor-record code (0 for none).

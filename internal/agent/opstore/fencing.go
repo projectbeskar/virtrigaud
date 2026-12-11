@@ -227,6 +227,9 @@ type FencingState struct {
 	// AppliedCeremonyDigest is the digest of the last ceremony record an
 	// attestation or activation applied (nil when none).
 	AppliedCeremonyDigest []byte
+	// JumpApproval is the epoch a held jump approval lets one activation
+	// raise the activated epoch to beyond the jump bound (nil when none).
+	JumpApproval *Epoch
 }
 
 // fencingStateOf converts a stored record.
@@ -245,6 +248,10 @@ func fencingStateOf(m *pb.FencingState) FencingState {
 	}
 	if p := m.GetEalPosition(); p != nil {
 		st.EALPosition = &EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}
+	}
+	if a := m.GetJumpApproval(); a != nil {
+		e := epochOf(a.GetEpoch())
+		st.JumpApproval = &e
 	}
 	return st
 }
@@ -466,8 +473,9 @@ func (g AuthorityGrant) validate() error {
 // f, in the order of the version 3 rules: the minimum generation and its
 // jump, the authority log position, then the epoch (below the activated one
 // STALE_EPOCH; equal, nothing to raise; above it by more than
-// ActivationJumpBound JUMP_TOO_LARGE). raise reports whether g raises the
-// activated epoch. Nothing is changed.
+// ActivationJumpBound JUMP_TOO_LARGE, unless a verified ceremony record or
+// a held jump approval for exactly that epoch allows it). raise reports
+// whether g raises the activated epoch. Nothing is changed.
 func activationVerdict(f *pb.FencingState, g AuthorityGrant) (raise bool, err error) {
 	if err := checkGenerationWith(f, g.Generation, g.Ceremony); err != nil {
 		return false, err
@@ -492,7 +500,7 @@ func activationVerdict(f *pb.FencingState, g AuthorityGrant) (raise bool, err er
 		return false, nil
 	}
 	if g.Epoch.Counter > hw.Counter && g.Epoch.Counter-hw.Counter > ActivationJumpBound && !guard.Off(guard.ActivateJumpBound) &&
-		!ceremonyEpochAllowed(g) {
+		!ceremonyEpochAllowed(g) && !jumpApproved(f, g.Epoch) {
 		return false, fencingRefused(ReasonJumpTooLarge)
 	}
 	return true, nil
@@ -602,13 +610,16 @@ func checkCeremonyReplay(f *pb.FencingState, c *grantverify.CeremonyRecord) erro
 
 // applyActivation returns the fencing state after the accepted authority
 // grant g (raise from activationVerdict), and whether anything changed: the
-// activated epoch and its grant when g raises it, the minimum generation,
+// activated epoch and its grant when g raises it (a jump approval at or
+// below the new epoch is cleared: used, or never usable), the minimum
+// generation,
 // and the authority log position and its grant when g's is higher.
 func applyActivation(f *pb.FencingState, g AuthorityGrant, raise bool) (*pb.FencingState, bool) {
 	next := cloneFencing(f)
 	changed := false
 	if raise {
 		next.Hw, next.HwGrant = pbEpoch(g.Epoch), bytes.Clone(g.Grant)
+		clearUsedJumpApproval(next, g.Epoch)
 		changed = true
 	}
 	if g.Generation > next.GetMinGeneration() {

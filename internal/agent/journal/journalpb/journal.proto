@@ -818,4 +818,20 @@ message FencingState {
   // Its request uid is in consumed_request_uids: a record of that request
   // with another digest is refused as a replay.
   bytes applied_ceremony_digest = 11;
+  // jump_approval is the one activation beyond the activation jump bound an
+  // approved jump approval allows; unset when none is pending. It is
+  // cleared by the activation that uses it, or by any activation that
+  // raises hw to or past its epoch.
+  JumpApproval jump_approval = 12;
+}
+
+// JumpApproval is an approved jump approval a host in fencing mode holds
+// until an activation uses it.
+message JumpApproval {
+  // epoch is the one epoch an activation may raise hw to beyond the jump
+  // bound.
+  Epoch epoch = 1;
+  // request_uid is the approved request that allowed it; it is in
+  // consumed_request_uids.
+  string request_uid = 2;
 }
