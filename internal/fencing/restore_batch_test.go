@@ -89,6 +89,10 @@ func TestBatch_OpenBlocksMintingAndCloseReenables(t *testing.T) {
 	uid := string(f.provider.UID)
 	f.custody.certify(2)
 	b := testBatch(2, "req-a", "req-b")
+	for _, u := range b.RequestUIDs {
+		_, err := f.auth.ConsumeRequest(ctx, uid, testConsumed(u))
+		require.NoError(t, err)
+	}
 
 	require.NoError(t, f.auth.CheckGrantGeneration(2))
 	open, err := f.auth.OpenGenerationBatch(ctx, uid, b)

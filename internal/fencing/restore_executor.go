@@ -415,13 +415,13 @@ func (x *RestoreExecutor) Run(ctx context.Context, r *RecoveryReconciler, fr *in
 // when it can); final when it never can.
 func (x *RestoreExecutor) preconditions(ctx context.Context, r *RecoveryReconciler, w *restoreWorld,
 	fr *infrav1alpha1.FencingRecoveryRequest) (string, bool) {
+	if b, ok := w.openBatch(); ok && !mutationOff(guardRestoreNoOpenBatch) {
+		return fmt.Sprintf("generation batch %d (%s) is open; one ceremony runs at a time", b.Generation, b.Cause), false
+	}
 	if other, err := x.otherCeremony(ctx, r, w); err != nil {
 		return err.Error(), false
 	} else if other != "" && !mutationOff(guardExecOneCeremony) {
 		return "the restore ceremony of request " + other + " is in progress; one ceremony runs at a time", false
-	}
-	if b, ok := w.openBatch(); ok && !mutationOff(guardRestoreNoOpenBatch) {
-		return fmt.Sprintf("generation batch %d (%s) is open; one ceremony runs at a time", b.Generation, b.Cause), false
 	}
 	for _, p := range w.others {
 		if why := x.otherHealthy(w, p); why != "" && !mutationOff(guardExecOthersHealthy) {

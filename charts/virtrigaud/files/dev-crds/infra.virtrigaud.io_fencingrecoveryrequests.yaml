@@ -464,6 +464,9 @@ spec:
                     - AuthorityMoved
                     - GrantKeyDelegated
                     - MarkersGated
+                    - BatchOpened
+                    - ResetsRecorded
+                    - BatchClosed
                     type: string
                 type: object
               generation:

@@ -160,6 +160,10 @@ type RecoveryReconciler struct {
 	// (quarantine, fence, jump_approval, reenrol; without it such a request
 	// stays Approved until it expires).
 	HostActions *HostActionExecutor
+	// Reset, when set, carries out approved clock_floor_reset requests in
+	// generation batches (without it such a request stays Approved until it
+	// expires).
+	Reset *ResetExecutor
 
 	impersonation impersonationCache
 }
@@ -214,6 +218,11 @@ func (r *RecoveryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return err
 		}
 	}
+	if r.Reset != nil {
+		if err := r.Reset.check(); err != nil {
+			return err
+		}
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("fencingrecoveryrequest").
 		For(&infrav1alpha1.FencingRecoveryRequest{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -257,6 +266,8 @@ func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		ev = r.Restore.Run(ctx, r, fr)
 	case r.HostActions != nil && HostAction(fr.Spec.Action):
 		ev = r.HostActions.Run(ctx, r, fr)
+	case r.Reset != nil && fr.Spec.Action == infrav1alpha1.ActionClockFloorReset:
+		ev = r.Reset.Run(ctx, r, fr)
 	default:
 		ev = r.Evaluate(ctx, fr)
 	}

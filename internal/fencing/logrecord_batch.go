@@ -407,17 +407,24 @@ func checkCloseAppend(recs []LogRecord, open *GenerationBatchOpen, rec LogRecord
 		return fmt.Errorf("%w: a close of generation batch %d, which is not open", errBatchRefused, c.Generation)
 	}
 	reached := false
-	reset := map[string]bool{}
+	reset, consumed := map[string]bool{}, map[string]bool{}
 	seenOpen := false
 	for _, r := range recs {
-		if r.Kind == LogRecordGenerationBatchOpen && r.BatchOpen != nil && r.BatchOpen.Equal(*open) {
+		switch {
+		case r.Kind == LogRecordGenerationBatchOpen && r.BatchOpen != nil && r.BatchOpen.Equal(*open):
 			seenOpen = true
+		case r.Kind == LogRecordCheckpoint && r.Checkpoint != nil:
+			seenOpen = seenOpen || (r.Checkpoint.OpenBatch != nil && r.Checkpoint.OpenBatch.Equal(*open))
+			for _, u := range r.Checkpoint.ConsumedRequests {
+				consumed[u] = true
+			}
+		case r.Kind == LogRecordRequestConsumed && r.Consumed != nil:
+			consumed[r.Consumed.RequestUID] = true
+		case seenOpen && r.Kind == LogRecordClockFloorReset && r.Reset != nil:
+			reset[r.Reset.Request.RequestUID] = true
 		}
 		if r.Generation >= open.Generation {
 			reached = true
-		}
-		if seenOpen && r.Kind == LogRecordClockFloorReset && r.Reset != nil {
-			reset[r.Reset.Request.RequestUID] = true
 		}
 	}
 	if mutationOff(guardBatchCloseMatches) {
@@ -433,8 +440,11 @@ func checkCloseAppend(recs []LogRecord, open *GenerationBatchOpen, rec LogRecord
 	if !reached {
 		return fmt.Errorf("%w: generation batch %d is closed before its generation advance", errBatchRefused, open.Generation)
 	}
+	// A request is consumed in the logs of the Providers it covers, and its
+	// reset record lies in its host's Provider's log: a log that consumed
+	// it closes the batch naming it only after that record.
 	for _, u := range c.RequestUIDs {
-		if !open.Has(u) || (open.Cause == CauseClockFloorReset && !reset[u]) {
+		if !open.Has(u) || (open.Cause == CauseClockFloorReset && consumed[u] && !reset[u]) {
 			return fmt.Errorf("%w: generation batch %d's close names request %s, which it did not carry out", errBatchRefused,
 				open.Generation, u)
 		}

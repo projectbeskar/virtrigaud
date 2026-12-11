@@ -87,9 +87,6 @@ const (
 	// guardResetAbandonOnFailure: a batch whose certification fails or
 	// whose lead expires is abandoned (closed) in every log.
 	guardResetAbandonOnFailure mutationGuard = "fencing-reset-abandon-on-failure"
-	// guardResetCloseEveryLog: the authority moves only once every log
-	// closes the batch.
-	guardResetCloseEveryLog mutationGuard = "fencing-reset-close-every-log"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -99,5 +96,5 @@ func batchMutationGuards() []mutationGuard {
 		guardResetFloorBelow, guardResetGenerationFloor, guardRestoreNoOpenBatch,
 		guardResetOneBatch, guardResetNoRestore, guardResetOthersHealthy, guardResetHostOfProvider, guardResetObservedFloor,
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
-		guardResetAbandonOnFailure, guardResetCloseEveryLog}
+		guardResetAbandonOnFailure}
 }
