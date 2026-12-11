@@ -327,7 +327,7 @@ func (w *Watcher) Check(ctx context.Context) State {
 // the directory present with the inode the helper last confirmed, in the
 // same boot, that confirmation no older than ReadbackGrace, and the
 // helper's error neither missing nor a conflict (the caller's branch) nor
-// any other refusal (transient: an unreadable status or no answer at all).
+// any other refusal (transient: see transient).
 func (w *Watcher) hold(boot [16]byte, ds dirSignal, ino uint64, herr error) (State, bool) {
 	if w.o.ReadbackGrace <= 0 || ds != dirPresent || !transient(herr) {
 		return State{}, false
@@ -402,6 +402,7 @@ func (w *Watcher) note(s State) {
 	case s.Held && !prevHeld:
 		w.o.Log.Info("VM scope read-back slow; keeping the verified scope", "cgroup_id", s.Identity.CgroupID, "cause", errString(s.Err))
 	case s.Held:
+		// The episode was logged when it started.
 	case verified && prevHeld:
 		w.o.Log.Info("VM scope read back again")
 	case verified && changed && n == 0 && w.wasUnverified():
