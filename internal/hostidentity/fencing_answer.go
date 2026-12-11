@@ -71,9 +71,6 @@ func checkFencingAnswer(body proto.Message, rec Record, exp AnswerExpectation) e
 		}
 		st, ctx = b.GetFencing(), b.GetContext()
 	case *providerv1.ChallengeAnswer:
-		if b.GetPurpose() == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET && !mutationOff(guardAnswerResetPurpose) {
-			return refuse("the challenge answer names a purpose that is not implemented")
-		}
 		st, ctx = b.GetFencing(), b.GetContext()
 	case *providerv1.AuthorityAnswer:
 		if b.GetContext().GetFencingVersionEcho() != 0 {
@@ -99,8 +96,9 @@ func checkFencingAnswer(body proto.Message, rec Record, exp AnswerExpectation) e
 		return refuse("fencing state version %d for requested %d", st.GetVersion(), st.GetRequestedVersion())
 	case (st.GetEalPosition() == nil) != (len(st.GetEalGrant()) == 0):
 		return refuse("an authority log position without its grant, or the reverse")
-	case st.GetClockProbation() || len(st.GetAppliedCeremonyDigest()) != 0:
-		return refuse("clock probation or an applied ceremony in a fencing state; neither is implemented")
+	case len(st.GetAppliedCeremonyDigest()) != 0 && len(st.GetAppliedCeremonyDigest()) != grantverify.CeremonyRecordDigestLen &&
+		!mutationOff(guardAnswerCeremonyDigest):
+		return refuse("an applied ceremony digest of %d bytes", len(st.GetAppliedCeremonyDigest()))
 	}
 	if err := checkClockAlarms(st.GetClockAlarms()); err != nil {
 		return err

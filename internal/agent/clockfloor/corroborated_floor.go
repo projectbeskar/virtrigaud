@@ -315,6 +315,9 @@ const (
 	// CorroborationSourceUnavailable: the challenge's raw clock reading
 	// failed (AlarmSourceUnavailable).
 	CorroborationSourceUnavailable Corroboration = "source_unavailable"
+	// CorroborationReset: a clock-floor reset (BeginReset) set the floor
+	// to the reset floor.
+	CorroborationReset Corroboration = "reset"
 )
 
 // CatchUpResult describes a catch-up plan.
@@ -337,6 +340,9 @@ type CatchUpResult struct {
 	// been caught up by a corroboration (a floor carried over from the
 	// own-clock rules that this catch-up did not corroborate).
 	Uncorroborated bool
+	// Before is the effective floor before the plan (a reset's floor
+	// before; zero when not set).
+	Before time.Time
 }
 
 // CatchUpPlan is a catch-up computed and not applied. Exactly one of Commit,
@@ -345,6 +351,9 @@ type CatchUpResult struct {
 type CatchUpPlan struct {
 	f    *Floor
 	next State
+	// reset marks a clock-floor reset (BeginReset): the only plan that may
+	// lower the floor.
+	reset bool
 	// baseSeq is the catch-up sequence of the state the plan started from.
 	baseSeq uint64
 	raw     time.Duration
@@ -474,6 +483,54 @@ func (p *CatchUpPlan) Result() CatchUpResult { return p.res }
 // Corroborated reports whether the corroboration was fresh and agreeing.
 func (p *CatchUpPlan) Corroborated() bool { return p.res.Outcome == Corroborated }
 
+// BeginReset computes the clock-floor reset of an applied RESET grant to
+// resetFloor, without applying it (the RESET grant's caller has verified it
+// and checked resetFloor against the wall clock): the uptime earned since
+// the last tick is first credited to the catch-up budget, then the floor is
+// anchored at resetFloor (whole milliseconds) at the raw clock now, set and
+// corroborated; the alarms stay (a reset clears nothing). The plan's Merge
+// may lower the stored floor, which no other plan does. It fails as
+// BeginCatchUp does.
+func (f *Floor) BeginReset(resetFloor time.Time) (*CatchUpPlan, error) {
+	if !f.cfg.Corroborated {
+		return nil, ErrNotCorroborated
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.failed != nil:
+		return nil, fmt.Errorf("%w: %w", ErrFloorFailed, f.failed)
+	case f.catching:
+		return nil, ErrCatchUpBusy
+	}
+	raw, wall, ok := f.readCorroboratedLocked()
+	if !ok {
+		return nil, fmt.Errorf("%w: %w", ErrFloorFailed, f.failed)
+	}
+	if !inRange(resetFloor) {
+		return nil, fmt.Errorf("reset the clock floor: %w", ErrClockOutOfRange)
+	}
+	next := f.cur
+	res := CatchUpResult{Outcome: CorroborationReset, WasSet: next.Set, Before: next.effective(raw)}
+	if next.Set {
+		if !guard.Off(guard.ClockResetCreditsUptime) {
+			next.Budget = next.budget(raw)
+		}
+		next.RefillRaw = raw
+	} else {
+		next.Budget, next.RefillRaw = 0, raw
+	}
+	rf := truncMs(resetFloor)
+	next.Set, next.Uncorroborated = true, false
+	next.Floor, next.AnchorFloor, next.AnchorRaw, next.AnchorWall = rf, rf, raw, wall
+	res.Set, res.Floor, res.Alarms = true, rf, next.Alarms
+	if lag := wall.Sub(rf); lag > 0 {
+		res.Lag = lag
+	}
+	f.catching = true
+	return &CatchUpPlan{f: f, next: next, reset: true, baseSeq: f.cur.Seq, raw: raw, res: res}, nil
+}
+
 // ErrSeqExhausted is returned by CatchUpPlan.Merge when the catch-up
 // sequence is at its largest value and cannot be raised.
 var ErrSeqExhausted = errors.New("clock floor catch-up sequence exhausted")
@@ -502,7 +559,7 @@ func (p *CatchUpPlan) Merge(stored []byte) ([]byte, error) {
 		if err := old.UnmarshalBinary(stored); err != nil {
 			return nil, fmt.Errorf("stored clock floor: %w", err)
 		}
-		if !guard.Off(guard.ClockMergeNeverLower) {
+		if !guard.Off(guard.ClockMergeNeverLower) && !p.reset {
 			if old.Floor.After(p.next.Floor) && p.next.Set {
 				p.next.Floor = old.Floor
 			}

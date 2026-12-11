@@ -97,7 +97,8 @@ var AuthorityReasons = []string{"grant_invalid", AuthorityReasonStaleAttestation
 // in fencing mode (development builds); they equal the set such an agent
 // signs.
 var FencingAuthorityReasons = []string{"STALE_EPOCH", "STALE_ISSUED", "EPOCH_NOT_ACTIVATED", "JUMP_TOO_LARGE", "EAL_BEHIND",
-	"HW_REGRESSED", AuthorityReasonClockUncorroborated, "REQUEST_CONSUMED", "REQUEST_JOURNAL_FULL", "PRECONDITION_FAILED", "SITE_RESTORED"}
+	"HW_REGRESSED", AuthorityReasonClockUncorroborated, "REQUEST_CONSUMED", "REQUEST_JOURNAL_FULL", "PRECONDITION_FAILED", "SITE_RESTORED",
+	"CLOCK_PROBATION"}
 
 // AuthorityReasonClockUncorroborated is the fencing reason of an attestation
 // that would leave the host's clock floor uncorroborated, or of a time

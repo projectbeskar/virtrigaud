@@ -123,6 +123,9 @@ func (s *Server) verifier() (*grantverify.Verifier, error) {
 		// version only; a host enrolled in fencing mode (development
 		// builds) grant version 3 only.
 		GrantVersion: answer.GrantVersionFor(c.Identity.Record),
+		// A chain carrying a key of a reset issuer the enrolment pinned is
+		// never an ordinary grant's.
+		ResetPins: s.resetPins(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("grant verifier: %w", err)
@@ -464,10 +467,27 @@ func admissionRefusal(r opstore.Refusal) error {
 	case opstore.RefusalStaleAttestation:
 		return refusalWith(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, "the grant names another attestation session "+
 			"than this host's current one: the operation was not performed", map[string]string{MetadataCause: CauseStaleAttestation})
+	case opstore.RefusalClockProbation:
+		return refusal(codes.FailedPrecondition, opstore.ReasonClockProbation, "the host is in clock probation after a clock-floor "+
+			"reset: nothing was decided for the op_id; it takes operations again once an independent time source corroborates "+
+			"its clock")
 	case opstore.RefusalStoreFull:
 		return refusal(codes.ResourceExhausted, ReasonStoreFull, "the host's operation store is full: the operation was not "+
 			"performed and new operations are refused; re-keying the Host (a new enrolment) reclaims the space once its "+
 			"predecessor's freeze is confirmed")
 	}
 	return status.Error(codes.Internal, "the operation was not admitted")
+}
+
+// resetPins are the reset issuer pins of the active fencing-mode enrolment
+// (none without one).
+func (s *Server) resetPins() []grantverify.ClockPin {
+	if s.opts.Authority == nil {
+		return nil
+	}
+	pins, _, ok, err := s.opts.Authority.ClockPins(context.Background())
+	if err != nil || !ok {
+		return nil
+	}
+	return pins
 }

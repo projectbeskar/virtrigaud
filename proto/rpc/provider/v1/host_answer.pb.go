@@ -885,8 +885,12 @@ const (
 	// that names it.
 	ChallengePurpose_CHALLENGE_PURPOSE_TIME ChallengePurpose = 3
 	// CHALLENGE_PURPOSE_RESET: a clock-floor reset challenge, named by the
-	// administrative grant of a reset ceremony. Reserved for host-scoped
-	// fencing; not yet implemented, as CHALLENGE_PURPOSE_TIME.
+	// administrative grant of a reset ceremony (single_use_nonce of a grant
+	// whose action is clock_floor_reset). Host-scoped fencing (development
+	// builds): a host in fencing mode issues one whether or not it is
+	// attested (a host whose clock floor lies ahead cannot be), and its
+	// answer carries the clock floor the grant's precondition must name;
+	// every other host refuses the purpose.
 	ChallengePurpose_CHALLENGE_PURPOSE_RESET ChallengePurpose = 4
 )
 

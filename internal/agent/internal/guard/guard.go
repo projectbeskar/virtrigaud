@@ -1754,6 +1754,54 @@ const (
 	CHPrepareReleasesOwnClaim Name = "ch-prepare-releases-own-claim"
 )
 
+// The guards of the clock-floor reset at the host (development builds).
+const (
+	// ResetPinsAtEnrolment: a fencing-mode enrolment keeps the reset issuer
+	// and time source pins it took when it started, and an enrolment that
+	// took no reset pin is never reset.
+	ResetPinsAtEnrolment Name = "reset-pins-at-enrolment"
+	// ResetAlreadyApplied: a reset record the enrolment journalled is
+	// answered as applied and never applied again.
+	ResetAlreadyApplied Name = "reset-already-applied"
+	// ResetGenerationBump: a reset's generation floor is at least the
+	// minimum generation, and its batch generation at most
+	// GenerationJumpBound above it.
+	ResetGenerationBump Name = "reset-generation-bump"
+	// ResetReplay: a reset of a request the enrolment executed is refused.
+	ResetReplay Name = "reset-replay"
+	// ResetIndependentTimePin: a reset whose time sources leave no other
+	// current time pin is refused.
+	ResetIndependentTimePin Name = "reset-independent-time-pin"
+	// ResetEntersProbation: an applied reset puts the host in clock
+	// probation naming its time sources.
+	ResetEntersProbation Name = "reset-enters-probation"
+	// ProbationRefusesGrants: in clock probation every grant but an
+	// attestation, an activation, a time synchronisation, a quarantine and
+	// a reset is refused.
+	ProbationRefusesGrants Name = "probation-refuses-grants"
+	// ProbationEndsOnProof: probation ends only on a time proof from a
+	// current pinned source other than the reset's.
+	ProbationEndsOnProof Name = "probation-ends-on-proof"
+	// ResetChallengeFresh: a RESET grant names an outstanding RESET
+	// challenge of this agent, which it uses.
+	ResetChallengeFresh Name = "reset-challenge-fresh"
+	// ResetPreconditionFloor: a RESET grant's precondition floor is the
+	// floor the host reported with its challenge.
+	ResetPreconditionFloor Name = "reset-precondition-floor"
+	// ResetFloorAhead: a reset is applied only to a floor ahead of the
+	// wall clock by more than the corroboration bound.
+	ResetFloorAhead Name = "reset-floor-ahead"
+	// ResetFloorNearWall: the reset floor lies within the corroboration
+	// bound below the host's wall clock, never above it.
+	ResetFloorNearWall Name = "reset-floor-near-wall"
+	// TimeProofAgrees: a time proof agrees with the host's wall clock and
+	// its floor after the catch-up, within the bound and its radius.
+	TimeProofAgrees Name = "time-proof-agrees"
+	// ClockResetCreditsUptime: a reset credits the uptime earned since the
+	// last tick to the catch-up budget before it moves the refill point.
+	ClockResetCreditsUptime Name = "clock-reset-credits-uptime"
+)
+
 // All lists every guard, in a fixed order.
 func All() []Name {
 	return []Name{
@@ -1974,5 +2022,8 @@ func All() []Name {
 		OwnerRecordedOnCreate, OwnerListProviderFilter, OwnerListNameFilter, OwnerListUnreadableReported, OwnerListBounded,
 		OwnerListEnrolmentProvider, OwnerListRefusesQuarantined, OwnerListRequiresReady, OwnerListStateBeforeRead,
 		OwnerListStateAfterRead,
+		ResetPinsAtEnrolment, ResetAlreadyApplied, ResetGenerationBump, ResetReplay, ResetIndependentTimePin,
+		ResetEntersProbation, ProbationRefusesGrants, ProbationEndsOnProof, ResetChallengeFresh, ResetPreconditionFloor,
+		ResetFloorAhead, ResetFloorNearWall, TimeProofAgrees, ClockResetCreditsUptime,
 	}
 }

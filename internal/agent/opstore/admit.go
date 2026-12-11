@@ -112,6 +112,10 @@ const (
 	// first); the agent's server answers GRANT_MISMATCH with the cause
 	// stale_attestation.
 	RefusalStaleAttestation
+	// RefusalClockProbation: under host-scoped fencing, the host is in
+	// clock probation after a clock-floor reset. Not definite (decided
+	// before the op_id is looked up); CLOCK_PROBATION.
+	RefusalClockProbation
 )
 
 // The reason strings of the refusals. They equal the provider contract's
@@ -173,6 +177,8 @@ func (r Refusal) Reason() string {
 		return ReasonEpochNotActivated
 	case RefusalStaleAttestation:
 		return ReasonGrantMismatch
+	case RefusalClockProbation:
+		return ReasonClockProbation
 	}
 	return ""
 }
@@ -452,6 +458,8 @@ func decide(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd fencing
 				return refused(RefusalGenerationJump), false, false, nil
 			case FencingReason(err) == ReasonEpochNotActivated:
 				return refused(RefusalEpochNotActivated), false, false, nil
+			case FencingReason(err) == ReasonClockProbation:
+				return refused(RefusalClockProbation), false, false, nil
 			}
 			return refused(RefusalStaleEpoch), false, false, nil
 		}

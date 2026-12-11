@@ -84,13 +84,18 @@ func TestFencingClock_StateAlarmsVerified(t *testing.T) {
 			s.ClockAlarms = []string{"clock_floor_lag", "clock_disagreement"}
 		},
 		"duplicated":     func(s *providerv1.HostFencingState) { s.ClockAlarms = []string{"clock_floor_lag", "clock_floor_lag"} },
-		"probation":      func(s *providerv1.HostFencingState) { s.ClockProbation = true },
-		"ceremony":       func(s *providerv1.HostFencingState) { s.AppliedCeremonyDigest = bytes.Repeat([]byte{1}, 32) },
+		"short ceremony": func(s *providerv1.HostFencingState) { s.AppliedCeremonyDigest = bytes.Repeat([]byte{1}, 31) },
 		"upper-case one": func(s *providerv1.HostFencingState) { s.ClockAlarms = []string{"ClockFloorLag"} },
 	} {
 		_, err := hostidentity.VerifyAnswer(clockHostAnswer(t, f, nil, edit), e)
 		require.ErrorIs(t, err, hostidentity.ErrAnswer, name)
 	}
+	// Clock probation and the digest of the ceremony applied last are the
+	// host's to report.
+	_, err = hostidentity.VerifyAnswer(clockHostAnswer(t, f, nil, func(s *providerv1.HostFencingState) {
+		s.ClockProbation, s.AppliedCeremonyDigest = true, bytes.Repeat([]byte{1}, 32)
+	}), e)
+	require.NoError(t, err)
 }
 
 func TestFencingClock_TimeSyncAnswers(t *testing.T) {
@@ -152,13 +157,13 @@ func TestFencingClock_TimeChallengeAnswer(t *testing.T) {
 	_, err = hostidentity.VerifyAnswer(f.signFencing(t, ca), e)
 	require.NoError(t, err)
 
-	// A RESET challenge answer is refused.
+	// A RESET challenge answer verifies like a time challenge's.
 	ca.Purpose = providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(ca)
 	require.NoError(t, err)
 	e.ChallengePurpose = providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET
 	_, err = hostidentity.VerifyAnswer(signRaw(t, f.pki.HostKey, f.cert, hostidentity.BodyTypeChallengeAnswer, raw), e)
-	require.ErrorIs(t, err, hostidentity.ErrAnswer)
+	require.NoError(t, err)
 
 	// The agent of an identity-mode host builds no time challenge answer.
 	g := newAnswerFixture(t)

@@ -31,6 +31,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
+	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -550,6 +551,10 @@ type Enrolment struct {
 	// at (FenceFloor, all-zero holder). Zero for an identity-mode
 	// enrolment. A non-zero floor needs Options.Fencing.
 	FenceFloor uint64
+	// ResetPins and TimePins are the clock-floor reset pins a fencing-mode
+	// enrolment takes from the trust configuration (development builds):
+	// kept with its fencing state, never changed afterwards.
+	ResetPins, TimePins []grantverify.ClockPin
 }
 
 // ErrEnrolment reports an enrolment that cannot be made.
@@ -597,8 +602,10 @@ func (e Enrolment) validate(last uint64, fencing bool) error {
 		return fmt.Errorf("%w: host id empty or too long", ErrEnrolment)
 	case e.StartEpoch == 0 || e.StartEpoch <= last:
 		return fmt.Errorf("%w: start epoch %d must be above %d", ErrEnrolment, e.StartEpoch, last)
+	case e.FenceFloor == 0 && (len(e.ResetPins) != 0 || len(e.TimePins) != 0):
+		return fmt.Errorf("%w: clock pins on an enrolment that is not in fencing mode", ErrEnrolment)
 	}
-	return nil
+	return checkClockPins(e.ResetPins, e.TimePins)
 }
 
 // isRetired reports whether id names an enrolment whose records were

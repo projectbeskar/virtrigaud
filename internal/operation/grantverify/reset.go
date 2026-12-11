@@ -217,9 +217,6 @@ type ResetVerifyConfig struct {
 	// Wall is the host's wall clock: the pins' cryptoperiods and the
 	// grant's not_after are checked at it.
 	Wall time.Time
-	// Floor is the host's effective clock floor: the reset leaf's window
-	// must cover it.
-	Floor time.Time
 }
 
 // VerifiedReset is what a verified RESET grant and its record ask of the
@@ -248,6 +245,9 @@ type VerifiedReset struct {
 	// CustodySources are the time sources custody took the reset floor
 	// from.
 	CustodySources []string
+	// LeafNotBefore and LeafNotAfter are the reset leaf's validity window
+	// (CheckResetWindow).
+	LeafNotBefore, LeafNotAfter time.Time
 }
 
 // VerifyReset verifies the RESET grant an AdminRequest carries with the
@@ -257,10 +257,8 @@ type VerifiedReset struct {
 //     caps and a record;
 //  2. the chain is exactly a leaf and an issuer whose public key a current
 //     reset pin names (CA, path length 0, ECDSA P-256); the leaf has the
-//     grant-signing profile, is signed by that issuer, is valid for at most
-//     ResetLeafMaxWidth, begins after nothing before the grant's
-//     reset_floor and covers cfg.Floor; the signature over the body
-//     verifies in low-S form;
+//     grant-signing profile and is signed by that issuer; the signature
+//     over the body verifies in low-S form;
 //  3. the body passes CheckResetBody and is for this installation,
 //     Provider, host and enrolment, and not_after is after cfg.Wall;
 //  4. the record is the one ceremony_record_digest names, signed by the
@@ -272,6 +270,10 @@ type VerifiedReset struct {
 //     precondition floor and reset floor, at least two distinct approvers,
 //     a generation floor one below the grant's generation, distinct custody
 //     sources and its signer's certificate digest.
+//
+// The leaf's window against the host's clock floor (CheckResetWindow) is
+// checked apart, by a host about to apply the reset: a host that applied
+// this record already answers so whatever its floor is now.
 func VerifyReset(req *providerv1.AdminRequest, cfg ResetVerifyConfig) (*VerifiedReset, error) {
 	if !FencingCompiled {
 		return nil, versionNotImplemented(FencingGrantVersion)
@@ -308,16 +310,31 @@ func VerifyReset(req *providerv1.AdminRequest, cfg ResetVerifyConfig) (*Verified
 	if !cfg.Wall.Before(body.GetNotAfter().AsTime()) && !mutationOff(guardResetNotAfter) {
 		return nil, unauthenticated(RuleValidity, "the clock-floor reset expired at the host's wall clock")
 	}
-	resetFloor := body.GetResetFloor().AsTime()
-	if r := checkResetLeafWindow(leaf, resetFloor, cfg.Floor); r != nil {
-		return nil, r
-	}
 	out, r := verifyResetRecord(blob, body, cfg.Anchors)
 	if r != nil {
 		return nil, r
 	}
 	out.Body, out.GrantDigest = body, GrantDigest(g)
+	out.LeafNotBefore, out.LeafNotAfter = leaf.NotBefore, leaf.NotAfter
 	return out, nil
+}
+
+// CheckResetWindow refuses a verified reset whose leaf is valid for longer
+// than ResetLeafMaxWidth, whose window does not lie entirely after the reset
+// floor, or that does not cover floor, the host's effective clock floor.
+func CheckResetWindow(v *VerifiedReset, floor time.Time) *Refusal {
+	if mutationOff(guardResetLeafWindow) {
+		return nil
+	}
+	switch {
+	case v.LeafNotAfter.Sub(v.LeafNotBefore) > ResetLeafMaxWidth:
+		return unauthenticated(RuleReset, "the reset leaf is valid for longer than %s", ResetLeafMaxWidth)
+	case !v.LeafNotBefore.After(v.ResetFloor):
+		return unauthenticated(RuleReset, "the reset leaf is valid at or before the reset floor")
+	case floor.IsZero() || floor.Before(v.LeafNotBefore) || floor.After(v.LeafNotAfter):
+		return unauthenticated(RuleReset, "the reset leaf does not cover the host's clock floor")
+	}
+	return nil
 }
 
 // authenticateReset checks a RESET grant's chain against the current reset
@@ -366,24 +383,6 @@ func pinned(pins []ClockPin, key []byte, wall time.Time) bool {
 		}
 	}
 	return false
-}
-
-// checkResetLeafWindow refuses a reset leaf valid for longer than
-// ResetLeafMaxWidth, one whose window does not lie entirely after the reset
-// floor, and one that does not cover the host's clock floor.
-func checkResetLeafWindow(leaf *x509.Certificate, resetFloor, floor time.Time) *Refusal {
-	if mutationOff(guardResetLeafWindow) {
-		return nil
-	}
-	switch {
-	case leaf.NotAfter.Sub(leaf.NotBefore) > ResetLeafMaxWidth:
-		return unauthenticated(RuleReset, "the reset leaf is valid for longer than %s", ResetLeafMaxWidth)
-	case !leaf.NotBefore.After(resetFloor):
-		return unauthenticated(RuleReset, "the reset leaf is valid at or before the reset floor")
-	case floor.IsZero() || floor.Before(leaf.NotBefore) || floor.After(leaf.NotAfter):
-		return unauthenticated(RuleReset, "the reset leaf does not cover the host's clock floor")
-	}
-	return nil
 }
 
 // verifyResetRecord verifies the reset record blob against the RESET grant

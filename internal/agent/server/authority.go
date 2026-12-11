@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -74,9 +75,10 @@ func (a *authorityService) Challenge(ctx context.Context, req *providerv1.Challe
 	}
 	purpose := req.GetPurpose()
 	timeChallenge := purpose == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME && s.fencingMode()
+	resetChallenge := purpose == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET && s.fencingMode()
 	if purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST && purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST &&
-		!timeChallenge {
-		return nil, status.Error(codes.InvalidArgument, "purpose must be ATTEST or REATTEST, or TIME for a host in fencing mode")
+		!timeChallenge && !resetChallenge {
+		return nil, status.Error(codes.InvalidArgument, "purpose must be ATTEST or REATTEST, or TIME or RESET for a host in fencing mode")
 	}
 	_, attested := s.opts.Authority.Attestation()
 	state, _ := s.opts.Agent.TrustState()
@@ -97,6 +99,7 @@ func (a *authorityService) Challenge(ctx context.Context, req *providerv1.Challe
 			return nil, status.Error(codes.Unavailable, "no challenge can be drawn")
 		}
 	}
+	var reported time.Time
 	blob := s.signAnswer(ctx, req.GetAnswerNonce(), 0, func(h answer.Host) (proto.Message, error) {
 		view, err := s.opts.Agent.HostView(ctx, 0)
 		if err != nil {
@@ -104,13 +107,20 @@ func (a *authorityService) Challenge(ctx context.Context, req *providerv1.Challe
 		}
 		h.View = view
 		h.FencingRequested = req.GetFencingVersion()
+		reported = h.ClockFloor
 		return answer.ChallengeAnswer(answer.Challenge{Host: h, Purpose: purpose, Nonce: nonce, NotIssued: notIssued})
 	})
 	// Only a challenge the manager can see is held: an unsigned answer
 	// issues nothing. A host in fencing mode stamps it with its clocks, for
-	// the catch-up of the grant that names it.
+	// the catch-up of the grant that names it; a RESET challenge also with
+	// the clock floor its answer reported, which the RESET grant's
+	// precondition must name.
 	if blob != nil && nonce != nil {
-		s.challenges.IssueStamped(purpose, nonce, s.clockStamp())
+		stamp := s.clockStamp()
+		if resetChallenge {
+			stamp.Floor = reported
+		}
+		s.challenges.IssueStamped(purpose, nonce, stamp)
 	}
 	return &providerv1.ChallengeResponse{HostAnswer: blob}, nil
 }

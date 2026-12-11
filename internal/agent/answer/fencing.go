@@ -79,6 +79,8 @@ func fencingState(h Host) *providerv1.HostFencingState {
 		st.ClockFloor = timestamppb.New(h.ClockFloor)
 	}
 	st.ClockAlarms = slices.Clone(h.ClockAlarms)
+	st.ClockProbation = f.Probation
+	st.AppliedCeremonyDigest = bytes.Clone(f.AppliedCeremonyDigest)
 	return st
 }
 
@@ -150,8 +152,8 @@ var errFencingField = errors.New("fencing field")
 // when the context echoes a fencing version, with that version as its
 // requested version, a version from 1 to FencingStateVersion, and an
 // authority log grant exactly with a position, clock alarms of the closed
-// set in ascending order and no clock probation; no challenge names the
-// RESET purpose; an operation or VM answer echoes no fencing version.
+// set in ascending order, and an applied ceremony digest of 0 or 32 bytes;
+// an operation or VM answer echoes no fencing version.
 func checkFencingFields(body proto.Message) error {
 	var st *providerv1.HostFencingState
 	var ctx *providerv1.AnswerContext
@@ -162,9 +164,6 @@ func checkFencingFields(body proto.Message) error {
 		}
 		st, ctx = b.GetFencing(), b.GetContext()
 	case *providerv1.ChallengeAnswer:
-		if b.GetPurpose() == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET {
-			return fmt.Errorf("%w: a challenge answer names a purpose this agent does not implement", errFencingField)
-		}
 		st, ctx = b.GetFencing(), b.GetContext()
 	case *providerv1.AuthorityAnswer:
 		if (b.GetEalPosition() == nil) != (len(b.GetEalGrant()) == 0) {
@@ -188,8 +187,8 @@ func checkFencingFields(body proto.Message) error {
 		return fmt.Errorf("%w: an authority log position without its grant, or the reverse", errFencingField)
 	case st.GetHw() == nil || len(st.GetHw().GetHolder()) != idLen:
 		return fmt.Errorf("%w: a fencing state without an activated epoch", errFencingField)
-	case st.GetClockProbation() || len(st.GetAppliedCeremonyDigest()) != 0:
-		return fmt.Errorf("%w: clock probation or a ceremony in the fencing state of an agent that implements neither", errFencingField)
+	case len(st.GetAppliedCeremonyDigest()) != 0 && len(st.GetAppliedCeremonyDigest()) != grantverify.CeremonyRecordDigestLen:
+		return fmt.Errorf("%w: an applied ceremony digest of %d bytes", errFencingField, len(st.GetAppliedCeremonyDigest()))
 	}
 	return checkClockAlarms(st.GetClockAlarms())
 }

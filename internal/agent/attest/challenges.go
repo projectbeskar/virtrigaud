@@ -90,6 +90,9 @@ type Stamp struct {
 	Wall time.Time
 	// OK is false when the raw clock could not be read.
 	OK bool
+	// Floor is the clock floor the agent reported with the challenge (a
+	// RESET challenge): a RESET grant's precondition floor must equal it.
+	Floor time.Time
 }
 
 // entry is one outstanding challenge.
