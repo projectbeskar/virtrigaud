@@ -181,6 +181,10 @@ type Authority struct {
 	// manager that restarts resumes the ceremony from the authority log
 	// and holds the Provider again.
 	ceremony map[string]map[string]bool
+	// batches is, per Provider, the generation batch its log was last read
+	// (or written) with open (under mu); CheckGrantGeneration refuses a
+	// grant key at or above any of them.
+	batches map[string]GenerationBatchOpen
 
 	// hook, when set (tests), is called at each hookPoint; an error stops
 	// acquisition there.
@@ -224,6 +228,7 @@ func NewAuthority(cfg Config) (*Authority, error) {
 		hostAhead:   map[string]LogPosition{},
 		revokedSeen: map[string]map[string]bool{},
 		ceremony:    map[string]map[string]bool{},
+		batches:     map[string]GenerationBatchOpen{},
 	}
 	a.curGen.Store(gen)
 	return a, nil
@@ -454,6 +459,7 @@ func (a *Authority) read(ctx context.Context, providerUID string) (view, *State)
 		st := held(HeldLogJammed, err.Error())
 		return v, &st
 	}
+	a.noteBatch(providerUID, v.recs)
 	if err := checkUnverifiedCheckpoint(v.recs, v.floor); err != nil {
 		st := held(HeldLogJammed, err.Error())
 		return v, &st
@@ -731,7 +737,7 @@ func (a *Authority) compareHead(ctx context.Context, providerUID string, v view,
 		(head.Kind == LogRecordReserve && sameGeneration || head.Kind == LogRecordRetireProvider ||
 			head.Kind == LogRecordCheckpoint && sameGeneration && !head.Unverified ||
 			(head.Kind == LogRecordRequestConsumed || head.Kind == LogRecordRecoveryPolicy ||
-				head.Kind == LogRecordIssuerCertified || head.Kind == LogRecordHostAction) && sameGeneration ||
+				head.Kind == LogRecordIssuerCertified || head.Kind == LogRecordHostAction || batchRecordKind(head.Kind)) && sameGeneration ||
 			head.Kind == LogRecordGenerationAdvance && sameGeneration && head.Advance != nil &&
 				head.Advance.Generation == a.gen() && generationReflected(a.gen(), v) ||
 			head.Kind == LogRecordRevokeHost && sameGeneration && (a.revocationEffect() != nil || mutationOff(guardAbsorbRevokeNeedsEffect)))

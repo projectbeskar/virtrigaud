@@ -110,8 +110,9 @@ func (s *Server) declare(w http.ResponseWriter, r *http.Request) {
 // recordAllowed reports whether a record of generation g, framed by input,
 // may be signed under declaration d: any record at the record generation;
 // at the declared next generation only a restore record of it, the
-// checkpoint at sequence 2 of its incarnation, or a generation advance to
-// it.
+// checkpoint at sequence 2 of its incarnation, a generation advance to it,
+// and a generation batch's clock-floor reset records and close (not an
+// abandoned close, which is signed below the batch's generation).
 func recordAllowed(d declaration, g uint64, input []byte) bool {
 	switch {
 	case !d.set:
@@ -130,7 +131,15 @@ func recordAllowed(d declaration, g uint64, input []byte) bool {
 	}
 	switch rec.GetKind() {
 	case providerv1.EALRecordKind_EAL_RECORD_KIND_CEREMONY:
+		if rec.GetClockFloorReset() != nil {
+			// A clock-floor reset of a generation batch: after the batch's
+			// generation advance, inside the current incarnation.
+			return rec.GetIncarnation() < g && rec.GetSeq() > 1
+		}
 		return rec.GetIncarnation() == g && rec.GetSeq() == 1
+	case providerv1.EALRecordKind_EAL_RECORD_KIND_GENERATION_BATCH_CLOSE:
+		c := rec.GetGenerationBatchClose()
+		return c.GetGeneration() == g && !c.GetAbandoned()
 	case providerv1.EALRecordKind_EAL_RECORD_KIND_CHECKPOINT:
 		return rec.GetIncarnation() == g && rec.GetSeq() == 2
 	case providerv1.EALRecordKind_EAL_RECORD_KIND_GENERATION_ADVANCE:

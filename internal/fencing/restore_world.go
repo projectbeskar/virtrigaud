@@ -231,7 +231,7 @@ func (x *RestoreExecutor) otherHealthy(w *restoreWorld, p ProviderRef) string {
 	case head.Position == f.applied.Next() && head.InstallID == x.Authority.installHex &&
 		(head.Kind == LogRecordReserve || head.Kind == LogRecordCheckpoint || head.Kind == LogRecordRequestConsumed ||
 			head.Kind == LogRecordRecoveryPolicy || head.Kind == LogRecordIssuerCertified || head.Kind == LogRecordGenerationAdvance ||
-			head.Kind == LogRecordRevokeHost || head.Kind == LogRecordHostAction):
+			head.Kind == LogRecordRevokeHost || head.Kind == LogRecordHostAction || batchRecordKind(head.Kind)):
 		return ""
 	}
 	return fmt.Sprintf("its log head %d/%d is not at its floor record's applied position %d/%d", head.Position.Incarnation,
@@ -259,12 +259,26 @@ func listFencingProviders(ctx context.Context, r client.Reader) ([]ProviderRef, 
 // record nor marker has nothing to advance), each surveyed.
 func (x *RestoreExecutor) observe(ctx context.Context, r *RecoveryReconciler, fr *infrav1alpha1.FencingRecoveryRequest,
 	digest string) (*restoreWorld, error) {
-	w := &restoreWorld{uid: string(fr.UID), digest: digest, surveys: map[string]LogSurvey{}, floors: map[string]floorRecord{},
-		markers: map[string]marker{}}
-	w.restored = append(w.restored, ProviderRef{Namespace: fr.Namespace, Name: fr.Spec.ProviderRef.Name, UID: fr.Spec.ProviderUID})
+	return x.observeWorld(ctx, r, string(fr.UID), digest, coveredProviders(fr))
+}
+
+// coveredProviders are the Providers fr covers, as it names them (the
+// target first).
+func coveredProviders(fr *infrav1alpha1.FencingRecoveryRequest) []ProviderRef {
+	out := []ProviderRef{{Namespace: fr.Namespace, Name: fr.Spec.ProviderRef.Name, UID: fr.Spec.ProviderUID}}
 	for _, ap := range fr.Spec.AdditionalProviders {
-		w.restored = append(w.restored, ProviderRef{Namespace: ap.Namespace, Name: ap.Name, UID: ap.UID})
+		out = append(out, ProviderRef{Namespace: ap.Namespace, Name: ap.Name, UID: ap.UID})
 	}
+	return out
+}
+
+// observeWorld reads the world for request uid (spec digest digest) with
+// restored as the restored Providers (none: every initialised fencing
+// Provider is one of the others).
+func (x *RestoreExecutor) observeWorld(ctx context.Context, r *RecoveryReconciler, uid, digest string,
+	restored []ProviderRef) (*restoreWorld, error) {
+	w := &restoreWorld{uid: uid, digest: digest, surveys: map[string]LogSurvey{}, floors: map[string]floorRecord{},
+		markers: map[string]marker{}, restored: slices.Clone(restored)}
 	list := x.Providers
 	if list == nil {
 		list = func(ctx context.Context) ([]ProviderRef, error) { return listFencingProviders(ctx, r.APIReader) }
@@ -491,6 +505,9 @@ func (x *RestoreExecutor) plan(ctx context.Context, r client.Reader, w *restoreW
 	}
 	for _, p := range w.all() {
 		known = max(known, w.surveys[p.UID].MaxGeneration, w.surveys[p.UID].TailIncarnation)
+		// A generation batch's generation is never used again, even one
+		// abandoned before anything was written at it.
+		known = max(known, highestBatchGeneration(w.surveys[p.UID].Records))
 		if ahead, ok := x.Authority.provenHostPosition(p.UID); ok {
 			known = max(known, ahead.Incarnation)
 		}

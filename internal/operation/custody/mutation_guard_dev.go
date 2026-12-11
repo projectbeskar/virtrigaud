@@ -89,6 +89,9 @@ const (
 	// guardGrantKeyDroppedFirst: moving to a new generation drops the old
 	// grant key before a new one is asked for.
 	guardGrantKeyDroppedFirst mutationGuard = "custody-grant-key-dropped-first"
+	// guardGrantGate: the signer neither moves its grant key to nor signs
+	// at a generation the grant gate refuses.
+	guardGrantGate mutationGuard = "custody-grant-gate"
 )
 
 // mutationGuards lists every custody mutation guard.
@@ -98,5 +101,5 @@ func mutationGuards() []mutationGuard {
 		guardPeerUIDRequired, guardRecordInputShape, guardRecordSignatureCheck,
 		guardRecordCurrentGeneration, guardRecordNextOnlyCeremony, guardDeclareMonotone, guardCertifyDeclaredOnly,
 		guardReloadRateLimit, guardReloadSameAuthority, guardLoadIssuerChecked,
-		guardGrantKeyDroppedFirst}
+		guardGrantKeyDroppedFirst, guardGrantGate}
 }

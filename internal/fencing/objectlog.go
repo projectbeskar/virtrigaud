@@ -587,7 +587,17 @@ func sameSummary(a, b LogCheckpoint) bool {
 		a.ProviderRetired == b.ProviderRetired && slices.Equal(a.RevokedEnrolments, b.RevokedEnrolments) &&
 		slices.Equal(a.ConsumedRequests, b.ConsumedRequests) && samePolicy(a.Policy, b.Policy) &&
 		slices.Equal(a.CertifiedIssuers, b.CertifiedIssuers) && slices.Equal(a.FenceFloors, b.FenceFloors) &&
-		slices.Equal(a.HostActions, b.HostActions) && slices.Equal(a.FinishedHostActions, b.FinishedHostActions)
+		slices.Equal(a.HostActions, b.HostActions) && slices.Equal(a.FinishedHostActions, b.FinishedHostActions) &&
+		sameOpenBatch(a.OpenBatch, b.OpenBatch)
+}
+
+// sameOpenBatch reports whether a and b are the same open generation batch
+// (both absent, or equal).
+func sameOpenBatch(a, b *GenerationBatchOpen) bool {
+	if a == nil || b == nil {
+		return a == b || mutationOff(guardBatchCheckpointVerified)
+	}
+	return a.Equal(*b)
 }
 
 // samePolicy reports whether a and b are the same recovery policy (both

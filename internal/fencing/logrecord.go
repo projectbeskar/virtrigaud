@@ -63,6 +63,19 @@ var recordKinds = map[LogRecordKind]providerv1.EALRecordKind{
 	LogRecordIssuerCertified:   providerv1.EALRecordKind_EAL_RECORD_KIND_ISSUER_CERTIFIED,
 	LogRecordCeremony:          providerv1.EALRecordKind_EAL_RECORD_KIND_CEREMONY,
 	LogRecordHostAction:        providerv1.EALRecordKind_EAL_RECORD_KIND_HOST_ACTION,
+
+	LogRecordGenerationBatchOpen:  providerv1.EALRecordKind_EAL_RECORD_KIND_GENERATION_BATCH_OPEN,
+	LogRecordGenerationBatchClose: providerv1.EALRecordKind_EAL_RECORD_KIND_GENERATION_BATCH_CLOSE,
+}
+
+// wireKind is the wire kind of k: a clock-floor reset is a ceremony record
+// on the wire (its payload tells it from a restore).
+func wireKind(k LogRecordKind) (providerv1.EALRecordKind, bool) {
+	if k == LogRecordClockFloorReset {
+		return providerv1.EALRecordKind_EAL_RECORD_KIND_CEREMONY, true
+	}
+	wk, ok := recordKinds[k]
+	return wk, ok
 }
 
 // kindOf is the LogRecordKind of a wire kind: the kinds this package writes
@@ -130,7 +143,7 @@ func decodeHexID(what, s string) ([]byte, error) {
 // encodeRecord builds the exact body bytes of rec (deterministic protobuf),
 // chained to prevDigest and stamped writtenAt (informational).
 func encodeRecord(rec LogRecord, installID, prevDigest []byte, writtenAt time.Time) ([]byte, error) {
-	kind, ok := recordKinds[rec.Kind]
+	kind, ok := wireKind(rec.Kind)
 	if !ok {
 		return nil, fmt.Errorf("%w: this manager does not write %q records", errRecordInvalid, rec.Kind)
 	}
@@ -216,6 +229,28 @@ func encodeRecord(rec LogRecord, installID, prevDigest []byte, writtenAt time.Ti
 		m.Payload = &providerv1.EALRecord_AuthorityRestore{AuthorityRestore: rm}
 	case LogRecordHostAction:
 		if err := setHostAction(m, rec); err != nil {
+			return nil, err
+		}
+	case LogRecordGenerationBatchOpen:
+		if rec.BatchOpen == nil {
+			return nil, fmt.Errorf("%w: a generation batch open record has no content", errRecordInvalid)
+		}
+		bm, err := batchOpenMessage(*rec.BatchOpen, rec.Generation)
+		if err != nil {
+			return nil, err
+		}
+		m.Payload = &providerv1.EALRecord_GenerationBatchOpen{GenerationBatchOpen: bm}
+	case LogRecordGenerationBatchClose:
+		if rec.BatchClose == nil {
+			return nil, fmt.Errorf("%w: a generation batch close record has no content", errRecordInvalid)
+		}
+		bm, err := batchCloseMessage(*rec.BatchClose, rec.Generation)
+		if err != nil {
+			return nil, err
+		}
+		m.Payload = &providerv1.EALRecord_GenerationBatchClose{GenerationBatchClose: bm}
+	case LogRecordClockFloorReset:
+		if err := setReset(m, rec); err != nil {
 			return nil, err
 		}
 	}
@@ -413,6 +448,13 @@ func checkpointMessage(c LogCheckpoint) (*providerv1.EALCheckpoint, error) {
 	if m.HostActions, m.FinishedHostActions, err = checkpointHostActionMessages(c.HostActions, c.FinishedHostActions); err != nil {
 		return nil, err
 	}
+	if c.OpenBatch != nil {
+		// The checkpoint's own generation is below the batch's: it is
+		// written before the batch's generation advance.
+		if m.OpenBatch, err = batchOpenMessage(*c.OpenBatch, 0); err != nil {
+			return nil, err
+		}
+	}
 	return m, nil
 }
 
@@ -507,6 +549,8 @@ func issuerDigestOf(r LogRecord) string {
 		return r.Advance.IssuerCertDigest
 	case r.Kind == LogRecordCeremony && r.Restore != nil:
 		return r.Restore.IssuerCertDigest
+	case r.Kind == LogRecordClockFloorReset && r.Reset != nil:
+		return r.Reset.IssuerCertDigest
 	}
 	return ""
 }
@@ -527,6 +571,9 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 		Kind: kindOf(m.GetKind()), InstallID: installHex, ProviderUID: m.GetProviderUid(),
 		Position:   LogPosition{Incarnation: m.GetIncarnation(), Seq: m.GetSeq()},
 		Generation: m.GetAuthorityGeneration(), Counter: m.GetCounter(), HostID: m.GetHostId(),
+	}
+	if rec.Kind == LogRecordCeremony && m.GetClockFloorReset() != nil {
+		rec.Kind = LogRecordClockFloorReset
 	}
 	if len(m.GetTermNonce()) != 0 {
 		rec.TermNonce = hex.EncodeToString(m.GetTermNonce())
@@ -551,6 +598,7 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 	case (rec.Kind == LogRecordRecoveryPolicy) != (m.GetRecoveryPolicy() != nil):
 		return rec, fmt.Errorf("%w: a recovery policy payload on another kind, or a recovery policy record without one", errRecordInvalid)
 	case rec.Kind != LogRecordRequestConsumed && rec.Kind != LogRecordCeremony && rec.Kind != LogRecordHostAction &&
+		rec.Kind != LogRecordClockFloorReset &&
 		(m.GetRequestUid() != "" || len(m.GetSpecDigest()) != 0 || len(m.GetApprovals()) != 0) &&
 		!mutationOff(guardRecordRequestFieldsOnlyConsumed):
 		return rec, fmt.Errorf("%w: a request uid, spec digest or approval list on a record that consumes no request", errRecordInvalid)
@@ -563,6 +611,12 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 		return rec, fmt.Errorf("%w: a host action payload on another kind, or a host action record without one", errRecordInvalid)
 	case (rec.Kind == LogRecordCeremony) != (m.GetAuthorityRestore() != nil):
 		return rec, fmt.Errorf("%w: a restore payload on another kind, or a ceremony record without one", errRecordInvalid)
+	case (rec.Kind == LogRecordClockFloorReset) != (m.GetClockFloorReset() != nil):
+		return rec, fmt.Errorf("%w: a clock-floor reset payload on another kind than a ceremony", errRecordInvalid)
+	case (rec.Kind == LogRecordGenerationBatchOpen) != (m.GetGenerationBatchOpen() != nil):
+		return rec, fmt.Errorf("%w: a batch open payload on another kind, or a batch open record without one", errRecordInvalid)
+	case (rec.Kind == LogRecordGenerationBatchClose) != (m.GetGenerationBatchClose() != nil):
+		return rec, fmt.Errorf("%w: a batch close payload on another kind, or a batch close record without one", errRecordInvalid)
 	case rec.Position.Seq == 1 && rec.Kind != LogRecordGenesis && rec.Kind != LogRecordCeremony &&
 		!mutationOff(guardLogIncarnationOpener):
 		return rec, fmt.Errorf("%w: an incarnation opened by a record that is neither a genesis nor a restore", errRecordInvalid)
@@ -591,6 +645,22 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 		rec.Restore = r
 	case LogRecordHostAction:
 		if err := hostActionOf(m, &rec); err != nil {
+			return rec, err
+		}
+	case LogRecordGenerationBatchOpen:
+		b, err := batchOpenOf(m.GetGenerationBatchOpen(), rec.Generation)
+		if err != nil {
+			return rec, err
+		}
+		rec.BatchOpen = b
+	case LogRecordGenerationBatchClose:
+		c, err := batchCloseOf(m.GetGenerationBatchClose(), rec.Generation)
+		if err != nil {
+			return rec, err
+		}
+		rec.BatchClose = c
+	case LogRecordClockFloorReset:
+		if err := resetOf(m, &rec); err != nil {
 			return rec, err
 		}
 	}
@@ -654,6 +724,13 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 		}
 		if c.HostActions, c.FinishedHostActions, err = checkpointHostActionsOf(cp); err != nil {
 			return rec, err
+		}
+		if ob := cp.GetOpenBatch(); ob != nil {
+			// Written before the batch's generation advance: below the
+			// batch's generation.
+			if c.OpenBatch, err = batchOpenOf(ob, rec.Generation); err != nil {
+				return rec, err
+			}
 		}
 		if (!bytes.Equal(cp.GetHeadDigest(), m.GetPrevDigest()) || c.Head.Next() != rec.Position) && !mutationOff(guardLogCheckpointHead) {
 			return rec, fmt.Errorf("%w: the checkpoint does not summarise the record before it", errRecordInvalid)

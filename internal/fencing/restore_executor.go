@@ -420,6 +420,9 @@ func (x *RestoreExecutor) preconditions(ctx context.Context, r *RecoveryReconcil
 	} else if other != "" && !mutationOff(guardExecOneCeremony) {
 		return "the restore ceremony of request " + other + " is in progress; one ceremony runs at a time", false
 	}
+	if b, ok := w.openBatch(); ok && !mutationOff(guardRestoreNoOpenBatch) {
+		return fmt.Sprintf("generation batch %d (%s) is open; one ceremony runs at a time", b.Generation, b.Cause), false
+	}
 	for _, p := range w.others {
 		if why := x.otherHealthy(w, p); why != "" && !mutationOff(guardExecOthersHealthy) {
 			return fmt.Sprintf("fencing Provider %s/%s is held for an authority log reason (%s) and the request does not cover it; "+
@@ -471,6 +474,13 @@ func (x *RestoreExecutor) preconditions(ctx context.Context, r *RecoveryReconcil
 // show consumed or certified for without a restore record of it, while the
 // request still exists and is not final.
 func (x *RestoreExecutor) otherCeremony(ctx context.Context, r *RecoveryReconciler, w *restoreWorld) (string, error) {
+	return x.otherCeremonyWhere(ctx, r, w, nil)
+}
+
+// otherCeremonyWhere is otherCeremony counting, among the requests the logs
+// show consumed or certified for, only those keep accepts (nil: all).
+func (x *RestoreExecutor) otherCeremonyWhere(ctx context.Context, r *RecoveryReconciler, w *restoreWorld,
+	keep func(*infrav1alpha1.FencingRecoveryRequest) bool) (string, error) {
 	for _, p := range w.all() {
 		for _, h := range x.Authority.ceremonyHolders(p.UID) {
 			if h != w.uid {
@@ -503,8 +513,9 @@ func (x *RestoreExecutor) otherCeremony(ctx context.Context, r *RecoveryReconcil
 	if err := r.APIReader.List(ctx, list); err != nil {
 		return "", fmt.Errorf("list the recovery requests: %w", err)
 	}
-	for _, o := range list.Items {
-		if candidates[string(o.UID)] && !o.Status.Phase.Terminal() {
+	for i := range list.Items {
+		o := &list.Items[i]
+		if candidates[string(o.UID)] && !o.Status.Phase.Terminal() && (keep == nil || keep(o)) {
 			return string(o.UID), nil
 		}
 	}

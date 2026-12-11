@@ -260,6 +260,24 @@ func (h *restoreHooks) HighestAckedCounter(ctx context.Context, providerUID stri
 	return e.HighestAckedCounter(ctx, providerUID)
 }
 
+// grantGated is a signer that asks a gate before it moves its grant key to a
+// generation or signs at one (the custody signer).
+type grantGated interface {
+	SetGrantGate(gate func(g uint64) error)
+}
+
+// gateGrants makes signer ask authority before every grant key move and
+// signature, when it can (the custody signer): no grant key is used at or
+// above an open generation batch's generation. It reports whether it did.
+func gateGrants(signer any, authority *fencing.Authority) bool {
+	gs, ok := signer.(grantGated)
+	if !ok || authority == nil {
+		return false
+	}
+	gs.SetGrantGate(authority.CheckGrantGeneration)
+	return true
+}
+
 // generationSigner is a signer that can run at an older generation than the
 // highest its custody holds (the custody signer).
 type generationSigner interface {
