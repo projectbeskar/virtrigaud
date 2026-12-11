@@ -48,6 +48,8 @@ const (
 	propPIDFDs               = "PIDFDs"
 	propControlGroup         = "ControlGroup"
 	propActiveState          = "ActiveState"
+	propDevicePolicy         = "DevicePolicy"
+	propDeviceAllow          = "DeviceAllow"
 )
 
 // Values of the scope properties.
@@ -56,6 +58,7 @@ const (
 	valueOOMOmit          = "omit"
 	valueCollectInactive  = "inactive-or-failed"
 	valueActive           = "active"
+	valueDeviceClosed     = "closed"
 	unitRemoteFS          = "remote-fs.target"
 	unitSysext            = "systemd-sysext.service"
 	unitVMShutdown        = "vrtg-vm-shutdown.service"
@@ -85,6 +88,9 @@ const (
 	// ruleSuperset: the set read back holds every member asked (systemd
 	// adds implicit members).
 	ruleSuperset
+	// ruleDevices: the device list read back grants exactly the devices
+	// asked, each with exactly its rights (no other device, no other right).
+	ruleDevices
 )
 
 // scopeProp is one property of the scope.
@@ -112,6 +118,11 @@ func mandatoryProps(mountUnits []string) []scopeProp {
 		{propCollectMode, sysdbus.InterfaceUnit, ruleEqual, sysdbus.StringValue(valueCollectInactive)},
 		{propAfter, sysdbus.InterfaceUnit, ruleSuperset, sysdbus.StringsValue(after)},
 		{propBefore, sysdbus.InterfaceUnit, ruleSuperset, sysdbus.StringsValue([]string{unitVMShutdown})},
+		{propDevicePolicy, sysdbus.InterfaceScope, ruleEqual, sysdbus.StringValue(valueDeviceClosed)},
+		{propDeviceAllow, sysdbus.InterfaceScope, ruleDevices, sysdbus.DeviceAllowValue(scopeDevices)},
+	}
+	if guard.Off(guard.ScopeDevicePolicy) {
+		props = slices.DeleteFunc(props, func(p scopeProp) bool { return p.name == propDevicePolicy || p.name == propDeviceAllow })
 	}
 	if guard.Off(guard.ScopeCollectMode) {
 		props = slices.DeleteFunc(props, func(p scopeProp) bool { return p.name == propCollectMode })
@@ -187,6 +198,18 @@ type propReadback struct {
 // compare applies p's rule to the value read back.
 func compare(p scopeProp, got sysdbus.Value) bool {
 	switch p.rule {
+	case ruleDevices:
+		want, ok1 := p.value.DeviceAllow()
+		have, ok2 := got.DeviceAllow()
+		if !ok1 || !ok2 || len(have) != len(want) {
+			return false
+		}
+		for _, w := range want {
+			if !slices.Contains(have, w) {
+				return false
+			}
+		}
+		return true
 	case ruleSuperset:
 		want, ok1 := p.value.Strings()
 		have, ok2 := got.Strings()
@@ -223,7 +246,13 @@ func render(p scopeProp, got sysdbus.Value, present bool) string {
 		return "<absent>"
 	}
 	var s string
-	if have, ok := got.Strings(); ok {
+	if devs, ok := got.DeviceAllow(); ok {
+		parts := make([]string, 0, len(devs))
+		for _, d := range devs {
+			parts = append(parts, d.Path+":"+d.Rights)
+		}
+		s = strings.Join(parts, " ")
+	} else if have, ok := got.Strings(); ok {
 		var parts []string
 		if want, ok := p.value.Strings(); ok && p.rule == ruleSuperset {
 			for _, w := range want {

@@ -29,9 +29,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
@@ -48,7 +50,7 @@ const testKVMGID = 992
 // enableVMs enables VM leaves in a test configuration: four leaves of at
 // most 8 GiB and 256 tasks, the kvm group 992.
 func enableVMs(c *config.Config) {
-	c.VMLeaves = &config.VMLeaves{MaxVMLeaves: 4, MemoryMaxBytes: 8 << 30, PidsMax: 256}
+	c.VMLeaves = &config.VMLeaves{MaxVMLeaves: 4, MemoryMaxBytes: 8 << 30, PidsMax: 256, HostMemoryBytes: 32 << 30}
 	c.KVMGID = testKVMGID
 }
 
@@ -64,6 +66,7 @@ func newVMHarness(t *testing.T, mod func(*config.Config), omod func(*VMMOptions)
 		}
 	}, func(o *VMMOptions) {
 		o.StateDir = state
+		fakeVMHost(t, o)
 		if omod != nil {
 			omod(o)
 		}
@@ -193,7 +196,8 @@ func TestVMLeafCreateBindsUID(t *testing.T) {
 	if o.leaf.GetVmUid() != a {
 		t.Fatalf("bound %d, claimed %d", o.leaf.GetVmUid(), a)
 	}
-	for f, want := range map[string]string{layout.FileMemoryMax: strconv.Itoa(4 << 30), layout.FilePidsMax: "128", layout.FileCPUWeight: "200"} {
+	for f, want := range map[string]string{layout.FileMemoryMax: strconv.Itoa(4 << 30), layout.FilePidsMax: "128", layout.FileCPUWeight: "200",
+		layout.FileMemorySwapMax: "0"} {
 		if got := h.k.read(t, filepath.Join(layout.ScopeUnit, layout.VMsDir, "vm-a", f)); got != want {
 			t.Errorf("%s = %s, want %s", f, got, want)
 		}
@@ -329,8 +333,8 @@ func TestVMUIDRecordStrict(t *testing.T) {
 		"bound twice":       fmt.Sprintf(`{"version":1,"bindings":{"vm-a":%d,"vm-b":%d},"released":{},"clock":0}`, base, base),
 		"bad name":          fmt.Sprintf(`{"version":1,"bindings":{"VM/A":%d},"released":{},"clock":0}`, base),
 		"unknown field":     `{"version":1,"bindings":{},"released":{},"clock":0,"extra":1}`,
-		"released ahead":    fmt.Sprintf(`{"version":1,"bindings":{},"released":{"%d":5},"clock":1}`, base),
-		"version":           `{"version":2,"bindings":{},"released":{},"clock":0}`,
+		"version":           `{"version":3,"bindings":{}}`,
+		"v2 release order":  fmt.Sprintf(`{"version":2,"bindings":{},"released":{"%d":1},"clock":1}`, base),
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, state := newVMHarness(t, nil, nil)
@@ -415,9 +419,11 @@ func TestVMSpawnBindsUID(t *testing.T) {
 	}
 }
 
-// TestVMSpawnSerialFile: a VMM's serial console and log may be the agent's
-// write-only files, never read-write ones; a helper workload's stay pipes.
-func TestVMSpawnSerialFile(t *testing.T) {
+// TestVMSpawnSerialPipe: a VMM's serial console and log are pipes the agent
+// drains: its standard input is /dev/null and its standard output the
+// agent's pipe itself; a regular file (append-only or not) is refused, so
+// no VMM output can fill a file system.
+func TestVMSpawnSerialPipe(t *testing.T) {
 	file := func(h *spawnHarness, flags int) int {
 		fd, err := unix.Open(filepath.Join(h.t.TempDir(), "serial.log"), flags|unix.O_CREAT|unix.O_CLOEXEC, 0o600)
 		if err != nil {
@@ -430,12 +436,9 @@ func TestVMSpawnSerialFile(t *testing.T) {
 	uid := h.mustCreateVM("vm-a")
 	h.aclDirFor(uid)
 	fds := h.vmFDs()
-	fds[0], fds[1] = file(h, unix.O_WRONLY|unix.O_APPEND), file(h, unix.O_WRONLY)
 	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
-	expectSpawn(t, "serial file", o, pb.Status_OK, "")
+	expectSpawn(t, "serial pipe", o, pb.Status_OK, "")
 	_ = unix.Close(o.pidfd)
-	// The launcher's (and so the VMM's) standard input is /dev/null and its
-	// standard output the agent's serial file itself.
 	in, out := h.l.stdin, h.l.stdout
 	var serial, null unix.Stat_t
 	if err := unix.Stat("/dev/null", &null); err != nil {
@@ -447,23 +450,25 @@ func TestVMSpawnSerialFile(t *testing.T) {
 	if err := unix.Fstat(fds[0], &serial); err != nil {
 		t.Fatal(err)
 	}
-	if out.Ino != serial.Ino || out.Dev != serial.Dev {
-		t.Fatal("standard output is not the agent's serial file")
+	if out.Ino != serial.Ino || out.Dev != serial.Dev || out.Mode&unix.S_IFMT != unix.S_IFIFO {
+		t.Fatal("standard output is not the agent's serial pipe")
 	}
-	h2, _ := newVMHarness(t, nil, nil)
-	uid = h2.mustCreateVM("vm-a")
-	h2.aclDirFor(uid)
-	fds = h2.vmFDs()
-	fds[0] = file(h2, unix.O_RDWR)
-	expectSpawn(t, "read-write serial file", h2.b.spawn(context.Background(), h2.gen, nil, vmReq("vm-a", uid, len(fds)), fds),
-		pb.Status_BAD_REQUEST, role.ReasonFDMap)
-	h3 := newSpawnHarness(t, nil)
-	op := testOpID(4)
-	info := h3.reserve(op)
-	hf := h3.spawnFDs()
-	hf[0] = file(h3, unix.O_WRONLY)
-	expectSpawn(t, "helper workload with a file", h3.b.spawn(context.Background(), h3.gen, op, spawnReq(op, info.GetReservationId(), len(hf)), hf),
-		pb.Status_BAD_REQUEST, role.ReasonFDMap)
+	for name, flags := range map[string][2]int{
+		"append-only serial file": {0, unix.O_WRONLY | unix.O_APPEND},
+		"serial file":             {0, unix.O_WRONLY},
+		"log file":                {1, unix.O_WRONLY},
+	} {
+		h2, _ := newVMHarness(t, nil, nil)
+		uid := h2.mustCreateVM("vm-a")
+		h2.aclDirFor(uid)
+		fds := h2.vmFDs()
+		fds[flags[0]] = file(h2, flags[1])
+		expectSpawn(t, name, h2.b.spawn(context.Background(), h2.gen, nil, vmReq("vm-a", uid, len(fds)), fds),
+			pb.Status_BAD_REQUEST, role.ReasonFDMap)
+		if h2.l.starts() != 0 {
+			t.Fatalf("%s: started", name)
+		}
+	}
 }
 
 // TestVMSpawnOneVMMPerVM: a second SPAWN of a running VM is refused, by its
@@ -648,6 +653,16 @@ func TestVMSpawnReadiness(t *testing.T) {
 			r.Flags = report.FlagTestBuild
 			h.l.records = [][]byte{encodeRecord(r)}
 		},
+		"report of Landlock ABI 2": func(h *spawnHarness, uid uint32) {
+			r := readyRecordFor(h.t, fakeProfile(h.t, "cloud-hypervisor"), uid, strconv.Itoa(testKVMGID))
+			r.LandlockABI = 2
+			h.l.records = [][]byte{encodeRecord(r)}
+		},
+		"report without Landlock": func(h *spawnHarness, uid uint32) {
+			r := readyRecordFor(h.t, fakeProfile(h.t, "cloud-hypervisor"), uid, strconv.Itoa(testKVMGID))
+			r.LandlockABI = 0
+			h.l.records = [][]byte{encodeRecord(r)}
+		},
 		"another group in /proc": func(h *spawnHarness, uid uint32) { h.l.state = func(st *procState) { st.groups = "27" } },
 		"two groups in /proc": func(h *spawnHarness, uid uint32) {
 			h.l.state = func(st *procState) { st.groups = strconv.Itoa(testKVMGID) + " 27" }
@@ -805,12 +820,14 @@ func TestVMAdoptionAfterRestart(t *testing.T) {
 	waitFor(t, "the adopted VMM forgotten", func() bool { return b2.vms.live("vm-a") == nil })
 	t.Run("start time changed", func(t *testing.T) {
 		h, _ := newVMHarness(t, nil, nil)
-		h.placeVMProcess("vm-b", 62000, h.cfg.VMUIDs.Base)
+		uid := h.mustCreateVM("vm-b")
+		h.placeVMProcess("vm-b", 62000, uid)
 		opts := h.b.o
 		opts.watchPidfd = func(p int) (*os.File, error) {
-			// The process changed between the read and the pidfd.
-			st := &procState{uid: fmt.Sprint(h.cfg.VMUIDs.Base), gid: "1", caps: map[string]string{}, cgroup: "/x", startTime: 556,
-				limits: map[string][2]string{}}
+			// The process changed between the read and the pidfd (it is
+			// otherwise the same: the VM's uid, the VM's leaf).
+			st := &procState{uid: fmt.Sprint(uid), gid: "1", caps: map[string]string{},
+				cgroup: layout.ScopeCgroupPath + "/" + layout.VMsDir + "/vm-b", startTime: 556, limits: map[string][2]string{}}
 			h.l.writeProc(p, st)
 			d, _ := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 			return os.NewFile(uintptr(d), "pidfd"), nil
@@ -824,6 +841,52 @@ func TestVMAdoptionAfterRestart(t *testing.T) {
 		h.placeVMProcess("vm-c", 62001, h.cfg.SlotUIDs.Base)
 		if r := newVMMBackend(h.b.o, h.cfg).vms.live("vm-c"); r != nil {
 			t.Fatalf("adopted a slot uid's process: %+v", r)
+		}
+	})
+	t.Run("bound and in its leaf", func(t *testing.T) {
+		h, _ := newVMHarness(t, nil, nil)
+		uid := h.mustCreateVM("vm-b")
+		h.placeVMProcess("vm-b", 62002, uid)
+		opts := h.b.o
+		opts.watchPidfd = eventPidfd
+		if r := newVMMBackend(opts, h.cfg).vms.live("vm-b"); r == nil || r.uid != uid {
+			t.Fatalf("did not adopt the VM's own VMM: %+v", r)
+		}
+	})
+	t.Run("another VM uid than the binding", func(t *testing.T) {
+		h, _ := newVMHarness(t, nil, nil)
+		uid := h.mustCreateVM("vm-b")
+		h.placeVMProcess("vm-b", 62003, uid+1)
+		opts := h.b.o
+		opts.watchPidfd = eventPidfd
+		if r := newVMMBackend(opts, h.cfg).vms.live("vm-b"); r != nil {
+			t.Fatalf("adopted a process of another VM uid: %+v", r)
+		}
+	})
+	t.Run("no binding", func(t *testing.T) {
+		h, _ := newVMHarness(t, nil, nil)
+		h.placeVMProcess("vm-b", 62004, h.cfg.VMUIDs.Base)
+		opts := h.b.o
+		opts.watchPidfd = eventPidfd
+		if r := newVMMBackend(opts, h.cfg).vms.live("vm-b"); r != nil {
+			t.Fatalf("adopted a process of a VM without a binding: %+v", r)
+		}
+	})
+	t.Run("left its leaf", func(t *testing.T) {
+		h, _ := newVMHarness(t, nil, nil)
+		uid := h.mustCreateVM("vm-b")
+		h.placeVMProcess("vm-b", 62005, uid)
+		opts := h.b.o
+		opts.watchPidfd = func(p int) (*os.File, error) {
+			// The same process, moved out of the VM's leaf before the pidfd.
+			st := &procState{uid: fmt.Sprint(uid), gid: fmt.Sprint(uid), caps: map[string]string{}, cgroup: "/user.slice",
+				startTime: 555, limits: map[string][2]string{}}
+			h.l.writeProc(p, st)
+			d, _ := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+			return os.NewFile(uintptr(d), "pidfd"), nil
+		}
+		if r := newVMMBackend(opts, h.cfg).vms.live("vm-b"); r != nil {
+			t.Fatalf("adopted a process that left its leaf: %+v", r)
 		}
 	})
 }
@@ -963,6 +1026,31 @@ func TestVMSpawnClearsListenerNonblock(t *testing.T) {
 	}
 }
 
+// TestVMSpawnRefusedKeepsListenerNonblock: a SPAWN refused by a check (here
+// the VM's VMM already runs, so the claim and the start never happen)
+// leaves the agent's listener non-blocking.
+func TestVMSpawnRefusedKeepsListenerNonblock(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	o, uid := h.spawnVM("vm-a")
+	expectSpawn(t, "first spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	fds := h.vmFDs()
+	if err := unix.SetNonblock(fds[2], true); err != nil {
+		t.Fatal(err)
+	}
+	o = h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	if o.status == pb.Status_OK {
+		t.Fatal("a second VMM of the VM started")
+	}
+	fl, err := unix.FcntlInt(uintptr(fds[2]), unix.F_GETFL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fl&unix.O_NONBLOCK == 0 {
+		t.Fatalf("a refused SPAWN (%v) changed the agent's listener", o.status)
+	}
+}
+
 // TestVMUIDNeverPrivilegedOrAgent: even with a configuration whose VM range
 // covers root, the agent, the signer, the anchor or a slot uid, none of them
 // is bound to a VM or runs a VMM.
@@ -976,7 +1064,11 @@ func TestVMUIDNeverPrivilegedOrAgent(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			// A range from 0 that covers every identity (never valid on disk).
-			h, _ := newVMHarness(t, func(c *config.Config) { c.VMUIDs = config.Range{Base: 0, Count: 1<<32 - 1} }, nil)
+			h, _ := newVMHarness(t, func(c *config.Config) { c.VMUIDs = config.Range{Base: 0, Count: 1<<32 - 1} }, func(o *VMMOptions) {
+				// No local account to collide with the all-covering range.
+				writeFile(t, o.PasswdPath, "")
+				writeFile(t, o.GroupPath, "")
+			})
 			uid := pick(h.cfg)
 			if uid != 0 {
 				expectLeaf(t, "claim", h.createVM("vm-a", uid, nil), pb.Status_OUT_OF_RANGE, role.ReasonRange)
@@ -991,4 +1083,300 @@ func TestVMUIDNeverPrivilegedOrAgent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStartMarkTokens: the in-flight mark counts starts: one start's end
+// leaves another start of the same VM marked, and a release is once only.
+func TestStartMarkTokens(t *testing.T) {
+	var vt vmTable
+	a, b := vt.markStarting("vm-a"), vt.markStarting("vm-a")
+	a()
+	a()
+	if got := vt.inFlight(); len(got) != 1 || got[0] != "vm-a" {
+		t.Fatalf("after one release: %v", got)
+	}
+	b()
+	if got := vt.inFlight(); len(got) != 0 {
+		t.Fatalf("after both: %v", got)
+	}
+}
+
+// TestScanAtStartEnd: between the two steps that end a start's mark, a scan
+// lists the VM (its process, from a fresh walk, or the start), even when
+// the shared result was read before the start.
+func TestScanAtStartEnd(t *testing.T) {
+	h, _ := newVMHarness(t, nil, func(o *VMMOptions) { o.ScanEvery = time.Hour })
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	_ = h.b.scan() // the shared result, read before the start
+	var mid *pb.ScanResult
+	h.b.betweenStartSteps = func() { mid = h.b.scan() }
+	fds := h.vmFDs()
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	if mid == nil || len(mid.GetVmms()) == 0 {
+		t.Fatalf("a scan at the start's end lists nothing: %+v", mid.GetVmms())
+	}
+}
+
+// TestScanConcurrentWithStart: scans running concurrently with a VMM start
+// all list the VM once its start passed its last check.
+func TestScanConcurrentWithStart(t *testing.T) {
+	h, _ := newVMHarness(t, nil, func(o *VMMOptions) { o.ScanEvery = time.Millisecond })
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	var marked atomic.Bool
+	h.l.arrive = func() { marked.Store(true) } // after the mark, before the process
+	stop := make(chan struct{})
+	misses := make(chan int, 1)
+	go func() {
+		n := 0
+		defer func() { misses <- n }()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			was := marked.Load()
+			if res := h.b.scan(); was && len(res.GetVmms()) == 0 {
+				n++
+			}
+		}
+	}()
+	fds := h.vmFDs()
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	for i := 0; i < 50; i++ {
+		_ = h.b.scan()
+	}
+	close(stop)
+	if n := <-misses; n != 0 {
+		t.Fatalf("%d scans after the mark listed no VMM", n)
+	}
+}
+
+// TestVMRefusedStartNeverKillsLaterVMM: a start refused at its readiness
+// (its process gone from the leaf meanwhile) holds the VM's lock through its
+// cleanup: a concurrent SPAWN waits, and the cleanup's kill of the leaf never
+// reaches the VMM that SPAWN starts.
+func TestVMRefusedStartNeverKillsLaterVMM(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	second := make(chan spawnOutcome, 1)
+	first := true
+	h.b.afterVMStart = func() {
+		if !first {
+			return
+		}
+		first = false
+		// The first VMM exits at once (it leaves its leaf): its readiness
+		// will fail and its cleanup will kill the leaf.
+		h.l.exitChild(40001, &pb.WaitResult{Exited: true, ExitCode: 1})
+		fds := h.vmFDs()
+		go func() { second <- h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds) }()
+		select {
+		case o := <-second:
+			second <- o
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	fds := h.vmFDs()
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "first", o, pb.Status_READINESS_FAILED, role.ReasonReadiness)
+	o2 := <-second
+	expectSpawn(t, "second", o2, pb.Status_OK, "")
+	_ = unix.Close(o2.pidfd)
+	pid := int(o2.started.GetPid())
+	if h.l.child(pid).wasKilled() || h.k.where(pid) != h.vmLeaf("vm-a") {
+		t.Fatal("the refused start's cleanup killed the later VMM")
+	}
+}
+
+// TestVMLeafCPUMax: a VMM's leaf gets cpu.max of its vCPUs plus half a CPU
+// before the VMM starts.
+func TestVMLeafCPUMax(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	var seen string
+	h.l.arrive = func() { seen = h.k.read(t, filepath.Join(layout.ScopeUnit, layout.VMsDir, "vm-a", layout.FileCPUMax)) }
+	o, _ := h.spawnVM("vm-a")
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	if seen != "250000 100000" {
+		t.Fatalf("cpu.max at the start %q, want 2 vCPUs and half a CPU", seen)
+	}
+}
+
+// TestVMsMemoryBudget: the scope gives vms/ the configured memory budget of
+// every VM together, and repairs it.
+func TestVMsMemoryBudget(t *testing.T) {
+	h := newScopeHarness(t)
+	enableVMs(h.cfg)
+	h.b = newScopeBackend(h.options(), h.cfg, logr.Discard())
+	expectOutcome(t, "create", h.ensure(t), pb.Status_OK, "")
+	path := filepath.Join(layout.ScopeUnit, layout.VMsDir, layout.FileMemoryMax)
+	if got := h.k.read(t, path); got != strconv.Itoa(32<<30) {
+		t.Fatalf("vms/ memory.max %s", got)
+	}
+	if err := os.WriteFile(filepath.Join(h.k.root, path), []byte("max"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectOutcome(t, "repair", h.ensure(t), pb.Status_OK, "")
+	if got := h.k.read(t, path); got != strconv.Itoa(32<<30) {
+		t.Fatalf("vms/ memory.max after the repair %s", got)
+	}
+}
+
+// TestScanVMMBudgetApart: a VMM list at its bound marks its own overflow
+// and the walk still reports every escape after it.
+func TestScanVMMBudgetApart(t *testing.T) {
+	h, _ := newVMHarness(t, func(c *config.Config) { c.VMLeaves.MaxVMLeaves = 4 }, nil)
+	for i := 0; i < maxVMMEntries+5; i++ {
+		h.placeVMProcess(fmt.Sprintf("vm-%d", i), 70000+i, h.cfg.VMUIDs.Base+uint32(i)) // #nosec G115 -- a test index
+	}
+	// An escape whose pid sorts after every VMM.
+	st := &procState{uid: fmt.Sprint(h.cfg.VMUIDs.Base + 9999), gid: "1", caps: map[string]string{}, cgroup: "/user.slice",
+		startTime: 9, limits: map[string][2]string{}}
+	h.l.writeProc(99999, st)
+	res := scanProc(h.l.proc, h.cfg, time.Now().Add(time.Minute), time.Now)
+	if !res.GetVmmsOverflow() || len(res.GetVmms()) > maxVMMEntries {
+		t.Fatalf("vmms %d, overflow %v", len(res.GetVmms()), res.GetVmmsOverflow())
+	}
+	if res.GetOverflow() || res.GetUnknown() || len(res.GetEntries()) != 1 || res.GetEntries()[0].GetPid() != 99999 {
+		t.Fatalf("entries %+v overflow %v unknown %v", res.GetEntries(), res.GetOverflow(), res.GetUnknown())
+	}
+}
+
+// fakeVMHost points the VM host checks at a KVM device of the tests' kvm
+// group and account files with the agent's users only.
+func fakeVMHost(t *testing.T, o *VMMOptions) {
+	t.Helper()
+	o.statKVM = func(_ string, st *unix.Stat_t) error {
+		*st = unix.Stat_t{Mode: unix.S_IFCHR | 0o660, Rdev: unix.Mkdev(kvmMajor, kvmMinor), Gid: testKVMGID}
+		return nil
+	}
+	dir := t.TempDir()
+	o.PasswdPath, o.GroupPath = filepath.Join(dir, "passwd"), filepath.Join(dir, "group")
+	writeFile(t, o.PasswdPath, "root:x:0:0:root:/root:/bin/sh\nvirtrigaud-agent:x:564:564::/var/lib/virtrigaud-agent:/usr/sbin/nologin\n")
+	writeFile(t, o.GroupPath, "root:x:0:\nkvm:x:992:\nvirtrigaud-agent:x:564:\n")
+}
+
+func writeFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestVMHostChecks: VM verbs are refused on a host whose KVM device is not
+// the configured kvm group's, is not the KVM device, or whose local
+// accounts fall in the VM uid range or give the kvm group to a service user.
+func TestVMHostChecks(t *testing.T) {
+	cases := map[string]func(h *spawnHarness, o *VMMOptions){
+		"another group": func(h *spawnHarness, o *VMMOptions) {
+			o.statKVM = func(_ string, st *unix.Stat_t) error {
+				*st = unix.Stat_t{Mode: unix.S_IFCHR | 0o660, Rdev: unix.Mkdev(kvmMajor, kvmMinor), Gid: testKVMGID + 1}
+				return nil
+			}
+		},
+		"no group access": func(h *spawnHarness, o *VMMOptions) {
+			o.statKVM = func(_ string, st *unix.Stat_t) error {
+				*st = unix.Stat_t{Mode: unix.S_IFCHR | 0o600, Rdev: unix.Mkdev(kvmMajor, kvmMinor), Gid: testKVMGID}
+				return nil
+			}
+		},
+		"not the KVM device": func(h *spawnHarness, o *VMMOptions) {
+			o.statKVM = func(_ string, st *unix.Stat_t) error {
+				*st = unix.Stat_t{Mode: unix.S_IFCHR | 0o660, Rdev: unix.Mkdev(1, 3), Gid: testKVMGID}
+				return nil
+			}
+		},
+		"no KVM device": func(h *spawnHarness, o *VMMOptions) {
+			o.statKVM = func(string, *unix.Stat_t) error { return unix.ENOENT }
+		},
+		"a user in the VM range": func(h *spawnHarness, o *VMMOptions) {
+			writeFile(t, o.PasswdPath, fmt.Sprintf("someone:x:%d:100::/:/bin/sh\n", h.cfg.VMUIDs.Base+7))
+		},
+		"a group in the VM range": func(h *spawnHarness, o *VMMOptions) {
+			writeFile(t, o.GroupPath, fmt.Sprintf("someones:x:%d:\n", h.cfg.VMUIDs.Base+7))
+		},
+		"the kvm group a service user's": func(h *spawnHarness, o *VMMOptions) {
+			writeFile(t, o.PasswdPath, fmt.Sprintf("virtrigaud-signer:x:%d:%d::/:/sbin/nologin\n", h.cfg.SignerUID, testKVMGID))
+		},
+	}
+	for name, mod := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, _ := newVMHarness(t, nil, nil)
+			o := h.b.o
+			mod(h, &o)
+			h.b = newVMMBackend(o, h.cfg)
+			h.b.self = h.self
+			expectLeaf(t, "create", h.createVM("vm-a", h.vmUID("vm-a"), nil), pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe)
+			fds := h.vmFDs()
+			expectSpawn(t, "spawn", h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", h.vmUID("vm-a"), len(fds)), fds),
+				pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe)
+		})
+	}
+}
+
+// TestVMUIDRecordV1: a first-version record is read (its release order
+// ignored) and rewritten in the current format at the next change.
+func TestVMUIDRecordV1(t *testing.T) {
+	h, state := newVMHarness(t, nil, nil)
+	a := h.vmUID("vm-a")
+	rec := fmt.Sprintf(`{"version":1,"bindings":{"vm-a":%d},"released":{"%d":3},"clock":3}`, a, a+1)
+	writeFile(t, filepath.Join(state, vmUIDFile), rec)
+	h.b = newVMMBackend(h.b.o, h.cfg)
+	if got, ok, err := h.b.vmUIDs.lookup("vm-a"); err != nil || !ok || got != a {
+		t.Fatalf("vm-a %d %v %v", got, ok, err)
+	}
+	h.mustCreateVM("vm-b")
+	raw, err := os.ReadFile(filepath.Join(state, vmUIDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "released") || !strings.Contains(string(raw), `"version":2`) {
+		t.Fatalf("rewritten record %s", raw)
+	}
+}
+
+// TestVMUIDClaimRefusedWhileRunning: a uid that any process on the host
+// runs as, outside the VM's own leaf, is never bound.
+func TestVMUIDClaimRefusedWhileRunning(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.vmUID("vm-a")
+	st := &procState{uid: fmt.Sprint(uid), gid: "1", caps: map[string]string{}, cgroup: "/user.slice/user-1000.slice",
+		startTime: 9, limits: map[string][2]string{}}
+	h.l.writeProc(64000, st)
+	expectLeaf(t, "claim", h.createVM("vm-a", uid, nil), pb.Status_TARGET_MISMATCH, role.ReasonTarget)
+	if err := os.RemoveAll(filepath.Join(h.l.proc, "64000")); err != nil {
+		t.Fatal(err)
+	}
+	expectLeaf(t, "claim after it exited", h.createVM("vm-a", uid, nil), pb.Status_OK, "")
+}
+
+// TestVMSpawnLandlockABI3: Landlock ABI 3, the first that governs
+// truncation, is enough for the VMM's profile.
+func TestVMSpawnLandlockABI3(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.mustCreateVM("vm-a")
+	r := readyRecordFor(t, fakeProfile(t, "cloud-hypervisor"), uid, strconv.Itoa(testKVMGID))
+	r.LandlockABI = minLandlockABI
+	h.l.records = [][]byte{encodeRecord(r)}
+	o, _ := h.spawnVM("vm-a")
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+}
+
+// eventPidfd stands in for a pidfd of a fake process: an eventfd that never
+// polls readable (the process never exits).
+func eventPidfd(int) (*os.File, error) {
+	d, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(d), "pidfd"), nil
 }

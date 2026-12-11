@@ -123,7 +123,7 @@ func TestHostPathTableComplete(t *testing.T) {
 		t.Fatalf("only %d path literals found: the scan is not looking at the helper code", n)
 	}
 	// The scan notices a missing entry.
-	if covered("/dev/kvm", table) || covered("/proc/sys/vm/x", table) || !covered("/proc/self/task/1/status", table) {
+	if covered("/dev/sda", table) || covered("/proc/sys/vm/x", table) || !covered("/proc/self/task/1/status", table) {
 		t.Error("the coverage rule")
 	}
 }

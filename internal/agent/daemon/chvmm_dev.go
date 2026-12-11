@@ -132,12 +132,12 @@ func bindingDir(s chexec.VMSpawn) (string, error) {
 	return dir, nil
 }
 
-// Spawn implements chexec.VMM: SPAWN kind VM, with the serial file as
-// standard output, the VMM log as standard error, the API listener and the
+// Spawn implements chexec.VMM: SPAWN kind VM, with the serial pipe as
+// standard output, the VMM log pipe as standard error, the API listener and the
 // binding directory (O_RDONLY|O_DIRECTORY). It keeps no descriptor.
 func (v *chVMM) Spawn(ctx context.Context, s chexec.VMSpawn) (chexec.Process, error) {
 	if s.Serial == nil || s.Log == nil || s.APIListener == nil {
-		return chexec.Process{}, errors.New("cloudhypervisor VMM: a spawn needs the serial file, the log file and the API listener")
+		return chexec.Process{}, errors.New("cloudhypervisor VMM: a spawn needs the serial pipe, the log pipe and the API listener")
 	}
 	if s.Firmware != profile.CloudHypervisorFirmwarePath && !guard.Off(guard.CHFirmwareProfilePath) {
 		return chexec.Process{}, fmt.Errorf("cloudhypervisor VMM: the firmware %q is not the launcher profile's", s.Firmware)
@@ -205,10 +205,12 @@ func (v *chVMM) poolAllowed(dfd int) error {
 
 // Find implements chexec.VMM. An empty or absent leaf (the fence's own
 // read) is not found. A populated leaf is found, with the one process the
-// VMM scan lists in it; a VMM start in flight (pid 0), no listed process,
-// more than one, or an incomplete scan is an error: the answer is unknown,
-// never not found.
-func (v *chVMM) Find(ctx context.Context, vmUID string) (chexec.Process, bool, error) {
+// VMM scan lists in it, running as unixUID (the uid the VM claims, which
+// the helper bound to the leaf); a VMM start in flight (pid 0), no listed
+// process, more than one, a process of another uid, an incomplete scan or
+// an overflowed one (even with one match: a second process may be cut off)
+// is an error: the answer is unknown, never not found.
+func (v *chVMM) Find(ctx context.Context, vmUID string, unixUID uint32) (chexec.Process, bool, error) {
 	absent, err := v.fence.Absent(ctx, vmUID)
 	if err != nil {
 		return chexec.Process{}, false, err
@@ -223,6 +225,9 @@ func (v *chVMM) Find(ctx context.Context, vmUID string) (chexec.Process, bool, e
 	if res.Unknown {
 		return chexec.Process{}, false, errors.New("the VMM scan could not complete")
 	}
+	if (res.Overflow || res.VMMsOverflow) && !guard.Off(guard.CHFindOverflowUnknown) {
+		return chexec.Process{}, false, errors.New("the VMM scan overflowed")
+	}
 	cg := layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + vmUID
 	var got []client.ScanEntry
 	for _, e := range res.VMMs {
@@ -235,6 +240,8 @@ func (v *chVMM) Find(ctx context.Context, vmUID string) (chexec.Process, bool, e
 		got = append(got, e)
 	}
 	switch {
+	case len(got) == 1 && got[0].UID != unixUID && !guard.Off(guard.CHFindBoundUID):
+		return chexec.Process{}, false, fmt.Errorf("the VMM of VM %s runs as uid %d, not the VM's %d", vmUID, got[0].UID, unixUID)
 	case len(got) == 1:
 		return chexec.Process{PID: got[0].PID, StartTime: got[0].StartTime}, true, nil
 	case len(got) > 1:

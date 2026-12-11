@@ -155,6 +155,9 @@ func selftestProbes() []Probe {
 		denied("clone-no-thread", "clone", EPERM, 0x800),
 		denied("clone-thread-in-high-word", "clone", EPERM, CloneThread<<32|0x800),
 		pr("clone-thread", "clone", Allow, "EINVAL", CloneThread|0x800),
+		denied("clone-thread-newnet", "clone", EPERM, CloneThread|0x800|0x40000000),
+		denied("clone-thread-newns", "clone", EPERM, CloneThread|0x800|0x00020000),
+		denied("clone-thread-pidfd", "clone", EPERM, CloneThread|0x800|ClonePidfd),
 		denied("clone3", "clone3", ENOSYS, 0, 0),
 		denied("execve", "execve", EPERM, 0, 0, 0),
 		// The path argument is the unmapped address 1, so the call faults copying

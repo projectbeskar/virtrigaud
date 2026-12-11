@@ -507,9 +507,19 @@ func (s state) running() bool {
 	return s.found && (s.state == StateRunning || s.state == StatePaused)
 }
 
+// find asks v for vm's VMM, expecting the uid vm claims (0 when it claims
+// none, so any process in its leaf is unknown, never its VMM).
+func (e *Executor) find(ctx context.Context, v VMM, vm string) (Process, bool, error) {
+	uid, _, _, err := e.rec.claimOf(vm)
+	if err != nil {
+		return Process{}, false, err
+	}
+	return v.Find(ctx, vm, uid)
+}
+
 // read reads vm's VMM. An error means unknown.
 func (e *Executor) read(ctx context.Context, v VMM, vm string) (state, error) {
-	_, found, err := v.Find(ctx, vm)
+	_, found, err := e.find(ctx, v, vm)
 	if err != nil || !found {
 		return state{}, err
 	}
@@ -653,7 +663,7 @@ func (e *Executor) runLaunch(ctx context.Context, op executor.Operation) error {
 	case !ok || c.Binding != b:
 		return fmt.Errorf("%w: the VM holds no uid for this placement", executor.ErrNotPerformed)
 	}
-	if _, found, err := v.Find(ctx, op.VMUID); err != nil {
+	if _, found, err := e.find(ctx, v, op.VMUID); err != nil {
 		return fmt.Errorf("%w: find the VMM: %w", executor.ErrNotPerformed, err)
 	} else if found && !guard.Off(guard.CHLaunchRefusesLive) {
 		return fmt.Errorf("%w: a VMM of VM %s already runs", executor.ErrNotPerformed, op.VMUID)
@@ -699,13 +709,13 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = api.Close() }()
-	serial, err := openSerial(dir)
+	serial, err := startSerial(dir)
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = serial.Close() }()
-	vlog, err := openLog(dir)
+	vlog, err := startLog(dir)
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
@@ -820,7 +830,7 @@ func (e *Executor) killConfirmed(ctx context.Context, v VMM, vm string) error {
 	if err := v.Kill(ctx, vm); err != nil {
 		return fmt.Errorf("cloudhypervisor: kill the VMM: %w", err)
 	}
-	_, found, err := v.Find(ctx, vm)
+	_, found, err := e.find(ctx, v, vm)
 	switch {
 	case err != nil:
 		return fmt.Errorf("cloudhypervisor: find the VMM after its kill: %w", err)
@@ -1014,7 +1024,7 @@ func (e *Executor) powerOff(ctx context.Context, vm string) error {
 	if err != nil {
 		return err
 	}
-	if _, found, err := v.Find(ctx, vm); err != nil || !found {
+	if _, found, err := e.find(ctx, v, vm); err != nil || !found {
 		if err == nil {
 			if hd := e.takeHeld(vm); hd != nil {
 				hd.h.Abort()
@@ -1026,7 +1036,7 @@ func (e *Executor) powerOff(ctx context.Context, vm string) error {
 		_ = c.ShutdownVMM(ctx)
 		c.Close()
 		_ = e.poll(ctx, e.o.PowerOffWait, errors.New("timeout"), func(ctx context.Context) (bool, error) {
-			_, found, err := v.Find(ctx, vm)
+			_, found, err := e.find(ctx, v, vm)
 			return err == nil && !found, nil
 		})
 	}
@@ -1072,7 +1082,7 @@ func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
 	if err != nil {
 		return err
 	}
-	if _, found, err := v.Find(ctx, vm); err != nil || found {
+	if _, found, err := e.find(ctx, v, vm); err != nil || found {
 		return errors.Join(errors.New("cloudhypervisor: a VMM of the VM may still run"), err)
 	}
 	if rec, ok, err := e.rec.read(vm); err != nil {
@@ -1145,7 +1155,7 @@ func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step exec
 		if rec.PID != 0 {
 			return executor.EvidencePresent, nil
 		}
-		_, found, err := v.Find(ctx, op.VMUID)
+		_, found, err := e.find(ctx, v, op.VMUID)
 		if err != nil {
 			return executor.EvidenceUnknown, err
 		}
@@ -1200,7 +1210,7 @@ func (e *Executor) Goal(ctx context.Context, op executor.Operation, step executo
 		if err != nil {
 			return false, err
 		}
-		_, found, err := v.Find(ctx, op.VMUID)
+		_, found, err := e.find(ctx, v, op.VMUID)
 		if err != nil {
 			return false, err
 		}
@@ -1291,7 +1301,7 @@ func (e *Executor) StopAll(ctx context.Context) error {
 	kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.o.PowerOffWait)
 	defer cancel()
 	for vm := range all {
-		if _, found, err := v.Find(kctx, vm); err != nil || found {
+		if _, found, err := e.find(kctx, v, vm); err != nil || found {
 			errs = append(errs, err, e.kill(kctx, vm))
 		}
 	}

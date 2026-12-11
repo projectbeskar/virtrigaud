@@ -321,10 +321,12 @@ func TestCreateAndDelete(t *testing.T) {
 	assert.Equal(t, ch.DiskConfig{Path: sp.RootDisk, ImageType: ch.ImageTypeRaw, ID: "root"}, cfg.Disks[0])
 	assert.Equal(t, ch.DiskConfig{Path: sp.Seed, ReadOnly: true, ImageType: ch.ImageTypeRaw, ID: "seed"}, cfg.Disks[1])
 
-	// The serial output reached the agent's file, mode 0600.
-	tail, err := x.exec.SerialTail(vm, 1<<10)
-	require.NoError(t, err)
-	assert.Contains(t, string(tail), "booting "+vm)
+	// The serial output reached the agent's file, mode 0600, through the
+	// pipe the agent drains.
+	require.Eventually(t, func() bool {
+		tail, err := x.exec.SerialTail(vm, 1<<10)
+		return err == nil && strings.Contains(string(tail), "booting "+vm)
+	}, 5*time.Second, 5*time.Millisecond)
 	fi, err := os.Stat(filepath.Join(x.opts.RuntimeDir, vm, ch.SerialFileName))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
@@ -892,4 +894,26 @@ func TestKillRunsAfterDeadline(t *testing.T) {
 	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kDelete}
 	require.NoError(t, x.exec.Run(ctx, op, executor.Step{Name: ch.StepKill, Irreversible: true}))
 	assert.Nil(t, x.vmm.proc(vm))
+}
+
+// TestFindExpectsClaimedUID: every Find names the uid the VM claims, and a
+// process in the VM's leaf running as another uid is unknown: Describe
+// fails and nothing is killed or spawned.
+func TestFindExpectsClaimedUID(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, payload(t, smallClass)).State)
+	uid := x.vmm.lastSpawn.UnixUID
+	var asked []uint32
+	x.vmm.knobs(func(f *fakeVMM) { asked = append(asked, f.findUIDs...) })
+	require.NotEmpty(t, asked)
+	for _, u := range asked {
+		assert.Equal(t, uid, u, "Find names the VM's claimed uid")
+	}
+	x.vmm.knobs(func(f *fakeVMM) { f.procs[vm].spawn.UnixUID = uid + 1 })
+	_, err := x.exec.Describe(context.Background(), vm)
+	assert.Error(t, err, "a VMM of another uid is unknown")
+	spawns, _, kills, _ := x.vmm.counts()
+	assert.Equal(t, 1, spawns)
+	assert.Zero(t, kills)
 }

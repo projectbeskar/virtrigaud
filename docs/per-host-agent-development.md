@@ -2507,8 +2507,13 @@ contract in the GoDoc of `internal/agent/hostsup`:
   identified by its pid and start time and found through its leaf.
 - `Find` reads the leaf through the real fence: an empty or absent leaf is
   not found. A populated leaf is found with the one process `SCAN_VMM` lists
-  in it (its pid and start time); a start in flight (pid 0), no listed
-  process, several, or an incomplete scan is an error, never not found.
+  in it (its pid and start time), running as the uid the VM claims (the
+  executor passes it; the helper bound it to the leaf). A start in flight
+  (pid 0), no listed process, several, a process of another uid (or any
+  process, for a VM that claims no uid), an incomplete scan, or an
+  overflowed one (`overflow` or `vmms_overflow`, even with exactly one
+  match: another process may have been cut off) is an error, never not
+  found.
 - `Kill` is the real fence's kill (`KILL_LEAF`, then the agent's own read of
   the leaf); `Remove` is `REMOVE_LEAF`, which releases the helper's binding
   of the uid to the leaf.
@@ -2588,14 +2593,17 @@ whose API does not answer is unknown: nothing is decided from it.
 file named by the uid, linked into place, so two VMs never hold the same
 uid. `forget` releases it.
 
-**Serial output.** The VMM writes the guest's serial output to
-`<runtimeDir>/<vm-uid>/serial.log` (mode 0600, owned by the agent, opened
-without following a symbolic link). Once a second, every byte older than
-the newest `serialMaxBytes` is deallocated, so the space the file holds
-stays bounded whatever the guest writes. The tail is available to the agent
+**Serial output.** The VMM writes the guest's serial output to a pipe
+(its standard output; the helper refuses a file there) that the agent drains
+into `<runtimeDir>/<vm-uid>/serial.log` (mode 0600, owned by the agent, opened
+without following a symbolic link). The VMM never holds the file. Once a
+second, every byte older than the newest `serialMaxBytes` is deallocated, so
+the space the file holds stays bounded whatever the guest writes; while no
+agent drains the pipe (the agent is down), the VMM's serial writes block or
+fail and nothing grows. The tail is available to the agent
 for debugging and evidence; it is never put into a Kubernetes status. The
-VMM's own log (its standard error) goes to `<runtimeDir>/<vm-uid>/vmm.log`,
-opened and bounded the same way.
+VMM's own log (its standard error) is another pipe the agent drains into
+`<runtimeDir>/<vm-uid>/vmm.log`, opened and bounded the same way.
 
 **Files.** The VM records and uid claims live in
 `<state-dir>/cloudhypervisor-executor/`; the store's executor check refuses
@@ -2623,10 +2631,9 @@ even after the step's deadline, bounded by 10 s.
 - A VM found running after an agent restart is taken as booted: there is no
   durable record that a boot was still waiting for its lock confirmation
   (closing that needs re-probing the VMM's locks, or a kill and relaunch).
-- The serial output file is shared with the VMM on the runtime file system
-  (tmpfs); its bound is enforced by the agent's periodic trim, not by the
-  file system (an agent-drained pipe or a size-limited file system would
-  close that).
+- The serial pipe's read end lives in the agent: after an agent restart a
+  running VMM's serial output is no longer captured (its writes fail) until
+  the VM's next start.
 - A host shutdown does not stop guests gracefully yet: the shutdown command
   has no VMM implementation attached.
 - uid claims whose VM record is gone are not collected.
@@ -3222,8 +3229,11 @@ of these UUIDs is empty or still the placeholder.
 VM leaves are off unless the file enables them with both `vmLeaves`
 (`maxVMLeaves`, at most 4,096 and no more than the VM uid range holds;
 `memoryMaxBytes` and `pidsMax`, the largest `memory.max` and `pids.max` of
-one VM leaf) and `kvmGID`, the group that owns `/dev/kvm` on the host (`stat
--c %g /dev/kvm`), which may not fall in the slot or VM uid range. The sample
+one VM leaf; `hostMemoryBytes`, the memory budget of every VM together,
+which `memoryMaxBytes` × `maxVMLeaves` may not exceed and which the `scope`
+role writes as the `memory.max` of `vms/`) and `kvmGID`, the group that owns `/dev/kvm` on the host (`stat
+-c %g /dev/kvm`), which may not fall in the slot or VM uid range nor be the
+agent's, the signer's or the anchor's group. The sample
 enables neither: the kvm group differs per host. With VM leaves enabled the
 `scope` role gives `vms/` (and the scope's own bound) room for exactly
 `maxVMLeaves` leaves, repairing an existing scope to it at the next
@@ -3489,12 +3499,20 @@ scope, `vrtg-vms.scope`, in the static slice `vrtg.slice`:
    read the root (a pool not registered yet, the state mount), a descriptor
    reopened for reading, checked to be the same inode, takes the whole chain:
    `FS_IOC_GETFSUUID`, else on XFS the file system geometry's UUID, else on
-   ext4 the `f_fsid` ext4 derives from its UUID. Where it may not (`EACCES`:
+   ext4 the `f_fsid` ext4 derives from its UUID (a 64-bit fold of it, see
+   below). Where it may not (`EACCES`:
    a registered pool), the path descriptor alone can only take `fstatfs`, so
    an ext4 pool is proved by its `f_fsid` and **an XFS pool is refused**:
    its UUID is readable only by an ioctl, which needs a readable descriptor,
    and XFS derives its `f_fsid` from the device, not the UUID. Any other file
-   system, or one these routes cannot read, is refused. Never a userspace
+   system, or one these routes cannot read, is refused. The ext4 `f_fsid` is
+   not the full UUID: ext4 folds the 128-bit UUID into a 64-bit value (the
+   XOR of its two 64-bit halves, as two 32-bit words), and the check compares
+   that fold of the configured UUID. Another file system with the same fold
+   would pass; making one, and mounting it at the configured path, needs
+   mount privilege, which this proof assumes an attacker does not have. A
+   descriptor that can be read (the whole chain above) compares the full
+   UUID. Never a userspace
    cache such as udev's database. Otherwise `UNSUPPORTED_HOST` (`mount`).
    Guard: `scope-mount-root-pinned`. A btrfs subvolume
    is refused too: its device number differs from the mount's. After a
@@ -3546,7 +3564,10 @@ back:
 | `After` | `remote-fs.target`, `systemd-sysext.service`, the mount units of the state mount and the pools | the set read back holds these (systemd adds implicit ones) |
 | `Before` | `vrtg-vm-shutdown.service` | the set read back holds it |
 | `ControlGroup` | `/vrtg.slice/vrtg-vms.scope` | equal |
+| `DevicePolicy` | `closed` | equal |
+| `DeviceAllow` | `/dev/kvm`, `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, each `rw` | exactly these devices, each with exactly these rights |
 
+The device policy holds for every process in the scope, VM monitors included: they may open the KVM device and the basic pseudo devices, and no other device node (no disk, no tun, no vhost), whatever the file modes say.
 The anchor's `PIDs`/`PIDFDs` cannot be read back; the scope's `cgroup.procs`
 is checked instead. A mandatory property that systemd refuses, or that does
 not read back, is `UNSUPPORTED_HOST` (`scope_property`); an existing scope that
@@ -3715,7 +3736,8 @@ expires), and every `SPAWN` of it is refused.
    process and the leaf are killed and the answer is `LEAF_BUSY`.
 7. The launcher's report, until its pipe's end (at most 10 s): exactly one
    ready record, for this profile, slot and descriptor count, from a
-   shipped (not test) build, naming the profile's compiled filter
+   shipped (not test) build, naming the profile's compiled filter and,
+   for a profile that requires Landlock, an enforced ABI of at least 3
    (`READINESS_FAILED` otherwise; an error record or no record is
    `SPAWN_FAILED`, `exec`).
 8. The report alone means only that the exec was attempted. The helper has
@@ -3909,7 +3931,8 @@ which `SPAWN` does.
 assembler). Every program kills a call from another architecture or with the
 x32 bit set; fails `clone3` and `openat2` with `ENOSYS` (so the C library
 falls back to `clone` and `openat`, whose flags the filter can read); allows
-`clone` only with `CLONE_THREAD`; fails with `EPERM` sockets, tracing and
+`clone` only with `CLONE_THREAD` and with no `CLONE_NEW*` flag and no
+`CLONE_PIDFD`; fails with `EPERM` sockets, tracing and
 cross-process access, `execve`, namespaces and mounts, BPF, keys, io_uring,
 further filters, `personality`, `prctl` other than `PR_SET_NAME`, System V
 and POSIX IPC objects (`shmget`, `semget`, `msgget`, `mq_open`), every call
@@ -3937,7 +3960,10 @@ a source, read, write and truncate on an output) and on the workload file
 Every profile requires Landlock, so the launcher refuses at step 13 on a host
 without it; only a development or test-only profile may opt out, and it
 must say why (the `selftest` profile does, so that it can report the ABI it
-got on such a host). The ABI enforced is in the ready record. Landlock does
+got on such a host). The ABI enforced is in the ready record, and the
+helper refuses a profile that requires Landlock under an ABI below 3: ABI 3
+is the first that governs truncation, so below it a workload could truncate
+any file it may open for writing. Landlock does
 not mediate executing an anonymous memory file (`memfd_create` and then an
 exec of its descriptor), so no profile may allow `memfd_create` without an explicit, reviewed
 justification; the generator refuses it without one.
@@ -4172,9 +4198,21 @@ none). A record that names a leaf outside the grammar, a uid outside the
 range or a uid twice is refused whole: every VM verb then answers `INTERNAL`
 until an operator repairs it.
 
+**Host checks.** At its start the `vmm` helper refuses every VM verb
+(`UNSUPPORTED_HOST`, `probe`) unless `/dev/kvm` is the KVM character device
+(10:232) owned by `kvmGID` with group read and write, no local user (by
+uid, `/etc/passwd`) or group (by gid, `/etc/group`) falls in `vmUIDs` (a VM
+uid is also its VMM's primary group), and `kvmGID` is not the agent's, the
+signer's or the anchor's group. Only the local account files are read:
+accounts a directory service adds are not seen, so keep `vmUIDs` out of
+every range such a service hands out.
+
 **Leaves.** A VM leaf's `memory.max` and `pids.max` are the request's (the
-configured VM maxima by default, `OUT_OF_RANGE` above them), and its
-`cpu.weight` the request's when it names one (1 to 10,000). At most
+configured VM maxima by default, `OUT_OF_RANGE` above them), its
+`memory.swap.max` 0 (a VM never swaps around its memory limit), and its
+`cpu.weight` the request's when it names one (1 to 10,000). Before its VMM
+starts, its `cpu.max` is set to the spawn's vCPUs plus half a CPU for the
+VMM's own threads. At most
 `vmLeaves.maxVMLeaves` VM leaves and bindings (`OUT_OF_RANGE`,
 `leaf_count`). A running VM's limits are never rewritten under it:
 `CREATE_LEAF` of a populated VM leaf answers `LEAF_BUSY`.
@@ -4189,9 +4227,9 @@ gets `--uid` and `--gid` set to the VM uid and `--sgid` set to `kvmGID`; the
 helper checks that the ready record names that group and the profile's
 asset, and that every thread of the running VMM shows exactly that one
 supplementary group. A VMM must be sampled running: one that exited before
-the sample is `READINESS_FAILED`. The standard output and error may be the
-agent's write-only files as well as pipes (the serial console is a file);
-the binding directory must be on a configured pool and carry exactly one
+the sample is `READINESS_FAILED`. The standard output and error are pipes the
+agent drains, never files (a VMM could fill a file system through a file, or
+clear its `O_APPEND`); the binding directory must be on a configured pool and carry exactly one
 named-user access ACL entry, for the VM uid, granting search only; the API
 socket descriptor must be a listening `AF_UNIX` stream socket. The answer
 carries the pid, the start time, the VM uid and a pidfd. There is no `WAIT`:
@@ -4275,18 +4313,20 @@ host installs them, root-owned, at
 `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/54.0/cloud-hypervisor` and
 `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd`.
 
-**Descriptors.** 0 `/dev/null`, 1 the serial console (the agent's serial
-file or a pipe, write-only: the serial port in Tty mode writes to standard
-output), 2 the VMM's log (a file or pipe, write-only), 3 the API socket (the
+**Descriptors.** 0 `/dev/null`, 1 the serial console (a pipe the agent
+drains, write-only: the serial port in Tty mode writes to standard output),
+2 the VMM's log (another drained pipe), 3 the API socket (the
 agent's `AF_UNIX` stream socket, already bound in its own directory and
 listening; the VMM serves it as is, and the filter denies `bind` and leaves
 `listen` unlisted, so no second `listen()` can reset the socket's peer
 credentials; the VMM never creates, binds or removes a socket path and
 needs no access to its directory; the helper clears `O_NONBLOCK` on the
 received descriptor, which shares its open file description with the
-agent's copy), 4 the VM's binding directory
+agent's copy, only past every check and right before the start, so a
+refused SPAWN leaves the agent's listener as it was), 4 the VM's binding directory
 (read-only), and 5 the firmware, which the launcher opens itself (an asset,
-below).
+below). The VMM does not read descriptor 5: it opens the firmware again by
+the path `vm.create` names.
 
 **Arguments.** The VM is configured through the API (`vm.create`, then
 `vm.boot`): the command line is only
@@ -4313,8 +4353,10 @@ and `RLIMIT_AS` the guest memory plus 4 GiB; no CPU limit. The leaf's
 **Landlock.** Required. Read and write of existing files beneath the
 binding directory (the VMM opens the disks and the seed by path; their ACL
 entries for the VM uid decide which may be written), read of the firmware
-(the rule is keyed on the file the launcher verified, so `vm.create` must
-name that path), and two paths: `/dev/kvm` (read, write and, on ABI 5 and
+(the rule is keyed on the file the launcher verified, its inode, so the
+VMM's own open of the path `vm.create` names succeeds only while that path
+still names the verified file: a file put in its place is refused, and the
+file and its parents are root's, so only root can change it in place), and two paths: `/dev/kvm` (read, write and, on ABI 5 and
 later, device ioctls) and `/dev/urandom` (read, the entropy device). No rule
 lets anything be created, removed, renamed, linked, truncated, listed or
 executed beyond the workload, so the VM uid has no writable location at all

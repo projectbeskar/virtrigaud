@@ -145,7 +145,9 @@ func TestRoleWritable(t *testing.T) {
 			t.Errorf("scope cannot write %s", f)
 		}
 	}
-	for _, f := range []string{FileMemoryMax, FilePidsMax, FileCPUWeight, FileEvents} {
+	// The scope role writes memory.max only for vms/ (the memory budget of
+	// every VM together).
+	for _, f := range []string{FilePidsMax, FileCPUWeight, FileCPUMax, FileMemorySwapMax, FileEvents} {
 		if ScopeWritable(f) {
 			t.Errorf("scope may write %s", f)
 		}

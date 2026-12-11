@@ -347,3 +347,22 @@ func TestClientTimeoutsAndErrors(t *testing.T) {
 	_, err = c2.Info(context.Background())
 	assert.ErrorContains(t, err, "unknown state")
 }
+
+// The VMM's serial output is a pipe the agent drains into its bounded file:
+// the VMM gets a write end, never the file, and the drain ends with the
+// last write end.
+func TestSerialPipeDrained(t *testing.T) {
+	dir := t.TempDir()
+	w, err := startSerial(dir)
+	require.NoError(t, err)
+	var st syscall.Stat_t
+	require.NoError(t, syscall.Fstat(int(w.Fd()), &st))
+	require.Equal(t, uint32(syscall.S_IFIFO), st.Mode&syscall.S_IFMT, "the VMM gets a pipe, never the file")
+	_, err = w.WriteString("guest says hello\n")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.Eventually(t, func() bool {
+		tail, err := serialTail(dir, 100, 1<<20)
+		return err == nil && string(tail) == "guest says hello\n"
+	}, 5*time.Second, 5*time.Millisecond)
+}

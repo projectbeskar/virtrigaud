@@ -3,8 +3,8 @@
  "version": 1,
  "id": 61446,
  "test_only": true,
- "filter_id": "qemu-img-convert-t/1/x86_64/e31bd0056a326a9c",
- "sha256": "e31bd0056a326a9c8ef31bfc8294b1901f95ed94aacecc86b59ed74202473d99",
+ "filter_id": "qemu-img-convert-t/1/x86_64/278191a7a6bdc011",
+ "sha256": "278191a7a6bdc011649257fd16533c787ac7f7db0823db3d3e1f15a451d275d1",
  "program": [
   {
    "code": 32,
@@ -808,7 +808,7 @@
    "code": 84,
    "jt": 0,
    "jf": 0,
-   "k": 65536
+   "k": 2114129920
   },
   {
    "code": 21,
@@ -1999,6 +1999,57 @@
    "arch": 3221225534,
    "args": [
     "0x11",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread-newuser",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x103d0f00",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread-newcgroup",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x23d0f00",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread-pidfd",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x3d1f00",
     "0x0",
     "0x0",
     "0x0",

@@ -80,15 +80,16 @@ type VMSpawn struct {
 	RootDisk, Seed string
 	// DataDisks are the data disks (read-write), in order.
 	DataDisks []string
-	// Serial is the file the VMM writes the guest's serial output to: the
-	// process's standard output (the agent configures serial mode "Tty").
-	// The agent owns the file and bounds its size; the implementation
-	// passes the descriptor and must not keep it open after Spawn.
+	// Serial is the write end of a pipe the agent drains into its bounded
+	// serial file: the VMM's standard output, where the guest's serial port
+	// goes (serial mode "Tty"). Never a file: a VMM must not be able to fill
+	// a file system. The implementation passes the descriptor and must not
+	// keep it open after Spawn.
 	Serial *os.File
-	// Log is the file the VMM writes its own log to: the process's
-	// standard error. The agent owns the file (in the VM's runtime
-	// directory, mode 0600); the implementation passes the descriptor and
-	// must not keep it open after Spawn.
+	// Log is the write end of another pipe the agent drains into its
+	// bounded VMM log file: the process's standard error. Never a file,
+	// like Serial. The implementation passes the descriptor and must not
+	// keep it open after Spawn.
 	Log *os.File
 }
 
@@ -113,8 +114,10 @@ type VMM interface {
 	Spawn(ctx context.Context, s VMSpawn) (Process, error)
 	// Find reports the VM's VMM process, also after an agent or helper
 	// restart (adoption). found is false only when the leaf is positively
-	// empty or absent.
-	Find(ctx context.Context, vmUID string) (p Process, found bool, err error)
+	// empty or absent. unixUID is the uid the VM claims (0: none): a
+	// process in the leaf running as any other uid is not the VM's VMM, and
+	// the answer is then unknown (an error), never found.
+	Find(ctx context.Context, vmUID string, unixUID uint32) (p Process, found bool, err error)
 	// Kill kills every process in the VM's leaf and returns once the leaf
 	// is empty. An absent leaf is already dead.
 	Kill(ctx context.Context, vmUID string) error

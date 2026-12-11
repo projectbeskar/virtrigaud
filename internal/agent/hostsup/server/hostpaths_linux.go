@@ -54,6 +54,16 @@ type HostPath struct {
 	List bool
 }
 
+// scopeDevices are the only devices the VM scope's processes may open (its
+// DeviceAllow=, with DevicePolicy=closed): the KVM device for the VMMs and
+// the basic pseudo devices (systemd's closed policy adds the same ones
+// itself). No role opens them: the scope role asks systemd for the rules,
+// which is why they live here, beside the host path table, and not in it.
+var scopeDevices = []sysdbus.DeviceAllowEntry{
+	{Path: "/dev/kvm", Rights: "rw"}, {Path: "/dev/null", Rights: "rw"}, {Path: "/dev/zero", Rights: "rw"},
+	{Path: "/dev/full", Rights: "rw"}, {Path: "/dev/random", Rights: "rw"}, {Path: "/dev/urandom", Rights: "rw"},
+}
+
 // The process directory placeholder of HostPath.
 const procPID = "/proc/<pid>"
 
@@ -103,6 +113,12 @@ func RoleHostPaths(r role.Role) []HostPath {
 			// /dev/shm.
 			HostPath{Path: sweepTmp, Write: true},
 			HostPath{Path: sweepShm, Write: true},
+			// VM leaves: the uid record, and the host checks at start (the
+			// KVM device's owner, the local accounts).
+			HostPath{Path: DefaultStateDir, Write: true},
+			HostPath{Path: DefaultKVMDevice},
+			HostPath{Path: DefaultPasswdPath},
+			HostPath{Path: DefaultGroupPath},
 		)
 	}
 	return common

@@ -99,30 +99,48 @@ func (v *vmmBackend) invalidateScan() {
 func (v *vmmBackend) scan() *pb.ScanResult {
 	v.scanMu.Lock()
 	defer v.scanMu.Unlock()
+	// The starts in flight before the walk and after it: a start that ends
+	// during the walk is in the first set, one that begins during it in the
+	// second (and its process, once born, in the next walk).
+	before := v.vms.inFlight()
 	now := v.o.Now()
 	res := v.lastScan
 	if res == nil || now.Sub(v.lastAt) >= v.o.ScanEvery {
 		res = scanProc(v.o.Proc, v.cfg, now.Add(v.o.ScanBudget), v.o.Now)
 		v.lastScan, v.lastAt = res, now
 	}
-	return v.withStarting(res)
+	return v.withStarting(res, before)
 }
 
 // withStarting adds, to a copy of res, one entry with pid 0 for every VMM
-// start in flight (past its last check, its process not yet answered),
-// read after the scan itself: an agent never reads a VM as without a VMM
-// while one is being started for it (pid 0: ask again).
-func (v *vmmBackend) withStarting(res *pb.ScanResult) *pb.ScanResult {
-	names := v.vms.inFlight()
-	if len(names) == 0 && !guard.Off(guard.VMMVMStartInFlight) {
+// start in flight before the walk (before) or after it: an agent never
+// reads a VM as without a VMM while one is being started for it (pid 0:
+// ask again).
+func (v *vmmBackend) withStarting(res *pb.ScanResult, before []string) *pb.ScanResult {
+	names := before
+	for _, n := range v.vms.inFlight() {
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	if guard.Off(guard.VMMVMStartInFlight) {
+		names = nil
+	}
+	if len(names) == 0 {
 		return res
 	}
-	out := proto.Clone(res).(*pb.ScanResult) //nolint:errcheck // a clone of its own type
-	if guard.Off(guard.VMMVMStartInFlight) {
-		return out
+	out, ok := proto.Clone(res).(*pb.ScanResult)
+	if !ok {
+		return res
 	}
+	slack := inFlightSlack
 	for _, n := range names {
-		out.Vmms = append(out.Vmms, &pb.ScanEntry{Cgroup: layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + n})
+		e := &pb.ScanEntry{Cgroup: layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + n}
+		if slack -= proto.Size(e) + 3; slack < 0 {
+			out.VmmsOverflow = true
+			break
+		}
+		out.Vmms = append(out.Vmms, e)
 	}
 	return out
 }
@@ -130,7 +148,15 @@ func (v *vmmBackend) withStarting(res *pb.ScanResult) *pb.ScanResult {
 // scanProc walks a proc file system until deadline.
 func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() time.Time) *pb.ScanResult {
 	res := &pb.ScanResult{}
-	size := 0
+	// Two bounds: the entries (escapes) and the VMMs inside their leaves.
+	// A full VMM list only marks its own overflow; the walk for escapes
+	// goes on.
+	size, vmmSize := 0, 0
+	defer func() {
+		if res.Unknown || res.Overflow {
+			res.VmmsOverflow = true
+		}
+	}()
 	ents, err := os.ReadDir(proc)
 	if err != nil {
 		res.Unknown = true
@@ -162,10 +188,6 @@ func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 		if !inVMLeaf && !reportable(p, cfg) {
 			continue
 		}
-		if len(res.Entries)+len(res.Vmms) == maxScanEntries {
-			res.Overflow = true
-			break
-		}
 		e := &pb.ScanEntry{
 			Pid: int32(p.pid), StartTime: p.start, Uid: p.uids[0], // #nosec G115 -- a pid fits in int32
 			Cgroup: safeString(p.cgroup, readbackValueMaxBytes), Comm: safeString(p.comm, maxComm),
@@ -173,23 +195,42 @@ func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 		// Each entry costs its own size plus its tag and length (at most 3
 		// bytes for an entry under 16 KiB).
 		n := proto.Size(e) + 3
+		if inVMLeaf {
+			if len(res.Vmms) == maxVMMEntries || vmmSize+n > vmmScanBudget {
+				res.VmmsOverflow = true
+				if guard.Off(guard.VMMScanVMMBudgetApart) {
+					break
+				}
+				continue
+			}
+			vmmSize += n
+			res.Vmms = append(res.Vmms, e)
+			continue
+		}
+		if len(res.Entries) == maxScanEntries {
+			res.Overflow = true
+			break
+		}
 		if size+n > scanBudget && !guard.Off(guard.VMMScanEncodedSize) {
 			res.Overflow = true
 			break
 		}
 		size += n
-		if inVMLeaf {
-			res.Vmms = append(res.Vmms, e)
-			continue
-		}
 		res.Entries = append(res.Entries, e)
 	}
 	return res
 }
 
-// scanBudget is the most the scan's entries may take of a response: the
-// response bound less room for the request id, status, reason and flags.
-const scanBudget = wire.MaxResponse - 256
+// The scan's bounds within one response (the response bound less room for
+// the request id, status, reason and flags): the entries (escapes) and the
+// VMMs in their leaves each get their own half, and a reserve is kept for
+// the starts in flight added to the VMMs.
+const (
+	scanBudget    = (wire.MaxResponse - 256) / 2
+	inFlightSlack = 2048
+	vmmScanBudget = (wire.MaxResponse-256)/2 - inFlightSlack
+	maxVMMEntries = 128
+)
 
 // maxComm bounds a rendered command name (15 bytes, each escaped to 4).
 const maxComm = 64

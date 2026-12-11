@@ -1617,6 +1617,34 @@ const (
 	VMMVMStartInFlight Name = "vmm-vm-start-in-flight"
 	// VMMVMListenerBlocking: the API listener a VMM inherits is blocking (O_NONBLOCK cleared after it was received).
 	VMMVMListenerBlocking Name = "vmm-vm-listener-blocking"
+	// VMMVMStartScanOrder: a VMM start drops the shared scan result before its in-flight mark ends, so no scan answers from a walk older than the process while the mark is gone.
+	VMMVMStartScanOrder Name = "vmm-vm-start-scan-order"
+	// VMMVMSpawnLockHeld: a VMM spawn holds the VM's lock until the VMM is recorded as running or, refused, killed, so its cleanup never reaches a later VMM.
+	VMMVMSpawnLockHeld Name = "vmm-vm-spawn-lock-held"
+	// VMMVMLeafNoSwap: a VM leaf's memory.swap.max is 0.
+	VMMVMLeafNoSwap Name = "vmm-vm-leaf-no-swap"
+	// VMMVMLeafCPUMax: a VM leaf's cpu.max is its vCPUs plus a small allowance, set before its VMM starts.
+	VMMVMLeafCPUMax Name = "vmm-vm-leaf-cpu-max"
+	// ScopeVMsMemoryBudget: vms/ carries the configured memory budget of every VM together as its memory.max.
+	ScopeVMsMemoryBudget Name = "scope-vms-memory-budget"
+	// VMMScanVMMBudgetApart: the VMMs in their leaves have a scan bound of their own; a full VMM list never stops the walk for escapes.
+	VMMScanVMMBudgetApart Name = "vmm-scan-vmm-budget-apart"
+	// VMMVMKVMDevice: VM verbs run only where /dev/kvm is the KVM device owned by the configured kvm group with group read and write.
+	VMMVMKVMDevice Name = "vmm-vm-kvm-device"
+	// VMMVMHostAccounts: VM verbs run only where no local account's uid or group's gid falls in the VM uid range and the kvm group is no service user's group.
+	VMMVMHostAccounts Name = "vmm-vm-host-accounts"
+	// ScopeDevicePolicy: the VM scope is created with a closed device policy allowing only /dev/kvm and the basic pseudo devices, read back exactly.
+	ScopeDevicePolicy Name = "scope-device-policy"
+	// VMMSpawnLandlockABI: a profile that requires Landlock is refused when the launcher reports an ABI below 3.
+	VMMSpawnLandlockABI Name = "vmm-spawn-landlock-abi"
+	// VMMVMNonblockLast: O_NONBLOCK is cleared on the agent's API listener only past every check of a VM SPAWN, right before the start.
+	VMMVMNonblockLast Name = "vmm-vm-nonblock-last"
+	// VMMVMAdoptChecked: an adopted VMM runs as its VM's bound uid and, once pinned by its pidfd, is still in its VM's leaf.
+	VMMVMAdoptChecked Name = "vmm-vm-adopt-checked"
+	// CHFindOverflowUnknown: the cloudhypervisor VMM's Find answers unknown whenever the VMM scan overflowed, even with one match.
+	CHFindOverflowUnknown Name = "ch-find-overflow-unknown"
+	// CHFindBoundUID: the cloudhypervisor VMM's Find accepts a VMM only when it runs as the uid the VM claims.
+	CHFindBoundUID Name = "ch-find-bound-uid"
 )
 
 // All lists every guard, in a fixed order.
@@ -1813,6 +1841,8 @@ func All() []Name {
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
+		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

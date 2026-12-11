@@ -56,10 +56,16 @@ func sandboxOf(u unit) sandbox {
 		}
 		return out
 	}
+	// StateDirectory= names directories below /var/lib that systemd
+	// creates and keeps writable under ProtectSystem=strict.
+	rw := words("ReadWritePaths")
+	for _, d := range words("StateDirectory") {
+		rw = append(rw, "/var/lib/"+d)
+	}
 	return sandbox{
 		procSubset: first("ProcSubset"), protectProc: first("ProtectProc"), protectCgroups: first("ProtectControlGroups") == "yes",
 		privateTmp: first("PrivateTmp") == "yes",
-		readWrite:  words("ReadWritePaths"), tmpfs: words("TemporaryFileSystem"), bound: append(words("BindReadOnlyPaths"), words("BindPaths")...),
+		readWrite:  rw, tmpfs: words("TemporaryFileSystem"), bound: append(words("BindReadOnlyPaths"), words("BindPaths")...),
 	}
 }
 
@@ -124,6 +130,18 @@ func TestHelperHostPathsInSandbox(t *testing.T) {
 		for _, p := range sandboxProblems(paths, sandboxOf(parseUnit(t, name))) {
 			t.Errorf("%s: %s", name, p)
 		}
+	}
+}
+
+// TestSandboxStateDirectory: a StateDirectory= is writable, another
+// directory below /var/lib is not.
+func TestSandboxStateDirectory(t *testing.T) {
+	sb := sandboxOf(unit{"Service": {"StateDirectory": {"virtrigaud-helper-vmm"}}})
+	if p := sandboxProblems([]server.HostPath{{Path: "/var/lib/virtrigaud-helper-vmm", Write: true}}, sb); len(p) != 0 {
+		t.Errorf("the state directory: %v", p)
+	}
+	if p := sandboxProblems([]server.HostPath{{Path: "/var/lib/other", Write: true}}, sb); len(p) != 1 {
+		t.Errorf("another directory: %v", p)
 	}
 }
 

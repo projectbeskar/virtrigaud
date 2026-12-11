@@ -70,7 +70,9 @@ func noCreate(arg uint8) Match {
 
 // Policy merges a profile's allow-list with the rules every filter has:
 //   - the denied set fails with EPERM and clone3 and openat2 with ENOSYS;
-//   - clone is allowed only with CLONE_THREAD (threads, never processes);
+//   - clone is allowed only with CLONE_THREAD and with no CLONE_NEW* flag
+//     and no CLONE_PIDFD (threads in the caller's namespaces, never
+//     processes, never a pidfd);
 //   - prctl, when listed, is allowed only as PR_SET_NAME;
 //   - with StackedFilter, seccomp is allowed only as
 //     SECCOMP_SET_MODE_FILTER with no flags (no listener, no thread sync,
@@ -111,7 +113,7 @@ func Policy(p *Profile) ([]Entry, error) {
 	for _, r := range p.Allow {
 		switch r.Syscall {
 		case "clone":
-			add(Entry{Syscall: r.Syscall, AnyOf: []Match{{{Arg: 0, Mask: CloneThread, Value: CloneThread, Low32: true}}}, Else: Errno(EPERM)})
+			add(Entry{Syscall: r.Syscall, AnyOf: []Match{{{Arg: 0, Mask: CloneThreadOnly, Value: CloneThread, Low32: true}}}, Else: Errno(EPERM)})
 		case "prctl":
 			add(Entry{Syscall: r.Syscall, AnyOf: append([]Match{{{Arg: 0, Value: PRSetName}}}, stackedPrctl(p)...), Else: Errno(EPERM)})
 		case "open", "openat":

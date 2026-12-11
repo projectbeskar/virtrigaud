@@ -79,10 +79,11 @@ limitations under the License.
 //     and leaves listen unlisted, so a second listen() that would reset the
 //     socket's peer credentials cannot happen. The VMM needs no access to
 //     the socket's directory; the agent connects through its own permissions.
-//     The helper clears O_NONBLOCK on the received descriptor (a Go
-//     listener's file is non-blocking; the flag belongs to the open file
-//     description the agent shares, so the agent must not accept on its
-//     copy afterwards).
+//     The helper clears O_NONBLOCK on the received descriptor, past every
+//     check and right before the start, so a refused SPAWN leaves it as it
+//     was (a Go listener's file is non-blocking; the flag belongs to the
+//     open file description the agent shares, so the agent must not accept
+//     on its copy afterwards).
 //
 //  6. SPAWN (vmm role, the only verb that carries descriptors; client.Spawn
 //     with SpawnRequest.VM and SpawnRequest.VMUID):
@@ -111,8 +112,10 @@ limitations under the License.
 //
 //  7. vm.create through the API socket: cpus (boot = the vCPUs), memory
 //     (size = the memory MiB << 20), payload.firmware =
-//     profile.CloudHypervisorFirmwarePath (the launcher verified that file;
-//     Landlock lets the VMM read it and no other firmware), disks by path
+//     profile.CloudHypervisorFirmwarePath, which the VMM opens again by path
+//     (not through the launcher's descriptor): Landlock's rule is keyed on
+//     the file the launcher verified, so the open succeeds only while the
+//     path still names that file, and no other firmware is readable), disks by path
 //     inside the binding directory (the root disk raw read-write, data disks
 //     raw read-write, the seed raw readonly; image_type raw; io_uring and
 //     asynchronous I/O may be disabled, the filter denies them anyway),
@@ -144,11 +147,12 @@ limitations under the License.
 // In this order (the workload sees them as 1, 2, 3 and 4; the firmware,
 // which the launcher opens and verifies itself, is 5):
 //
-//	serial console     the agent's serial file or a pipe, write-only (the
-//	                   serial port in Tty mode writes to standard output);
-//	                   a pipe must be kept drained or the vCPU that writes
-//	                   the port stalls
-//	VMM log            the agent's file or a pipe, write-only
+//	serial console     a pipe's write end (O_WRONLY) the agent drains into
+//	                   its bounded serial file (the serial port in Tty mode
+//	                   writes to standard output); never a file, which the
+//	                   helper refuses: an undrained pipe stalls or fails the
+//	                   writer instead of filling a file system
+//	VMM log            another pipe's write end, drained by the agent
 //	API socket         the agent's bound, listening AF_UNIX stream socket
 //	binding directory  the VM's binding directory, O_RDONLY|O_DIRECTORY, on
 //	                   a pool, one search-only ACL entry for <uid>
@@ -166,8 +170,10 @@ limitations under the License.
 //
 // A VMM lives in its VM leaf, not in a helper's or the agent's unit, and
 // outlives both. A restarted vmm helper adopts the VMMs it finds in VM
-// leaves (pidfds, start times checked) and keeps refusing a second VMM for
-// them. An agent that lost its pidfd re-adopts through SCAN_VMM: VMMs
+// leaves (pidfds, start times checked; every uid of the process the one
+// durably bound to the VM, and the process still in the VM's leaf once
+// pinned) and keeps refusing a second VMM for them; a process it does not
+// adopt still keeps the leaf populated. An agent that lost its pidfd re-adopts through SCAN_VMM: VMMs
 // (client.ScanResult.VMMs) holds every process inside a VM leaf with its
 // pid, start time, uid and cgroup (/vrtg.slice/vrtg-vms.scope/vms/<vm>); the
 // agent opens a pidfd of the pid and scans again to see the same (pid,

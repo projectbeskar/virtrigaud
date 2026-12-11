@@ -86,6 +86,16 @@ const (
 const (
 	// CloneThread is CLONE_THREAD.
 	CloneThread uint64 = 0x00010000
+	// ClonePidfd is CLONE_PIDFD.
+	ClonePidfd uint64 = 0x00001000
+	// CloneNewNamespaces are the namespace flags clone takes: CLONE_NEWNS,
+	// CLONE_NEWCGROUP, CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWUSER,
+	// CLONE_NEWPID and CLONE_NEWNET (CLONE_NEWTIME exists for clone3 and
+	// unshare only; in clone's low byte is the exit signal).
+	CloneNewNamespaces uint64 = 0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000
+	// CloneThreadOnly selects the clone flags the policy decides on: a
+	// thread (CLONE_THREAD set) in no new namespace and with no pidfd.
+	CloneThreadOnly = CloneThread | ClonePidfd | CloneNewNamespaces
 	// OCreat is O_CREAT.
 	OCreat uint64 = 0x40
 	// OTmpfileBit is __O_TMPFILE (O_TMPFILE without O_DIRECTORY).

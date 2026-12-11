@@ -456,9 +456,9 @@ func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, kind pb.LeafKi
 	atomic := !guard.Off(guard.HelperSpawnLeafAtomic)
 	switch {
 	case vm:
-		// A VM leaf's lock serialises the start with KILL_LEAF and
-		// REMOVE_LEAF of the VM; KILL_HELPERS does not concern it.
-		defer v.leafLocks.lock(vmLockKey(name))()
+		// The caller (spawnVM) holds the VM leaf's lock, which serialises
+		// the whole start, readiness included, with KILL_LEAF, REMOVE_LEAF,
+		// CREATE_LEAF and SPAWN of the VM; KILL_HELPERS does not concern it.
 	case atomic:
 		defer v.leafLocks.lock(name)()
 		// KILL_HELPERS of every operation holds the gate exclusively.
@@ -644,9 +644,15 @@ const launcherFailExit = 127
 // the sample) proceed on the report when they already exited.
 func readinessRequired(p *profile.Profile) bool { return p.UIDSource != profile.UIDHelperSlot }
 
+// minLandlockABI is the lowest Landlock ABI a profile that requires
+// Landlock may run under: ABI 3 is the first that governs truncation, so
+// below it a workload could truncate any file it may open for writing.
+const minLandlockABI uint32 = 3
+
 // checkRecord checks the ready record against the request: this profile,
 // the workload's ids and supplementary group, the descriptor and asset
-// counts, a shipped build, the profile's compiled filter.
+// counts, a shipped build, the profile's compiled filter, and for a profile
+// that requires Landlock at least minLandlockABI enforced.
 func (v *vmmBackend) checkRecord(r *report.Record, p *profile.Profile, exp readyExpectation) error {
 	want, ok := v.filters[p.Key()]
 	ngroups := uint32(0)
@@ -666,6 +672,8 @@ func (v *vmmBackend) checkRecord(r *report.Record, p *profile.Profile, exp ready
 		return fmt.Errorf("%w: the launcher is a test build", errReadiness)
 	case !ok || r.FilterSHA256 != want:
 		return fmt.Errorf("%w: the report names another filter", errReadiness)
+	case p.Landlock.Required && r.LandlockABI < minLandlockABI && !guard.Off(guard.VMMSpawnLandlockABI):
+		return fmt.Errorf("%w: the report names Landlock ABI %d, below %d", errReadiness, r.LandlockABI, minLandlockABI)
 	}
 	return nil
 }
@@ -700,15 +708,13 @@ func (v *vmmBackend) checkFDs(fds []int, p *profile.Profile, uid uint32) *spawnO
 		o := spawnFail(s, reason, err)
 		return &o
 	}
+	// Standard output and error are pipes the agent drains, for every
+	// workload, a VMM's serial console and log included: a regular file
+	// would let the workload fill a file system (it may also clear
+	// O_APPEND on it), whereas a pipe nobody drains only blocks or fails
+	// the writer.
 	for i, fd := range fds[:stdioFDs] {
 		err := fdShape(fd, profile.FDPipe, profile.AccessWrite)
-		if err != nil && p.UIDSource == profile.UIDVM {
-			// A VMM's serial console and log may be the agent's files:
-			// written through the descriptor only, never reopened.
-			if ferr := fdShape(fd, profile.FDRegular, profile.AccessWrite); ferr == nil {
-				err = nil
-			}
-		}
 		if err != nil {
 			return fail(pb.Status_BAD_REQUEST, role.ReasonFDMap, fmt.Errorf("standard stream %d: %w", i+1, err))
 		}

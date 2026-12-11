@@ -352,9 +352,14 @@ message ScanResult {
   repeated ScanEntry entries = 1;
   bool overflow = 2;
   bool unknown = 3;
-  // vmms are the processes inside VM leaves (for the agent to adopt a VMM
-  // it lost track of), within the same size bound as entries.
+  // vmms are the processes inside VM leaves and the VMM starts in flight
+  // (pid 0), for the agent to adopt a VMM it lost track of. They have a
+  // size bound of their own: a full vmms list never stops the walk for
+  // entries.
   repeated ScanEntry vmms = 4;
+  // vmms_overflow: more VMMs than vmms holds (or the walk ended early);
+  // a VM missing from vmms is then unknown, never absent.
+  bool vmms_overflow = 5;
 }
 
 // SlotInfo is the answer to RESERVE_SLOT.

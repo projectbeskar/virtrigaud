@@ -24,7 +24,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -81,29 +83,36 @@ type vmmRecord struct {
 // vmTable is the VMMs the helper knows run, by VM, and the VMM starts in
 // flight.
 type vmTable struct {
-	mu       sync.Mutex
-	m        map[string]*vmmRecord
-	starting map[string]bool
+	mu sync.Mutex
+	m  map[string]*vmmRecord
+	// starting counts the starts in flight per VM: each start holds one
+	// token from its last check until its process is in the leaf and the
+	// shared scan result was dropped (or nothing started).
+	starting map[string]int
 }
 
-// markStarting records a start in flight for name (under its VM's lock).
-func (t *vmTable) markStarting(name string) {
+// markStarting records a start in flight for name (under its VM's lock)
+// and returns its token's release, which ends that start's mark only.
+func (t *vmTable) markStarting(name string) (done func()) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.starting == nil {
-		t.starting = map[string]bool{}
+		t.starting = map[string]int{}
 	}
-	t.starting[name] = true
+	t.starting[name]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if t.starting[name]--; t.starting[name] <= 0 {
+				delete(t.starting, name)
+			}
+		})
+	}
 }
 
-// doneStarting ends name's start in flight.
-func (t *vmTable) doneStarting(name string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.starting, name)
-}
-
-// inFlight lists the starts in flight.
+// inFlight lists the VMs with a start in flight.
 func (t *vmTable) inFlight() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -183,6 +192,9 @@ func (v *vmmBackend) createVMLeaf(gen uint64, req *pb.CreateLeaf) leafOutcome {
 	if !v.vmsEnabled() {
 		return leafFail(pb.Status_NOT_YET, role.ReasonLeafKindVM, errors.New("VM leaves are not configured on this host"))
 	}
+	if v.vmHostErr != nil {
+		return leafFail(pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe, v.vmHostErr)
+	}
 	parentName, name, bad := leafArgs(req.GetKind(), req.GetName())
 	if bad != nil {
 		return *bad
@@ -218,9 +230,8 @@ func claimOutcome(err error, target string) leafOutcome {
 	return leafOutcome{status: pb.Status_INTERNAL, reason: role.ReasonInternal, err: err, target: target}
 }
 
-// claimIn binds (or checks) name's claimed uid; vms is the open vms/
-// directory. It returns the binding (0 when uid is 0 and none exists).
-func (v *vmmBackend) claimIn(vms cgroupfs.Dir, name string, uid uint32, target string) (uint32, *leafOutcome) {
+// claimIn binds (or checks) name's claimed uid. It returns the binding (0 when uid is 0 and none exists).
+func (v *vmmBackend) claimIn(name string, uid uint32, target string) (uint32, *leafOutcome) {
 	if uid == 0 {
 		cur, _, err := v.vmUIDs.lookup(name)
 		if err != nil {
@@ -233,7 +244,7 @@ func (v *vmmBackend) claimIn(vms cgroupfs.Dir, name string, uid uint32, target s
 		o := leafOutcome{status: pb.Status_OUT_OF_RANGE, reason: role.ReasonRange, err: fmt.Errorf("uid %d is not a VM uid", uid), target: target}
 		return 0, &o
 	}
-	inUse, err := v.vmUIDsInUse(vms, name)
+	inUse, err := v.vmUIDsRunning(name)
 	if err != nil {
 		o := leafOutcome{status: pb.Status_SCOPE_UNKNOWN, reason: role.ReasonUnreadable, err: err, target: target}
 		return 0, &o
@@ -259,7 +270,7 @@ func (v *vmmBackend) claimForSpawn(gen uint64, name string, uid uint32) *leafOut
 		return &o
 	}
 	defer func() { _ = vms.Close() }()
-	_, o := v.claimIn(vms, name, uid, target)
+	_, o := v.claimIn(name, uid, target)
 	return o
 }
 
@@ -277,7 +288,7 @@ func (v *vmmBackend) createVMLeafLocked(gen uint64, parentName, name string, cla
 		return leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
 	}
 	defer func() { _ = parent.Close() }()
-	uid, bo := v.claimIn(parent, name, claimed, target)
+	uid, bo := v.claimIn(name, claimed, target)
 	if bo != nil {
 		return *bo
 	}
@@ -313,6 +324,10 @@ func (v *vmmBackend) createVMLeafLocked(gen uint64, parentName, name string, cla
 	writes := []struct{ file, val string }{
 		{layout.FileMemoryMax, strconv.FormatUint(mem, 10)}, {layout.FilePidsMax, strconv.FormatUint(uint64(pids), 10)},
 	}
+	if !guard.Off(guard.VMMVMLeafNoSwap) {
+		// A VM never swaps around its memory.max.
+		writes = append(writes, struct{ file, val string }{layout.FileMemorySwapMax, "0"})
+	}
 	if weight != 0 {
 		writes = append(writes, struct{ file, val string }{layout.FileCPUWeight, strconv.FormatUint(uint64(weight), 10)})
 	}
@@ -325,42 +340,40 @@ func (v *vmmBackend) createVMLeafLocked(gen uint64, parentName, name string, cla
 	return leafOutcome{status: pb.Status_OK, reason: role.ReasonNone, leaf: info, target: target}
 }
 
-// vmUIDsInUse lists the VM-range uids of the processes in the VM leaves
-// other than skip.
-func (v *vmmBackend) vmUIDsInUse(vms cgroupfs.Dir, skip string) (map[uint32]bool, error) {
-	out := map[uint32]bool{}
-	kids, err := vms.Children()
+// vmUIDsRunning lists the VM-range uids that any process on the host runs
+// as (each of its real, effective, saved and file-system uids), but the
+// processes of the VM leaf skip itself. A walk that cannot complete (past
+// the scan's time bound, an unreadable process) is an error: a claim is
+// then refused, never decided on a partial view.
+func (v *vmmBackend) vmUIDsRunning(skip string) (map[uint32]bool, error) {
+	ents, err := os.ReadDir(v.o.Proc)
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range kids {
-		if k == skip {
+	own := layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + skip
+	deadline := v.o.Now().Add(v.o.ScanBudget)
+	out := map[uint32]bool{}
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
 			continue
 		}
-		leaf, err := vms.Open(k)
+		if !v.o.Now().Before(deadline) {
+			return nil, errors.New("the process walk ran out of time")
+		}
+		p, err := readProc(v.o.Proc, pid)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		pids, err := cgroupfs.ReadProcs(leaf)
-		_ = leaf.Close()
-		if err != nil {
-			return nil, err
+		if p.kernel || p.cgroup == own || strings.HasPrefix(p.cgroup, own+"/") {
+			continue
 		}
-		for _, pid := range pids {
-			p, err := readProc(v.o.Proc, pid)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			for _, id := range p.uids {
-				if inRange(id, v.cfg.VMUIDs) {
-					out[id] = true
-				}
+		for _, id := range p.uids {
+			if inRange(id, v.cfg.VMUIDs) {
+				out[id] = true
 			}
 		}
 	}
@@ -379,6 +392,9 @@ func (v *vmmBackend) releaseVMUID(name, target string) leafOutcome {
 func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds []int) spawnOutcome {
 	if !v.vmsEnabled() {
 		return spawnFail(pb.Status_NOT_YET, role.ReasonLeafKindVM, errors.New("VM leaves are not configured on this host"))
+	}
+	if v.vmHostErr != nil {
+		return spawnFail(pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe, v.vmHostErr)
 	}
 	_, name, bad := leafArgs(pb.LeafKind_LEAF_KIND_VM, sp.GetLeaf())
 	if bad != nil {
@@ -440,14 +456,6 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	}
 	v.launcherVerified.Store(true)
 	defer func() { _ = launcher.Close() }()
-	// The agent's listener is non-blocking (a Go listener's): the VMM's API
-	// server expects a blocking one. O_NONBLOCK belongs to the open file
-	// description the agent shares, which it has handed over; it is cleared
-	// on the received descriptor, nothing else about the socket changes (no
-	// bind, no listen).
-	if err := clearNonblock(fds, prof); err != nil {
-		return fail(pb.Status_INTERNAL, role.ReasonInternal, err)
-	}
 	files, rd, closeFiles, err := v.childFiles(launcher, fds)
 	if err != nil {
 		return fail(pb.Status_INTERNAL, role.ReasonInternal, err)
@@ -464,6 +472,27 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	// Right before the start, under the VM's lock: no VMM of this VM runs
 	// that the helper knows of (one that left its leaf included), and the
 	// request's time is not up.
+	// The VM's lock is held from here until the VMM is recorded as running
+	// or, refused, killed and its leaf seen empty: a refused start's
+	// cleanup (a kill of the whole leaf) can never reach a VMM a later
+	// SPAWN started.
+	if guard.Off(guard.VMMVMNonblockLast) {
+		if err := clearNonblock(fds, prof); err != nil {
+			return fail(pb.Status_INTERNAL, role.ReasonInternal, err)
+		}
+	}
+	unlock := v.leafLocks.lock(vmLockKey(name))
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	// The VMM's CPU bandwidth: its vCPUs and a small allowance for its own
+	// threads, set on the leaf before anything runs in it.
+	if o := v.setVMCPUMax(gen, name, prof, sp.GetParams()); o != nil {
+		return spawnOutcome{status: o.status, reason: o.reason, err: o.err, pidfd: -1, target: target}
+	}
+	var doneStart func()
 	check := func() *leafOutcome {
 		// An agent that died with its request in flight gets no VMM: the
 		// start is abandoned while nothing has run, so a VM it never saw
@@ -483,24 +512,62 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 			o := leafFail(pb.Status_TIMEOUT, role.ReasonDeadline, err)
 			return &o
 		}
+		// The agent's listener is non-blocking (a Go listener's): the VMM's
+		// API server expects a blocking one. O_NONBLOCK belongs to the open
+		// file description the agent shares, so it is cleared only here,
+		// past every check and right before the start: a refused SPAWN
+		// leaves the agent's listener as it was. Nothing else about the
+		// socket changes (no bind, no listen).
+		if !guard.Off(guard.VMMVMNonblockLast) {
+			if err := clearNonblock(fds, prof); err != nil {
+				o := leafFail(pb.Status_INTERNAL, role.ReasonInternal, err)
+				return &o
+			}
+		}
 		// Past every check: the start is in flight until its process is in
 		// the leaf (and a scan lists it) or nothing started.
-		v.vms.markStarting(name)
+		doneStart = v.vms.markStarting(name)
 		return nil
 	}
 	c, leaf, lo := v.startInLeaf(ctx, gen, pb.LeafKind_LEAF_KIND_VM, name, nil, check, func(cgroupFD int) (child, error) {
 		return v.o.start(&startSpec{path: launcherExecPath, argv: argv, files: files, cgroupFD: cgroupFD})
 	})
-	v.vms.doneStarting(name)
+	// In this order: the process is in the VM's leaf (born there); the shared
+	// scan result is dropped, so no later scan answers from a walk made
+	// before it; only then does the start stop being in flight. A scan
+	// therefore lists the start, its process, or both, never neither.
+	steps := []func(){
+		func() {
+			if c != nil {
+				v.invalidateScan()
+			}
+		},
+		func() {
+			if doneStart != nil && !guard.Off(guard.VMMVMStartInFlight) {
+				doneStart()
+			}
+		},
+	}
+	if guard.Off(guard.VMMVMStartScanOrder) {
+		steps[0], steps[1] = steps[1], steps[0]
+	}
+	steps[0]()
+	if v.betweenStartSteps != nil {
+		v.betweenStartSteps()
+	}
+	steps[1]()
 	closeFiles()
 	if c == nil {
 		return spawnOutcome{status: lo.status, reason: lo.reason, err: lo.err, pidfd: -1, target: target}
 	}
-	// From here the process is in the VM's leaf (born there): the leaf reads
-	// populated and every later scan lists it, whatever becomes of this
-	// request (an agent that dies now finds it, never misses it).
-	v.invalidateScan()
 	defer func() { _ = leaf.Close() }()
+	if guard.Off(guard.VMMVMSpawnLockHeld) {
+		unlock()
+		unlock = nil
+	}
+	if v.afterVMStart != nil {
+		v.afterVMStart()
+	}
 	if lo.status != pb.Status_OK {
 		v.killChild(ctx, c, leaf)
 		v.reapVMM(c, nil)
@@ -525,6 +592,73 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	out.started.SlotUid, out.started.VmUid = 0, uid
 	out.pidfd, out.target = pidfd, target
 	return out
+}
+
+// cpuPeriod is the cgroup CPU bandwidth period (µs); cpuAllowance is the
+// quota beyond one period per vCPU (half a CPU for the VMM's own threads).
+const (
+	cpuPeriod    = 100000
+	cpuAllowance = cpuPeriod / 2
+)
+
+// setVMCPUMax writes the VM leaf's cpu.max from the spawn's vcpus parameter
+// (a profile without one sets nothing); an absent leaf is the start's to
+// refuse.
+func (v *vmmBackend) setVMCPUMax(gen uint64, name string, prof *profile.Profile, params []*pb.SpawnParam) *leafOutcome {
+	if guard.Off(guard.VMMVMLeafCPUMax) {
+		return nil
+	}
+	idx := slices.IndexFunc(prof.Slots, func(s profile.Slot) bool { return s.Name == vcpusSlot })
+	if idx < 0 {
+		return nil
+	}
+	var vcpus uint64
+	for _, p := range params {
+		if int(p.GetSlot()) == idx {
+			vcpus = p.GetNumber()
+		}
+	}
+	if vcpus == 0 || vcpus > uint64(profile.MaxVCPUs) {
+		o := leafFail(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("no vCPU count"))
+		return &o
+	}
+	quota := vcpus*cpuPeriod + cpuAllowance
+	return v.withVMLeaf(gen, name, func(leaf cgroupfs.Dir) *leafOutcome {
+		if err := leaf.Write(layout.FileCPUMax, fmt.Sprintf("%d %d", quota, cpuPeriod)); err != nil {
+			o := leafFail(pb.Status_INTERNAL, role.ReasonInternal, err)
+			return &o
+		}
+		return nil
+	})
+}
+
+// vcpusSlot is the typed parameter that names a VMM's vCPU count.
+const vcpusSlot = "vcpus"
+
+// withVMLeaf opens the VM leaf (the scope's generation checked) and runs fn;
+// an absent leaf runs nothing (the start then refuses it).
+func (v *vmmBackend) withVMLeaf(gen uint64, name string, fn func(cgroupfs.Dir) *leafOutcome) *leafOutcome {
+	sd, bad := v.openScope(gen)
+	if bad != nil {
+		return bad
+	}
+	defer func() { _ = sd.Close() }()
+	vms, err := sd.Open(layout.VMsDir)
+	if err != nil {
+		o := leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+		return &o
+	}
+	defer func() { _ = vms.Close() }()
+	leaf, err := vms.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		o := leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+		return &o
+	}
+	defer func() { _ = leaf.Close() }()
+	return fn(leaf)
 }
 
 // requesterKey carries, in a SPAWN's context, whether its requester hung up.
@@ -645,10 +779,31 @@ func (v *vmmBackend) adoptVMs() {
 	}
 }
 
-// adoptOne adopts the VMM pid of the VM name.
+// adoptOne adopts the VMM pid of the VM name: a process that runs (every
+// one of its uids) as the uid durably bound to name, and that is, once
+// pinned by its pidfd, still the same process (its start time), still in
+// name's leaf and still runs as that uid. Anything else is not adopted; it
+// still makes a SPAWN of the VM find the leaf populated.
 func (v *vmmBackend) adoptOne(name string, pid int) {
+	checked := !guard.Off(guard.VMMVMAdoptChecked)
+	bound, ok, err := v.vmUIDs.lookup(name)
+	if checked && (err != nil || !ok) {
+		return
+	}
+	leafPath := layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + name
+	runsAs := func(p procInfo) bool {
+		if !checked {
+			return inRange(p.uids[0], v.cfg.VMUIDs)
+		}
+		for _, id := range p.uids {
+			if id != bound {
+				return false
+			}
+		}
+		return true
+	}
 	before, err := readProc(v.o.Proc, pid)
-	if err != nil || before.kernel || !inRange(before.uids[0], v.cfg.VMUIDs) {
+	if err != nil || before.kernel || !runsAs(before) {
 		return
 	}
 	f, err := v.o.watchPidfd(pid)
@@ -656,7 +811,7 @@ func (v *vmmBackend) adoptOne(name string, pid int) {
 		return
 	}
 	after, err := readProc(v.o.Proc, pid)
-	if err != nil || after.start != before.start {
+	if err != nil || after.start != before.start || (checked && (after.cgroup != leafPath || !runsAs(after))) {
 		_ = f.Close()
 		return
 	}

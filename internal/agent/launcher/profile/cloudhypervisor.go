@@ -28,10 +28,10 @@ package profile
 // Descriptors, as the workload sees them:
 //
 //	0  /dev/null
-//	1  the serial console's output: a write-only regular file or pipe of
-//	   the agent's (the VM's serial port in Tty mode writes to standard
-//	   output)
-//	2  the VMM's log: a write-only regular file or pipe of the agent's
+//	1  the serial console's output: the write end of a pipe the agent
+//	   drains (the VM's serial port in Tty mode writes to standard output;
+//	   the helper refuses a file)
+//	2  the VMM's log: the write end of another pipe the agent drains
 //	3  the API socket: a listening AF_UNIX stream socket the agent made and
 //	   bound in its own directory; the VMM accepts on it and never creates,
 //	   binds or removes a socket path, so the agent's own uid reaches it
@@ -43,8 +43,12 @@ package profile
 //	   written)
 //	5  the firmware (an asset): opened by the launcher from its compiled
 //	   path and checked against the pinned digest, never supplied by the
-//	   agent; vm.create names that same path, and Landlock lets the VMM read
-//	   that file (the rule is keyed on the verified file) and no other
+//	   agent. The VMM does not read this descriptor: vm.create names the
+//	   same compiled path and the VMM opens it again. The Landlock rule is
+//	   keyed on the verified file (its inode), so that open succeeds only
+//	   while the path still names the verified file, and no other firmware
+//	   can be read; the file and its parents are root's, so only root can
+//	   change it in place
 //
 // The VMM also opens /dev/kvm read-write and /dev/urandom read-only (the
 // entropy device) by path: those are its only Landlock path rules. The two
@@ -376,6 +380,9 @@ func cloudHypervisorProbes() []Probe {
 		deny("mprotect-exec", "mprotect", 0, 4096, 4),
 		v("clone-thread", "clone", Allow, CloneThread|0x3d0f00),
 		deny("clone-process", "clone", 0x11),
+		deny("clone-thread-newuser", "clone", CloneThread|0x3d0f00|0x10000000),
+		deny("clone-thread-newcgroup", "clone", CloneThread|0x3d0f00|0x02000000),
+		deny("clone-thread-pidfd", "clone", CloneThread|0x3d0f00|ClonePidfd),
 		v("clone3", "clone3", Errno(ENOSYS), 0, 0),
 		v("seccomp-stack-filter", "seccomp", Allow, SeccompSetModeFilter, 0, 0),
 		deny("seccomp-filter-tsync", "seccomp", SeccompSetModeFilter, 1, 0),

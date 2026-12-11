@@ -2,8 +2,8 @@
  "profile": "cloud-hypervisor",
  "version": 1,
  "id": 4,
- "filter_id": "cloud-hypervisor/1/x86_64/e78e576d8d675463",
- "sha256": "e78e576d8d675463fe837de013b932177fbe01a594246600941fc6a5909152ec",
+ "filter_id": "cloud-hypervisor/1/x86_64/e0b937cb4d5fa920",
+ "sha256": "e0b937cb4d5fa920119ce3ebd198fbbae8a33b321f1b8b58b8b0e78c5399e92f",
  "program": [
   {
    "code": 32,
@@ -2475,7 +2475,7 @@
    "code": 84,
    "jt": 0,
    "jf": 0,
-   "k": 65536
+   "k": 2114129920
   },
   {
    "code": 21,
@@ -3834,6 +3834,57 @@
    "arch": 3221225534,
    "args": [
     "0x11",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread-newuser",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x103d0f00",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread-newcgroup",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x23d0f00",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ],
+   "want": "errno(1)",
+   "want_ret": 327681,
+   "run": "EPERM"
+  },
+  {
+   "name": "clone-thread-pidfd",
+   "syscall": "clone",
+   "nr": 56,
+   "arch": 3221225534,
+   "args": [
+    "0x3d1f00",
     "0x0",
     "0x0",
     "0x0",

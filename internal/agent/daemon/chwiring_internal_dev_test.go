@@ -42,7 +42,7 @@ func (stubVMM) EnsureLeaf(context.Context, string, uint32, uint64) error { retur
 func (stubVMM) Spawn(context.Context, chexec.VMSpawn) (chexec.Process, error) {
 	return chexec.Process{}, errors.New("stub")
 }
-func (stubVMM) Find(context.Context, string) (chexec.Process, bool, error) {
+func (stubVMM) Find(context.Context, string, uint32) (chexec.Process, bool, error) {
 	return chexec.Process{}, false, nil
 }
 func (stubVMM) Kill(context.Context, string) error   { return nil }

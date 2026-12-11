@@ -81,6 +81,9 @@ type VMMOptions struct {
 	SelfExe string
 	// StateDir holds the VM uid record (default DefaultStateDir).
 	StateDir string
+	// KVMDevice, PasswdPath and GroupPath are what the VM host checks read
+	// (defaults DefaultKVMDevice, DefaultPasswdPath, DefaultGroupPath).
+	KVMDevice, PasswdPath, GroupPath string
 
 	// start starts a launcher (default processStarter{}.start).
 	start starter
@@ -94,6 +97,8 @@ type VMMOptions struct {
 	seccompFilters int
 	// watchPidfd opens a pidfd of a VMM to adopt (default openPidfdWatch).
 	watchPidfd pidfdWatch
+	// statKVM stats the KVM device (default unix.Stat).
+	statKVM func(path string, st *unix.Stat_t) error
 }
 
 // vmmBackend serves the vmm role's leaf, slot, spawn, wait and scan verbs.
@@ -135,6 +140,15 @@ type vmmBackend struct {
 	// vmUIDs binds VM leaves to VM uids; vms are the running VMMs.
 	vmUIDs *vmUIDTable
 	vms    vmTable
+	// betweenStartSteps, in tests only, runs between the two steps that end
+	// a VMM start's mark (the scan's drop and the mark's release).
+	betweenStartSteps func()
+	// afterVMStart, in tests only, runs once a VMM's process is in its leaf,
+	// before its readiness.
+	afterVMStart func()
+	// vmHostErr is why this host cannot run VMMs (checkVMHost at start):
+	// every VM verb is refused with it.
+	vmHostErr error
 }
 
 // newVMMBackend fills in the defaults.
@@ -189,6 +203,18 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 	if o.watchPidfd == nil {
 		o.watchPidfd = openPidfdWatch
 	}
+	if o.KVMDevice == "" {
+		o.KVMDevice = DefaultKVMDevice
+	}
+	if o.PasswdPath == "" {
+		o.PasswdPath = DefaultPasswdPath
+	}
+	if o.GroupPath == "" {
+		o.GroupPath = DefaultGroupPath
+	}
+	if o.statKVM == nil {
+		o.statKVM = unix.Stat
+	}
 	v := &vmmBackend{o: o, cfg: cfg, drain: make(chan struct{})}
 	v.filters, v.filterIDs, v.filterErr = profileFilters()
 	if self, err := readSelf(o.SelfExe); err != nil {
@@ -211,6 +237,7 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 	v.slots = newSlotTable(cfg.SlotUIDs.Base, cfg.SlotUIDs.Count, slots, o.Now,
 		func(uid uint32) error { return sweepOwned(o.SweepDirs, uid) }, v.slotsInUse)
 	v.vmUIDs = newVMUIDTable(o.StateDir, cfg.VMUIDs, cfg.VMLeafCapacity())
+	v.vmHostErr = checkVMHost(o, cfg)
 	v.adoptVMs()
 	return v
 }

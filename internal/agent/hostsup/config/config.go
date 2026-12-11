@@ -121,6 +121,9 @@ type VMLeaves struct {
 	MemoryMaxBytes uint64 `json:"memoryMaxBytes"`
 	// PidsMax is the largest pids.max of a VM leaf.
 	PidsMax uint32 `json:"pidsMax"`
+	// HostMemoryBytes is the memory budget of every VM together: the
+	// memory.max of vms/. MemoryMaxBytes × MaxVMLeaves may not exceed it.
+	HostMemoryBytes uint64 `json:"hostMemoryBytes"`
 }
 
 // MaxVMLeavesLimit bounds vmLeaves.maxVMLeaves.
@@ -366,8 +369,10 @@ func (c *Config) validateVMLeaves() error {
 		return invalid("kvmGID needs vmLeaves")
 	case v == nil:
 		return nil
-	case v.MaxVMLeaves == 0 || v.MemoryMaxBytes == 0 || v.PidsMax == 0:
-		return invalid("vmLeaves: maxVMLeaves, memoryMaxBytes and pidsMax must be positive")
+	case v.MaxVMLeaves == 0 || v.MemoryMaxBytes == 0 || v.PidsMax == 0 || v.HostMemoryBytes == 0:
+		return invalid("vmLeaves: maxVMLeaves, memoryMaxBytes, pidsMax and hostMemoryBytes must be positive")
+	case v.MemoryMaxBytes > v.HostMemoryBytes/uint64(v.MaxVMLeaves):
+		return invalid("vmLeaves: memoryMaxBytes × maxVMLeaves exceeds hostMemoryBytes")
 	case v.MaxVMLeaves > MaxVMLeavesLimit:
 		return invalid("vmLeaves.maxVMLeaves must be at most %d", MaxVMLeavesLimit)
 	case c.VMUIDs.Count == 0 || v.MaxVMLeaves > c.VMUIDs.Count:
@@ -376,6 +381,9 @@ func (c *Config) validateVMLeaves() error {
 		return invalid("vmLeaves needs kvmGID (the group of /dev/kvm, never 0)")
 	case inRange(c.KVMGID, c.VMUIDs) || inRange(c.KVMGID, c.SlotUIDs):
 		return invalid("kvmGID %d falls in a slot or VM id range", c.KVMGID)
+	case c.KVMGID == c.Agent.UID || c.KVMGID == c.SignerUID || c.KVMGID == c.AnchorUID:
+		// Their system users' groups have their uids' numbers.
+		return invalid("kvmGID %d is the agent's, the signer's or the anchor's group", c.KVMGID)
 	}
 	return nil
 }

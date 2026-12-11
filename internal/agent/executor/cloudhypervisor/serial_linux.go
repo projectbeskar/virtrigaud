@@ -46,16 +46,10 @@ const trimAlign = 4096
 // openSerial opens (creating it, mode 0600) the serial output file of the
 // runtime directory dir for appending, without following a symbolic link
 // and without blocking (a FIFO in its place never stalls the agent), and
-// refuses anything but a regular file. The VMM writes it as its standard
-// output.
+// refuses anything but a regular file. The agent writes it from the serial
+// pipe (startSerial); the VMM never holds it.
 func openSerial(dir string) (*os.File, error) {
 	return openOutput(dir, SerialFileName)
-}
-
-// openLog opens the VMM log file of dir as openSerial opens the serial
-// output; the VMM writes it as its standard error.
-func openLog(dir string) (*os.File, error) {
-	return openOutput(dir, LogFileName)
 }
 
 // openOutput opens the output file name of dir (see openSerial).
@@ -76,6 +70,48 @@ func openOutput(dir, name string) (*os.File, error) {
 		return nil, fmt.Errorf("cloudhypervisor: %s: %w", name, err)
 	}
 	return os.NewFile(uintptr(fd), name), nil
+}
+
+// startSerial gives the VMM's serial output a pipe and drains it into the
+// serial output file of dir (opened as openSerial does). It returns the
+// pipe's write end, the VMM's standard output; the caller passes it and
+// closes its own copy. The VMM never holds a file: whatever it writes goes
+// through the agent, which keeps the file bounded (trimSerial), and while
+// no agent drains the pipe the VMM's writes block or fail instead of
+// filling a file system. The drain ends when the last write end closes
+// (the VMM exited, or the spawn failed and the helper closed its copy), or
+// when the file cannot be written.
+func startSerial(dir string) (*os.File, error) {
+	return startOutput(dir, SerialFileName)
+}
+
+// startLog gives the VMM's own log (its standard error) a pipe drained into
+// the log file of dir, as startSerial does for the serial output.
+func startLog(dir string) (*os.File, error) {
+	return startOutput(dir, LogFileName)
+}
+
+// startOutput gives an output of the VMM a pipe drained into the output
+// file name of dir (see startSerial) and returns the pipe's write end.
+func startOutput(dir, name string) (*os.File, error) {
+	out, err := openOutput(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		_ = out.Close()
+		return nil, fmt.Errorf("cloudhypervisor: the %s pipe: %w", name, err)
+	}
+	go drainSerial(r, out)
+	return w, nil
+}
+
+// drainSerial copies an output pipe r into its file out until the pipe's
+// end, then closes both.
+func drainSerial(r, out *os.File) {
+	defer func() { _ = r.Close(); _ = out.Close() }()
+	_, _ = io.Copy(out, r)
 }
 
 // openSerialRead opens the serial output file of dir for reading and
