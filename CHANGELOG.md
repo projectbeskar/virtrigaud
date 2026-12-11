@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 17:00] - VirtualMachine reboot request
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_types.go`: New optional `spec.rebootRequestedAt` on VirtualMachine. Set it to the current time and the operator reboots the VM once for that value, like `kubectl rollout restart`. New `status.lastRebootRequestedAt` (the request the operator acted on) and `status.rebootInProgress` (a reboot recorded before it is sent and not finished yet: the request, when it was recorded, the latest `Reboot` attempt number before it for a Provider that requires operation identity, and the task of an asynchronous reboot). Additive; v1beta1 stays compatible.
+- `internal/controller/virtualmachine_reboot.go`: The VirtualMachine controller decides a pending request after Describe and before the power state. A VM that is `On` and asked to stay `On` gets one reboot through the Provider's power operation; a Provider that requires operation identity gets a signed `Reboot` attempt with the same machinery as `PowerOn` and `PowerOff`. When `spec.powerState` asks for `Off` or `OffGraceful`, the power change wins and the request is recorded as not applied; a VM observed `Off` is recorded as not applied too. A VM that is `Suspended` or `Unknown` waits. A Provider that answers `NotSupported` has the request recorded as `RebootUnsupported`, and the VM is not failed. The record is written before the reboot is sent, so a restarted manager never sends a second reboot for one value: it polls the recorded task, reads the signed attempt's outcome, or records `RebootOutcomeUnknown`. A reboot the Provider proves it did not perform is sent again. A value that is not later than the VM's creation is recorded as not applied. A value more than five minutes in the future is not acted on.
+- `internal/controller/virtualmachine_controller.go`: The task of a recorded reboot is polled like a power task. When it ends, the request is recorded (`RebootCompleted` or `RebootFailed`) and the power-retry backoff is not started.
+- `internal/k8s/conditions.go`: The `RebootRequested` condition and its reasons `RebootWaiting`, `RebootInProgress`, `RebootCompleted`, `RebootNotAppliedVMOff`, `RebootNotAppliedPowerOff`, `RebootNotAppliedPredatesVM`, `RebootUnsupported`, `RebootRefused`, `RebootFailed`, `RebootOutcomeUnknown` and `RebootRequestInFuture`. The events use the same reasons. The condition never changes `Ready` or `status.phase`.
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_reboot.go`, `api/infra.virtrigaud.io/v1beta1/disk_size_webhook.go`: The VirtualMachine validating webhook refuses a `spec.rebootRequestedAt` set, or changed, to more than five minutes in the future. Clearing the field, keeping it unchanged and moving it backwards are admitted; a value moved backwards is ignored by the operator. The chart installs this webhook's configuration only when `manager.maxDiskSize` is set; the operator applies the same rule without it.
+- `cmd/vrtg/vm_reboot.go`, `cmd/vrtg/main.go`: `vrtg vm reboot <name>` sets `spec.rebootRequestedAt` to the current time with a merge patch. `vrtg vm describe` prints `Reboot Requested At` and `Last Reboot Requested At`.
+- `config/crd/bases/infra.virtrigaud.io_virtualmachines.yaml`, `config/crd/bases/infra.virtrigaud.io_vmsets.yaml`, `api/infra.virtrigaud.io/v1beta1/zz_generated.deepcopy.go`: Regenerated.
+- `internal/controller/virtualmachine_reboot_envtest_test.go`, `internal/controller/virtualmachine_reboot_mock_test.go`, `internal/controller/virtualmachine_reboot_identity_envtest_test.go`, `api/infra.virtrigaud.io/v1beta1/virtualmachine_reboot_test.go`, `cmd/vrtg/main_test.go`: Tests against an API server. They cover one reboot per value, a new value rebooting again, `Off` and pending power-off, `Suspended`, an asynchronous reboot finished after a manager restart, a lost answer recorded as `RebootOutcomeUnknown`, unsupported, a not-performed reboot sent again, a value that predates the VM or lies in the future, the built-in mock provider over gRPC, and signed `Reboot` attempts against the Cloud Hypervisor identity fake, including a manager restarted at each crash point with exactly one reboot executed. Also covered: the webhook rules and the CLI.
+- `docs/vm-reboot.md`, `docs/README.md`, `docs/cli-tools.md`, `docs/vm-status-phase.md`, `README.md`, `examples/graceful-shutdown-examples.yaml`, `examples/README.md`: The reboot request documented: behaviour, condition reasons, the guarantee against a second reboot, admission, what a reboot does on each Provider, the CLI, and a commented example.
+
+### Why
+A reboot could not be requested at all: `spec.powerState` has only `On`, `Off` and `OffGraceful`, although every Provider implements a reboot. An edge-triggered timestamp asks for exactly one reboot per request and keeps GitOps manifests idempotent.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 18:00] - A slow VM scope read-back no longer unverifies a healthy scope, a step trace, and a crash-recovery and leak harness (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -1,4 +1,4 @@
-# Power-state examples: powerState OffGraceful vs Off.
+# Power-state examples: powerState OffGraceful vs Off, and requesting a reboot.
 #
 # OffGraceful asks the guest OS to shut itself down; Off is a hard power-off.
 # What the providers do for OffGraceful (internal/providers/*; the manager sends
@@ -11,6 +11,20 @@
 #   - Libvirt : `virsh shutdown`; the domain is force-stopped only if that
 #               command itself fails.
 #
+# Reboot: spec.rebootRequestedAt asks for one reboot of a VM that is On, like
+# `kubectl rollout restart` (docs/vm-reboot.md). Set it to the current time,
+# with `vrtg vm reboot <name>` or:
+#   kubectl patch virtualmachine graceful-shutdown-example --type=merge \
+#     -p "{\"spec\":{\"rebootRequestedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}"
+# The operator reboots the VM once per value and records it in
+# status.lastRebootRequestedAt; the RebootRequested condition says what was
+# done. A VM that is Off, or whose powerState asks for Off or OffGraceful (as the
+# two below do), has the request recorded as not applied. In a manifest:
+#   spec:
+#     powerState: "On"
+#     rebootRequestedAt: "2026-12-14T17:00:00Z"   # a later value reboots again
+# A value applied again unchanged, or an earlier one, does nothing.
+
 # spec.lifecycle (preStop, postStart, gracefulShutdownTimeout) is accepted by the
 # API but nothing reads it: no hook runs and the 60 s above is not configurable.
 # Stop application services from inside the guest instead (for example a systemd

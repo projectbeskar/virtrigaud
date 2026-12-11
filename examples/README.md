@@ -63,7 +63,7 @@ For full documentation see the [documentation index](../docs/README.md).
 
 | File | Description |
 |------|-------------|
-| [graceful-shutdown-examples.yaml](graceful-shutdown-examples.yaml) | OffGraceful power state |
+| [graceful-shutdown-examples.yaml](graceful-shutdown-examples.yaml) | OffGraceful power state; requesting a reboot with `spec.rebootRequestedAt` |
 | [disk-sizing-examples.yaml](disk-sizing-examples.yaml) | Disk size configuration |
 | [nested-virtualization.yaml](nested-virtualization.yaml) | Nested virtualisation (vSphere) |
 | [cloud-init-with-metadata.yaml](cloud-init-with-metadata.yaml) | Cloud-init with metadata |
