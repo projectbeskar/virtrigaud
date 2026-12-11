@@ -52,6 +52,17 @@ func TestCountsTowardHostBreaker(t *testing.T) {
 	}
 }
 
+// TestCountsListingTowardHostBreaker: an agent's answer to an
+// owner-filtered listing never counts, a bare Unavailable included; an
+// unanswered call counts as for any other call.
+func TestCountsListingTowardHostBreaker(t *testing.T) {
+	unavailable := status.Error(codes.Unavailable, "the host's operation store cannot be read")
+	assert.False(t, countsListingTowardHostBreaker(unavailable, true, false), "an answered refusal")
+	assert.False(t, countsListingTowardHostBreaker(nil, false, false))
+	assert.True(t, countsListingTowardHostBreaker(unavailable, false, false), "no answer")
+	assert.False(t, countsListingTowardHostBreaker(unavailable, false, true), "the caller gave up")
+}
+
 // TestStaleHelloNeverClosesTheBreaker: inside a half-open breaker a call
 // found to hold a stale Hello sent nothing, so it cannot close the breaker.
 func TestStaleHelloNeverClosesTheBreaker(t *testing.T) {

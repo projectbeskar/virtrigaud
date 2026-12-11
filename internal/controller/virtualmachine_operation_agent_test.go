@@ -539,6 +539,19 @@ func (e *agentEnv) driveReady() bool {
 	return err == nil
 }
 
+// waitListable drives the host ledger until the agent answers the
+// owner-filtered listing (it does only while attested).
+func (e *agentEnv) waitListable(t *testing.T) {
+	t.Helper()
+	vm := e.vm(t)
+	require.NotNil(t, vm)
+	require.Eventually(t, func() bool {
+		e.r.HostAnswers.DriveHostLedger(context.Background(), e.provider, e.cli, agentHost)
+		list, err := e.cli.ListVMsForOwner(context.Background(), contracts.OwnerFilter{Namespace: vm.Namespace, Name: vm.Name})
+		return err == nil && list.OwnerFilterApplied
+	}, 20*time.Second, 150*time.Millisecond, "the restarted agent is attested again and answers the listing")
+}
+
 // driveReady is paced by its callers below the agent's signed answer rate
 // (ten a second).
 //
@@ -833,6 +846,9 @@ func TestAgentIdentity_StoreRestoredWithAnchorHoldsHost(t *testing.T) {
 	_, _ = e.host.Wait(10 * time.Second)
 	copyTree(t, e.host.StateDir(), snapshot)
 	require.NoError(t, e.host.Restart())
+	// A restarted agent answers the pre-schedule listing only once the
+	// manager attested it again, as its Host heartbeat would.
+	e.waitListable(t)
 
 	e.waitCreated(t)
 	require.Equal(t, 1, e.createOps(t))

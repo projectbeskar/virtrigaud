@@ -21,6 +21,7 @@ package cloudhypervisor
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -45,19 +46,30 @@ import (
 //   - a host that answered with the filter applied contributes its VMs, each
 //     tagged with that host (the Provider, not the agent, names the host it
 //     asked);
-//   - a host that could not be asked or did not answer — unreachable, its
-//     breaker open, past its deadline, refusing, or failing the listing — is
-//     named in unreachable_host_ids: unknown, never empty, and never left
-//     out. The manager treats it as the contract says (it proceeds on the
-//     hosts that answered; a VM it already knows on that host is not gone);
+//   - a host that could not be reached for a transient transport reason (the
+//     connection could not be made, the call timed out within its per-host
+//     deadline, or its breaker is open) is named in unreachable_host_ids:
+//     unknown, never empty, and never left out. The manager proceeds on the
+//     hosts that answered, the residual the contract accepts;
+//   - a host that answered but cannot vouch for its records (it refused the
+//     listing: a quarantined store, an agent that is not attested or not
+//     ready, an enrolment of another Provider, a store it cannot read, any
+//     other refusal), that could not be asked for a lasting reason (its
+//     Hello failed, its API version is outside the window, a certificate was
+//     refused, it left the inventory), or that the listing's own budget did
+//     not reach, fails the WHOLE answer: Unavailable with HOST_UNAVAILABLE
+//     (cause HostCannotList). The manager then holds the VirtualMachine
+//     (UniquenessCheckFailed) instead of proceeding without that host;
 //   - a host whose agent does not apply the filter (an older agent: it
 //     answers Unimplemented, or without owner_filter_applied) makes the whole
 //     answer unmarked, so the manager holds the VirtualMachine
 //     (ProviderLacksListOwnerFilter) rather than read an incomplete answer as
-//     a filtered one.
+//     a filtered one. It takes precedence over a failed host.
 //
 // An unfiltered ListVMs is not served: a per-host agent lists only with the
-// filter. Nothing is changed on any host.
+// filter. The listing changes no VM and no record on any host; asking a host
+// does run the Provider's usual per-call relays to it (a pending freeze
+// confirmation or renewed certificate), as every routed call does.
 
 // Limits of the owner-filtered listing.
 const (
@@ -69,13 +81,31 @@ const (
 	// ownerListResponseMargin is kept from the caller's deadline so that the
 	// merged answer reaches it before it gives up.
 	ownerListResponseMargin = 2 * time.Second
-	// maxOwnerListVMsPerHost bounds the VMs taken from one host's answer,
-	// as the agent bounds them (opstore.MaxOwnerListVMs). Every VM an agent
+	// maxOwnerListVMsPerHost bounds the VMs taken from one host's answer:
+	// the agent's own bound, opstore.MaxOwnerListVMs (a test checks they are
+	// equal; the Provider does not link the agent's store). Every VM an agent
 	// reports is a candidate, and two candidates already hold the
 	// VirtualMachine, so a longer answer cut to this bound holds it just as
 	// the whole answer would.
 	maxOwnerListVMsPerHost = 16
 )
+
+// The merge relies on at least two VMs being kept from a host: a negative
+// constant does not convert to uint, so this does not compile below two.
+const _ = uint(maxOwnerListVMsPerHost - 2)
+
+// CauseHostCannotList is the HOST_UNAVAILABLE cause of an owner-filtered
+// listing failed as a whole because a host cannot vouch for its records (see
+// the comment at the top of this file).
+const CauseHostCannotList = "HostCannotList"
+
+// transientListCauses are the HOST_UNAVAILABLE causes of a host that is
+// reported in unreachable_host_ids rather than failing the listing.
+var transientListCauses = map[string]bool{
+	CauseAgentUnreachable: true,
+	CauseAgentTimeout:     true,
+	CauseBreakerOpen:      true,
+}
 
 // ownerListHostTimeout bounds how long one host is waited for, inside the
 // caller's deadline and the Provider's call timeout. A variable so that tests
@@ -95,6 +125,10 @@ type ownerHostResult struct {
 	unfiltered bool
 	// err is set when the host could not be listed.
 	err error
+	// definite is set, with err, when the host cannot vouch for its
+	// records or was not reached for a lasting reason: the whole listing
+	// fails.
+	definite bool
 }
 
 // checkOwnerFilter applies the request rules of the owner-filtered ListVMs:
@@ -149,7 +183,7 @@ func (p *Provider) ListVMs(ctx context.Context, req *providerv1.ListVMsRequest) 
 		// The caller gave up: nothing it could use is left to return.
 		return nil, status.FromContextError(err).Err()
 	}
-	return p.mergeOwnerList(hosts, results), nil
+	return p.mergeOwnerList(hosts, results)
 }
 
 // fanOutOwnerList asks every host in hosts, at most ownerListHostConcurrency
@@ -165,7 +199,8 @@ func (p *Provider) fanOutOwnerList(budget context.Context, hosts []string, filte
 			select {
 			case slots <- struct{}{}:
 			case <-budget.Done():
-				results[i] = ownerHostResult{err: budget.Err()}
+				// Not asked: the listing's budget ran out first.
+				results[i] = ownerHostResult{err: budget.Err(), definite: true}
 				return
 			}
 			defer func() { <-slots }()
@@ -191,7 +226,7 @@ func (p *Provider) listHostForOwner(ctx context.Context, host string, filter *pr
 		// version): it does not serve the owner-filtered listing.
 		return ownerHostResult{unfiltered: true}
 	case err != nil:
-		return ownerHostResult{err: err}
+		return ownerHostResult{err: err, definite: ctx.Err() != nil || !transientListFailure(err)}
 	case !resp.GetOwnerFilterApplied():
 		return ownerHostResult{unfiltered: true}
 	}
@@ -209,20 +244,58 @@ func (p *Provider) listHostForOwner(ctx context.Context, host string, filter *pr
 	return ownerHostResult{vms: vms}
 }
 
+// transientListFailure reports whether err, a host's failed listing within
+// the listing's budget, is a transient transport failure: the host could not
+// be reached, timed out, or its breaker is open. Every other failure (an
+// answer of the agent, a Hello or version refusal, a refused certificate, a
+// host that left the inventory) is not.
+func transientListFailure(err error) bool {
+	if mutationOff(guardOwnerListDefiniteFails) {
+		return true
+	}
+	if c := status.Code(err); c == codes.DeadlineExceeded || c == codes.Canceled {
+		// The per-host deadline expired before the call was made (while
+		// waiting for the host's Hello slot).
+		return true
+	}
+	for _, d := range status.Convert(err).Details() {
+		if info, ok := d.(*errdetails.ErrorInfo); ok && info.GetReason() == contracts.HostUnavailableReason &&
+			info.GetDomain() == contracts.HostUnavailableErrorDomain {
+			return transientListCauses[info.GetMetadata()[MetadataCause]]
+		}
+	}
+	return false
+}
+
+// maxCannotListNamed bounds the hosts a failed listing names in its message.
+const maxCannotListNamed = 8
+
 // mergeOwnerList merges the hosts' results into one answer: the VMs of the
-// hosts that answered with the filter applied, every other host in
-// unreachable_host_ids, and no owner_filter_applied when any host's agent
-// does not apply the filter.
-func (p *Provider) mergeOwnerList(hosts []string, results []ownerHostResult) *providerv1.ListVMsResponse {
+// hosts that answered with the filter applied and the transiently
+// unreachable hosts in unreachable_host_ids; no owner_filter_applied when any
+// host's agent does not apply the filter; otherwise a HOST_UNAVAILABLE
+// failure of the whole listing when any host cannot vouch for its records.
+func (p *Provider) mergeOwnerList(hosts []string, results []ownerHostResult) (*providerv1.ListVMsResponse, error) {
 	resp := &providerv1.ListVMsResponse{OwnerFilterApplied: true}
-	var unfiltered []string
+	var unfiltered, cannot []string
+	first := ""
 	for i, host := range hosts {
 		r := results[i]
 		switch {
 		case r.unfiltered:
 			unfiltered = append(unfiltered, logID(host))
+		case r.err != nil && r.definite:
+			cause := ownerListFailureCause(r.err)
+			p.log.Warn("owner-filtered ListVMs: a host cannot vouch for its records; failing the listing",
+				"host", logID(host), "cause", cause)
+			if first == "" {
+				first = host
+			}
+			if len(cannot) < maxCannotListNamed {
+				cannot = append(cannot, logID(host)+": "+cause)
+			}
 		case r.err != nil:
-			p.log.Warn("owner-filtered ListVMs: a host could not be listed; reporting it unreachable, its VMs unknown",
+			p.log.Warn("owner-filtered ListVMs: a host could not be reached; reporting it unreachable, its VMs unknown",
 				"host", logID(host), "cause", ownerListFailureCause(r.err))
 			if !mutationOff(guardOwnerListUnreachableReported) {
 				resp.UnreachableHostIds = append(resp.UnreachableHostIds, host)
@@ -234,21 +307,49 @@ func (p *Provider) mergeOwnerList(hosts []string, results []ownerHostResult) *pr
 	if len(unfiltered) > 0 && !mutationOff(guardOwnerListAllHostsFilter) {
 		p.log.Warn("owner-filtered ListVMs: an agent does not apply the owner filter; answering without owner_filter_applied",
 			"hosts", unfiltered)
-		return &providerv1.ListVMsResponse{}
+		return &providerv1.ListVMsResponse{}, nil
 	}
-	return resp
+	if first != "" {
+		return nil, cannotList(first, cannot)
+	}
+	return resp, nil
 }
 
-// ownerListFailureCause names why a host could not be listed, for the log:
-// the HOST_UNAVAILABLE cause, or the status code. Never the error message,
-// which may quote the agent.
+// cannotList is the failure of a whole owner-filtered listing: Unavailable
+// with HOST_UNAVAILABLE (cause CauseHostCannotList), the first such host
+// under the host key, and the hosts with their causes (never an agent's
+// message) in the message.
+func cannotList(first string, named []string) error {
+	st := status.New(codes.Unavailable, "the owner-filtered listing cannot be answered: a host cannot vouch for its VMs ("+
+		strings.Join(named, "; ")+")")
+	withInfo, err := st.WithDetails(&errdetails.ErrorInfo{Reason: contracts.HostUnavailableReason,
+		Domain:   contracts.HostUnavailableErrorDomain,
+		Metadata: map[string]string{MetadataCause: CauseHostCannotList, contracts.HostUnavailableHostKey: first}})
+	if err != nil {
+		return st.Err()
+	}
+	return withInfo.Err()
+}
+
+// ownerListFailureCause names why a host could not be listed, for the log
+// and the failure's message: NotAsked, the HOST_UNAVAILABLE cause, the
+// agent's reason (with its cause), or the status code. Never an error
+// message, which may quote the agent.
 func ownerListFailureCause(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "NotAsked"
 	}
 	for _, d := range status.Convert(err).Details() {
-		if info, ok := d.(*errdetails.ErrorInfo); ok && info.GetReason() == contracts.HostUnavailableReason {
+		info, ok := d.(*errdetails.ErrorInfo)
+		switch {
+		case !ok:
+			continue
+		case info.GetReason() == contracts.HostUnavailableReason:
 			return info.GetMetadata()[MetadataCause]
+		case info.GetMetadata()[MetadataCause] != "":
+			return info.GetReason() + "/" + info.GetMetadata()[MetadataCause]
+		default:
+			return info.GetReason()
 		}
 	}
 	return status.Code(err).String()

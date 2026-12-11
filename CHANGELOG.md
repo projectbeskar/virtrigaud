@@ -5,6 +5,27 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 11:00] - Owner-filtered ListVMs hardening: answers only from ready agents, refusing hosts fail the listing (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `internal/agent/server/reads.go`, `internal/agent/server/server.go`: The agent answers the owner-filtered `ListVMs` only while it is `READY`. Otherwise it refuses `UNATTESTED` with the cause the readiness gate names (`awaiting_attestation`, `freeze_incomplete`, a clock floor cause) or the new `store_not_ready`, and `QUARANTINED` while quarantined. It never answers from a store that would not admit operations.
+- `internal/agent/opstore/ownerlist.go`: `ListOwnerVMs` checks the journal state before and after its read, as admission does (`ErrStoreQuarantined`, `ErrNotReady`), so a quarantine that lands while a listing runs voids the answer.
+- `internal/providers/cloudhypervisor/ownerlist.go`: Only a transient transport failure (no connection, the per-host deadline, an open breaker) leaves a host in `unreachable_host_ids`. Any other failure fails the whole listing with `HOST_UNAVAILABLE`, cause `HostCannotList`, and the manager holds the VM with `UniquenessCheckFailed`. That covers a host whose agent answered a refusal, one that could not be asked for a lasting reason (Hello, version or certificate refused, or it left the inventory), and one the listing's budget did not reach.
+- `internal/providers/cloudhypervisor/breaker.go`, `internal/providers/cloudhypervisor/route.go`: An agent's answer to an owner-filtered listing never counts toward the host's breaker; an unanswered call still does.
+- `internal/providers/cloudhypervisor/ownerlist.go`: The per-host bound is checked at compile time to be at least two, and by a test to equal the agent's bound. The file comment now says that asking a host runs the Provider's usual per-call relays.
+- `internal/agent/internal/guard/guard.go`, `internal/providers/cloudhypervisor/mutation_guard.go`: Mutation guards `owner-list-requires-ready`, `owner-list-state-before-read`, `owner-list-state-after-read`, `owner-list-definite-fails` and `owner-list-refusal-not-counted`, each killed by a test.
+- `docs/clustered-agent-provider-development.md`, `docs/clustered-restore.md`: How each kind of host failure is treated, and that every host of this Provider is host-local, so a VM that exists only on a transiently unreachable host is not seen by the check.
+
+### Why
+A host that answers but cannot vouch for its records (unattested, quarantined, enrolled elsewhere) is not merely unreachable: proceeding without it could let the manager create a second VM. Only genuinely transient transport failures keep the existing contract's residual.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 10:00] - Cloud Hypervisor VMM hardening of the host helpers and the launcher (development builds only)
 **Author:** @wrkode (William Rizzo)
 
