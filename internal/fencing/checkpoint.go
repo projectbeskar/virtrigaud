@@ -255,6 +255,7 @@ func checkpointOf(recs []LogRecord) LogCheckpoint {
 	}
 	slices.SortFunc(cp.FinishedHostActions, func(a, b FinishedHostAction) int { return cmp.Compare(a.RequestUID, b.RequestUID) })
 	cp.OpenBatch = openBatchOf(recs)
+	cp.FinishedBatches = finishedBatchesIn(recs)
 	return cp
 }
 

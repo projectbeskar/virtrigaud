@@ -17,6 +17,7 @@ limitations under the License.
 package fencing
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"slices"
@@ -466,4 +467,127 @@ func checkCloseAppend(recs []LogRecord, open *GenerationBatchOpen, rec LogRecord
 		}
 	}
 	return nil
+}
+
+// maxFinishedBatches bounds the finished batches one checkpoint carries
+// (each is a human-approved ceremony).
+const maxFinishedBatches = 1 << 12
+
+// checkFinishedBatch refuses a finished batch whose open and close are not
+// a valid open and a valid close of the same generation and cause, whose
+// close names a request the open does not, or whose abandoned close names
+// any.
+func checkFinishedBatch(f FinishedBatch) error {
+	if err := checkBatchOpen(f.Open, 0); err != nil {
+		return err
+	}
+	c := f.Close
+	if c.Generation != f.Open.Generation || c.Cause != f.Open.Cause {
+		return fmt.Errorf("%w: a finished generation batch whose close is of another batch", errRecordInvalid)
+	}
+	recGen := c.Generation
+	if c.Abandoned {
+		recGen = c.Generation - 1
+	}
+	if err := checkBatchClose(c, recGen); err != nil {
+		return err
+	}
+	for _, u := range c.RequestUIDs {
+		if !f.Open.Has(u) {
+			return fmt.Errorf("%w: a finished generation batch closes a request it did not open", errRecordInvalid)
+		}
+	}
+	return nil
+}
+
+// finishedBatchMessages converts a checkpoint's finished batches, which
+// must be valid and in strictly ascending generation order.
+func finishedBatchMessages(fs []FinishedBatch) ([]*providerv1.EALFinishedBatch, error) {
+	if len(fs) > maxFinishedBatches {
+		return nil, fmt.Errorf("%w: a checkpoint carries too many finished generation batches", errRecordInvalid)
+	}
+	var out []*providerv1.EALFinishedBatch
+	for i, f := range fs {
+		if err := checkFinishedBatch(f); err != nil {
+			return nil, err
+		}
+		if i > 0 && fs[i-1].Open.Generation >= f.Open.Generation {
+			return nil, fmt.Errorf("%w: a checkpoint's finished generation batches are not in generation order", errRecordInvalid)
+		}
+		out = append(out, &providerv1.EALFinishedBatch{
+			Open: &providerv1.GenerationBatchOpen{Generation: f.Open.Generation, Cause: f.Open.Cause,
+				RequestUids: slices.Clone(f.Open.RequestUIDs), LeadRequestUid: f.Open.LeadRequestUID},
+			Close: &providerv1.GenerationBatchClose{Generation: f.Close.Generation, Cause: f.Close.Cause,
+				RequestUids: slices.Clone(f.Close.RequestUIDs), Abandoned: f.Close.Abandoned},
+		})
+	}
+	return out, nil
+}
+
+// finishedBatchesOf converts a decoded checkpoint's finished batches.
+func finishedBatchesOf(ms []*providerv1.EALFinishedBatch) ([]FinishedBatch, error) {
+	if len(ms) > maxFinishedBatches {
+		return nil, fmt.Errorf("%w: a checkpoint carries too many finished generation batches", errRecordInvalid)
+	}
+	var out []FinishedBatch
+	for i, m := range ms {
+		o, c := m.GetOpen(), m.GetClose()
+		if o == nil || c == nil {
+			return nil, fmt.Errorf("%w: a finished generation batch without its open or its close", errRecordInvalid)
+		}
+		f := FinishedBatch{
+			Open: GenerationBatchOpen{Generation: o.GetGeneration(), Cause: o.GetCause(), RequestUIDs: slices.Clone(o.GetRequestUids()),
+				LeadRequestUID: o.GetLeadRequestUid()},
+			Close: GenerationBatchClose{Generation: c.GetGeneration(), Cause: c.GetCause(), RequestUIDs: slices.Clone(c.GetRequestUids()),
+				Abandoned: c.GetAbandoned()},
+		}
+		if err := checkFinishedBatch(f); err != nil {
+			return nil, err
+		}
+		if i > 0 && out[i-1].Open.Generation >= f.Open.Generation {
+			return nil, fmt.Errorf("%w: a checkpoint's finished generation batches are not in generation order", errRecordInvalid)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// finishedBatchesIn are the generation batches recs (a log read from a
+// checkpoint on) record as closed: those an older checkpoint carries, and
+// each open record (or checkpoint's open batch) that a close record of the
+// same generation follows; ascending by generation.
+func finishedBatchesIn(recs []LogRecord) []FinishedBatch {
+	byGen := map[uint64]FinishedBatch{}
+	opens := map[uint64]GenerationBatchOpen{}
+	for _, r := range recs {
+		switch {
+		case r.Kind == LogRecordCheckpoint && r.Checkpoint != nil:
+			if !mutationOff(guardBatchFinishedCarried) {
+				for _, f := range r.Checkpoint.FinishedBatches {
+					byGen[f.Open.Generation] = FinishedBatch{Open: *f.Open.clone(), Close: cloneBatchClose(f.Close)}
+				}
+			}
+			if ob := r.Checkpoint.OpenBatch; ob != nil {
+				opens[ob.Generation] = *ob.clone()
+			}
+		case r.Kind == LogRecordGenerationBatchOpen && r.BatchOpen != nil:
+			opens[r.BatchOpen.Generation] = *r.BatchOpen.clone()
+		case r.Kind == LogRecordGenerationBatchClose && r.BatchClose != nil:
+			if o, ok := opens[r.BatchClose.Generation]; ok {
+				byGen[o.Generation] = FinishedBatch{Open: o, Close: cloneBatchClose(*r.BatchClose)}
+			}
+		}
+	}
+	out := make([]FinishedBatch, 0, len(byGen))
+	for _, f := range byGen {
+		out = append(out, f)
+	}
+	slices.SortFunc(out, func(a, b FinishedBatch) int { return cmp.Compare(a.Open.Generation, b.Open.Generation) })
+	return out
+}
+
+// cloneBatchClose returns a deep copy of c.
+func cloneBatchClose(c GenerationBatchClose) GenerationBatchClose {
+	c.RequestUIDs = slices.Clone(c.RequestUIDs)
+	return c
 }

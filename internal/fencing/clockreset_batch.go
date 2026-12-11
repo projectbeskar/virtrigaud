@@ -76,27 +76,48 @@ func batchViewOf(w *restoreWorld) (batchView, error) {
 			}
 			bv.open = ob
 		}
+		noteClose := func(c GenerationBatchClose) error {
+			if cur, ok := bv.closes[c.Generation]; ok && (cur.Abandoned != c.Abandoned || !slices.Equal(cur.RequestUIDs, c.RequestUIDs)) {
+				return fmt.Errorf("%w: two closes of generation %d", errBatchesDisagree, c.Generation)
+			}
+			c.RequestUIDs = slices.Clone(c.RequestUIDs)
+			bv.closes[c.Generation] = c
+			if bv.closedIn[p.UID] == nil {
+				bv.closedIn[p.UID] = map[uint64]bool{}
+			}
+			bv.closedIn[p.UID][c.Generation] = true
+			return nil
+		}
 		for _, r := range recs {
 			switch {
-			case r.Kind == LogRecordCheckpoint && r.Checkpoint != nil && r.Checkpoint.OpenBatch != nil:
-				if err := noteOpen(p.UID, *r.Checkpoint.OpenBatch); err != nil {
-					return bv, err
+			case r.Kind == LogRecordCheckpoint && r.Checkpoint != nil:
+				if ob := r.Checkpoint.OpenBatch; ob != nil {
+					if err := noteOpen(p.UID, *ob); err != nil {
+						return bv, err
+					}
+				}
+				// A batch closed before the checkpoint: its records may
+				// have expired, so the checkpoint names its open and its
+				// close, and a request it names ends as the batch ended it.
+				if mutationOff(guardBatchFinishedCarried) {
+					break
+				}
+				for _, f := range r.Checkpoint.FinishedBatches {
+					if err := noteOpen(p.UID, f.Open); err != nil {
+						return bv, err
+					}
+					if err := noteClose(f.Close); err != nil {
+						return bv, err
+					}
 				}
 			case r.Kind == LogRecordGenerationBatchOpen && r.BatchOpen != nil:
 				if err := noteOpen(p.UID, *r.BatchOpen); err != nil {
 					return bv, err
 				}
 			case r.Kind == LogRecordGenerationBatchClose && r.BatchClose != nil:
-				c := *r.BatchClose
-				if cur, ok := bv.closes[c.Generation]; ok && (cur.Abandoned != c.Abandoned || !slices.Equal(cur.RequestUIDs, c.RequestUIDs)) {
-					return bv, fmt.Errorf("%w: two closes of generation %d", errBatchesDisagree, c.Generation)
+				if err := noteClose(*r.BatchClose); err != nil {
+					return bv, err
 				}
-				c.RequestUIDs = slices.Clone(c.RequestUIDs)
-				bv.closes[c.Generation] = c
-				if bv.closedIn[p.UID] == nil {
-					bv.closedIn[p.UID] = map[uint64]bool{}
-				}
-				bv.closedIn[p.UID][c.Generation] = true
 			case r.Kind == LogRecordClockFloorReset && r.Reset != nil:
 				bv.resets[r.Reset.Request.RequestUID] = true
 			}

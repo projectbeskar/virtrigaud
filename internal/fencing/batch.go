@@ -128,7 +128,7 @@ func (a *Authority) OpenGenerationBatch(ctx context.Context, providerUID string,
 }
 
 // highestBatchGeneration is the highest generation a batch record of recs
-// (or the open batch a checkpoint carries) names (0: none). A new batch's
+// (or an open or finished batch a checkpoint carries) names (0: none). A new batch's
 // generation lies above it, so a batch's records are found by its
 // generation.
 func highestBatchGeneration(recs []LogRecord) uint64 {
@@ -139,8 +139,13 @@ func highestBatchGeneration(recs []LogRecord) uint64 {
 			hg = max(hg, r.BatchOpen.Generation)
 		case r.BatchClose != nil:
 			hg = max(hg, r.BatchClose.Generation)
-		case r.Checkpoint != nil && r.Checkpoint.OpenBatch != nil:
-			hg = max(hg, r.Checkpoint.OpenBatch.Generation)
+		case r.Checkpoint != nil:
+			if r.Checkpoint.OpenBatch != nil {
+				hg = max(hg, r.Checkpoint.OpenBatch.Generation)
+			}
+			for _, f := range r.Checkpoint.FinishedBatches {
+				hg = max(hg, f.Open.Generation)
+			}
 		}
 	}
 	return hg
@@ -314,4 +319,38 @@ func (a *Authority) appendInBatch(ctx context.Context, providerUID string, g uin
 		return out, nil
 	}
 	return LogRecord{}, fmt.Errorf("%w: the authority log kept moving", ErrRecoveryHistoryUnavailable)
+}
+
+// OpenBatchOf is the generation batch recs (a log read from its newest
+// checkpoint on) leave open; nil when none.
+func OpenBatchOf(recs []LogRecord) *GenerationBatchOpen { return openBatchOf(recs) }
+
+// BatchGenerations are the generations the batch records of recs (and the
+// open and finished batches a checkpoint carries) name, ascending and
+// distinct. A new generation lies above every one of them: a batch's
+// generation is never used again, even one abandoned before anything was
+// written at it.
+func BatchGenerations(recs []LogRecord) []uint64 {
+	seen := map[uint64]bool{}
+	for _, r := range recs {
+		switch {
+		case r.BatchOpen != nil:
+			seen[r.BatchOpen.Generation] = true
+		case r.BatchClose != nil:
+			seen[r.BatchClose.Generation] = true
+		case r.Checkpoint != nil:
+			if r.Checkpoint.OpenBatch != nil {
+				seen[r.Checkpoint.OpenBatch.Generation] = true
+			}
+			for _, f := range r.Checkpoint.FinishedBatches {
+				seen[f.Open.Generation] = true
+			}
+		}
+	}
+	out := make([]uint64, 0, len(seen))
+	for g := range seen {
+		out = append(out, g)
+	}
+	slices.Sort(out)
+	return out
 }

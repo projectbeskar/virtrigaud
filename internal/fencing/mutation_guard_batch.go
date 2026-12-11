@@ -91,6 +91,9 @@ const (
 	// request whose authenticated time cannot be read in
 	// MaxResetTimeAttempts runs is left out and the batch is closed.
 	guardResetTimeGivesUp mutationGuard = "fencing-reset-time-gives-up"
+	// guardBatchFinishedCarried: a checkpoint carries every closed batch
+	// (its open and its close), and the executor reads them from it.
+	guardBatchFinishedCarried mutationGuard = "fencing-batch-finished-carried"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -100,5 +103,5 @@ func batchMutationGuards() []mutationGuard {
 		guardResetFloorBelow, guardResetGenerationFloor, guardRestoreNoOpenBatch,
 		guardResetOneBatch, guardResetNoRestore, guardResetOthersHealthy, guardResetHostOfProvider, guardResetObservedFloor,
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
-		guardResetAbandonOnFailure, guardResetTimeGivesUp}
+		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried}
 }

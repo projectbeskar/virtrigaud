@@ -644,3 +644,63 @@ func TestReset_TimeDownPastAdvanceLeavesRequestOut(t *testing.T) {
 	assert.Equal(t, uint64(2), leaseGen(t, f.admin, f.ns), "the authority moved to the batch's generation")
 	require.NoError(t, f.auth.CheckGrantGeneration(2))
 }
+
+// A checkpoint carries every closed batch (its open and its close), so a
+// request a closed batch names, whose status write never landed, is ended
+// as the batch ended it once the batch's records lie behind a checkpoint:
+// Completed, and never batched again (guard
+// fencing-batch-finished-carried). A checkpoint that drops a finished batch
+// does not verify.
+func TestReset_FinishedBatchCarriedByCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	f := newResetFixture(t, time.Nanosecond)
+	ch, other := string(f.provider.UID), string(f.other.UID)
+	req := f.consume(f.fileReset("reset", f.provider, "h-ch"))
+	require.Equal(t, infrav1alpha1.PhaseAwaitingIssuer, req.Status.Phase, "%+v", execCondition(req))
+	f.principal(req, 2)
+	require.NoError(t, f.reconcile(req))
+	req = f.get(req)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, "%+v", execCondition(req))
+
+	// Every record of the batch lies behind a checkpoint.
+	require.NoError(t, renew(ctx, f.lock))
+	f.auth.cfg.CheckpointEvery = 1
+	requireEpoch(t, f.auth, ch)
+	requireEpoch(t, f.auth, other)
+	f.auth.cfg.CheckpointEvery = DefaultCheckpointEvery
+	for _, u := range []string{ch, other} {
+		recs := f.logRecords(t, u)
+		require.Equal(t, LogRecordCheckpoint, recs[0].Kind, u)
+		for _, r := range recs[1:] {
+			assert.False(t, batchRecordKind(r.Kind), "every batch record lies behind the checkpoint")
+		}
+		fb := recs[0].Checkpoint.FinishedBatches
+		require.Len(t, fb, 1, u)
+		assert.Equal(t, uint64(2), fb[0].Open.Generation)
+		assert.Equal(t, []string{string(req.UID)}, fb[0].Close.RequestUIDs)
+		assert.Equal(t, uint64(2), highestBatchGeneration(recs), "the batch's generation is not forgotten")
+	}
+
+	// A status that says otherwise (a write that never landed).
+	req.Status.Phase = infrav1alpha1.PhaseExecuting
+	require.NoError(t, f.cl.Status().Update(ctx, req))
+	f.restart()
+	require.NoError(t, f.reconcile(req))
+	req = f.get(req)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, "%+v", execCondition(req))
+	for _, u := range []string{ch, other} {
+		assert.Nil(t, f.batchIn(u), "no new batch opens for a request a closed batch carried out")
+		assert.Zero(t, f.kinds(u)[LogRecordGenerationBatchOpen])
+	}
+
+	// A checkpoint that drops the finished batch does not verify.
+	recs := f.logRecords(t, other)
+	forged := checkpointOf(recs)
+	require.Len(t, forged.FinishedBatches, 1)
+	forged.FinishedBatches = nil
+	_, err := f.olog.Append(ctx, LogRecord{Kind: LogRecordCheckpoint, InstallID: testInstallHex, ProviderUID: other,
+		Position: recs[len(recs)-1].Position.Next(), Generation: 2, TermNonce: testNonce, Checkpoint: &forged})
+	require.NoError(t, err)
+	_, err = f.log.readAll(t, other)
+	require.ErrorIs(t, err, ErrLogJammed, "a checkpoint that drops a finished batch is a jam")
+}
