@@ -31,6 +31,7 @@ import (
 	chexec "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor/fakestorage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence"
 )
 
@@ -46,6 +47,9 @@ func (stubVMM) Find(context.Context, string) (chexec.Process, bool, error) {
 }
 func (stubVMM) Kill(context.Context, string) error   { return nil }
 func (stubVMM) Remove(context.Context, string) error { return nil }
+
+// killOnlyHelper is a vmm helper without the VM leaf verbs.
+type killOnlyHelper struct{ vmmHelper }
 
 func newCHExecutor(t *testing.T) *chexec.Executor {
 	t.Helper()
@@ -70,27 +74,51 @@ func TestCloudHypervisorStorageFence(t *testing.T) {
 	assert.False(t, executorsWithStorage[config.ExecutorFake])
 
 	helpers := &hostHelpers{vmm: client.New(client.Options{})}
+	sc := &config.StorageConfig{DefaultPool: "pool-a", Pools: []config.StoragePool{{Name: "pool-a", Path: "/srv/pool-a"}},
+		CloudHypervisor: &config.CloudHypervisorConfig{Firmware: profile.CloudHypervisorFirmwarePath}}
 
-	_, err := storageFence(config.ExecutorCloudHypervisor, newCHExecutor(t), nil)
+	// A firmware other than the launcher profile's is refused: Landlock lets
+	// the VMM read no other.
+	for name, chc := range map[string]*config.CloudHypervisorConfig{"no section": nil, "another firmware": {Firmware: "/etc/passwd"}} {
+		bad := *sc
+		bad.CloudHypervisor = chc
+		e := newCHExecutor(t)
+		_, err := storageFence(config.ExecutorCloudHypervisor, e, helpers, &bad)
+		assert.ErrorContains(t, err, profile.CloudHypervisorFirmwarePath, name)
+		_, err = e.Describe(context.Background(), "vm-a")
+		assert.ErrorIs(t, err, chexec.ErrNoVMM, "%s: the executor keeps refusing", name)
+	}
+
+	_, err := storageFence(config.ExecutorCloudHypervisor, newCHExecutor(t), nil, sc)
 	assert.ErrorContains(t, err, "host helpers", "no host helpers")
 
+	// The default VMM implementation is the adapter over the vmm helper.
 	e := newCHExecutor(t)
-	_, err = storageFence(config.ExecutorCloudHypervisor, e, helpers)
-	assert.ErrorIs(t, err, chexec.ErrNoVMM, "no VMM implementation is wired by default")
+	f, err := storageFence(config.ExecutorCloudHypervisor, e, helpers, sc)
+	require.NoError(t, err)
+	assert.IsType(t, &vmmfence.Scope{}, f, "the real fence")
 	_, err = e.Describe(context.Background(), "vm-a")
+	assert.ErrorIs(t, err, vmmfence.ErrUnknown, "the adapter is attached; before the scope watcher runs, nothing is known")
+
+	// A vmm helper that cannot spawn VMMs gives no VMM implementation.
+	e = newCHExecutor(t)
+	_, err = storageFence(config.ExecutorCloudHypervisor, e, &hostHelpers{vmm: killOnlyHelper{}}, sc)
 	assert.ErrorIs(t, err, chexec.ErrNoVMM)
+	_, err = e.Describe(context.Background(), "vm-a")
+	assert.ErrorIs(t, err, chexec.ErrNoVMM, "the executor keeps refusing")
+	_, err = storageFence(config.ExecutorCloudHypervisor, newCHExecutor(t), helpers, nil)
+	assert.ErrorIs(t, err, chexec.ErrNoVMM, "no storage configuration")
 
 	old := newCHVMM
 	t.Cleanup(func() { newCHVMM = old })
-	newCHVMM = func(*hostHelpers) (chexec.VMM, error) { return nil, nil }
-	_, err = storageFence(config.ExecutorCloudHypervisor, newCHExecutor(t), helpers)
+	newCHVMM = func(*hostHelpers, *vmmfence.Scope, *config.StorageConfig) (chexec.VMM, error) { return nil, nil }
+	_, err = storageFence(config.ExecutorCloudHypervisor, newCHExecutor(t), helpers, sc)
 	assert.ErrorIs(t, err, chexec.ErrNoVMM, "a nil VMM implementation is refused")
 
-	newCHVMM = func(*hostHelpers) (chexec.VMM, error) { return stubVMM{}, nil }
+	newCHVMM = func(*hostHelpers, *vmmfence.Scope, *config.StorageConfig) (chexec.VMM, error) { return stubVMM{}, nil }
 	e = newCHExecutor(t)
-	f, err := storageFence(config.ExecutorCloudHypervisor, e, helpers)
+	f, err = storageFence(config.ExecutorCloudHypervisor, e, helpers, sc)
 	require.NoError(t, err)
-	assert.IsType(t, &vmmfence.Scope{}, f, "the real fence")
 	st, err := e.Describe(context.Background(), "vm-a")
 	require.NoError(t, err, "the VMM implementation is attached")
 	assert.False(t, st.Exists)
@@ -100,7 +128,7 @@ func TestCloudHypervisorStorageFence(t *testing.T) {
 
 	fs, err := fakestorage.New(fakestorage.Options{Dir: t.TempDir(), Pool: "pool-a", UIDBase: 200000, UIDCount: 10})
 	require.NoError(t, err)
-	f, err = storageFence(config.ExecutorFakeStorage, fs, nil)
+	f, err = storageFence(config.ExecutorFakeStorage, fs, nil, nil)
 	require.NoError(t, err)
 	assert.IsType(t, &vmmfence.Dev{}, f)
 
