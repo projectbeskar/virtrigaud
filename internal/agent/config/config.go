@@ -71,6 +71,10 @@ const (
 	// FakeStorageExecutorDirName is the fakestorage executor's directory of
 	// fake VMs inside the state directory (development builds).
 	FakeStorageExecutorDirName = "fakestorage-executor"
+	// CloudHypervisorExecutorDirName is the cloudhypervisor executor's
+	// directory of VM records and uid claims inside the state directory
+	// (development builds).
+	CloudHypervisorExecutorDirName = "cloudhypervisor-executor"
 )
 
 // Flag names.
@@ -120,6 +124,10 @@ const ExecutorFake = "fake"
 // local storage (Linux only).
 const ExecutorFakeStorage = "fakestorage"
 
+// ExecutorCloudHypervisor is the development-only executor of real
+// cloud-hypervisor VMs on real local storage (Linux only).
+const ExecutorCloudHypervisor = "cloudhypervisor"
+
 // Values of FlagDevHostHelper.
 const (
 	// HostHelperOff: the agent does not talk to the host helpers.
@@ -129,7 +137,7 @@ const (
 	// HostHelperStorage: the agent identifies every host helper at start,
 	// then runs the VM scope watcher and has the filesystem helper set the
 	// per-binding project quotas and security labels of its local storage
-	// (the fakestorage executor).
+	// (the fakestorage or cloudhypervisor executor).
 	HostHelperStorage = "storage"
 )
 
@@ -203,13 +211,13 @@ func Register(fs *flag.FlagSet) *Config {
 	fs.StringVar(&c.SignerSocket, FlagSignerSocket, DefaultSignerSocket, "the Unix socket of the signer process that holds the host key")
 	fs.StringVar(&c.SignerUser, FlagSignerUser, DefaultSignerUser, "the signer process's user (name or uid); the agent talks to no other peer")
 	fs.StringVar(&c.SignerKeyFile, FlagSignerKeyFile, DefaultSignerKeyFile, "the host key file the signer reads; the agent refuses to start when it can read it")
-	fs.StringVar(&c.Executor, FlagExecutor, ExecutorNone, "the executor: none (every build), fake or fakestorage (development builds only)")
+	fs.StringVar(&c.Executor, FlagExecutor, ExecutorNone, "the executor: none (every build), fake, fakestorage or cloudhypervisor (development builds only)")
 	fs.StringVar(&c.DevTrustDir, FlagDevTrustDir, "", "development builds only: read the trust configuration from this directory")
 	fs.StringVar(&c.DevEnrolmentFile, FlagDevEnrolmentFile, "", "development builds only: enrol a fresh store from this file and the host certificate")
 	fs.IntVar(&c.AuditRetainEvents, FlagAuditRetainEvents, 0, "development builds only: the newest audit events the operation store keeps (0: 100000); the system journal keeps every event")
 	fs.Int64Var(&c.AuditRetainBytes, FlagAuditRetainBytes, 0, "development builds only: the record bytes of the audit events the operation store keeps (0: 32 MiB)")
-	fs.StringVar(&c.DevStorageConfig, FlagDevStorageConfig, "", "development builds only: the local storage configuration file (pools, image sources, VM uid range) of the fakestorage executor")
-	fs.StringVar(&c.DevHostHelper, FlagDevHostHelper, "", "development builds only: off; identify (at start, identify the privileged host helpers and refuse to start unless each one authenticates and matches); or storage (identify them, then run the VM scope watcher and set the local storage's per-binding project quotas and labels through them; needs --executor=fakestorage)")
+	fs.StringVar(&c.DevStorageConfig, FlagDevStorageConfig, "", "development builds only: the local storage configuration file (pools, image sources, VM uid range) of the fakestorage and cloudhypervisor executors")
+	fs.StringVar(&c.DevHostHelper, FlagDevHostHelper, "", "development builds only: off; identify (at start, identify the privileged host helpers and refuse to start unless each one authenticates and matches); or storage (identify them, then run the VM scope watcher and set the local storage's per-binding project quotas and labels through them; needs --executor=fakestorage or cloudhypervisor)")
 	return c
 }
 
@@ -256,6 +264,18 @@ func (c *Config) Validate() error {
 		if c.DevStorageConfig == "" {
 			return fmt.Errorf("--%s=%s needs --%s", FlagExecutor, ExecutorFakeStorage, FlagDevStorageConfig)
 		}
+	case ExecutorCloudHypervisor:
+		if !DevBuild {
+			return fmt.Errorf("--%s=%s: %w", FlagExecutor, ExecutorCloudHypervisor, ErrDevOnly)
+		}
+		if c.DevStorageConfig == "" {
+			return fmt.Errorf("--%s=%s needs --%s", FlagExecutor, ExecutorCloudHypervisor, FlagDevStorageConfig)
+		}
+		// The VMMs are started through the host helpers, and the fence of
+		// the disk bindings is the real one (the VM scope).
+		if c.DevHostHelper != HostHelperStorage {
+			return fmt.Errorf("--%s=%s needs --%s=%s", FlagExecutor, ExecutorCloudHypervisor, FlagDevHostHelper, HostHelperStorage)
+		}
 	default:
 		return fmt.Errorf("--%s=%q is not an executor", FlagExecutor, c.Executor)
 	}
@@ -272,8 +292,8 @@ func (c *Config) Validate() error {
 		switch c.DevHostHelper {
 		case HostHelperOff, HostHelperIdentify:
 		case HostHelperStorage:
-			if c.Executor != ExecutorFakeStorage {
-				return fmt.Errorf("--%s=%s needs --%s=%s", FlagDevHostHelper, HostHelperStorage, FlagExecutor, ExecutorFakeStorage)
+			if c.Executor != ExecutorFakeStorage && c.Executor != ExecutorCloudHypervisor {
+				return fmt.Errorf("--%s=%s needs --%s=%s or %s", FlagDevHostHelper, HostHelperStorage, FlagExecutor, ExecutorFakeStorage, ExecutorCloudHypervisor)
 			}
 		default:
 			return fmt.Errorf("--%s=%q is not %s, %s or %s", FlagDevHostHelper, c.DevHostHelper, HostHelperOff, HostHelperIdentify, HostHelperStorage)
