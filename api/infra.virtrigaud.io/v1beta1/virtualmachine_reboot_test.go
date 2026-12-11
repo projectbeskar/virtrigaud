@@ -44,7 +44,7 @@ func ptrTime(t time.Time) *time.Time { return &t }
 func TestValidateRebootRequest_Webhook(t *testing.T) {
 	ctx := context.Background()
 	limit := resource.MustParse("100Gi")
-	for _, v := range []*VirtualMachineDiskSizeValidator{
+	for _, v := range []*VirtualMachineValidator{
 		{Now: func() time.Time { return rebootTestNow }},
 		{MaxDiskSize: &limit, Now: func() time.Time { return rebootTestNow }},
 	} {
@@ -98,7 +98,7 @@ func TestValidateRebootRequest_Webhook(t *testing.T) {
 // refused disk size are reported together.
 func TestValidateRebootRequest_WithDiskErrors(t *testing.T) {
 	limit := resource.MustParse("100Gi")
-	v := &VirtualMachineDiskSizeValidator{MaxDiskSize: &limit, Now: func() time.Time { return rebootTestNow }}
+	v := &VirtualMachineValidator{MaxDiskSize: &limit, Now: func() time.Time { return rebootTestNow }}
 	vm := vmWithDisks(map[string]int32{"a": 200}, "a")
 	at := metav1.NewTime(rebootTestNow.Add(time.Hour))
 	vm.Spec.RebootRequestedAt = &at

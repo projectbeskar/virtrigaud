@@ -37,7 +37,7 @@ const unattachedDisksWarningFmt = "spec.disks: Provider %q is of type %s, which 
 // error) or a Provider in another namespace (whose details a consumer may not
 // be granted; the manager's DisksApplied condition covers it once the grant is
 // checked) give no warning.
-func (v *VirtualMachineDiskSizeValidator) unattachedDisksWarnings(ctx context.Context, vm *VirtualMachine) admission.Warnings {
+func (v *VirtualMachineValidator) unattachedDisksWarnings(ctx context.Context, vm *VirtualMachine) admission.Warnings {
 	if v.Reader == nil || len(vm.Spec.Disks) == 0 || vm.Spec.ProviderRef.Name == "" {
 		return nil
 	}

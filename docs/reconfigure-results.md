@@ -249,11 +249,10 @@ with a non-empty `spec.disks` on a `Provider` of type `libvirt` or `proxmox` get
   on create and update. The spec is admitted. The warning needs the webhook to read
   the `Provider`: it is not given when the `Provider` is missing or cannot be read,
   or is in another namespace than the `VirtualMachine` (the condition still covers
-  that case once the manager has checked the grant). The `VirtualMachine` webhook is
-  configured only where the chart renders it, that is with `webhooks.enabled=true`
-  and a disk-size limit set
-  ([`manager.maxDiskSize`](../charts/virtrigaud/README.md#disk-size-limit)); without
-  it there is no admission warning, only the condition and the event.
+  that case once the manager has checked the grant). The chart renders the
+  `VirtualMachine` webhook whenever `webhooks.enabled=true`
+  ([VirtualMachine admission](../charts/virtrigaud/README.md#virtualmachine-admission));
+  without it there is no admission warning, only the condition and the event.
 
 The manager decides which `Provider` types do not attach `spec.disks` from a fixed
 table (`libvirt`, `proxmox`), not from the provider's reported capabilities: no

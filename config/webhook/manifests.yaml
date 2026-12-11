@@ -31,8 +31,8 @@ webhooks:
       name: webhook-service
       namespace: system
       path: /validate-infra-virtrigaud-io-v1beta1-virtualmachine
-  failurePolicy: Fail
-  name: vvirtualmachine-disksize.kb.io
+  failurePolicy: Ignore
+  name: vvirtualmachine.kb.io
   rules:
   - apiGroups:
     - infra.virtrigaud.io
@@ -44,6 +44,7 @@ webhooks:
     resources:
     - virtualmachines
   sideEffects: None
+  timeoutSeconds: 5
 - admissionReviewVersions:
   - v1
   clientConfig:
