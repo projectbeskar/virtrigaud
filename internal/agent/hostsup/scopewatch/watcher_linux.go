@@ -37,6 +37,16 @@ limitations under the License.
 //   - conflict: the directory and the unit disagree. Nothing is created;
 //     the conflict is logged.
 //
+// A slow read-back is not a changed scope. The helper's SCOPE_STATUS asks
+// systemd over D-Bus, and systemd may be busy for seconds (a host whose
+// units and mounts churn). When that read-back is unreadable but not
+// negative (neither missing nor a conflict), the directory is present with
+// the inode the helper last confirmed, in the same boot, and that
+// confirmation is no older than ReadbackGrace, the pass keeps the verified
+// scope (State.Held). Anything else (a missing or conflicting answer,
+// another directory inode, another boot, or a confirmation older than the
+// grace) is decided as before, at once.
+//
 // A verified scope whose layout is incomplete (its anchor gone, a parent
 // directory missing) is repaired through ENSURE_SCOPE. The watcher asks for
 // a repair only of a scope it saw on both signals; the scope role may still
@@ -74,6 +84,11 @@ const (
 	// ENSURE_SCOPE requests that failed.
 	DefaultMinBackoff = 5 * time.Second
 	DefaultMaxBackoff = 60 * time.Second
+	// DefaultReadbackGrace is how long after the helper's last confirmation
+	// a transiently unreadable read-back keeps the verified scope.
+	DefaultReadbackGrace = 30 * time.Second
+	// MaxReadbackGrace bounds ReadbackGrace.
+	MaxReadbackGrace = time.Minute
 	// bootIDPath holds the boot id.
 	bootIDPath = "/proc/sys/kernel/random/boot_id"
 )
@@ -116,8 +131,13 @@ type State struct {
 	Identity Identity
 	// At is when the pass ended.
 	At time.Time
-	// Err is why the verdict is not Verified, when there is a cause.
+	// Err is why the verdict is not Verified, when there is a cause; for a
+	// held verdict, why the read-back failed.
 	Err error
+	// Held is set when the helper's read-back failed transiently and the
+	// verdict keeps the scope the helper last confirmed (same directory
+	// inode, same boot, within ReadbackGrace).
+	Held bool
 }
 
 // Helper is the scope helper.
@@ -147,6 +167,10 @@ type Options struct {
 	Every time.Duration
 	// MinBackoff and MaxBackoff bound the ENSURE_SCOPE retries.
 	MinBackoff, MaxBackoff time.Duration
+	// ReadbackGrace is how long after the helper's last confirmation a
+	// transiently unreadable read-back keeps the verified scope (default
+	// DefaultReadbackGrace, at most MaxReadbackGrace; negative: never).
+	ReadbackGrace time.Duration
 	// Log receives the watcher's records.
 	Log logr.Logger
 }
@@ -169,6 +193,12 @@ type Watcher struct {
 	lastNoted      string
 	unverified     int
 	prevUnverified bool
+	// confirmed and confirmedAt are the scope the helper last confirmed
+	// (a verified pass that was not held) and when.
+	confirmed   Identity
+	confirmedAt time.Time
+	// prevHeld is set when the previous pass was held.
+	prevHeld bool
 }
 
 // New returns a watcher.
@@ -194,6 +224,10 @@ func New(o Options) (*Watcher, error) {
 	if o.MaxBackoff < o.MinBackoff {
 		o.MaxBackoff = max(DefaultMaxBackoff, o.MinBackoff)
 	}
+	if o.ReadbackGrace == 0 {
+		o.ReadbackGrace = DefaultReadbackGrace
+	}
+	o.ReadbackGrace = min(o.ReadbackGrace, MaxReadbackGrace)
 	return &Watcher{o: o}, nil
 }
 
@@ -278,8 +312,68 @@ func (w *Watcher) Check(ctx context.Context) State {
 	w.note(s)
 	w.mu.Lock()
 	w.state = s
+	switch {
+	case (s.Verdict == Verified || s.Verdict == Replaced) && !s.Held:
+		w.confirmed, w.confirmedAt = s.Identity, s.At
+	case s.Verdict == Missing || s.Verdict == Conflict:
+		// A negative answer ends what a later slow read-back may keep.
+		w.confirmed, w.confirmedAt = Identity{}, time.Time{}
+	}
 	w.mu.Unlock()
 	return s
+}
+
+// hold returns the verified state a transiently unreadable read-back keeps:
+// the directory present with the inode the helper last confirmed, in the
+// same boot, that confirmation no older than ReadbackGrace, and the
+// helper's error neither missing nor a conflict (the caller's branch) nor
+// any other refusal (transient: see transient).
+func (w *Watcher) hold(boot [16]byte, ds dirSignal, ino uint64, herr error) (State, bool) {
+	if w.o.ReadbackGrace <= 0 || ds != dirPresent || !transient(herr) {
+		return State{}, false
+	}
+	w.mu.Lock()
+	id, at := w.confirmed, w.confirmedAt
+	w.mu.Unlock()
+	if at.IsZero() {
+		return State{}, false
+	}
+	same := id.CgroupID == ino && id.BootID == boot
+	if guard.Off(guard.WatcherHoldSameScope) {
+		same = true
+	}
+	if !same {
+		return State{}, false
+	}
+	if w.o.Now().Sub(at) > w.o.ReadbackGrace && !guard.Off(guard.WatcherHoldBounded) {
+		return State{}, false
+	}
+	return State{Verdict: Verified, Identity: id, Err: herr, Held: true}, true
+}
+
+// forget drops the helper's last confirmation.
+func (w *Watcher) forget() {
+	w.mu.Lock()
+	w.confirmed, w.confirmedAt = Identity{}, time.Time{}
+	w.mu.Unlock()
+}
+
+// transient reports whether the helper's error says only that the scope
+// could not be read now: an unreadable SCOPE_UNKNOWN, a helper that timed
+// out or was busy, or no answer (a timeout or a broken connection). Any
+// other status the helper answered is not.
+func transient(err error) bool {
+	var se *client.StatusError
+	if errors.As(err, &se) {
+		switch se.Status {
+		case pb.Status_SCOPE_UNKNOWN:
+			return se.Reason == role.ReasonUnreadable
+		case pb.Status_TIMEOUT, pb.Status_BUSY:
+			return true
+		}
+		return false
+	}
+	return err != nil
 }
 
 // unverifiedSummaryEvery is how many unverified passes in a row are summed
@@ -301,8 +395,16 @@ func (w *Watcher) note(s State) {
 		w.unverified++
 	}
 	n := w.unverified
+	prevHeld := w.prevHeld
+	w.prevHeld = s.Held
 	w.mu.Unlock()
 	switch {
+	case s.Held && !prevHeld:
+		w.o.Log.Info("VM scope read-back slow; keeping the verified scope", "cgroup_id", s.Identity.CgroupID, "cause", errString(s.Err))
+	case s.Held:
+		// The episode was logged when it started.
+	case verified && prevHeld:
+		w.o.Log.Info("VM scope read back again")
 	case verified && changed && n == 0 && w.wasUnverified():
 		w.o.Log.Info("VM scope verified again")
 	case !verified && changed:
@@ -350,7 +452,9 @@ func (w *Watcher) check(ctx context.Context) State {
 		return w.create(ctx, boot)
 	case ds == dirPresent && hs == helperOK:
 		if info.CgroupID != ino || info.BootID != boot {
-			// The scope changed between the two reads: decide nothing now.
+			// The scope changed between the two reads: decide nothing now,
+			// and keep nothing a later slow read-back could hold.
+			w.forget()
 			return State{Verdict: Unreadable, Err: fmt.Errorf("the helper reports scope %d, the directory is %d", info.CgroupID, ino)}
 		}
 		if !info.LayoutComplete {
@@ -371,6 +475,9 @@ func (w *Watcher) check(ctx context.Context) State {
 		return w.verified(ctx, boot, ino, info)
 	case hs == helperConflict || (ds == dirPresent && hs == helperMissing) || (ds == dirAbsent && hs == helperOK):
 		return State{Verdict: Conflict, Err: fmt.Errorf("scope directory and unit disagree: %v", herr)}
+	}
+	if s, ok := w.hold(boot, ds, ino, herr); ok {
+		return s
 	}
 	return State{Verdict: Unreadable, Err: herr}
 }

@@ -1577,6 +1577,10 @@ const (
 	ScopeJournalMinReader Name = "scope-journal-min-reader"
 	// WatcherTwoSignalMissing: the agent asks for a new scope only when the scope directory is absent and the scope role reports the unit missing.
 	WatcherTwoSignalMissing Name = "watcher-two-signal-missing"
+	// WatcherHoldSameScope: a slow scope read-back keeps the verified scope only while the directory is the inode the helper last confirmed, in the same boot.
+	WatcherHoldSameScope Name = "watcher-hold-same-scope"
+	// WatcherHoldBounded: a slow scope read-back keeps the verified scope only within the grace after the helper's last confirmation.
+	WatcherHoldBounded Name = "watcher-hold-bounded"
 	// FenceScopeVerified: the real fence answers only while the scope is verified.
 	FenceScopeVerified Name = "fence-scope-verified"
 	// FenceAgentReread: after a helper kill, the real fence re-reads the leaf itself before it reports success.
@@ -1902,7 +1906,7 @@ func All() []Name {
 		VMMCgroupFileAllowList, ScopeCollectMode, ScopeLayoutRepair, AnchorLifeline, ScopeKillOnlyAnchor, ScopeMountPrecondition,
 		ScopeReadback, ScopeRootForeignProcess, ScopeMaxDescendants, ScopeDBusMethods, ScopeProbeErrorName, ScopeUnitExistsReread,
 		VMMScopeGeneration, VMMLeafKindVM, VMMLeafCountCap, VMMLeafLimits, VMMKillWait, VMMScanMatchRule, ScopeJournalMinReader,
-		WatcherTwoSignalMissing, FenceScopeVerified, FenceAgentReread, RunnerRequiresFence, ScopeMountOrderReported, MountIdentityExt4Only,
+		WatcherTwoSignalMissing, WatcherHoldSameScope, WatcherHoldBounded, FenceScopeVerified, FenceAgentReread, RunnerRequiresFence, ScopeMountOrderReported, MountIdentityExt4Only,
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
 		VMMScanEscapeUnambiguous, MountIdentityPinned, DescribeUnknownPower, SpawnGateVerifiedFirst, SpawnRefusedKilled, ScopeMountRootPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/cgroupfs"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
@@ -42,7 +43,10 @@ import (
 //     of helpers/.
 //
 // Any error, an unverified scope or another generation is unknown, never
-// absent.
+// absent. A scope that is not verified when the fence is asked is waited
+// for, up to ScopeOptions.Wait and within the caller's context, before the
+// answer is unknown: a watcher pass that is slow for a moment does not end
+// an operation step as unknown.
 type Scope struct {
 	o ScopeOptions
 	// built is set by NewScope only: a zero Scope answers unknown and is
@@ -73,7 +77,23 @@ type ScopeOptions struct {
 	// OpenScope opens the scope directory read-only (default
 	// layout.ScopeDir).
 	OpenScope func() (cgroupfs.Dir, error)
+	// Wait is how long the fence waits for a scope that is not verified
+	// before it answers unknown (default DefaultScopeWait; negative: no
+	// wait). The caller's context bounds it too.
+	Wait time.Duration
+	// Poll is the time between two reads of the source while it waits
+	// (default DefaultScopePoll).
+	Poll time.Duration
 }
+
+// The fence's wait for a verified scope.
+const (
+	// DefaultScopeWait is two periods of the scope watcher: at least one
+	// more pass ends within it.
+	DefaultScopeWait = 10 * time.Second
+	// DefaultScopePoll is the time between two reads while waiting.
+	DefaultScopePoll = 250 * time.Millisecond
+)
 
 // NewScope returns the real fence.
 func NewScope(o ScopeOptions) (*Scope, error) {
@@ -83,6 +103,12 @@ func NewScope(o ScopeOptions) (*Scope, error) {
 	if o.OpenScope == nil {
 		o.OpenScope = func() (cgroupfs.Dir, error) { return cgroupfs.Open(layout.ScopeDir, cgroupfs.Options{}) }
 	}
+	if o.Wait == 0 {
+		o.Wait = DefaultScopeWait
+	}
+	if o.Poll <= 0 {
+		o.Poll = DefaultScopePoll
+	}
 	return &Scope{o: o, built: true}, nil
 }
 
@@ -90,16 +116,43 @@ func NewScope(o ScopeOptions) (*Scope, error) {
 func (s *Scope) Valid() bool { return s != nil && s.built }
 
 // Generation returns the verified scope's generation, which the vmm
-// helper's leaf and spawn verbs take; an unverified scope is unknown.
-func (s *Scope) Generation() (uint64, error) {
+// helper's leaf and spawn verbs take; a scope still unverified after the
+// wait is unknown.
+func (s *Scope) Generation(ctx context.Context) (uint64, error) {
 	if !s.Valid() {
 		return 0, unknown("the fence was not built by NewScope")
 	}
-	gen, ok := s.o.Source.VerifiedScope()
+	gen, ok := s.verified(ctx)
 	if !ok {
 		return 0, unknown("the VM scope is not verified")
 	}
 	return gen, nil
+}
+
+// verified reads the source until it reports a verified scope, for at most
+// the wait and while ctx lasts. It never reports a scope the source did not
+// report verified.
+func (s *Scope) verified(ctx context.Context) (uint64, bool) {
+	gen, ok := s.o.Source.VerifiedScope()
+	if ok || s.o.Wait <= 0 {
+		return gen, ok
+	}
+	deadline := time.NewTimer(s.o.Wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(s.o.Poll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return 0, false
+		case <-deadline.C:
+			return s.o.Source.VerifiedScope()
+		case <-tick.C:
+			if gen, ok := s.o.Source.VerifiedScope(); ok {
+				return gen, true
+			}
+		}
+	}
 }
 
 var _ Fence = (*Scope)(nil)
@@ -111,11 +164,11 @@ func unknown(format string, args ...any) error {
 
 // scope opens the verified scope's directory: the watcher's generation,
 // and the directory's inode the same.
-func (s *Scope) scope() (cgroupfs.Dir, uint64, error) {
+func (s *Scope) scope(ctx context.Context) (cgroupfs.Dir, uint64, error) {
 	if !s.Valid() {
 		return nil, 0, unknown("the fence was not built by NewScope")
 	}
-	gen, ok := s.o.Source.VerifiedScope()
+	gen, ok := s.verified(ctx)
 	if !ok && !guard.Off(guard.FenceScopeVerified) {
 		return nil, 0, unknown("the VM scope is not verified")
 	}
@@ -133,8 +186,8 @@ func (s *Scope) scope() (cgroupfs.Dir, uint64, error) {
 
 // leafEmpty reads a leaf under parent of the verified scope: true when it
 // is absent (under a readable parent) or unpopulated.
-func (s *Scope) leafEmpty(parent, name string) (bool, error) {
-	sd, _, err := s.scope()
+func (s *Scope) leafEmpty(ctx context.Context, parent, name string) (bool, error) {
+	sd, _, err := s.scope(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -174,7 +227,7 @@ func (s *Scope) Absent(ctx context.Context, vmUID string) (bool, error) {
 	if _, _, err := layout.LeafPath(layout.KindVM, vmUID); err != nil {
 		return false, unknown("%v", err)
 	}
-	return s.leafEmpty(layout.VMsDir, vmUID)
+	return s.leafEmpty(ctx, layout.VMsDir, vmUID)
 }
 
 // KillAndWait implements Fence.
@@ -185,14 +238,14 @@ func (s *Scope) KillAndWait(ctx context.Context, vmUID string) error {
 	if !s.Valid() {
 		return unknown("the fence was not built by NewScope")
 	}
-	gen, ok := s.o.Source.VerifiedScope()
+	gen, ok := s.verified(ctx)
 	if !ok && !guard.Off(guard.FenceScopeVerified) {
 		return unknown("the VM scope is not verified")
 	}
 	if err := s.o.VMM.KillLeaf(ctx, gen, layout.KindVM, vmUID); err != nil {
 		return unknown("kill the VM leaf: %v", err)
 	}
-	return s.reread(layout.VMsDir, vmUID)
+	return s.reread(ctx, layout.VMsDir, vmUID)
 }
 
 // KillHelpers implements Fence.
@@ -208,22 +261,22 @@ func (s *Scope) KillHelpers(ctx context.Context, opID []byte) error {
 	if !s.Valid() {
 		return unknown("the fence was not built by NewScope")
 	}
-	gen, ok := s.o.Source.VerifiedScope()
+	gen, ok := s.verified(ctx)
 	if !ok && !guard.Off(guard.FenceScopeVerified) {
 		return unknown("the VM scope is not verified")
 	}
 	if err := s.o.VMM.KillHelpers(ctx, gen, opID); err != nil {
 		return unknown("kill the helper leaves: %v", err)
 	}
-	return s.reread(layout.HelpersDir, name)
+	return s.reread(ctx, layout.HelpersDir, name)
 }
 
 // reread is the agent's own read after a helper's kill.
-func (s *Scope) reread(parent, name string) error {
+func (s *Scope) reread(ctx context.Context, parent, name string) error {
 	if guard.Off(guard.FenceAgentReread) {
 		return nil
 	}
-	empty, err := s.leafEmpty(parent, name)
+	empty, err := s.leafEmpty(ctx, parent, name)
 	if err != nil {
 		return err
 	}
@@ -242,7 +295,7 @@ func (s *Scope) ScopeQuiet(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("%w: %w", ErrUnknown, err)
 	}
 	for _, parent := range []string{layout.VMsDir, layout.HelpersDir} {
-		empty, err := s.leafEmpty(parent, "")
+		empty, err := s.leafEmpty(ctx, parent, "")
 		if err != nil || !empty {
 			return false, err
 		}

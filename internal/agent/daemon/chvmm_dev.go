@@ -61,7 +61,7 @@ var _ chHelper = (*client.Client)(nil)
 // generation, the leaf's emptiness and the confirmed kill. *vmmfence.Scope
 // satisfies it.
 type chFence interface {
-	Generation() (uint64, error)
+	Generation(ctx context.Context) (uint64, error)
 	Absent(ctx context.Context, vmUID string) (bool, error)
 	KillAndWait(ctx context.Context, vmUID string) error
 }
@@ -100,7 +100,7 @@ func newCHVMMOver(h chHelper, f chFence, gate func() helper.PoolGate, pool strin
 
 // EnsureLeaf implements chexec.VMM: CREATE_LEAF kind VM with the VM's uid.
 func (v *chVMM) EnsureLeaf(ctx context.Context, vmUID string, unixUID uint32, memoryMiB uint64) error {
-	gen, err := v.fence.Generation()
+	gen, err := v.fence.Generation(ctx)
 	if err != nil {
 		return err
 	}
@@ -145,7 +145,7 @@ func (v *chVMM) Spawn(ctx context.Context, s chexec.VMSpawn) (chexec.Process, er
 	if s.VCPUs == 0 || s.MemoryMiB == 0 {
 		return chexec.Process{}, errors.New("cloudhypervisor VMM: a spawn needs the VM's vCPUs and memory")
 	}
-	gen, err := v.fence.Generation()
+	gen, err := v.fence.Generation(ctx)
 	if err != nil {
 		return chexec.Process{}, err
 	}
@@ -263,7 +263,7 @@ func (v *chVMM) Kill(ctx context.Context, vmUID string) error {
 // Remove implements chexec.VMM: REMOVE_LEAF, which releases the leaf's uid
 // binding (an absent leaf is already removed).
 func (v *chVMM) Remove(ctx context.Context, vmUID string) error {
-	gen, err := v.fence.Generation()
+	gen, err := v.fence.Generation(ctx)
 	if err != nil {
 		return err
 	}

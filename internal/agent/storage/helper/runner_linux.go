@@ -613,7 +613,7 @@ func (r *runner) Run(ctx context.Context, req Request) (res Result, err error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.maxRun)
 	defer cancel()
-	gen, err := r.fence.Generation()
+	gen, err := r.fence.Generation(ctx)
 	if err != nil {
 		return Result{}, fmt.Errorf("helper workload: %w", err)
 	}
