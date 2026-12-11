@@ -38,7 +38,7 @@ const DefaultCompactBatch = 256
 //   - every witness file;
 //   - every VM tombstone;
 //   - the full record of an operation that still holds its VM
-//     (OutcomeUnknown, and a dirty failure until it is resolved).
+//     (OutcomeUnknown, and a dirty failure in doubt; see holdsVM).
 //
 // A record is dropped only when its tombstone is present. Compact returns the
 // number of records dropped. It is safe to interrupt between batches, and to

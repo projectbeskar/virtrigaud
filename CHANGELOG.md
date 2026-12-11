@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-16 15:00] - A VM whose launch was not performed can be deleted; a /proc read race no longer refuses SPAWN (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/opstore/records.go`, `internal/agent/opstore/steps.go`, `internal/agent/opstore/compact.go`: A dirty failure on a step the executor reported definitely not performed (`not_performed`) no longer holds its VM. A once-only step's intent marks the operation irreversible before it runs, so a helper killed during launch (the leaf killed and seen empty) ended the Create `FAILED_DIRTY` and held the VM: every Delete was refused `VM_BUSY` for ever, and orphan-on-delete left the binding, VM record, uid claim, leaf and runtime directory on the host. Such a failure stays dirty (the earlier steps' effects are on the host, so the VM record is kept), but its Delete is admitted and removes them. A dirty failure whose effect was in doubt still holds the VM.
+- `internal/agent/opstore/admit.go`: A busy mark that an older agent kept for such a failure is taken as released at admission, from the tombstone of the operation it names only.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`: `prepare-storage` releases the uid claim it made when the binding is definitely not prepared. The clean failure that follows forgets the placement, and the manager releases such a VirtualMachine without a Delete, so the claim was left for ever. A claim that was already there is kept.
+- `internal/agent/hostsup/server/spawn_linux.go`, `internal/agent/hostsup/server/vmm_scan_linux.go`, `internal/agent/hostsup/server/vm_linux.go`: The slot-uid walk of `/proc` skips a process that exits while it is read (`ESRCH`, or `ENOENT`), as the host scan and the VM-uid walk do; it no longer fails SPAWN with `SCOPE_UNKNOWN`. A test seam (`readProcess`) makes a read race the process's exit in all three walks.
+
+### Added
+- Mutation guards `dirty-held-unless-not-performed`, `busy-release-needs-tombstone`, `ch-prepare-releases-own-claim` and `vmm-proc-exit-race-skipped`, each killed by a test.
+
+### Changed
+- `docs/per-host-agent-development.md`, `docs/operation-grants-manager.md`, `internal/agent/opstore/doc.go`: Which outcomes hold a VM, the launch and prepare-storage failure paths, the `/proc` walks, and the store's per-operation growth (op_id tombstones, attempt marks and witness files kept while the enrolment lasts; VM tombstones kept for good).
+
+### Why
+A nested Cloud Hypervisor lifecycle run found both: a VM left `Failed` and undeletable after its helper was killed mid-launch, and a SPAWN refused because a process exited during a `/proc` read.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 11:00] - Clock-floor reset batches at the manager: generation batch records, the minting block and the reset executor (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -931,6 +931,17 @@ recorded unknown (`run_failed`). A run that panics is counted durably, and
 the agent stops so that its next start's recovery resolves the step; after
 three panicked runs the operation is not run again (`run_panicked`).
 
+**Which outcomes hold the VM.** An operation that is not over, an unknown
+outcome, and a dirty failure whose effect was in doubt hold their VM: any
+other operation of it is refused `VM_BUSY`. A dirty failure on a step the
+executor reported definitely not performed (`not_performed`) does not:
+every step before it is done and that step did nothing, so nothing is in
+doubt. It stays dirty, because the earlier steps' effects are on the host
+(for a Create: its storage and uid claim), so the VM's record is kept and
+its Delete is admitted and removes them. An agent from before this rule
+kept such a VM busy; admission reads the busy operation's tombstone and
+admits the next operation all the same.
+
 **TaskStatus.** A request with a task reference is answered from the
 operation's record or tombstone: running while it is accepted or executing,
 then its typed outcome (`SUCCEEDED`, `FAILED_CLEAN`, `FAILED_DIRTY`,
@@ -949,7 +960,7 @@ secret, a path or an address.
 
 | Reason | State | Means |
 |--------|-------|-------|
-| `not_performed` | `FAILED_CLEAN`, or `FAILED_DIRTY` after an irreversible step | The executor reported a step definitely not performed. |
+| `not_performed` | `FAILED_CLEAN`, or `FAILED_DIRTY` after an irreversible step | The executor reported a step definitely not performed. A `FAILED_DIRTY` with this reason does not hold the VM. |
 | `step_deadline` | `FAILED_CLEAN`, `FAILED_DIRTY` or `OUTCOME_UNKNOWN` | A step ran past its deadline; inspection found its effect absent (a failure) or could not decide (unknown). |
 | `effect_error` | as `step_deadline` | A step failed in a way that left its effect in doubt, and inspection decided as above. |
 | `witness_no_effect` | `OUTCOME_UNKNOWN` | A once-only step's witness exists and inspection did not find its effect: it is never run again. |
@@ -987,7 +998,12 @@ minute).
   only. It never drops an op_id tombstone (a re-delivery of a finished
   operation is answered from it and never runs again), a VM tombstone, an
   attempt mark, a witness file, or the record of an operation that still
-  holds its VM (an unknown outcome, or a dirty failure not yet resolved).
+  holds its VM (an unknown outcome, or a dirty failure in doubt). The op_id
+  tombstones, attempt marks and witness files are kept while the enrolment
+  lasts and the VM tombstones for good, so the store grows by a few hundred
+  bytes per Create and Delete for the life of an enrolment (no horizon
+  drops them yet). The anchor log is rotated at 1 MiB, and the audit
+  events are bounded by their retention.
 - **Audit retention.** Every admission decision and state change is written
   to the store's audit bucket and emitted as a structured line to the system
   journal, with the event's commit sequence (`seq`; the commit time is not
@@ -2664,12 +2680,20 @@ above 256 KiB.
 | Reboot | `reboot`, `wait-running` |
 | Graceful shutdown | `shutdown` |
 
-- `prepare-storage` claims the VM's unix uid and prepares the binding.
+- `prepare-storage` claims the VM's unix uid and prepares the binding. When
+  the binding is definitely not prepared (no space, an image failure), the
+  step releases a uid claim it made itself, so the clean failure that
+  follows leaves nothing on the host; a claim that was already there is
+  kept.
 - `launch` writes the VM record, verifies the binding for a boot (the
   storage API's `Boot`), spawns the VMM, waits for `vmm.ping` and sends
   `vm.create`. It refuses, having done nothing, while a VMM of the VM is
   found. A failure after the spawn kills the VMM; once the leaf is seen
-  empty, the step reports that it did nothing.
+  empty, the step reports that it did nothing. This includes a helper
+  killed during the spawn. The Create then fails dirty, because its
+  binding, uid claim, leaf and runtime directory are on the host, but it
+  does not hold the VM: the VM's Delete is admitted and removes them all. A
+  VMM not confirmed gone keeps holding the VM.
 - `boot` sends `vm.boot`, waits until the VMM holds a lock on every
   verified file (`ConfirmLocked`), then releases the binding lock.
   Cloud Hypervisor opens the disks at `vm.boot`, not at `vm.create`, and the
@@ -2810,7 +2834,8 @@ even after the step's deadline, bounded by 10 s.
   the VM's next start.
 - A host shutdown does not stop guests gracefully yet: the shutdown command
   has no VMM implementation attached.
-- uid claims whose VM record is gone are not collected.
+- uid claims whose VM record is gone are not collected (a clean Create
+  failure no longer leaves one).
 - A boot handle kept by a failed launch is held in memory until a kill of
   the VM confirms it gone; nothing collects it otherwise.
 - One VM record that cannot be read fails the scans of every VM (Describe of
@@ -3829,7 +3854,10 @@ leaf is reached from that one descriptor.
   leaves (`overflow` beyond), and at most 128 VMMs within half a response
   (`vmms_overflow` beyond); a full list never stops the walk. 2 s
   (`unknown` beyond, or on any unreadable process), and callers within one
-  second share one walk. `SCAN_VMM` with `vm` set asks about that VM leaf
+  second share one walk. A process that exits while it is read (its
+  directory gone, or a read answering `ESRCH`) is skipped, in this walk and
+  in the helper's other walks of `/proc` (the uids VM processes run as,
+  read before a VM leaf's uid is bound, and the slot uids in use). `SCAN_VMM` with `vm` set asks about that VM leaf
   alone: `vmms` holds only the processes in that leaf (at most 8) and its
   start in flight, there are no other entries, and no other VM can make the
   answer overflow, however many VMs the host runs; `vmms_overflow` then
