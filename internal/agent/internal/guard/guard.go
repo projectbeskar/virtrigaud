@@ -601,6 +601,10 @@ const (
 	// AdminReplay: an administrative grant of a request the enrolment
 	// executed already is refused REQUEST_CONSUMED.
 	AdminReplay Name = "admin-replay"
+	// AdminQuarantineIdempotent: a quarantine whose request the enrolment
+	// journalled already (an agent that stopped between that commit and the
+	// quarantine) is applied again, never refused as a replay.
+	AdminQuarantineIdempotent Name = "admin-quarantine-idempotent"
 	// AdminConsumed: an applied administrative grant's request is
 	// journalled in the same commit.
 	AdminConsumed Name = "admin-consumed"
@@ -1747,7 +1751,7 @@ func All() []Name {
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, CeremonyGenerationBound, CeremonyEpochBound, CeremonyReplay, CeremonyConsumed, CeremonyHostPosition, CeremonyPositionGeneration,
 		AdminPrecondition, AdminGeneration, AdminEpochFloor, AdminReplay, AdminConsumed, JumpApprovalAboveHW, JumpApprovalExact, JumpApprovalOnce,
-		CeremonyPositionUnjudged, CeremonyTailAfterSeq,
+		CeremonyPositionUnjudged, CeremonyTailAfterSeq, AdminQuarantineIdempotent,
 		GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 		ClockFloorVerifyAtFeff, ClockFloorDerate, ClockFloorTickNoRebase, ClockFloorNoWallRaise, ClockCatchUpFresh, ClockCatchUpAgree,

@@ -52,6 +52,12 @@ type HostActionDriver interface {
 // Compile-time assertion: the executor is the driver.
 var _ HostActionDriver = (*fencing.HostActionExecutor)(nil)
 
+// HostActionAgentUnsupported is the host reason of an administrative grant
+// that the host's agent does not serve (an agent built before
+// administrative grants): the attempt is retried, so the host completes
+// once its agent is upgraded.
+const HostActionAgentUnsupported = "the host's agent does not support administrative grants; upgrade the agent"
+
 // Agent refusal reasons that an administrative grant meets again whenever
 // it is sent: the host fails for good.
 var finalAdminRefusals = map[string]bool{
@@ -109,6 +115,11 @@ func (h *HostAnswers) deliverAdmin(ctx context.Context, provider *infravirtrigau
 		EALSeq: a.EALSeq, Action: a.Action, RequestUID: a.RequestUID, SpecDigest: bytes.Clone(a.SpecDigest), StoreID: bytes.Clone(a.StoreID),
 		AuthorityRecord: bytes.Clone(a.Record)})
 	if ar.Answer == nil {
+		if contracts.IsNotSupported(err) && !mutationOff(guardHostActionAgentUnsupported) {
+			// An agent built before administrative grants answers
+			// Unimplemented; it is retried, so an upgraded agent completes.
+			return false, false, HostActionAgentUnsupported
+		}
 		return false, false, fmt.Sprintf("no signed answer to the administrative grant: %v", err)
 	}
 	exp := t.expectation(provider, hostID, hostidentity.BodyTypeAuthorityAnswer, ar.Nonce, h.now())
@@ -138,6 +149,12 @@ func judgeAdminAnswer(action string, a *providerv1.AuthorityAnswer) (applied, fi
 	case (out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED || out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED) &&
 		mutationOff(guardHostActionJudgeAction):
 		return true, false, "applied"
+	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED && a.GetOutcomeReason() == "REQUEST_CONSUMED" &&
+		action == fencing.HostActionQuarantine && !mutationOff(guardHostActionQuarantineConsumed):
+		// The host journalled this quarantine's request already: it
+		// executed the grant (an agent applies a journalled quarantine
+		// again and answers QUARANTINED; one that answers this executed it).
+		return true, false, "the host executed the quarantine already"
 	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED:
 		return false, finalAdminRefusals[a.GetOutcomeReason()], fmt.Sprintf("the host refused (%s)", a.GetOutcomeReason())
 	}

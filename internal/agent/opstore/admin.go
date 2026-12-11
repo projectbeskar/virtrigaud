@@ -104,8 +104,9 @@ type AdminResult struct {
 // (PRECONDITION_FAILED), the authority generation rule (checkGeneration),
 // the epoch (below the activated one STALE_EPOCH; a jump approval at or
 // below it STALE_EPOCH, it could never be used), and the consumed request
-// journal (REQUEST_CONSUMED, unless it is the very jump approval held, then
-// already applied; REQUEST_JOURNAL_FULL). Nothing is changed.
+// journal (REQUEST_CONSUMED, unless it is the very jump approval held, or a
+// quarantine, which is applied again: then already applied;
+// REQUEST_JOURNAL_FULL). Nothing is changed.
 func adminVerdict(f *pb.FencingState, storeID [16]byte, r AdminRequest) (already bool, err error) {
 	if !bytes.Equal(r.StoreID, storeID[:]) && !guard.Off(guard.AdminPrecondition) {
 		return false, fencingRefused(ReasonPreconditionFailed)
@@ -123,6 +124,12 @@ func adminVerdict(f *pb.FencingState, storeID [16]byte, r AdminRequest) (already
 		return false, fencingRefused(ReasonStaleEpoch)
 	}
 	if slices.Contains(f.GetConsumedRequestUids(), r.RequestUID) {
+		if r.Action == AdminActionQuarantine && !guard.Off(guard.AdminQuarantineIdempotent) {
+			// The request was journalled but the store may not have been
+			// quarantined (the agent stopped in between): quarantining is
+			// monotone, so it is applied again.
+			return true, nil
+		}
 		a := f.GetJumpApproval()
 		if r.Action == AdminActionJumpApproval && a != nil && a.GetRequestUid() == r.RequestUID &&
 			compareEpochs(epochOf(a.GetEpoch()), r.Epoch) == 0 {
@@ -227,6 +234,9 @@ func (s *Store) Admin(ctx context.Context, r AdminRequest) (AdminResult, error) 
 		res.Outcome = AdminAlreadyApplied
 	}
 	if r.Action == AdminActionQuarantine {
+		if err := s.j.CrashPoint(PointBeforeAdminQuarantine); err != nil {
+			return AdminResult{}, fmt.Errorf("admin: %w", err)
+		}
 		s.j.Quarantine(journal.LostAdminQuarantine, "an approved recovery request quarantined the store")
 		res.Quarantined = journal.LostAdminQuarantine
 	}

@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 )
 
@@ -91,6 +92,7 @@ func TestAdmin_Refusals(t *testing.T) {
 		"another enrolment": {edit: func(_ *harness, _ []byte, r *opstore.AdminRequest) { r.EnrolmentID = holderOf(7) },
 			err: opstore.ErrEnrolmentNotActive},
 		"a consumed request": {edit: func(h *harness, c []byte, r *opstore.AdminRequest) {
+			r.Action = opstore.AdminActionJumpApproval
 			if err := h.s.ConsumeRequest(t.Context(), r.RequestUID); err != nil {
 				t.Fatalf("consume: %v", err)
 			}
@@ -185,5 +187,33 @@ func TestAdmin_JumpApprovalClearedByHigherActivation(t *testing.T) {
 	}
 	if ja := fencingState(t, h).JumpApproval; ja != nil {
 		t.Fatalf("an approval below the activated epoch is kept: %+v", ja)
+	}
+}
+
+// TestAdmin_QuarantineCrashBetweenCommitAndQuarantine: an agent that stops
+// after journalling the quarantine's request and before quarantining the
+// store quarantines it when the same grant comes again (guard
+// admin-quarantine-idempotent): the request is not refused as a replay.
+func TestAdmin_QuarantineCrashBetweenCommitAndQuarantine(t *testing.T) {
+	h, c := fencingHarness(t)
+	atGeneration(t, h, c, 1, 1)
+	r := adminReq(h, opstore.AdminActionQuarantine, "req-q", testFloor+1)
+	h.crash = &journaltest.Crasher{Point: opstore.PointBeforeAdminQuarantine, N: 1}
+	if _, err := h.s.Admin(t.Context(), r); !errors.Is(err, journal.ErrCrashed) {
+		t.Fatalf("crash between the commit and the quarantine: %v", err)
+	}
+	h.restart()
+	if st, _ := h.s.Journal().State(); st == journal.StateLost {
+		t.Fatal("the store is quarantined before the grant came again")
+	}
+	if st := fencingState(t, h); st.ConsumedRequests != 1 {
+		t.Fatalf("the request was journalled before the crash: %+v", st)
+	}
+	res, err := h.s.Admin(t.Context(), adminReq(h, opstore.AdminActionQuarantine, "req-q", testFloor+1))
+	if err != nil || res.Outcome != opstore.AdminAlreadyApplied || res.Quarantined != journal.LostAdminQuarantine {
+		t.Fatalf("the same grant again: %+v %v", res, err)
+	}
+	if st, why := h.s.Journal().State(); st != journal.StateLost || why != journal.LostAdminQuarantine {
+		t.Fatalf("store state %v{%s}", st, why)
 	}
 }

@@ -203,6 +203,13 @@ const (
 	// guardHostActionFencingOnly: host actions are driven only for hosts in
 	// fencing mode.
 	guardHostActionFencingOnly mutationGuard = "host-action-fencing-only"
+	// guardHostActionQuarantineConsumed: a quarantine the host refuses as a
+	// request it journalled already counts as executed, not as a final
+	// failure.
+	guardHostActionQuarantineConsumed mutationGuard = "host-action-quarantine-consumed"
+	// guardHostActionAgentUnsupported: an agent that does not serve
+	// administrative grants is reported as such, and retried.
+	guardHostActionAgentUnsupported mutationGuard = "host-action-agent-unsupported"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -219,5 +226,6 @@ func mutationGuards() []mutationGuard {
 		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale, guardRetireAfterCeremony,
 		guardCeremonyRetiresEnrolments, guardGenerationRecordAttached, guardGenerationObserved, guardGenerationAttestFirst,
 		guardGenerationAgentUnsupported, guardHostActionActivatedScoped, guardHostActionJudgeAction, guardHostActionFencingOnly,
+		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
 }

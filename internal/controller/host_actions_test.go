@@ -29,6 +29,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -124,6 +125,7 @@ func TestFencingManager_HostActionsJudgeAdminAnswer(t *testing.T) {
 		"jump on a quarantined":    {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, ""), final: true},
 		"another store":            {action: q, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "PRECONDITION_FAILED"), final: true},
 		"request used":             {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "REQUEST_CONSUMED"), final: true},
+		"quarantine executed":      {action: q, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "REQUEST_CONSUMED"), applied: true},
 		"journal full":             {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "REQUEST_JOURNAL_FULL"), final: true},
 		"stale epoch, retried":     {action: j, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, "STALE_EPOCH")},
 		"not applicable, retried":  {action: q, a: ans(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, "")},
@@ -134,4 +136,25 @@ func TestFencingManager_HostActionsJudgeAdminAnswer(t *testing.T) {
 		assert.Equal(t, tc.final, final, name)
 		assert.NotEmpty(t, reason, name)
 	}
+}
+
+// unsupportedAdmin is a Provider client whose host's agent answers an
+// administrative grant Unimplemented (an agent built before them).
+type unsupportedAdmin struct {
+	contracts.HostAnswerReader
+}
+
+func (unsupportedAdmin) Admin(context.Context, contracts.AdminOrder) (contracts.AuthorityRead, error) {
+	return contracts.AuthorityRead{}, contracts.NewNotSupportedError("unknown method Admin")
+}
+
+// An agent that does not serve administrative grants is reported with the
+// upgrade reason, and retried, not failed (guard
+// host-action-agent-unsupported).
+func TestFencingManager_HostActionsAgentUnsupported(t *testing.T) {
+	applied, final, reason := (&HostAnswers{}).deliverAdmin(context.Background(), hostActionProvider(), unsupportedAdmin{}, "h1",
+		HostTrust{FencingMode: true}, fencing.HostActionAttempt{Action: fencing.HostActionQuarantine})
+	assert.False(t, applied)
+	assert.False(t, final, "an upgraded agent completes the action")
+	assert.Equal(t, HostActionAgentUnsupported, reason)
 }
