@@ -84,6 +84,25 @@ const (
 	// guardResetChallengeRefused: a RESET challenge is refused (the reset
 	// ceremony is not implemented).
 	guardResetChallengeRefused mutationGuard = "verify-reset-challenge-refused"
+	// guardAdminFields: an administrative grant carries a target namespace,
+	// a request uid, an action of the closed set, a 32-byte spec digest, a
+	// 16-byte single-use nonce and an authority log position.
+	guardAdminFields mutationGuard = "verify-admin-fields"
+	// guardAdminPrecondition: an administrative grant's precondition names
+	// exactly a 16-byte store.
+	guardAdminPrecondition mutationGuard = "verify-admin-precondition"
+	// guardAdminRecordPaired: a jump approval names a host action record
+	// digest and a quarantine names none.
+	guardAdminRecordPaired mutationGuard = "verify-admin-record-paired"
+	// guardAdminRecordDigest: the host action record's body digest is the
+	// one the grant names.
+	guardAdminRecordDigest mutationGuard = "verify-admin-record-digest"
+	// guardAdminRecordKind: the record is a host action record naming the
+	// jump approval.
+	guardAdminRecordKind mutationGuard = "verify-admin-record-kind"
+	// guardAdminRecordBinding: the host action record names the grant's
+	// host, enrolment, request, spec digest, store and epoch counter.
+	guardAdminRecordBinding mutationGuard = "verify-admin-record-binding"
 )
 
 // mutationGuards lists every verifier mutation guard.
@@ -93,5 +112,7 @@ func mutationGuards() []mutationGuard {
 		guardCeremonyRecordDigest, guardCeremonyRecordProvider, guardCeremonyRecordGeneration, guardCeremonyRecordSigner,
 		guardCeremonyRecordRole, guardCeremonyRecordSignature, guardCeremonyTailExact,
 		guardCeremonyOldHeadGeneration,
-		guardEpochHolderNonzero, guardTimeSyncFields, guardResetChallengeRefused}
+		guardEpochHolderNonzero, guardTimeSyncFields, guardResetChallengeRefused,
+		guardAdminFields, guardAdminPrecondition, guardAdminRecordPaired, guardAdminRecordDigest, guardAdminRecordKind,
+		guardAdminRecordBinding}
 }
