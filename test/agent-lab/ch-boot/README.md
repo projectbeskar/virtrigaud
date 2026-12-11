@@ -93,6 +93,48 @@ extension carries the same pinned binary at both.
 cloud-init user data that writes `VRTG-CH-BOOT` marker lines to the serial
 console).
 
+## Crash recovery and leaks
+
+`crash-matrix.sh` kills one component at a chosen executor step and checks
+that the VM converges; its leak mode runs create and delete cycles. It
+needs the run above up to `workload.sh` (the VMClass and a VMImage exist)
+and no other VM on the host.
+
+```sh
+./crash-matrix.sh matrix                         # every cell
+OPS=delete TARGETS=agent ./crash-matrix.sh matrix
+./crash-matrix.sh cell create launch vmm         # one cell
+./crash-matrix.sh image /root/lab/img/tiny.raw tiny-raw
+IMAGE=tiny-raw ./crash-matrix.sh leak 1000
+./crash-matrix.sh check                          # nothing left?
+```
+
+A cell runs one operation (`create`, `poweroff`, `poweron` or `delete`) on
+a VM of its own and kills the agent, the vmm helper or the manager (also
+the scope or fs helper, or the Provider's pod) when the agent logs that the
+executor starts the step (`operation step`, phase `start`; `PHASES=end` for
+the moment the step returned, `KILL_DELAY` to land inside it). The steps
+are the executor's plans: Create `prepare-storage`, `launch`, `boot`,
+`wait-running`; PowerOff `power-off`; PowerOn `boot`, `wait-running`;
+Delete `stop`, `kill`, `storage-delete`, `forget`. A cell passes when the
+killed component runs again, the VM reaches the operation's goal, at most
+one VMM runs for it (in its leaf), no operation ended OutcomeUnknown (unless
+its reason is listed in `ALLOW_UNKNOWN`), and nothing is left once the VM is
+deleted. A cell whose step line never appeared is recorded `NOKILL`, not
+passed.
+
+The leak mode creates, powers off and deletes VMs in a loop, checks every
+`LEAK_CHECK_EVERY` cycles (default 50) and at the end that no VMM or
+launcher process, VM leaf, uid claim (agent or vmm helper), binding or
+staging file, VM record or runtime directory is left, and samples the
+agent's and the helpers' memory, descriptors and threads and the agent's
+state directory size. The executor copies the image for every VM, so a
+small raw image keeps a cycle short; the VMM reports Running without a
+bootable guest.
+
+Results go to `OUT` (default `/root/ev-crash`): `summary.tsv`, and per cell
+or leak run the agent, helper and manager journals and the checks.
+
 ## Known limits (this version)
 
 The second run reached the VMM spawn and stopped there:

@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 18:00] - A slow VM scope read-back no longer unverifies a healthy scope, a step trace, and a crash-recovery and leak harness (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/hostsup/scopewatch/watcher_linux.go`: A watcher pass whose `SCOPE_STATUS` read-back fails transiently (an unreadable status, a helper timeout or busy answer, or no answer) keeps the scope the helper last confirmed, reported as verified and held (`State.Held`), but only while the scope directory is present with that confirmation's inode, in the same boot, and the confirmation is at most `ReadbackGrace` old (default 30 s, at most a minute; negative turns it off). A missing or conflicting answer, a refusal that is not transient, another inode or another boot is decided at once as before, and a missing or conflicting verdict also drops the confirmation. A held episode is logged once when it starts and once when the scope is read back again. In nested runs, 23 of 413 read-backs missed the role's 4 s deadline: the helper's first D-Bus call to systemd on a new connection (`GetUnit`, before any property read) waited on a busy systemd, so the scope looked unverified for a pass.
+- `internal/agent/storage/vmmfence/scope_linux.go`: The real fence waits for a verified scope, up to 10 s (two watcher passes) and within the caller's deadline, before it answers unknown; `Generation` now takes a context. An operation step that coincides with a slow pass goes on instead of ending OutcomeUnknown. The wait never answers for a scope the watcher did not report verified.
+
+### Added
+- `internal/agent/opstore/`, `internal/agent/daemon/daemon.go`: Each executor step's start and end is logged as `operation step` (operation, VM, kind, step, index, phase, whether the executor failed). The trace is not stored and decides nothing.
+- `test/agent-lab/ch-boot/crash-matrix.sh`: A crash-recovery matrix that kills the agent, the vmm helper or the manager (also the scope or fs helper, or the Provider's pod) at each executor step of Create, PowerOff, PowerOn and Delete, keyed on the step trace, then checks that the VM converges, that at most one VMM runs for it, that no operation ended OutcomeUnknown, and that nothing is left after its delete; and a leak mode of create, power-off and delete cycles (1,000 by default) with a leftover check (processes, leaves, uid claims, binding and staging files, VM records, runtime directories) and resource samples. Built, not yet run.
+- `internal/agent/internal/guard/guard.go`: Mutation guards `watcher-hold-same-scope` and `watcher-hold-bounded`, each killed by a test.
+
+### Changed
+- `docs/per-host-agent-development.md`, `test/agent-lab/ch-boot/README.md`: The held verdict, the fence's wait, the step trace and the harness.
+
+### Why
+A slow systemd reply must not make a healthy VM scope look unverified long enough to fail an operation, while a scope that is wrong or missing is still detected at once; and recovery from a crash at every step, and the absence of leaks over many cycles, need a repeatable harness.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 09:00] - Host actions of fencing recovery requests: quarantine, fence, jump approval and re-enrolment (development builds only)
 **Author:** @wrkode (William Rizzo)
 
