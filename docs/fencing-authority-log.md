@@ -194,7 +194,9 @@ the action uses: the store for a quarantine and a jump approval, the target coun
 a jump approval, the fence's counter floor for a fence), written after the
 request's `request_consumed` and before anything is done for the host. A fence also
 has one Provider-level `host_action` record, with no host and no enrolment, written
-before its forced acquisition and naming its counter floor. It reads any
+before its forced acquisition and naming its counter floor; every request ends with a
+Provider-level finished record naming its outcome. A re-enrolment's per-host record
+names the exact re-key request value. It reads any
 other defined kind as history it cannot absorb.
 
 **Strict parsing:** every kind-specific field only on its kind: a counter only on a
@@ -276,9 +278,13 @@ position and digest, the highest counter reserved in this and every older
 incarnation, the highest authority generation, every revoked enrolment id (16 bytes
 each, ascending), whether the Provider was retired, the uid of every consumed recovery
 request (ascending), the newest recovery policy, every issuer certification (one
-per generation, ascending), and the counter floor of every fence (one per request,
-ascending by request uid). A consumed request therefore stays consumed, the policy in
-force stays known, and a fence is never acquired twice, after the records before the
+per generation, ascending), and, for host actions, the counter floor of every fence and
+the first per-host `host_action` record of each host of every request not finished
+(ascending by request, then host), and every finished request with its outcome. A
+finished request's fence floor and per-host records are dropped: what is carried is
+derived from the log alone, never from a clock. A consumed request therefore stays
+consumed, the policy in force stays known, a fence is never acquired twice, and a host
+is only ever acted on as its first record says, after the records before the
 checkpoint expire. The manager writes one
 once 1,024 records follow the newest checkpoint (or the genesis), or once a record is
 stored at least 24 hours after it (both times on the store's clock, so a skewed

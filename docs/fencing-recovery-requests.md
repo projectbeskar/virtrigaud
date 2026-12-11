@@ -576,7 +576,7 @@ the recovery policy and its continuity, and distinct people.
 | `quarantine` | An administrative grant tells the host to quarantine its operation store. The grant is bound to the store the host's own signed answer named, so a host whose store was replaced since refuses it. A quarantined store refuses every operation until the host is enrolled again. The grant carries no authority log record: the host acts on the manager-signed grant, its request uid and spec digest, and journals the request uid; the `host_action` record stays in the manager's log. | The host answers the grant `QUARANTINED` (or `REQUEST_CONSUMED`: it journalled the request already). |
 | `fence` | The manager first records the fence's counter floor (one above every counter the floor record and the Lease name) in a Provider-level `host_action` record, then forces a new acquisition of the Provider's epoch, without a ceremony, if the term's epoch is below the floor. The acquisition reserves the next counter in the authority log, raises the floor record and commits the counter on the Lease with a fresh holder. Every host must activate the new epoch before it runs anything, so a grant issued under an epoch from before the fence is refused at every host that did. Checkpoints carry the floor, and a restarted manager's new term reserves its epoch after the record, so a fence is acquired at most once. Use it when a manager term may have leaked or been taken over. | The host has activated an epoch at or above the fence's counter floor. |
 | `jump_approval` | An administrative grant lets the host activate once, at exactly the term's epoch, beyond its activation jump bound (2^20 counters above its activated epoch). It is meant for rebase drills: a host whose activated epoch lies far below the term's refuses the activation with `JUMP_TOO_LARGE`, and the approval lifts that once. `parameters.jumpApproval.targetCounter` must be the term's epoch counter. The grant carries its host action record, which the host verifies like a ceremony record. | The host answers the grant `APPLIED` or `ALREADY_APPLIED`. Its next activation, at that epoch, then succeeds. |
-| `reenrol` | The manager opens the Host's re-key window by setting its `enrolment.virtrigaud.io/rekey-requested` annotation, once: a Host whose annotation already names a time at or after the request's creation is not asked again. A new enrolment is then requested and approved as every re-key is (a `HostEnrolmentRequest` by someone allowed the `rekey` verb, with the fencing floor drawn and checked again at approval). Use it for a host that refuses a restore record because it missed an earlier ceremony. | The re-key window is requested. |
+| `reenrol` | The manager writes the exact re-key request value (the current time, RFC 3339) into the host's record, then requests the Host's re-key window by setting its `enrolment.virtrigaud.io/rekey-requested` annotation to that value. Any other annotation value (a time in the future, a value already used, an expired one) proves nothing and is overwritten. A record value that is no longer fresh (its hour passed) and was never taken can open no window: the host fails and a new request is needed. A new enrolment is then requested and approved as every re-key is (a `HostEnrolmentRequest` by someone allowed the `rekey` verb, with the fencing floor drawn and checked again at approval). Use it for a host that refuses a restore record because it missed an earlier ceremony. | The window is requested: the enrolment state took the record's exact value, or the annotation is that value and still fresh. `applied` means "window requested", not "enrolled again". |
 
 **Preconditions, checked before anything is consumed:**
 
@@ -621,8 +621,11 @@ the recovery policy and its continuity, and distinct people.
   request's `notAfter`.
 
 A refusal is final when the host would refuse the same grant every time: another store
-(`PRECONDITION_FAILED`), a jump approval it already used (`REQUEST_CONSUMED`), a full
-journal of used requests, or a quarantined store asked for a jump approval. Any other failed
+(`PRECONDITION_FAILED`), a jump approval it already used (`REQUEST_CONSUMED`) while it
+has not activated at or above the approval's target, a full journal of used requests,
+or a quarantined store asked for a jump approval. A jump approval answered
+`REQUEST_CONSUMED` by a host that activated at or above its target counts as applied:
+the host used it. Any other failed
 attempt is retried after a back-off per host: 5 seconds at first, doubling up to 5
 minutes.
 
@@ -631,20 +634,30 @@ host is `applied`. It becomes `Failed` (reason `HostActionFailed`) once no host 
 pending and at least one failed. While hosts are pending it stays `Executing` (reason
 `HostActionsPending`).
 
+**The end of a request.** When no host is pending, the manager appends a finished
+record (a Provider-level `host_action` record naming the outcome) before the status
+says `Completed` or `Failed`. A request the log records as finished is never acted on
+again, whatever its status says, and its status is set from the log.
+
 **Restarts.** Nothing about a host is kept in status. A restarted manager, or a new
-leader, reads the consumption and the host records from the log again, and every host
-is `pending` again until its next answer:
+leader, reads the consumption and the host records from the log again (checkpoints
+carry them, see below), and every host is `pending` again until its next answer:
 
 - a quarantined host answers the grant again with `QUARANTINED`, and a host that
   stopped after journalling the request and before quarantining quarantines then;
 - a host that holds its jump approval answers `ALREADY_APPLIED`;
 - the fence's floor is read from the log (or the checkpoint that carries it), and a new
   term re-activates every host at an epoch above it; nothing is acquired again;
-- a Host whose re-key window was requested for the request is not asked again.
+- a re-enrolment requests the window again by its record's exact value, which the
+  enrolment state shows taken or the annotation still holds.
 
-A per-host record behind a checkpoint is no longer seen, so its host gets a second
-record at its next answer. That changes nothing the host is sent: the host journals the
-request and applies a quarantine or a held jump approval once.
+Checkpoints carry each request's first per-host records (host, enrolment, store,
+counters, the re-key value) and its fence floor until its finished record, and only
+that it finished, with its outcome, afterwards. So a restarted manager acts on each
+host only as its first record says: a quarantine always names the store it was
+approved for, so a host enrolled again with a new store in the meantime refuses it and
+the new store is never quarantined. Nothing is pruned on a clock: a checkpoint is the
+same whoever derives it from the log.
 
 A request the log consumed with another spec digest is `Failed` and never executed.
 
@@ -774,8 +787,12 @@ Against envtest's API server (`internal/fencing`):
   acquired once across a restart after two checkpoints and across a stop between its
   floor record and its acquisition, a jump approval only at the target counter (waiting
   below it, rejected past it, failing once the term moved) with its record carried in
-  the grant, a re-enrolment's re-key window requested once (also after a restart behind
-  a checkpoint), a request consumed with another spec, the record's and the checkpoint's
+  the grant, a re-enrolment's window requested by its exact value (a forged far-future
+  value and a stale used value overwritten, a taken value, a value gone stale, a restart
+  behind a checkpoint), a quarantined host enrolled again with a new store across two
+  checkpoints and a restart (the grant still names the approved store), a finished
+  record before the status and its pruning, a jump approval re-sent after a restart,
+  a request consumed with another spec, the record's and the checkpoint's
   shapes and the authority's append rules (`internal/fencing`); the driver's hand-off of
   answers, its judgement of administrative answers and an agent without them
   (`internal/controller`); a quarantine whose agent stopped between journalling the
