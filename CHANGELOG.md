@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 15:00] - The storage component walk verifies containment after the walk and fails closed (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/storage/fsx/walk_linux.go`: The component walk used when a seccomp filter answers `ENOSYS` to `openat2` now makes the final check `RESOLVE_BENEATH` makes. From the directory the final component is opened in it climbs with `openat(fd, "..", O_PATH|O_DIRECTORY|O_NOFOLLOW)`, comparing device and inode with the start directory's, and refuses with `EXDEV` (`ErrEscape` for a pool) at a directory that is its own parent or after the number of components plus four ascents. A create is checked before the entry is made and after; if the second check fails the exclusively created entry is unlinked and the open refused. Before, an intermediate directory renamed out of the start directory, on the same mount, while the walk held it could make a create land outside the pool.
+- `internal/agent/storage/fsx/walk_linux.go`: The strict `O_PATH` resolution no longer takes an unreadable file type (a failing, filtered or type-less `statx`) for "not a symbolic link"; the path is refused.
+- `internal/agent/storage/fsx/walk_linux.go`: The `NewOpenat2` comment now says what is checked: `RESOLVE_NO_SYMLINKS` is required, and magic links are refused because every component is opened with `O_NOFOLLOW`.
+
+### Changed
+- `internal/agent/storage/fsx/walk_linux.go`: New `ForceWalk`, so suites of other packages can run with the walk.
+- `internal/agent/storage/{binding,pool,cache}/walk_main_linux_test.go`: Each package's tests now run a second time with the component walk.
+- `internal/agent/storage/fsx/walk_contain_linux_test.go`: Tests of a directory moved out between steps (read, create refused before, create undone after, no file left outside), of the deep path, of the climb and its bound, and of the strict `statx` failure.
+- `internal/agent/internal/guard/guard.go`: Mutation guards `fsx-walk-contained`, `fsx-walk-contained-before-create`, `fsx-walk-unlink-escaped-create`, `fsx-walk-climb-bounded` and `fsx-walk-strict-statx-fail-closed`, each killed by a test.
+- `docs/per-host-agent-development.md`: Path resolution describes the containment check and its residual window (a rename completing after the check, as with `openat2`), and lists the known differences from `openat2` instead of saying every error is the same: `EISDIR` for a create over a directory mount point where `openat2` answers `EXDEV`, and `openat2`'s `EINVAL` for `O_PATH` with extra flags, which the walk does not reproduce.
+
+### Why
+`openat2` ends with a check that the result is beneath the start directory; the walk, which replaces it under the packaged unit's seccomp filter, had no equivalent, and failed open when it could not read a file type.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 14:00] - The launcher starts held at a gate and is admitted only once it is in its leaf (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -1482,6 +1482,16 @@ const (
 	FsxWalkCloseOnError Name = "fsx-walk-close-on-error"
 	// FsxWalkModeChecked: the walk refuses a creation mode that openat2 would refuse.
 	FsxWalkModeChecked Name = "fsx-walk-mode-checked"
+	// FsxWalkContained: after the walk, the directory the final component was opened in is verified to be beneath the start directory, and the open is refused when it is not.
+	FsxWalkContained Name = "fsx-walk-contained"
+	// FsxWalkContainedBeforeCreate: before the walk creates its final component, the directory it creates in is verified to be beneath the start directory.
+	FsxWalkContainedBeforeCreate Name = "fsx-walk-contained-before-create"
+	// FsxWalkUnlinkEscapedCreate: an exclusive create the walk finds to be outside the start directory afterwards is unlinked again.
+	FsxWalkUnlinkEscapedCreate Name = "fsx-walk-unlink-escaped-create"
+	// FsxWalkClimbBounded: the containment climb gives up, as outside, after the number of path components plus a small slack.
+	FsxWalkClimbBounded Name = "fsx-walk-climb-bounded"
+	// FsxWalkStrictStatxFailClosed: the strict walk refuses a final component whose type statx cannot report, instead of treating it as no symbolic link.
+	FsxWalkStrictStatxFailClosed Name = "fsx-walk-strict-statx-fail-closed"
 	// FsxOpenat2ResolveSupported: the exported openat2 replacement refuses to walk when the caller's resolve flags are ones the walk cannot enforce.
 	FsxOpenat2ResolveSupported Name = "fsx-openat2-resolve-supported"
 )
@@ -1875,6 +1885,8 @@ func All() []Name {
 		FsxWalkOnlyENOSYS, FsxWalkSymlinkRefused, FsxWalkNoFollowFinal, FsxWalkStrictFinalSymlink,
 		FsxWalkXdevStep, FsxWalkXdevFinal, FsxWalkXdevExisting, FsxWalkMountIDRequired,
 		FsxWalkCloseIntermediate, FsxWalkCloseOnError, FsxWalkModeChecked, FsxOpenat2ResolveSupported,
+		FsxWalkContained, FsxWalkContainedBeforeCreate, FsxWalkUnlinkEscapedCreate, FsxWalkClimbBounded,
+		FsxWalkStrictStatxFailClosed,
 		OwnerRecordedOnCreate, OwnerListProviderFilter, OwnerListNameFilter, OwnerListUnreadableReported, OwnerListBounded,
 		OwnerListEnrolmentProvider, OwnerListRefusesQuarantined, OwnerListRequiresReady, OwnerListStateBeforeRead,
 		OwnerListStateAfterRead,
