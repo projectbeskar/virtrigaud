@@ -160,9 +160,10 @@ const (
 // point, as a crash would (nothing more is written, not even the status).
 var errRestoreStopped = errors.New("restore stopped by a test hook")
 
-// RestoreExecutor carries out approved authority_restore requests (see the
+// RestoreExecutor carries out approved authority_restore and site_restore
+// requests (see the
 // package comment above). The RecoveryReconciler runs it for every
-// authority_restore request when it is set.
+// authority_restore and site_restore request when it is set.
 type RestoreExecutor struct {
 	// Authority is the fencing authority.
 	Authority *Authority
@@ -312,7 +313,18 @@ func (rr *restoreRun) step(s infrav1alpha1.RecoveryExecutionStep) {
 	rr.st.Execution.Step = s
 }
 
-// Run carries the authority_restore request fr as far as it can now and
+// action is the restore action the run's request names, as records name it
+// (CauseAuthorityRestore, or CauseSiteRestore for a site restore, whose
+// record also puts every host of the restored Providers into restored mode).
+func (rr *restoreRun) action() string {
+	if rr.fr.Spec.Action == infrav1alpha1.ActionSiteRestore && !mutationOff(guardSiteRestoreRecorded) {
+		return CauseSiteRestore
+	}
+	return CauseAuthorityRestore
+}
+
+// Run carries the authority_restore or site_restore request fr as far as it
+// can now and
 // returns its evaluated status.
 func (x *RestoreExecutor) Run(ctx context.Context, r *RecoveryReconciler, fr *infrav1alpha1.FencingRecoveryRequest) RecoveryEvaluation {
 	digest, err := SpecDigest(fr.Spec)
@@ -769,7 +781,7 @@ func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan,
 		if err != nil {
 			return rr.fail(err), false
 		}
-		restore := IncarnationRestore{Action: CauseAuthorityRestore, CounterFloor: floor, VerifiedCurrent: !pl.margin,
+		restore := IncarnationRestore{Action: rr.action(), CounterFloor: floor, VerifiedCurrent: !pl.margin,
 			ExcludedHosts: excluded, IssuerCertDigest: cert.Digest, Request: *consumed}
 		o := openOptions{now: x.clock(), generation: g}
 		if s := w.surveys[p.UID]; s.Jam != nil {
@@ -790,7 +802,7 @@ func (rr *restoreRun) open(ctx context.Context, w *restoreWorld, pl restorePlan,
 		if w.advancedTo(p.UID, g) {
 			continue
 		}
-		adv := GenerationAdvance{Generation: g, Cause: CauseAuthorityRestore, CauseRequestUID: w.uid, VerifiedCurrent: !pl.margin,
+		adv := GenerationAdvance{Generation: g, Cause: rr.action(), CauseRequestUID: w.uid, VerifiedCurrent: !pl.margin,
 			IssuerCertDigest: cert.Digest}
 		if _, err := x.Authority.appendAdvance(ctx, p.UID, adv); err != nil {
 			return rr.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("advance Provider %s/%s's log to generation %d: %w",

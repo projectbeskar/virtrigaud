@@ -104,7 +104,7 @@ var outcomeReasons = []string{ReasonGrantInvalid, ReasonChallengeUnknown, Reason
 // mode.
 var fencingOutcomeReasons = []string{opstore.ReasonStaleEpoch, opstore.ReasonStaleIssued, opstore.ReasonEpochNotActivated,
 	opstore.ReasonJumpTooLarge, opstore.ReasonEALBehind, opstore.ReasonHWRegressed, opstore.ReasonClockUncorroborated,
-	opstore.ReasonRequestConsumed, opstore.ReasonRequestJournalFull, opstore.ReasonPreconditionFailed}
+	opstore.ReasonRequestConsumed, opstore.ReasonRequestJournalFull, opstore.ReasonPreconditionFailed, opstore.ReasonSiteRestored}
 
 // ledgerAware reports whether h answers a request of the host ledger
 // protocol: one that asked for a ledger version, or a host authority

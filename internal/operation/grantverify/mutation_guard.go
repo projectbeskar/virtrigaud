@@ -75,6 +75,9 @@ const (
 	// record's authority generation, within the old head's incarnation and
 	// below the new generation.
 	guardCeremonyOldHeadGeneration mutationGuard = "verify-ceremony-old-head-generation"
+	// guardCeremonySiteRestore: a restore record of a site restore is
+	// accepted, and reported as one (the host enters restored mode).
+	guardCeremonySiteRestore mutationGuard = "verify-ceremony-site-restore"
 	// guardEpochHolderNonzero: a version 3 grant's epoch has a holder that is
 	// not all zero.
 	guardEpochHolderNonzero mutationGuard = "verify-epoch-holder-nonzero"
@@ -111,7 +114,7 @@ func mutationGuards() []mutationGuard {
 		guardAttestFencingFields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordPaired,
 		guardCeremonyRecordDigest, guardCeremonyRecordProvider, guardCeremonyRecordGeneration, guardCeremonyRecordSigner,
 		guardCeremonyRecordRole, guardCeremonyRecordSignature, guardCeremonyTailExact,
-		guardCeremonyOldHeadGeneration,
+		guardCeremonyOldHeadGeneration, guardCeremonySiteRestore,
 		guardEpochHolderNonzero, guardTimeSyncFields, guardResetChallengeRefused,
 		guardAdminFields, guardAdminPrecondition, guardAdminRecordPaired, guardAdminRecordDigest, guardAdminRecordKind,
 		guardAdminRecordBinding}

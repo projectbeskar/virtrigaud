@@ -253,7 +253,7 @@ func TestCeremonyRecord_Refusals(t *testing.T) {
 	}
 	// Kinds and payloads that are not a ceremony this build applies.
 	for name, edit := range map[string]func(*providerv1.EALRecord){
-		"a site restore": func(m *providerv1.EALRecord) { m.GetAuthorityRestore().Action = "site_restore" },
+		"another restore action": func(m *providerv1.EALRecord) { m.GetAuthorityRestore().Action = "wkey_rotate" },
 		"a floor in another region": func(m *providerv1.EALRecord) {
 			m.GetAuthorityRestore().CounterFloor = 5
 		},
@@ -332,5 +332,35 @@ func TestCeremonyRecord_Minted(t *testing.T) {
 
 	r.Fencing.CeremonyRecord = []byte("not a record")
 	_, err = MintAttestGrant(context.Background(), pki, r)
+	require.Error(t, err)
+}
+
+// TestCeremonyRecord_SiteRestore: a restore record of a site restore
+// verifies and is reported as one (guard verify-ceremony-site-restore), so
+// the host enters restored mode; an authority restore is not; any other
+// restore action is refused.
+func TestCeremonyRecord_SiteRestore(t *testing.T) {
+	pki := ceremonyPKI(t)
+	v := ceremonyVerifier(t, pki)
+	attest := providerv1.HostAuthority_Attest_FullMethodName
+
+	plain := seal(t, pki, restoreRecord(pki))
+	got, err := v.VerifyAuthority(attest, ceremonyAttest(t, pki, plain, digestOf(plain)), nil)
+	require.NoError(t, err)
+	assert.False(t, got.Ceremony.SiteRestore)
+
+	m := restoreRecord(pki)
+	m.GetAuthorityRestore().Action = "site_restore"
+	site := seal(t, pki, m)
+	got, err = v.VerifyAuthority(attest, ceremonyAttest(t, pki, site, digestOf(site)), nil)
+	require.NoError(t, err)
+	require.NotNil(t, got.Ceremony)
+	assert.True(t, got.Ceremony.SiteRestore)
+	assert.Equal(t, grantverify.CeremonyRestore, got.Ceremony.Kind)
+
+	m = restoreRecord(pki)
+	m.GetAuthorityRestore().Action = "clock_floor_reset"
+	other := seal(t, pki, m)
+	_, err = v.VerifyAuthority(attest, ceremonyAttest(t, pki, other, digestOf(other)), nil)
 	require.Error(t, err)
 }

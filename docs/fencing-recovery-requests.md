@@ -23,7 +23,7 @@ the user who created it, the manager's evaluation of a request up to `Approved`
 continuity in each covered Provider's authority log, and whether the request was
 already consumed), the `request_consumed` and `recovery_policy` records in the
 authority log, and the **authority restore executor**, which carries out an approved
-`authority_restore` request install-wide up to `Completed`
+`authority_restore` or `site_restore` request install-wide up to `Completed`
 ([Carrying out an authority restore](#carrying-out-an-authority-restore)), followed by
 the attestation of every host at the new generation
 ([Attestation at the new generation](#attestation-at-the-new-generation)), and the
@@ -44,6 +44,7 @@ action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 - [Carrying out an authority restore](#carrying-out-an-authority-restore)
 - [Attestation at the new generation](#attestation-at-the-new-generation)
 - [Host actions](#host-actions)
+- [Site restore](#site-restore)
 - [Restore runbook](#restore-runbook)
 - [Approvers and impersonation](#approvers-and-impersonation)
 - [Status, conditions and reasons](#status-conditions-and-reasons)
@@ -137,7 +138,7 @@ spec:
 | `excludedHosts` | Hosts an installation-wide action does not wait for (generation-advancing actions only). |
 | `reason`, `ticket` | Free text, at most 1024 and 256 characters. **Never put a secret here.** |
 | `notAfter` | After the creation and at most 24 hours after it (checked on create and again by the manager). |
-| `parameters` | At most one member, the one matching `action`: `authorityRestore` (optional), `clockFloorReset` (required for it), `wkeyRotate` (optional), `jumpApproval` (required for it). |
+| `parameters` | At most one member, the one matching `action`: `authorityRestore` (optional, for `authority_restore` and `site_restore`), `clockFloorReset` (required for it), `wkeyRotate` (optional), `jumpApproval` (required for it). |
 
 ```yaml
 apiVersion: infra.virtrigaud.io/v1alpha1
@@ -331,7 +332,8 @@ carried out twice. Checkpoints carry every consumed uid forward.
 ## Carrying out an authority restore
 
 With the custody signer (`--dev-authority-custody-socket`) and an external authority
-log, the manager carries out every approved `authority_restore` request. Without them
+log, the manager carries out every approved `authority_restore` and `site_restore`
+request (a site restore is described [below](#site-restore)). Without them
 an approved request stays `Approved`. The restore is install-wide: the Providers the
 request covers (the **restored** Providers) get a new incarnation of their authority
 log; every other fencing Provider of the cluster gets a generation advance; the whole
@@ -668,6 +670,41 @@ unless its agent is upgraded before then. Upgrade the agents
 before you rely on `quarantine` or `jump_approval`. What the host checks is described
 under [Administrative grants](per-host-agent-development.md#administrative-grants).
 
+## Site restore
+
+A **site restore** (`action: site_restore`) is the ceremony for a joint restore: etcd
+**and** the hosts' operation stores were restored from one backup set, so both agree on
+a past the world has moved beyond and nothing local can tell. Restore the external
+authority log never with the site: it is what shows the restore.
+
+It runs exactly as an authority restore ([above](#carrying-out-an-authority-restore)),
+with the same approvals, generation, issuer certification and per-host attestation. It
+may carry the same `parameters.authorityRestore`. Its records name `site_restore`: the
+restore record that opens each restored Provider's new incarnation, and every other
+Provider's generation advance.
+
+When a host of a restored Provider accepts the restore record (its attestation at the
+new generation), it enters **restored mode** in the same commit:
+
+- every operation of its enrolment that was accepted or executing, and is not running
+  in the agent at that moment, becomes `OutcomeUnknown` with the reason `site_restore`:
+  its store was restored, so whether its effect happened is not known. It keeps holding
+  its VM. An operation running at that moment finishes the step it is in; if that
+  step ends it, its outcome stands, and otherwise the commit that ends the step (or the
+  end of its run) records it `OutcomeUnknown{site_restore}` too, so its next step never
+  runs;
+- a retire-if-unknown of any operation minted before the site restore is refused
+  `SITE_RESTORED`, whether or not the agent holds a record of it (and so whether or not
+  it was marked): the restored store may have forgotten it. Operations minted at or
+  after the epoch of the attestation that carried the record are retired as before;
+- a later, different site restore replaces the mode's epoch, so the refusal widens to
+  operations minted before the later one;
+- no VM is stopped. A VM with no open operation takes new operations at once.
+
+Hosts of the other Providers (those that only received a generation advance, even one
+whose cause is `site_restore`) do not enter restored mode: they only move to the new
+generation.
+
 ## Restore runbook
 
 1. Restore etcd with a revision bump: `etcdutl snapshot restore --bump-revision
@@ -797,6 +834,26 @@ Against envtest's API server (`internal/fencing`):
   answers, its judgement of administrative answers and an agent without them
   (`internal/controller`); a quarantine whose agent stopped between journalling the
   request and quarantining the store (`internal/agent/opstore`);
+- a site restore: its records name `site_restore` (the restore record and every other
+  Provider's generation advance), it may carry the authority restore parameters
+  (`internal/fencing`); the agent's verifier accepts and reports a site restore's
+  record and refuses any other restore action (`internal/operation`); restored mode at
+  the agent through an activation and an attestation, across a restart
+  (`internal/agent/opstore`);
+- an etcd restore harness (`internal/fencing`, `TestRestore_EtcdRestoreHarness`),
+  which exercises an `authority_restore` (a `site_restore` is covered by
+  `restore_site_test.go` and the operation store's unit tests): a
+  control plane whose etcd keeps its data in a directory the test owns; the etcd
+  process is stopped and the directory copied (the snapshot); the cluster moves on from
+  the original directory (a new manager term acquires two new epochs, recorded in the
+  external log); a control plane started from the copy is the restored cluster. A
+  manager started against it holds the Provider (`eal_ahead`), and the restore ceremony
+  against the restored API server takes the margin, completes, and the Provider acquires
+  above every counter the lost cluster used. This is a restore without
+  `--bump-revision`. It does not cover `etcdutl snapshot restore` itself (a new cluster
+  id and member, `--bump-revision`, `--mark-compacted`), a snapshot taken from a live
+  member, a manager whose watch caches kept running across the restore (every manager
+  here starts afresh), a multi-member etcd, or the agents' stores;
 - mutation guards (`internal/fencing/mutation_guard.go`,
   `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`, `internal/controller/mutation_guard.go`,
   `internal/operation/grantverify/mutation_guard.go`,
@@ -805,15 +862,16 @@ Against envtest's API server (`internal/fencing`):
 
 ## Not implemented yet
 
+- Settling the operations a site restore left `OutcomeUnknown{site_restore}`: they hold
+  their VMs until the host is enrolled again; no resolve command exists yet.
 - Pruning of finished host action requests from checkpoints. A checkpoint drops a
   finished request's fence floor and per-host records, but keeps the request's uid and
   outcome for good, as it keeps consumed request uids: dropping them too would need an
   age derived from the log itself, which checkpoints do not have yet.
 
-- `site_restore`.
-- A real etcd restore exercised end to end: the restore executor is tested against the
-  authority objects and the log as a restore leaves them, not against an API server
-  started from a restored etcd snapshot.
+- An etcd restore made with `etcdutl snapshot restore`: the envtest assets carry no
+  `etcdutl`, so the restore harness copies a stopped member's data directory instead
+  (see [How it is tested](#how-it-is-tested) for what that does not cover).
 - An activation request carrying a ceremony record: the agent verifies one, but the
   manager attests across a ceremony only, never activates across one.
 - A restored Provider whose readable log has revocations queued in its floor record is

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -255,6 +256,7 @@ var ErrConcurrentChange = errors.New("operation record changed concurrently")
 // on is never overwritten by a stale copy.
 func (s *Store) saveOp(ctx context.Context, rec *pb.OpRecord, extra func(tx *journal.Tx) error) error {
 	id := rec.GetIdentity()
+	siteRestored := false
 	_, err := s.j.Update(ctx, func(tx *journal.Tx) error {
 		key := opKey(id.GetEnrolmentId(), id.GetOpId())
 		cur := &pb.OpRecord{}
@@ -268,15 +270,83 @@ func (s *Store) saveOp(ctx context.Context, rec *pb.OpRecord, extra func(tx *jou
 		// An adoption by a re-delivery while the writer held its copy is
 		// never lowered (host-scoped fencing).
 		rec.AdoptedEpoch = laterAdoption(rec.GetAdoptedEpoch(), cur.GetAdoptedEpoch())
+		// Restored mode: an operation minted before the site restore that
+		// was running when the restore record was applied ends its step
+		// OutcomeUnknown{site_restore}, in the commit that ends it.
+		below, err := s.siteRestoredBelowTx(tx, rec)
+		if err != nil {
+			return err
+		}
+		if below && (rec.GetState() == StateAccepted || rec.GetState() == StateExecuting) {
+			rec.State, rec.Reason = StateOutcomeUnknown, ReasonSiteRestore
+			siteRestored = true
+			if err := (&auditBuf{}).write(tx, AuditEvent{Event: "outcome_unknown", Ref: OpRef{EnrolmentID: id.GetEnrolmentId(),
+				OpID: id.GetOpId()}, VMUID: id.GetVmUid(), Kind: providerv1.OperationKind(id.GetKind()), Reason: ReasonSiteRestore,
+				State: StateOutcomeUnknown}); err != nil {
+				return err
+			}
+		}
 		if err := put(tx, bucketOps, key, rec); err != nil {
 			return err
 		}
-		if extra != nil {
+		if extra != nil && !siteRestored {
 			return extra(tx)
 		}
 		return nil
 	})
+	if err == nil && siteRestored {
+		s.unpark(runKey(refOf(rec)))
+		return ErrSiteRestored
+	}
 	return err
+}
+
+// ErrSiteRestored is returned when a step's commit found the operation
+// minted before the site restore that put its enrolment in restored mode:
+// the commit recorded it OutcomeUnknown{site_restore}, and the run stops.
+var ErrSiteRestored = errors.New("the operation was minted before a site restore; its outcome is unknown")
+
+// siteRestoredBelowTx reports whether rec's enrolment is in restored mode
+// (marked) and rec was minted below the site restore's epoch.
+func (s *Store) siteRestoredBelowTx(tx *journal.Tx, rec *pb.OpRecord) (bool, error) {
+	if guard.Off(guard.SiteRestoreRunnerExit) {
+		return false, nil
+	}
+	f, err := s.readFencing(tx, rec.GetIdentity().GetEnrolmentId())
+	if err != nil || f == nil {
+		return false, err
+	}
+	sr := f.GetSiteRestore()
+	if sr == nil || !sr.GetMarked() {
+		return false, nil
+	}
+	return compareEpochs(epochOf(rec.GetIdentity().GetMintEpoch()), epochOf(sr.GetEpoch())) < 0, nil
+}
+
+// markSiteRestoredOnExit records, when a run ends with the operation still
+// runnable, the operation OutcomeUnknown{site_restore} if it was minted
+// before the site restore that put its enrolment in restored mode (a run
+// that was going on when the restore record was applied, and stopped
+// without a further commit). It changes nothing otherwise.
+func (s *Store) markSiteRestoredOnExit(ctx context.Context, ref OpRef) {
+	if !s.opts.Fencing {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec := &pb.OpRecord{}
+	below := false
+	if err := s.j.View(ctx, func(tx *journal.Tx) error {
+		ok, err := get(tx, bucketOps, opKey(ref.EnrolmentID, ref.OpID), rec)
+		if err != nil || !ok || (rec.GetState() != StateAccepted && rec.GetState() != StateExecuting) {
+			return err
+		}
+		below, err = s.siteRestoredBelowTx(tx, rec)
+		return err
+	}); err != nil || !below {
+		return
+	}
+	_ = s.saveOp(ctx, rec, nil)
 }
 
 // Execute runs an admitted operation's remaining steps, in the caller's
@@ -329,6 +399,7 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 		s.mu.Lock()
 		delete(s.running, k)
 		s.mu.Unlock()
+		s.markSiteRestoredOnExit(context.WithoutCancel(ctx), ref)
 	}()
 
 	rec, err := s.loadOp(ctx, ref)
@@ -368,6 +439,9 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 			return viewOfRecord(rec), fmt.Errorf("execute %s: %w", ref, err)
 		}
 		finished, err := s.runStep(ctx, rec, i, op)
+		if errors.Is(err, ErrSiteRestored) {
+			return viewOfRecord(rec), nil
+		}
 		if err != nil {
 			return viewOfRecord(rec), fmt.Errorf("execute %s: step %s: %w", ref, st.GetName(), err)
 		}

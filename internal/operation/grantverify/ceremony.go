@@ -66,8 +66,11 @@ const (
 	maxCeremonyRecordBytes = 1 << 20
 	// ceremonyRecordVersion is the record_version this build reads.
 	ceremonyRecordVersion = 1
-	// ceremonyActionRestore is the one restore action this build applies.
-	ceremonyActionRestore = "authority_restore"
+	// ceremonyActionRestore and ceremonyActionSiteRestore are the restore
+	// actions this build applies: a site restore also puts the host into
+	// restored mode.
+	ceremonyActionRestore     = "authority_restore"
+	ceremonyActionSiteRestore = "site_restore"
 	// maxCeremonyTails bounds a restore record's acknowledged tails.
 	maxCeremonyTails = 64
 	// maxCeremonyTailEntries bounds the keys and the revocations of one
@@ -134,6 +137,10 @@ type CeremonyRecord struct {
 	// VerifiedCurrent reports that the ceremony verified the log head
 	// current (no margin taken).
 	VerifiedCurrent bool
+	// SiteRestore reports a restore record of a site restore: the host's
+	// own store was restored with the site, so its continuity is not
+	// trusted (restored mode).
+	SiteRestore bool
 	// CounterFloor is a restore record's counter floor (0 for an advance).
 	CounterFloor uint64
 	// OldHeadIncarnation and OldHeadSeq are a restore record's old head:
@@ -208,7 +215,8 @@ func CeremonyRecordSignatureInput(body []byte) []byte { return ceremonySignature
 //  3. a body that decodes with no unknown field or enum value, at the record
 //     version this build reads, for b's installation and Provider, signed
 //     under b's authority generation;
-//  4. a restore record (kind ceremony, action authority_restore) at
+//  4. a restore record (kind ceremony, action authority_restore or
+//     site_restore, the latter reported as SiteRestore) at
 //     sequence 1 of incarnation g, with an old head in an older incarnation,
 //     a counter floor in generation g's counter region, a request, and
 //     well-formed acknowledged tails; or a generation advance to g naming its
@@ -305,7 +313,8 @@ func checkCeremonySigner(blob *providerv1.SignedBlob, issuer *x509.Certificate) 
 func ceremonyRestoreOf(m *providerv1.EALRecord, g uint64, out *CeremonyRecord) *Refusal {
 	p := m.GetAuthorityRestore()
 	switch {
-	case p == nil || p.GetAction() != ceremonyActionRestore:
+	case p == nil || (p.GetAction() != ceremonyActionRestore && (p.GetAction() != ceremonyActionSiteRestore ||
+		mutationOff(guardCeremonySiteRestore))):
 		return mismatch(RuleCeremonyRecord, "the ceremony record is not an authority restore")
 	case (m.GetIncarnation() != g || m.GetSeq() != 1) && !mutationOff(guardCeremonyRecordGeneration):
 		return mismatch(RuleCeremonyRecord, "the restore record does not open incarnation %d", g)
@@ -323,6 +332,7 @@ func ceremonyRestoreOf(m *providerv1.EALRecord, g uint64, out *CeremonyRecord) *
 		return r
 	}
 	out.Kind, out.RequestUID, out.VerifiedCurrent = CeremonyRestore, m.GetRequestUid(), p.GetVerifiedCurrent()
+	out.SiteRestore = p.GetAction() == ceremonyActionSiteRestore
 	out.CounterFloor, out.Tails = p.GetCounterFloor(), tails
 	out.OldHeadIncarnation, out.OldHeadSeq = p.GetOldHead().GetGeneration(), p.GetOldHead().GetSeq()
 	out.OldHeadGeneration = p.GetOldHeadGeneration()

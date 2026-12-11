@@ -152,7 +152,8 @@ type RecoveryReconciler struct {
 	// the authority log); the oldest are evaluated, the others wait with
 	// reason TooManyRequests (default DefaultMaxPendingRecoveryRequests).
 	MaxPendingPerNamespace int
-	// Restore, when set, carries out approved authority_restore requests
+	// Restore, when set, carries out approved authority_restore and
+	// site_restore requests
 	// (without it an approved request stays Approved until it expires).
 	Restore *RestoreExecutor
 	// HostActions, when set, carries out approved host action requests
@@ -252,7 +253,7 @@ func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	var ev RecoveryEvaluation
 	switch {
-	case r.Restore != nil && fr.Spec.Action == infrav1alpha1.ActionAuthorityRestore:
+	case r.Restore != nil && (fr.Spec.Action == infrav1alpha1.ActionAuthorityRestore || fr.Spec.Action == infrav1alpha1.ActionSiteRestore):
 		ev = r.Restore.Run(ctx, r, fr)
 	case r.HostActions != nil && HostAction(fr.Spec.Action):
 		ev = r.HostActions.Run(ctx, r, fr)

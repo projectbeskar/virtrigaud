@@ -201,7 +201,7 @@ type RecoveryParameters struct {
 // FencingRecoveryRequestSpec is an immutable request for a fencing recovery
 // action on a Provider in the request's namespace.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
-// +kubebuilder:validation:XValidation:rule="!has(self.parameters) || !has(self.parameters.authorityRestore) || self.action == 'authority_restore'",message="parameters.authorityRestore is only for authority_restore"
+// +kubebuilder:validation:XValidation:rule="!has(self.parameters) || !has(self.parameters.authorityRestore) || self.action in ['authority_restore', 'site_restore']",message="parameters.authorityRestore is only for authority_restore and site_restore"
 // +kubebuilder:validation:XValidation:rule="!has(self.parameters) || !has(self.parameters.wkeyRotate) || self.action == 'wkey_rotate'",message="parameters.wkeyRotate is only for wkey_rotate"
 // +kubebuilder:validation:XValidation:rule="(has(self.parameters) && has(self.parameters.clockFloorReset)) == (self.action == 'clock_floor_reset')",message="parameters.clockFloorReset is required for clock_floor_reset and only for it"
 // +kubebuilder:validation:XValidation:rule="(has(self.parameters) && has(self.parameters.jumpApproval)) == (self.action == 'jump_approval')",message="parameters.jumpApproval is required for jump_approval and only for it"
