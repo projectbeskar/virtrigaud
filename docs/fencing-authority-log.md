@@ -31,6 +31,7 @@ revocations are recorded, configuration, and what is not implemented yet.
 - [Writes and retention](#writes-and-retention)
 - [Checkpoints](#checkpoints)
 - [Incarnations and generation advances](#incarnations-and-generation-advances)
+- [Generation batches](#generation-batches)
 - [Jams](#jams)
 - [Outages](#outages)
 - [Revocations](#revocations)
@@ -280,7 +281,9 @@ each, ascending), whether the Provider was retired, the uid of every consumed re
 request (ascending), the newest recovery policy, every issuer certification (one
 per generation, ascending), and, for host actions, the counter floor of every fence and
 the first per-host `host_action` record of each host of every request not finished
-(ascending by request, then host), and every finished request with its outcome. A
+(ascending by request, then host), every finished request with its outcome, and the
+generation batch open at the checkpoint, if any (see
+[Generation batches](#generation-batches)). A
 finished request's fence floor and per-host records are dropped: what is carried is
 derived from the log alone, never from a clock. The finished requests themselves are
 kept for good, as consumed request uids are (one uid and one outcome per host action
@@ -371,6 +374,59 @@ certification was made for (see
 written log first, then the applied position, and absorbed after a crash like a
 consumed request. A generation is certified by one certificate only; a second digest
 for it is refused.
+
+## Generation batches
+
+A ceremony that moves the installation's generation for a batch of approved requests
+(today: a clock-floor reset batch, see
+[fencing-recovery-requests.md](fencing-recovery-requests.md#clock-floor-reset-batches))
+brackets its records with two records in every fencing Provider's log:
+
+- **`generation_batch_open`** (payload: the batch generation g, the cause
+  `clock_floor_reset`, the batch's request uids in ascending order, and the lead request,
+  whose issuer certification the batch uses). It is signed at the log's current
+  generation, below g, and appended log first like a consumed request.
+- **`generation_batch_close`** (payload: g, the cause, and the requests the batch carried
+  out, a subset of the open record's). It is signed at g, after the batch's generation
+  advance; or, for a batch **abandoned** before its advance (its certification failed or
+  its lead request expired), at the log's generation below g with no request and
+  `abandoned` set.
+
+While a batch is open, the one place the authority appends (the append choke point)
+refuses:
+
+- every record at or above g except the batch's own: its generation advance (cause and
+  lead request as the open record names them), the clock-floor reset records of its
+  requests at g, and its close;
+- a second `generation_batch_open`;
+- a close that does not name the open batch, a close at g before the batch's advance, an
+  abandon after it, and a close naming a request that the log consumed without the
+  request's reset record after the open record;
+- a clock-floor reset record outside a clock-floor reset batch.
+
+The authority also refuses a grant key at or above an open batch's generation: the
+custody signer asks it before it moves its grant key to a generation, before it runs at
+one at start, and before every signature. A batch's generation is never used for a
+later batch (a new batch lies above every batch generation the log records). The records
+of an open batch are absorbed like a consumed request; a log that holds the batch's
+advance and later records is held (`eal_ahead`) until the batch is closed and the Lease
+and the floor record move to g.
+
+**A clock-floor reset record** is a `ceremony` record with a `ClockFloorReset` payload,
+written in the host's Provider's log at g, after the batch's generation advance and
+before its close. The record's `host_id` and `enrolment_id` name the host enrolment;
+its `request_uid`, `spec_digest` and approver list name the approved request (the
+requester first, at least two distinct people); its payload carries the host's
+16-byte RESET challenge nonce, the host's clock floor as the host reported it with that
+challenge (the precondition floor), the new (reset) floor, below the precondition
+floor, the generation floor (g - 1: the record's generation is the generation floor
+plus one), the authenticated time sources the reset floor was taken from (lower-case
+names joined by commas), and the digest of g's issuer certificate, which must be the
+record's signer's. It counts as the consumption of its request. No agent acts on it yet.
+
+A checkpoint carries an open batch forward (its `open_batch`), and a checkpoint whose
+open batch is not the one the records before it leave open does not verify: the batch
+stays open after the records before the checkpoint expire.
 
 ## Jams
 
@@ -622,7 +678,7 @@ run yet**: no real object-lock store has been qualified.
 - Rotating the authority anchor: records are verified against the configured anchor,
   so a new anchor would jam every log written under the old one. Anchor rotation is
   tracked with the ceremony work.
-- Clock-floor reset, key-rotation and site-restore ceremony payloads, enrolment and
+- Key-rotation ceremony payloads, enrolment and
   pin-change records.
 - Google Cloud Storage and Azure Blob backends; a transparency-log notary.
 - A decision on static credentials for release builds.
