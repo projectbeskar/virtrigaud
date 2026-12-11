@@ -185,3 +185,29 @@ kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding | grep re
 # As a tenant: must be refused.
 kubectl -n team-a annotate virtualmachine web virtrigaud.io/migration=team-a/forged
 ```
+
+## Other VirtualMachine admission checks
+
+The reserved-keys policy is one of several admission checks on a
+`VirtualMachine`. They are:
+
+| Check | Where | Always on? |
+|---|---|---|
+| Reserved `virtrigaud.io` keys (this page) | `ValidatingAdmissionPolicy`, in the API server | Yes, on Kubernetes 1.30+ |
+| `spec.providerRef` immutable once the VM is bound | CRD validation rule | Yes |
+| `spec.classRef` and `spec.resources` immutable while a clustered create is pending | CRD validation rule | Yes |
+| `spec.importedDisk.diskID` empty only while a VMMigration imports the disk | CRD validation rule | Yes |
+| `spec.rebootRequestedAt` at most five minutes in the future ([`vm-reboot.md`](vm-reboot.md#admission)) | `vvirtualmachine.kb.io` webhook | With `webhooks.enabled=true` |
+| `spec.disks[].sizeGiB` within the administrator's disk-size limit | `vvirtualmachine.kb.io` webhook | Only with `manager.maxDiskSize` set |
+| Warning (never a refusal) for `spec.disks` the Provider type does not attach | `vvirtualmachine.kb.io` webhook | With `webhooks.enabled=true` |
+
+The webhook's checks cannot be CRD validation rules: they need the current
+time, the manager's configuration, or the VM's `Provider`. The chart renders
+the webhook whenever webhooks are on, independent of `manager.maxDiskSize`.
+Without a disk-size limit its `failurePolicy` is `Ignore`, because the operator
+applies the same checks itself; with one it uses
+`webhooks.validating.failurePolicy`. An update is checked only on what it
+changes, and every update of a VM that is being deleted is admitted, so an
+upgrade never blocks status writes, finalizer removal or deletion of a VM
+stored with a value the webhook would now refuse. See
+[VirtualMachine admission](../charts/virtrigaud/README.md#virtualmachine-admission).

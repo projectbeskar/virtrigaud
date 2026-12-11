@@ -123,12 +123,18 @@ informer cache that lags the API server, or a second manager):
 
 ## Admission
 
-When the VirtualMachine validating webhook is installed, it refuses a
-`spec.rebootRequestedAt` that is set, or changed, to a time more than five
-minutes in the future. Clearing the field, keeping it unchanged and moving it
-backwards are admitted. The Helm chart installs this webhook's configuration
-only when `manager.maxDiskSize` is set (it is the same webhook as the disk-size
-check). The operator does not depend on it: the first time it sees a value more
+When the VirtualMachine validating webhook (`vvirtualmachine.kb.io`) is
+installed, it refuses a `spec.rebootRequestedAt` that is set, or changed, to a
+time more than five minutes in the future. Clearing the field, keeping it
+unchanged and moving it backwards are admitted, and so is every update of a
+VirtualMachine that is being deleted. The Helm chart installs this webhook's
+configuration whenever `webhooks.enabled=true`, whether or not
+`manager.maxDiskSize` is set. Without `manager.maxDiskSize` its
+`failurePolicy` is `Ignore`: if the manager cannot be reached, the request is
+admitted and the operator's own check below applies. With
+`manager.maxDiskSize` set it uses `webhooks.validating.failurePolicy`. The
+check cannot be a CRD validation rule, because CRD rules cannot read the
+current time. The operator does not depend on it: the first time it sees a value more
 than five minutes ahead of its clock, it records the value as not applied
 (`RebootNotAppliedFuture`) and sets `status.lastRebootRequestedAt` to it. Such a
 value therefore never fires later, and any request up to it is ignored, so do

@@ -285,22 +285,27 @@ manager's `--max-disk-size`) sets a ceiling **tenants cannot raise**:
   ceiling. The Provider webhook refuses an invalid value; if one is stored
   anyway, nothing is created or grown through that Provider
   (`DiskSizeLimitUnverifiable`) until it is fixed.
-- **Admission:** with `webhooks.enabled=true` and `manager.maxDiskSize` set, the
-  chart also renders the `vvirtualmachine-disksize.kb.io` and
-  `vvmclass-disksize.kb.io` validating webhooks, which refuse a larger
-  `spec.disks[].sizeGiB` or `spec.diskDefaults.size` (or growing one beyond the
-  limit) at `kubectl apply` time. They check the manager's ceiling only, not a
-  Provider's annotation. Without `manager.maxDiskSize` they are not rendered, so
-  VM and VMClass writes gain no admission dependency. The controllers enforce
+- **Admission:** with `webhooks.enabled=true` the chart always renders the
+  VirtualMachine validating webhook `vvirtualmachine.kb.io` (it also checks
+  `spec.rebootRequestedAt`; see [VirtualMachine admission](#virtualmachine-admission)).
+  With `manager.maxDiskSize` set, that webhook also refuses a larger
+  `spec.disks[].sizeGiB` (or growing one beyond the limit) at `kubectl apply`
+  time and uses `webhooks.validating.failurePolicy`; the chart also renders
+  the `vvmclass-disksize.kb.io` webhook, which does the same for
+  `spec.diskDefaults.size`. They check the manager's ceiling only, not a
+  Provider's annotation. Without `manager.maxDiskSize` there is no disk-size
+  check at admission, the VirtualMachine webhook's `failurePolicy` is
+  `Ignore`, and the VMClass webhook is not rendered. The controllers enforce
   the limit whether or not webhooks are on.
 - **Kustomize installs:** `config/webhook/manifests.yaml` is generated from the
-  Go markers and always lists the VM and VMClass disk-size webhooks, with
-  `failurePolicy: Fail`. It is not part of `config/default` (its `[WEBHOOK]`
-  sections are commented out). If you enable it, VM and VMClass writes depend
-  on the webhook being reachable even without a ceiling (the manager serves
-  them whenever webhooks are on, and admits everything without one): remove
-  those two entries, or set their `failurePolicy` to `Ignore`, if you do not
-  use `--max-disk-size`.
+  Go markers. It lists the VirtualMachine webhook with `failurePolicy: Ignore`
+  and the VMClass disk-size webhook with `failurePolicy: Fail`. It is not part
+  of `config/default` (its `[WEBHOOK]` sections are commented out). If you
+  enable it without `--max-disk-size`, VMClass writes depend on the webhook
+  being reachable although it admits everything: remove that entry, or set its
+  `failurePolicy` to `Ignore`. With `--max-disk-size`, set the VirtualMachine
+  entry to `Fail` if you want the limit refused at admission even while the
+  manager is unreachable (the controllers enforce it either way).
 - **Upgrade the provider images with the manager.** The clone and migration
   checks read the source's disk sizes from `GetDiskInfo`'s new `disks` list.
   A provider image from before this release does not fill it, so while a
@@ -516,6 +521,41 @@ Installing the policy needs rights to create `validatingadmissionpolicies` and
 `validatingadmissionpolicybindings`. `helm template` without `--kube-version`
 assumes Helm's built-in Kubernetes version; pass `--kube-version` when you
 render for a cluster older than 1.30.
+
+### VirtualMachine admission
+
+With `webhooks.enabled=true` (and `webhooks.validating.enabled`, its default)
+the chart renders the VirtualMachine validating webhook `vvirtualmachine.kb.io`
+for `CREATE` and `UPDATE` of `virtualmachines`, whether or not
+`manager.maxDiskSize` is set. It:
+
+- refuses a `spec.rebootRequestedAt` set, or changed, to more than five
+  minutes in the future ([`docs/vm-reboot.md`](../../docs/vm-reboot.md#admission));
+- with `manager.maxDiskSize` set, refuses a `spec.disks[].sizeGiB` created
+  above that limit or grown beyond it ([Disk-size limit](#disk-size-limit));
+- warns, without refusing, about `spec.disks` that the VM's Provider type does
+  not attach.
+
+Each check looks only at what an update changes: a VM stored with a value the
+webhook would now refuse keeps accepting label, finalizer and other edits that
+keep that value, and every update of a VM that is being deleted is admitted.
+Deletion and status writes are never sent to the webhook.
+
+`failurePolicy` is `Ignore` without `manager.maxDiskSize`, so VirtualMachine
+writes (including the finalizer removal that completes a deletion) never
+depend on the manager being reachable. That is safe because the operator
+applies the same checks itself: it does not act on a reboot request too far in
+the future, and it checks the disk-size limit before creating or growing a
+disk. With `manager.maxDiskSize` set, the webhook uses
+`webhooks.validating.failurePolicy` (`Fail` by default), as before. Its
+timeout is 5 seconds.
+
+The other always-on VirtualMachine checks are CRD validation rules, which
+need no webhook: `spec.providerRef` cannot change once the VM is bound,
+`spec.classRef` and `spec.resources` cannot change while a clustered create is
+pending, and `spec.importedDisk.diskID` may be empty only while a VMMigration
+imports the disk. See also the
+[reserved-keys policy](#reserved-keys-admission-policy).
 
 ### Transport TLS floor
 

@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 10:00] - VirtualMachine admission checks no longer depend on the maximum disk size
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `charts/virtrigaud/templates/webhooks.yaml`: With `webhooks.enabled=true`, the VirtualMachine validating webhook is rendered whether or not `manager.maxDiskSize` is set, for `CREATE` and `UPDATE` of `virtualmachines` only. Before, it was rendered only with `manager.maxDiskSize`, so on a default install its `spec.rebootRequestedAt` check never ran at admission. Without `manager.maxDiskSize` its `failurePolicy` is `Ignore` (timeout 5 s), so VirtualMachine writes never depend on the manager being reachable. The operator applies the same checks itself. With `manager.maxDiskSize` set, the webhook uses `webhooks.validating.failurePolicy`, as before. The VMClass disk-size webhook is still rendered only with `manager.maxDiskSize`, because the disk-size limit is its only check.
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_webhook.go`, `disk_size_webhook.go`: The VirtualMachine webhook is `vvirtualmachine.kb.io` (it was `vvirtualmachine-disksize.kb.io`; the path is unchanged), implemented by `VirtualMachineValidator`. It always refuses a reboot request set, or changed, to more than five minutes in the future. It applies the disk-size limit only when `--max-disk-size` is set, and with no limit it admits disks of any size, as before. It still warns about `spec.disks` a Provider type does not attach. An update is checked only on the values it changes, and every update of a VirtualMachine that is being deleted is admitted, so finalizer removal and deletion are never blocked. `VirtualMachineDiskSizeValidator` and `SetupDiskSizeWebhooksWithManager` remain as deprecated aliases of `VirtualMachineValidator` and `SetupVirtualMachineWebhooksWithManager`.
+- `config/webhook/manifests.yaml`: Regenerated. The VirtualMachine webhook is `vvirtualmachine.kb.io` with `failurePolicy: Ignore` and `timeoutSeconds: 5`.
+- `cmd/manager/main.go`: Registers the webhooks through `SetupVirtualMachineWebhooksWithManager`. Serving is unchanged: the webhooks are served whenever `--webhook-cert-path` is set.
+- `hack/verify-max-disk-size-render.sh`: Renders the chart with the defaults, with `webhooks.validating.enabled=false` and with `manager.maxDiskSize` set, and checks which webhooks are rendered and their failure policies.
+- `charts/virtrigaud/README.md`, `charts/virtrigaud/values.yaml`, `docs/admission-policy.md`, `docs/vm-reboot.md`, `docs/reconfigure-results.md`, `docs/clustered-provider-inventory.md`: Document every VirtualMachine admission check: the reserved-keys policy, the CRD validation rules and the webhook. The docs also say which checks are always on, why the webhook's checks cannot be CRD validation rules (they need the current time, the manager's configuration or the VM's Provider), and the failure policy.
+
+### Why
+The VirtualMachine webhook holds both a correctness check (the reboot-request future skew) and an optional policy limit (the disk size). It was rendered only when the limit was set, so on a default install with webhooks enabled the correctness check never ran at admission.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+No existing valid configuration is newly rejected. Without `manager.maxDiskSize`, the only new refusal is a reboot request set, or changed, to more than five minutes in the future, which the operator already refused to act on. Stored objects are checked only on changed values, and the failure policy is `Ignore`. With `manager.maxDiskSize` set, the checks and failure policy are unchanged; the timeout is now 5 s (it was the API server default of 10 s), and an update of a VirtualMachine being deleted is now admitted. A default install with webhooks enabled now also shows the existing warning for `spec.disks` a Provider type does not attach. An existing ValidatingWebhookConfiguration that names `vvirtualmachine-disksize.kb.io` is replaced by `helm upgrade`.
+
 ## [2026-12-14 12:00] - VMM output survives agent restarts; per-VM scans; bounded, rate-limited output drains (development builds only)
 **Author:** @wrkode (William Rizzo)
 
