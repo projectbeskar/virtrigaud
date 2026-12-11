@@ -31,7 +31,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
-	"github.com/projectbeskar/virtrigaud/internal/agent/executor/fakestorage"
+	chexec "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
@@ -57,15 +57,42 @@ const (
 	storageMaintEvery = time.Hour
 )
 
-// agentStorage is the local storage of a development agent that runs the
-// fakestorage executor: the pools, the image cache and the disk bindings,
+// storageExecutor is an executor that runs on the agent's local storage (the
+// fakestorage and cloudhypervisor executors): the agent attaches its
+// bindings and its store to it before the operation store's recovery.
+type storageExecutor interface {
+	config.Executor
+	AttachStorage(m *binding.Manager, j *journal.Store) error
+}
+
+// vmmExecutor is a storage executor whose VMs are real processes started
+// through the host helpers (the cloudhypervisor executor): it needs their
+// VMM implementation, and its bindings the real fence.
+type vmmExecutor interface {
+	AttachVMM(v chexec.VMM) error
+}
+
+// maintainer is an executor with a background maintenance loop (the
+// cloudhypervisor executor's serial output trim), run until the storage
+// closes.
+type maintainer interface {
+	RunMaintenance(ctx context.Context)
+}
+
+// newCHVMM returns the cloudhypervisor executor's VMM implementation over
+// the host helpers. None is wired yet: the agent refuses to start that
+// executor rather than run it without one.
+var newCHVMM = func(*hostHelpers) (chexec.VMM, error) { return nil, chexec.ErrNoVMM }
+
+// agentStorage is the local storage of a development agent that runs a
+// storage executor: the pools, the image cache and the disk bindings,
 // started in the recovery order (after continuity, before the operation
 // store's recovery), with the pool administration socket, the maintenance
 // loop and the storage compaction. Nil (any other executor) does nothing.
 type agentStorage struct {
 	d     *daemon
 	sc    *config.StorageConfig
-	exec  *fakestorage.Executor
+	exec  storageExecutor
 	fence vmmfence.Fence
 	// helpers are the identified host helpers (--dev-host-helper=storage),
 	// nil otherwise.
@@ -79,7 +106,9 @@ type agentStorage struct {
 	stop      context.CancelFunc
 	adminDone chan struct{}
 	maintDone chan struct{}
-	admin     *pool.AdminServer
+	// execDone ends with the executor's maintenance loop (nil: none).
+	execDone chan struct{}
+	admin    *pool.AdminServer
 
 	// reporter keeps the storage report's snapshot, set once the storage
 	// is started and cleared when it is closed.
@@ -87,10 +116,10 @@ type agentStorage struct {
 	reportDone chan struct{}
 }
 
-// newStorage returns the agent's storage when its executor is fakestorage,
-// nil otherwise.
+// newStorage returns the agent's storage when its executor is a storage
+// executor, nil otherwise.
 func (d *daemon) newStorage(helpers *hostHelpers) (*agentStorage, error) {
-	exec, ok := d.o.Executor.(*fakestorage.Executor)
+	exec, ok := d.o.Executor.(storageExecutor)
 	if !ok {
 		return nil, nil
 	}
@@ -98,11 +127,49 @@ func (d *daemon) newStorage(helpers *hostHelpers) (*agentStorage, error) {
 	if err != nil {
 		return nil, err
 	}
-	fence, err := vmmfence.NewDev(fakestorage.Name)
+	fence, err := storageFence(d.o.Config.Executor, exec, helpers)
 	if err != nil {
 		return nil, err
 	}
 	return &agentStorage{d: d, sc: sc, exec: exec, fence: fence, helpers: helpers}, nil
+}
+
+// storageFence returns the fence of the bindings of executor name: the
+// development fence for an executor of fake VMs (it serves only the
+// fakestorage executor), and for an executor of real VMMs the real fence
+// over the host helpers' VM scope, once its VMM implementation is attached.
+// It refuses an executor of real VMMs without the host helpers or without a
+// VMM implementation: such an executor never runs on a fence that cannot
+// see its VMMs, nor without its VMMs.
+func storageFence(name string, exec storageExecutor, helpers *hostHelpers) (vmmfence.Fence, error) {
+	vx, real := exec.(vmmExecutor)
+	if !real {
+		return vmmfence.NewDev(name)
+	}
+	if helpers == nil || helpers.vmm == nil {
+		return nil, fmt.Errorf("the %s executor needs the host helpers (--%s=%s)", name, config.FlagDevHostHelper, config.HostHelperStorage)
+	}
+	v, err := newCHVMM(helpers)
+	if err != nil {
+		return nil, fmt.Errorf("the %s executor's VMM: %w", name, err)
+	}
+	if err := vx.AttachVMM(v); err != nil {
+		return nil, fmt.Errorf("the %s executor's VMM: %w", name, err)
+	}
+	return vmmfence.NewScope(vmmfence.ScopeOptions{VMM: helpers.vmm, Source: watcherSource{h: helpers}})
+}
+
+// watcherSource is the VM scope watcher's verified scope, read when the
+// fence asks: the watcher starts with the storage, after the fence is
+// built. Before it exists, no scope is verified.
+type watcherSource struct{ h *hostHelpers }
+
+// VerifiedScope implements vmmfence.ScopeSource.
+func (w watcherSource) VerifiedScope() (uint64, bool) {
+	if w.h == nil || w.h.watcher == nil {
+		return 0, false
+	}
+	return w.h.watcher.VerifiedScope()
 }
 
 // journalOptions adds the storage buckets and schema to the store's options.
@@ -262,7 +329,9 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		}}); err != nil {
 		return fmt.Errorf("open the disk bindings: %w", err)
 	}
-	s.exec.Attach(s.bindings, j)
+	if err := s.exec.AttachStorage(s.bindings, j); err != nil {
+		return fmt.Errorf("attach the storage to the executor: %w", err)
+	}
 	pm.SetGrowResumer(s.bindings.ResumeGrow)
 	for _, ps := range pm.Status() {
 		if ps.Reason != pool.ReasonRecovering {
@@ -304,6 +373,13 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		defer close(s.maintDone)
 		s.maintain(sctx)
 	}()
+	if m, ok := s.exec.(maintainer); ok {
+		s.execDone = make(chan struct{})
+		go func() {
+			defer close(s.execDone)
+			m.RunMaintenance(sctx)
+		}()
+	}
 	return nil
 }
 
@@ -585,7 +661,7 @@ func (s *agentStorage) close(ctx context.Context) {
 	if s.admin != nil {
 		_ = s.admin.Close()
 	}
-	for _, ch := range []chan struct{}{s.adminDone, s.maintDone, s.reportDone} {
+	for _, ch := range []chan struct{}{s.adminDone, s.maintDone, s.reportDone, s.execDone} {
 		if ch == nil {
 			continue
 		}
