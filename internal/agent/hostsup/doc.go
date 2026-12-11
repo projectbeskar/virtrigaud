@@ -144,11 +144,12 @@ limitations under the License.
 // In this order (the workload sees them as 1, 2, 3 and 4; the firmware,
 // which the launcher opens and verifies itself, is 5):
 //
-//	serial console     the agent's serial file or a pipe, write-only (the
-//	                   serial port in Tty mode writes to standard output);
-//	                   a pipe must be kept drained or the vCPU that writes
-//	                   the port stalls
-//	VMM log            the agent's file or a pipe, write-only
+//	serial console     a pipe's write end (O_WRONLY) the agent drains into
+//	                   its bounded serial file (the serial port in Tty mode
+//	                   writes to standard output); never a file, which the
+//	                   helper refuses: an undrained pipe stalls or fails the
+//	                   writer instead of filling a file system
+//	VMM log            another pipe's write end, drained by the agent
 //	API socket         the agent's bound, listening AF_UNIX stream socket
 //	binding directory  the VM's binding directory, O_RDONLY|O_DIRECTORY, on
 //	                   a pool, one search-only ACL entry for <uid>

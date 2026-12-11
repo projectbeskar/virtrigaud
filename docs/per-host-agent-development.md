@@ -2588,14 +2588,17 @@ whose API does not answer is unknown: nothing is decided from it.
 file named by the uid, linked into place, so two VMs never hold the same
 uid. `forget` releases it.
 
-**Serial output.** The VMM writes the guest's serial output to
-`<runtimeDir>/<vm-uid>/serial.log` (mode 0600, owned by the agent, opened
-without following a symbolic link). Once a second, every byte older than
-the newest `serialMaxBytes` is deallocated, so the space the file holds
-stays bounded whatever the guest writes. The tail is available to the agent
+**Serial output.** The VMM writes the guest's serial output to a pipe
+(its standard output; the helper refuses a file there) that the agent drains
+into `<runtimeDir>/<vm-uid>/serial.log` (mode 0600, owned by the agent, opened
+without following a symbolic link). The VMM never holds the file. Once a
+second, every byte older than the newest `serialMaxBytes` is deallocated, so
+the space the file holds stays bounded whatever the guest writes; while no
+agent drains the pipe (the agent is down), the VMM's serial writes block or
+fail and nothing grows. The tail is available to the agent
 for debugging and evidence; it is never put into a Kubernetes status. The
-VMM's own log (its standard error) goes to `<runtimeDir>/<vm-uid>/vmm.log`,
-opened and bounded the same way.
+VMM's own log (its standard error) is another pipe the agent drains into
+`<runtimeDir>/<vm-uid>/vmm.log`, opened and bounded the same way.
 
 **Files.** The VM records and uid claims live in
 `<state-dir>/cloudhypervisor-executor/`; the store's executor check refuses
@@ -2623,10 +2626,9 @@ even after the step's deadline, bounded by 10 s.
 - A VM found running after an agent restart is taken as booted: there is no
   durable record that a boot was still waiting for its lock confirmation
   (closing that needs re-probing the VMM's locks, or a kill and relaunch).
-- The serial output file is shared with the VMM on the runtime file system
-  (tmpfs); its bound is enforced by the agent's periodic trim, not by the
-  file system (an agent-drained pipe or a size-limited file system would
-  close that).
+- The serial pipe's read end lives in the agent: after an agent restart a
+  running VMM's serial output is no longer captured (its writes fail) until
+  the VM's next start.
 - A host shutdown does not stop guests gracefully yet: the shutdown command
   has no VMM implementation attached.
 - uid claims whose VM record is gone are not collected.
@@ -4189,9 +4191,9 @@ gets `--uid` and `--gid` set to the VM uid and `--sgid` set to `kvmGID`; the
 helper checks that the ready record names that group and the profile's
 asset, and that every thread of the running VMM shows exactly that one
 supplementary group. A VMM must be sampled running: one that exited before
-the sample is `READINESS_FAILED`. The standard output and error may be the
-agent's write-only files as well as pipes (the serial console is a file);
-the binding directory must be on a configured pool and carry exactly one
+the sample is `READINESS_FAILED`. The standard output and error are pipes the
+agent drains, never files (a VMM could fill a file system through a file, or
+clear its `O_APPEND`); the binding directory must be on a configured pool and carry exactly one
 named-user access ACL entry, for the VM uid, granting search only; the API
 socket descriptor must be a listening `AF_UNIX` stream socket. The answer
 carries the pid, the start time, the VM uid and a pidfd. There is no `WAIT`:
@@ -4275,9 +4277,9 @@ host installs them, root-owned, at
 `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/54.0/cloud-hypervisor` and
 `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd`.
 
-**Descriptors.** 0 `/dev/null`, 1 the serial console (the agent's serial
-file or a pipe, write-only: the serial port in Tty mode writes to standard
-output), 2 the VMM's log (a file or pipe, write-only), 3 the API socket (the
+**Descriptors.** 0 `/dev/null`, 1 the serial console (a pipe the agent
+drains, write-only: the serial port in Tty mode writes to standard output),
+2 the VMM's log (another drained pipe), 3 the API socket (the
 agent's `AF_UNIX` stream socket, already bound in its own directory and
 listening; the VMM serves it as is, and the filter denies `bind` and leaves
 `listen` unlisted, so no second `listen()` can reset the socket's peer

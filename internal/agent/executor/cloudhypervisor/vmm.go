@@ -80,15 +80,16 @@ type VMSpawn struct {
 	RootDisk, Seed string
 	// DataDisks are the data disks (read-write), in order.
 	DataDisks []string
-	// Serial is the file the VMM writes the guest's serial output to: the
-	// process's standard output (the agent configures serial mode "Tty").
-	// The agent owns the file and bounds its size; the implementation
-	// passes the descriptor and must not keep it open after Spawn.
+	// Serial is the write end of a pipe the agent drains into its bounded
+	// serial file: the VMM's standard output, where the guest's serial port
+	// goes (serial mode "Tty"). Never a file: a VMM must not be able to fill
+	// a file system. The implementation passes the descriptor and must not
+	// keep it open after Spawn.
 	Serial *os.File
-	// Log is the file the VMM writes its own log to: the process's
-	// standard error. The agent owns the file (in the VM's runtime
-	// directory, mode 0600); the implementation passes the descriptor and
-	// must not keep it open after Spawn.
+	// Log is the write end of another pipe the agent drains into its
+	// bounded VMM log file: the process's standard error. Never a file,
+	// like Serial. The implementation passes the descriptor and must not
+	// keep it open after Spawn.
 	Log *os.File
 }
 

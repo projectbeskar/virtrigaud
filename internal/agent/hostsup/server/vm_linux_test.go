@@ -416,9 +416,11 @@ func TestVMSpawnBindsUID(t *testing.T) {
 	}
 }
 
-// TestVMSpawnSerialFile: a VMM's serial console and log may be the agent's
-// write-only files, never read-write ones; a helper workload's stay pipes.
-func TestVMSpawnSerialFile(t *testing.T) {
+// TestVMSpawnSerialPipe: a VMM's serial console and log are pipes the agent
+// drains: its standard input is /dev/null and its standard output the
+// agent's pipe itself; a regular file (append-only or not) is refused, so
+// no VMM output can fill a file system.
+func TestVMSpawnSerialPipe(t *testing.T) {
 	file := func(h *spawnHarness, flags int) int {
 		fd, err := unix.Open(filepath.Join(h.t.TempDir(), "serial.log"), flags|unix.O_CREAT|unix.O_CLOEXEC, 0o600)
 		if err != nil {
@@ -431,12 +433,9 @@ func TestVMSpawnSerialFile(t *testing.T) {
 	uid := h.mustCreateVM("vm-a")
 	h.aclDirFor(uid)
 	fds := h.vmFDs()
-	fds[0], fds[1] = file(h, unix.O_WRONLY|unix.O_APPEND), file(h, unix.O_WRONLY)
 	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
-	expectSpawn(t, "serial file", o, pb.Status_OK, "")
+	expectSpawn(t, "serial pipe", o, pb.Status_OK, "")
 	_ = unix.Close(o.pidfd)
-	// The launcher's (and so the VMM's) standard input is /dev/null and its
-	// standard output the agent's serial file itself.
 	in, out := h.l.stdin, h.l.stdout
 	var serial, null unix.Stat_t
 	if err := unix.Stat("/dev/null", &null); err != nil {
@@ -448,23 +447,25 @@ func TestVMSpawnSerialFile(t *testing.T) {
 	if err := unix.Fstat(fds[0], &serial); err != nil {
 		t.Fatal(err)
 	}
-	if out.Ino != serial.Ino || out.Dev != serial.Dev {
-		t.Fatal("standard output is not the agent's serial file")
+	if out.Ino != serial.Ino || out.Dev != serial.Dev || out.Mode&unix.S_IFMT != unix.S_IFIFO {
+		t.Fatal("standard output is not the agent's serial pipe")
 	}
-	h2, _ := newVMHarness(t, nil, nil)
-	uid = h2.mustCreateVM("vm-a")
-	h2.aclDirFor(uid)
-	fds = h2.vmFDs()
-	fds[0] = file(h2, unix.O_RDWR)
-	expectSpawn(t, "read-write serial file", h2.b.spawn(context.Background(), h2.gen, nil, vmReq("vm-a", uid, len(fds)), fds),
-		pb.Status_BAD_REQUEST, role.ReasonFDMap)
-	h3 := newSpawnHarness(t, nil)
-	op := testOpID(4)
-	info := h3.reserve(op)
-	hf := h3.spawnFDs()
-	hf[0] = file(h3, unix.O_WRONLY)
-	expectSpawn(t, "helper workload with a file", h3.b.spawn(context.Background(), h3.gen, op, spawnReq(op, info.GetReservationId(), len(hf)), hf),
-		pb.Status_BAD_REQUEST, role.ReasonFDMap)
+	for name, flags := range map[string][2]int{
+		"append-only serial file": {0, unix.O_WRONLY | unix.O_APPEND},
+		"serial file":             {0, unix.O_WRONLY},
+		"log file":                {1, unix.O_WRONLY},
+	} {
+		h2, _ := newVMHarness(t, nil, nil)
+		uid := h2.mustCreateVM("vm-a")
+		h2.aclDirFor(uid)
+		fds := h2.vmFDs()
+		fds[flags[0]] = file(h2, flags[1])
+		expectSpawn(t, name, h2.b.spawn(context.Background(), h2.gen, nil, vmReq("vm-a", uid, len(fds)), fds),
+			pb.Status_BAD_REQUEST, role.ReasonFDMap)
+		if h2.l.starts() != 0 {
+			t.Fatalf("%s: started", name)
+		}
+	}
 }
 
 // TestVMSpawnOneVMMPerVM: a second SPAWN of a running VM is refused, by its

@@ -28,10 +28,10 @@ package profile
 // Descriptors, as the workload sees them:
 //
 //	0  /dev/null
-//	1  the serial console's output: a write-only regular file or pipe of
-//	   the agent's (the VM's serial port in Tty mode writes to standard
-//	   output)
-//	2  the VMM's log: a write-only regular file or pipe of the agent's
+//	1  the serial console's output: the write end of a pipe the agent
+//	   drains (the VM's serial port in Tty mode writes to standard output;
+//	   the helper refuses a file)
+//	2  the VMM's log: the write end of another pipe the agent drains
 //	3  the API socket: a listening AF_UNIX stream socket the agent made and
 //	   bound in its own directory; the VMM accepts on it and never creates,
 //	   binds or removes a socket path, so the agent's own uid reaches it

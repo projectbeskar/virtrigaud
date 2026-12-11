@@ -132,12 +132,12 @@ func bindingDir(s chexec.VMSpawn) (string, error) {
 	return dir, nil
 }
 
-// Spawn implements chexec.VMM: SPAWN kind VM, with the serial file as
-// standard output, the VMM log as standard error, the API listener and the
+// Spawn implements chexec.VMM: SPAWN kind VM, with the serial pipe as
+// standard output, the VMM log pipe as standard error, the API listener and the
 // binding directory (O_RDONLY|O_DIRECTORY). It keeps no descriptor.
 func (v *chVMM) Spawn(ctx context.Context, s chexec.VMSpawn) (chexec.Process, error) {
 	if s.Serial == nil || s.Log == nil || s.APIListener == nil {
-		return chexec.Process{}, errors.New("cloudhypervisor VMM: a spawn needs the serial file, the log file and the API listener")
+		return chexec.Process{}, errors.New("cloudhypervisor VMM: a spawn needs the serial pipe, the log pipe and the API listener")
 	}
 	if s.Firmware != profile.CloudHypervisorFirmwarePath && !guard.Off(guard.CHFirmwareProfilePath) {
 		return chexec.Process{}, fmt.Errorf("cloudhypervisor VMM: the firmware %q is not the launcher profile's", s.Firmware)

@@ -321,10 +321,12 @@ func TestCreateAndDelete(t *testing.T) {
 	assert.Equal(t, ch.DiskConfig{Path: sp.RootDisk, ImageType: ch.ImageTypeRaw, ID: "root"}, cfg.Disks[0])
 	assert.Equal(t, ch.DiskConfig{Path: sp.Seed, ReadOnly: true, ImageType: ch.ImageTypeRaw, ID: "seed"}, cfg.Disks[1])
 
-	// The serial output reached the agent's file, mode 0600.
-	tail, err := x.exec.SerialTail(vm, 1<<10)
-	require.NoError(t, err)
-	assert.Contains(t, string(tail), "booting "+vm)
+	// The serial output reached the agent's file, mode 0600, through the
+	// pipe the agent drains.
+	require.Eventually(t, func() bool {
+		tail, err := x.exec.SerialTail(vm, 1<<10)
+		return err == nil && strings.Contains(string(tail), "booting "+vm)
+	}, 5*time.Second, 5*time.Millisecond)
 	fi, err := os.Stat(filepath.Join(x.opts.RuntimeDir, vm, ch.SerialFileName))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())

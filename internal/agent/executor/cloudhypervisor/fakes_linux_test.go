@@ -118,7 +118,13 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 		return ch.Process{}, errors.New("fake: the leaf is populated")
 	}
 	if s.Serial == nil || s.Log == nil {
-		return ch.Process{}, errors.New("fake: no serial or log file")
+		return ch.Process{}, errors.New("fake: no serial or log pipe")
+	}
+	// Like the helper: the serial output and the log must be pipes, never files.
+	for _, f := range []*os.File{s.Serial, s.Log} {
+		if fi, err := f.Stat(); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+			return ch.Process{}, errors.New("fake: the serial output or the log is not a pipe")
+		}
 	}
 	serial, err := dupFile(s.Serial)
 	if err != nil {

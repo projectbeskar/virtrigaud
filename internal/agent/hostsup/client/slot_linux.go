@@ -64,8 +64,8 @@ type SpawnRequest struct {
 	Op []byte
 	// VM, when set, starts the VMM of the VM leaf of that name
 	// (pb.LeafKind_LEAF_KIND_VM): no ReservationID and no Limits. Files are
-	// the API listener and the binding directory; Stdout may be the serial
-	// file (see the hostsup package documentation).
+	// the API listener and the binding directory; Stdout is the serial
+	// pipe the agent drains (see the hostsup package documentation).
 	VM string
 	// VMUID is the uid the agent claims for the VM (VM only): the helper
 	// binds it to the leaf, or checks the leaf's binding is the same.

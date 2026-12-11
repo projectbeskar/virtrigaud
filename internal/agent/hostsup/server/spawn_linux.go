@@ -700,15 +700,13 @@ func (v *vmmBackend) checkFDs(fds []int, p *profile.Profile, uid uint32) *spawnO
 		o := spawnFail(s, reason, err)
 		return &o
 	}
+	// Standard output and error are pipes the agent drains, for every
+	// workload, a VMM's serial console and log included: a regular file
+	// would let the workload fill a file system (it may also clear
+	// O_APPEND on it), whereas a pipe nobody drains only blocks or fails
+	// the writer.
 	for i, fd := range fds[:stdioFDs] {
 		err := fdShape(fd, profile.FDPipe, profile.AccessWrite)
-		if err != nil && p.UIDSource == profile.UIDVM {
-			// A VMM's serial console and log may be the agent's files:
-			// written through the descriptor only, never reopened.
-			if ferr := fdShape(fd, profile.FDRegular, profile.AccessWrite); ferr == nil {
-				err = nil
-			}
-		}
 		if err != nil {
 			return fail(pb.Status_BAD_REQUEST, role.ReasonFDMap, fmt.Errorf("standard stream %d: %w", i+1, err))
 		}

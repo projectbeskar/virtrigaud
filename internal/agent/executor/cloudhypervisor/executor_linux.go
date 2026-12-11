@@ -699,13 +699,13 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = api.Close() }()
-	serial, err := openSerial(dir)
+	serial, err := startSerial(dir)
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	defer func() { _ = serial.Close() }()
-	vlog, err := openLog(dir)
+	vlog, err := startLog(dir)
 	if err != nil {
 		h.Abort()
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
