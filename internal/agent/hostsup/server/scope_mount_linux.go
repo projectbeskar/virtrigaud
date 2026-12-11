@@ -71,24 +71,50 @@ const (
 )
 
 // MountInfoChecker checks mounts against the mount table.
+//
+// The scope role holds no effective capability, and a registered pool's
+// mount root is the agent's, mode 0711: the role may search it but not read
+// it. So the mount point is opened as a path descriptor (O_PATH, which needs
+// search permission only), and pinned through that descriptor: its device
+// is the mount's, and statx reports it as the root of a mount whose id is
+// the mount table's. The UUID is then proved through a readable descriptor
+// of the same inode when the role may open one (package fsident's whole
+// chain); when it may not (EACCES), through the path descriptor alone,
+// whose only route is fstatfs (ext4's UUID-derived f_fsid). A file system
+// whose UUID no such route can read is refused, never assumed.
 type MountInfoChecker struct {
 	// MountInfo is the mount table (default /proc/self/mountinfo).
 	MountInfo string
-	// Open opens a mount point as a directory, following no symbolic link
-	// (default unix.Open with O_RDONLY|O_DIRECTORY|O_NOFOLLOW).
+	// Open opens a mount point as a path descriptor of a directory,
+	// following no symbolic link (default unix.Open with
+	// O_PATH|O_DIRECTORY|O_NOFOLLOW).
 	Open func(path string) (int, error)
 	// Fstat stats an open descriptor (default unix.Fstat).
 	Fstat func(fd int, st *unix.Stat_t) error
-	// Identity proves that the file system of the open descriptor fd, of
-	// the mount table type fsType, carries the UUID want (default: package
-	// fsident's chain on that descriptor).
+	// Statx reports whether the descriptor fd is the root of a mount, and
+	// that mount's id (default unix.Statx with AT_EMPTY_PATH and
+	// STATX_MNT_ID).
+	Statx func(fd int) (mountRoot bool, mountID uint64, err error)
+	// Reopen opens the directory of the path descriptor fd for reading
+	// (default openat(fd, ".", O_RDONLY|O_DIRECTORY)); EACCES means the
+	// role may not read it.
+	Reopen func(fd int) (int, error)
+	// Identity proves that the file system of the readable descriptor fd,
+	// of the mount table type fsType, carries the UUID want (default:
+	// package fsident's chain on that descriptor).
 	Identity func(fd int, fsType, want string) error
-	// Close closes a descriptor Open returned (default unix.Close).
+	// PathIdentity proves the same through the path descriptor fd alone
+	// (default: package fsident's fstatfs route).
+	PathIdentity func(fd int, fsType, want string) error
+	// Close closes a descriptor Open or Reopen returned (default
+	// unix.Close).
 	Close func(fd int) error
 }
 
 // mountEntry is one line of the mount table.
 type mountEntry struct {
+	// id is the mount id (the table's first field).
+	id           uint64
 	major, minor uint32
 	// root is the directory of the file system mounted here ("/" for a
 	// mount of the whole file system; a bind mount of a subdirectory names
@@ -110,14 +136,25 @@ func (c MountInfoChecker) Check(specs []MountSpec) error {
 	}
 	if c.Open == nil {
 		c.Open = func(path string) (int, error) {
-			return unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+			return unix.Open(path, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 		}
 	}
 	if c.Fstat == nil {
 		c.Fstat = unix.Fstat
 	}
+	if c.Statx == nil {
+		c.Statx = statxMount
+	}
+	if c.Reopen == nil {
+		c.Reopen = func(fd int) (int, error) {
+			return unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		}
+	}
 	if c.Identity == nil {
 		c.Identity = hostIdentity
+	}
+	if c.PathIdentity == nil {
+		c.PathIdentity = hostPathIdentity
 	}
 	if c.Close == nil {
 		c.Close = unix.Close
@@ -136,9 +173,9 @@ func (c MountInfoChecker) Check(specs []MountSpec) error {
 
 // check checks one spec: the topmost mount at the path is a mount of a whole
 // file system (its root "/"), not an automount point; the path is opened
-// once, and that descriptor is on the mount's device and is the one whose
-// file system's UUID is proved, so a remount in between cannot answer for
-// the checked mount.
+// once, as a path descriptor, which is on the mount's device and is the root
+// of the mount the table names (statx), and the UUID is proved on that same
+// inode, so a remount in between cannot answer for the checked mount.
 func (c MountInfoChecker) check(entries []mountEntry, s MountSpec) error {
 	var top *mountEntry
 	for i := range entries {
@@ -167,15 +204,62 @@ func (c MountInfoChecker) check(entries []mountEntry, s MountSpec) error {
 	if unix.Major(st.Dev) != top.major || unix.Minor(st.Dev) != top.minor {
 		return fmt.Errorf("the path is on device %d:%d, not the mount's %d:%d", unix.Major(st.Dev), unix.Minor(st.Dev), top.major, top.minor)
 	}
+	root, id, err := c.Statx(fd)
+	if err != nil {
+		return fmt.Errorf("statx: %w", err)
+	}
+	if (!root || id != top.id) && !guard.Off(guard.ScopeMountRootPinned) {
+		return fmt.Errorf("the path is not the root of mount %d (mount root %v, mount %d)", top.id, root, id)
+	}
 	if s.FSUUID == "" {
 		return nil
 	}
-	return c.Identity(fd, top.fsType, s.FSUUID)
+	rfd, err := c.Reopen(fd)
+	if errors.Is(err, unix.EACCES) {
+		// The role may search the mount root but not read it (a
+		// registered pool's root is the agent's, mode 0711).
+		return c.PathIdentity(fd, top.fsType, s.FSUUID)
+	}
+	if err != nil {
+		return fmt.Errorf("open for reading: %w", err)
+	}
+	defer func() { _ = c.Close(rfd) }()
+	var rst unix.Stat_t
+	if err := c.Fstat(rfd, &rst); err != nil {
+		return fmt.Errorf("stat: %w", err)
+	}
+	if (rst.Dev != st.Dev || rst.Ino != st.Ino) && !guard.Off(guard.ScopeMountRootPinned) {
+		return errors.New("the readable descriptor is not the checked mount root")
+	}
+	return c.Identity(rfd, top.fsType, s.FSUUID)
+}
+
+// statxMount reports whether the path descriptor fd is the root of a mount,
+// and the id of its mount.
+func statxMount(fd int) (bool, uint64, error) {
+	var stx unix.Statx_t
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &stx); err != nil {
+		return false, 0, err
+	}
+	if stx.Mask&unix.STATX_MNT_ID == 0 || stx.Attributes_mask&unix.STATX_ATTR_MOUNT_ROOT == 0 {
+		return false, 0, errors.New("the kernel reports no mount id or mount root attribute")
+	}
+	return stx.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0, stx.Mnt_id, nil
 }
 
 // hostIdentity proves a mount's UUID on the open descriptor's file system.
 func hostIdentity(fd int, fsType, want string) error {
 	if _, err := fsident.Verify(fd, fsType, want, fsident.HostOps()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// hostPathIdentity proves a mount's UUID through a path descriptor: an
+// ioctl needs a readable descriptor, so fstatfs is the only route (ext4's
+// UUID-derived f_fsid); any other file system is unsupported.
+func hostPathIdentity(fd int, fsType, want string) error {
+	if _, err := fsident.Verify(fd, fsType, want, fsident.PathOps()); err != nil {
 		return err
 	}
 	return nil
@@ -223,6 +307,10 @@ func parseMountLine(line string) (mountEntry, error) {
 	if len(f) < 7 || sep < 0 || sep+1 >= len(f) {
 		return mountEntry{}, fmt.Errorf("malformed mount table line %q", line)
 	}
+	mid, err := strconv.ParseUint(f[0], 10, 64)
+	if err != nil {
+		return mountEntry{}, fmt.Errorf("malformed mount id %q", f[0])
+	}
 	maj, min, ok := strings.Cut(f[2], ":")
 	if !ok {
 		return mountEntry{}, fmt.Errorf("malformed device %q", f[2])
@@ -232,7 +320,7 @@ func parseMountLine(line string) (mountEntry, error) {
 	if err1 != nil || err2 != nil {
 		return mountEntry{}, fmt.Errorf("malformed device %q", f[2])
 	}
-	e := mountEntry{major: uint32(ma), minor: uint32(mi), root: unescapeMount(f[3]), point: unescapeMount(f[4]), fsType: f[sep+1]}
+	e := mountEntry{id: mid, major: uint32(ma), minor: uint32(mi), root: unescapeMount(f[3]), point: unescapeMount(f[4]), fsType: f[sep+1]}
 	if sep+3 < len(f) {
 		e.superOpts = f[sep+3]
 	}

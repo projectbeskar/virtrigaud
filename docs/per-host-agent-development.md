@@ -3476,14 +3476,24 @@ scope, `vrtg-vms.scope`, in the static slice `vrtg.slice`:
 3. The agent's state mount and every configured pool must be mounted: the
    topmost mount at the configured path, a mount of a whole file system (the
    mount table's root field `/`, so not a bind mount of a subdirectory), not
-   an automount point; the path is opened once, that descriptor must be on
-   the mount's device, and the same descriptor carries the configured
-   filesystem UUID, proved on the mounted file system itself
-   (`internal/agent/hostsup/fsident`):
+   an automount point; the path is opened once, as a path descriptor
+   (`O_PATH|O_DIRECTORY|O_NOFOLLOW`, which needs search permission only: the
+   role holds no effective capability, and a registered pool's root is the
+   agent's, mode `0711`), that descriptor must be on the mount's device and,
+   by `statx`, the root of the mount the table names (its mount id), and the
+   same inode carries the configured filesystem UUID, proved on the mounted
+   file system itself (`internal/agent/hostsup/fsident`). Where the role may
+   read the root (a pool not registered yet, the state mount), a descriptor
+   reopened for reading, checked to be the same inode, takes the whole chain:
    `FS_IOC_GETFSUUID`, else on XFS the file system geometry's UUID, else on
-   ext4 the `f_fsid` ext4 derives from its UUID; any other file system, or
-   one these routes cannot read, is refused. Never a userspace cache such as
-   udev's database. Otherwise `UNSUPPORTED_HOST` (`mount`). A btrfs subvolume
+   ext4 the `f_fsid` ext4 derives from its UUID. Where it may not (`EACCES`:
+   a registered pool), the path descriptor alone can only take `fstatfs`, so
+   an ext4 pool is proved by its `f_fsid` and **an XFS pool is refused**:
+   its UUID is readable only by an ioctl, which needs a readable descriptor,
+   and XFS derives its `f_fsid` from the device, not the UUID. Any other file
+   system, or one these routes cannot read, is refused. Never a userspace
+   cache such as udev's database. Otherwise `UNSUPPORTED_HOST` (`mount`).
+   Guard: `scope-mount-root-pinned`. A btrfs subvolume
    is refused too: its device number differs from the mount's. After a
    failed creation, the `scope` role answers the same failure again, without
    a new attempt, for 5 s, whatever the agent asks.
