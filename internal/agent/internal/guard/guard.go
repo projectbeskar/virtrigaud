@@ -1485,6 +1485,30 @@ const (
 	HelperWaitKeepsStatus Name = "helper-wait-keeps-status"
 	// RunnerACLRemovedBeforePublish: before a helper runner returns a workload's files, it removes their access ACL, resets the mode to 0600 and verifies both, so nothing is hashed or published while the slot uid can reach it.
 	RunnerACLRemovedBeforePublish Name = "runner-acl-removed-before-publish"
+	// CHVMMRequired: the cloudhypervisor executor refuses every step, and its attachment, without a VMM implementation (never a fallback).
+	CHVMMRequired Name = "ch-vmm-required"
+	// CHSocketPathChecked: the cloudhypervisor API client dials only a clean absolute socket path that fits a unix socket address, derived from a valid VM UID.
+	CHSocketPathChecked Name = "ch-socket-path-checked"
+	// CHResponseBounded: a cloudhypervisor API response larger than the client's bound is refused, never decoded.
+	CHResponseBounded Name = "ch-response-bounded"
+	// CHLaunchRefusesLive: a launch refuses, having done nothing, while a VMM of the VM is found.
+	CHLaunchRefusesLive Name = "ch-launch-refuses-live"
+	// CHRelaunchKillConfirmed: a never-booted VMM is launched again only after its kill and a find that sees the leaf empty.
+	CHRelaunchKillConfirmed Name = "ch-relaunch-kill-confirmed"
+	// CHSerialBounded: the serial output file is trimmed to its bound (older bytes are deallocated).
+	CHSerialBounded Name = "ch-serial-bounded"
+	// CHUIDClaimExclusive: a VM unix uid is claimed exclusively; a uid claimed for another VM is never reused.
+	CHUIDClaimExclusive Name = "ch-uid-claim-exclusive"
+	// CHHeldBootUnknown: while a boot handle of the VM is kept (a lock confirmation not finished, or a failed VMM not confirmed gone), an inspection of a boot, reboot or wait-running step is unknown, never present.
+	CHHeldBootUnknown Name = "ch-held-boot-unknown"
+	// CHAPIPeerChecked: every cloudhypervisor API connection is refused unless its peer credentials are the expected listener's (the agent, which binds and listens on the socket itself).
+	CHAPIPeerChecked Name = "ch-api-peer-checked"
+	// CHFirmwareRootOwned: the cloudhypervisor executor refuses a firmware that is not a regular file owned by root and unwritable by group and others.
+	CHFirmwareRootOwned Name = "ch-firmware-root-owned"
+	// CHRebootConfirmsHeld: a reboot of a running VM whose boot handle is kept confirms the VMM's locks first, or fails; it never reboots an unconfirmed VMM and reports success.
+	CHRebootConfirmsHeld Name = "ch-reboot-confirms-held"
+	// CHPathParentsPrivate: every directory above the cloudhypervisor executor's runtime directory and firmware, as written and resolved, is owned by root or the agent and not writable by group or others.
+	CHPathParentsPrivate Name = "ch-path-parents-private"
 )
 
 // All lists every guard, in a fixed order.
@@ -1678,6 +1702,8 @@ func All() []Name {
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
+		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
+		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,

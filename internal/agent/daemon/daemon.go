@@ -177,11 +177,12 @@ const ReasonStorageConfig = "StorageConfigInvalid"
 const ReasonExecutorUnverified = "ExecutorUnverified"
 
 // executorsWithStorage names the executors that keep the storage records they
-// find in the store: only the development fakestorage executor (a
-// development build on Linux). A store that holds a pool, binding or storage
-// operation record is refused for every other executor, so that an executor
-// that does not know them never answers for the disks they describe.
-var executorsWithStorage = map[string]bool{config.ExecutorFakeStorage: config.DevBuild}
+// find in the store: only the development fakestorage and cloudhypervisor
+// executors (a development build on Linux). A store that holds a pool,
+// binding or storage operation record is refused for every other executor,
+// so that an executor that does not know them never answers for the disks
+// they describe.
+var executorsWithStorage = map[string]bool{config.ExecutorFakeStorage: config.DevBuild, config.ExecutorCloudHypervisor: config.DevBuild}
 
 // executorPlanVersion is the version of the plans the agent's executors
 // return. It changes when a plan of any executor changes in a way an
