@@ -166,6 +166,13 @@ type fakeChild struct {
 	exit   chan struct{}
 	killed bool
 	reaped bool
+	// admitted is set once the helper opened the gate; admittedIn is the
+	// fake tree directory the child was in at that moment.
+	admitted   bool
+	admittedIn string
+	where      func(pid int) string
+	// onAdmit, when set, runs at the admission (the child's later fate).
+	onAdmit func()
 	// killErr, when set, refuses the pidfd kill (as the kernel refuses a
 	// helper without CAP_KILL once the workload runs under its own uid).
 	killErr error
@@ -224,6 +231,28 @@ func (c *fakeChild) Kill() error {
 	return nil
 }
 
+func (c *fakeChild) Admit() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.admitted {
+		return errors.New("fake: admitted twice")
+	}
+	c.admitted = true
+	if c.where != nil {
+		c.admittedIn = c.where(c.pid)
+	}
+	if c.onAdmit != nil {
+		c.onAdmit()
+	}
+	return nil
+}
+
+func (c *fakeChild) wasAdmitted() (bool, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.admitted, c.admittedIn
+}
+
 func (c *fakeChild) Release() {}
 
 func (c *fakeChild) wasKilled() bool {
@@ -271,6 +300,8 @@ type fakeLauncher struct {
 	intruder int
 	// startErr fails the start.
 	startErr error
+	// pending are the started children's /proc makers.
+	pending map[int]*pendingChild
 	// killErr is every new child's pidfd kill refusal.
 	killErr error
 	// state changes what /proc shows.
@@ -291,7 +322,44 @@ func newFakeLauncher(t *testing.T, k *fakeCgroupTree) *fakeLauncher {
 			c.end(&pb.WaitResult{Exited: true, Signal: int32(unix.SIGKILL)})
 		}
 	}
+	// A child the helper moves into a leaf shows that leaf in its /proc
+	// cgroup, with the test's changes; an intruder joins it there.
+	k.onPlace = func(dir string, pid int) {
+		l.mu.Lock()
+		p := l.pending[pid]
+		intruder := l.intruder
+		l.mu.Unlock()
+		if p == nil {
+			return
+		}
+		// Held at its gate, the child exists whatever it does once
+		// admitted (noEntry takes effect at its admission).
+		st := p.state(layout.ScopeCgroupPath + "/" + filepath.Base(filepath.Dir(dir)) + "/" + filepath.Base(dir))
+		gone := st.noEntry
+		st.noEntry = false
+		l.writeProc(pid, st)
+		if gone {
+			l.mu.Lock()
+			if c := l.children[pid]; c != nil {
+				c.onAdmit = func() { _ = os.RemoveAll(filepath.Join(l.proc, strconv.Itoa(pid))) }
+			}
+			l.mu.Unlock()
+		}
+		if intruder != 0 {
+			k.writeProcs(dir, append(k.readProcs(dir), intruder))
+			k.recompute()
+		}
+	}
 	return l
+}
+
+// fakeHelperCgroup is where a fake launcher starts: the helper's own
+// cgroup, outside the VM scope.
+const fakeHelperCgroup = "/vrtg.slice/vrtg-helper-vmm.service"
+
+// pendingChild is how a fake child's /proc entry is made once it moved.
+type pendingChild struct {
+	state func(cgroup string) *procState
 }
 
 // argValue returns a launcher argument's value.
@@ -317,6 +385,7 @@ func (l *fakeLauncher) start(s *startSpec) (child, error) {
 	pid := 40000 + l.next
 	c := newFakeChild(l.t, pid)
 	c.killErr = l.killErr
+	c.where = l.k.where
 	l.children[pid] = c
 	l.specs = append(l.specs, s)
 	_ = unix.Fstat(int(s.files[0].Fd()), &l.stdin)  // #nosec G115 -- a descriptor number
@@ -334,33 +403,33 @@ func (l *fakeLauncher) start(s *startSpec) (child, error) {
 			return nil, err
 		}
 	}
-	dir, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", s.cgroupFD))
-	if err != nil {
-		return nil, err
+	_ = intruder // added to the leaf when the helper moves the child there
+	mk := func(cgroup string) *procState {
+		st := &procState{
+			uid: fmt.Sprint(uid), gid: fmt.Sprint(uid), groups: argValue(s.argv, "sgid"), caps: map[string]string{}, nnp: "1",
+			seccomp: "2", filters: "2", cgroup: cgroup, startTime: 777, limits: map[string][2]string{},
+		}
+		for _, f := range capFields {
+			st.caps[f] = "0000000000000000"
+		}
+		for res, v := range fakeLimits(l.t, prof, s.argv) {
+			st.limits[limitNames[res]] = [2]string{fmt.Sprint(v), fmt.Sprint(v)}
+		}
+		if state != nil {
+			state(st)
+		}
+		return st
 	}
-	l.k.place(dir, pid)
-	if intruder != 0 {
-		l.k.mu.Lock()
-		l.k.writeProcs(dir, append(l.k.readProcs(dir), intruder))
-		l.k.recompute()
-		l.k.mu.Unlock()
+	l.mu.Lock()
+	if l.pending == nil {
+		l.pending = map[int]*pendingChild{}
 	}
-	leaf := filepath.Base(dir)
-	st := &procState{
-		uid: fmt.Sprint(uid), gid: fmt.Sprint(uid), groups: argValue(s.argv, "sgid"), caps: map[string]string{}, nnp: "1",
-		seccomp: "2", filters: "2", cgroup: layout.ScopeCgroupPath + "/" + filepath.Base(filepath.Dir(dir)) + "/" + leaf,
-		startTime: 777, limits: map[string][2]string{},
-	}
-	for _, f := range capFields {
-		st.caps[f] = "0000000000000000"
-	}
-	for res, v := range fakeLimits(l.t, prof, s.argv) {
-		st.limits[limitNames[res]] = [2]string{fmt.Sprint(v), fmt.Sprint(v)}
-	}
-	if state != nil {
-		state(st)
-	}
-	l.writeProc(pid, st)
+	l.pending[pid] = &pendingChild{state: mk}
+	l.mu.Unlock()
+	// Started in the helper's own cgroup, held at its gate (it exists).
+	held := mk(fakeHelperCgroup)
+	held.noEntry = false
+	l.writeProc(pid, held)
 	if exitAtStart != nil {
 		c.end(exitAtStart)
 	}

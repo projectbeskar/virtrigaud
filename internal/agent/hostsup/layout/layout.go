@@ -110,8 +110,9 @@ var scopeWritable = map[string]bool{FileProcs: true, FileSubtreeControl: true, F
 	FileMemoryMax: true}
 
 // vmmWritable are the control files the vmm role writes: a leaf's kill and
-// limits.
-var vmmWritable = map[string]bool{FileKill: true, FileMemoryMax: true, FilePidsMax: true, FileCPUWeight: true,
+// limits, and its cgroup.procs, to move a launcher it started into the leaf
+// before letting it run.
+var vmmWritable = map[string]bool{FileProcs: true, FileKill: true, FileMemoryMax: true, FilePidsMax: true, FileCPUWeight: true,
 	FileCPUMax: true, FileMemorySwapMax: true}
 
 // ScopeWritable reports whether the scope role may write name.

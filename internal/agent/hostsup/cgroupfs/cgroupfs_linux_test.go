@@ -311,7 +311,12 @@ func TestRoleWriteAllowList(t *testing.T) {
 	if err := leaf.Write(layout.FileKill, "1"); err != nil {
 		t.Errorf("vmm kill: %v", err)
 	}
-	if err := leaf.Write(layout.FileProcs, "1"); !errors.Is(err, ErrNotAllowed) {
-		t.Errorf("vmm wrote cgroup.procs: %v", err)
+	// The vmm role moves a launcher it started, held at its gate, into the
+	// leaf; it never writes a subtree's controllers or bounds.
+	if err := leaf.Write(layout.FileProcs, "1"); err != nil {
+		t.Errorf("vmm cgroup.procs: %v", err)
+	}
+	if err := leaf.Write(layout.FileSubtreeControl, "+pids"); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("vmm wrote cgroup.subtree_control: %v", err)
 	}
 }

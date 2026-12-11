@@ -291,8 +291,8 @@ func TestProcessStarterRealChild(t *testing.T) {
 	defer func() { _ = null.Close() }()
 	start := func(script string) child {
 		t.Helper()
-		c, err := processStarter{noCgroup: true}.start(&startSpec{path: "/bin/sh", argv: []string{"sh", "-c", script},
-			files: []*os.File{null, null, null}, cgroupFD: -1})
+		c, err := processStarter{}.start(&startSpec{path: "/bin/sh", argv: []string{"sh", "-c", script},
+			files: []*os.File{null, null, null, null, null}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -412,6 +412,56 @@ func TestSampleReadiness(t *testing.T) {
 	e.pid = 800
 	if _, err := sampleReadiness(l.proc, e); !errors.Is(err, errNotSampled) {
 		t.Errorf("gone: %v", err)
+	}
+}
+
+// TestProcessStarterGate: a real child gets the gate at fd 5 and reads
+// nothing from it until it is admitted (one byte, then end of file); a child
+// released without admission reads end of file at once; fewer descriptors
+// than the gate's position are refused.
+func TestProcessStarterGate(t *testing.T) {
+	null, err := os.Open(devNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = null.Close() }()
+	start := func() child {
+		t.Helper()
+		// Exit 9 when the gate gives one byte, 8 on end of file at once.
+		c, err := processStarter{}.start(&startSpec{path: "/bin/sh", argv: []string{"sh", "-c",
+			`b=$(head -c1 <&5 | od -An -tu1 | tr -d ' '); [ "$b" = 1 ] && exit 9; exit 8`},
+			files: []*os.File{null, null, null, null, null}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := start()
+	time.Sleep(200 * time.Millisecond) // nothing to wait for: the child must still be held
+	if r, err := c.Peek(); err != nil || r != nil {
+		t.Fatalf("the child ran past its gate before its admission: %v %v", r, err)
+	}
+	if err := c.Admit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Admit(); err == nil {
+		t.Error("a second admission opened the gate again")
+	}
+	if r, err := c.Reap(); err != nil || r.GetExitCode() != 9 {
+		t.Errorf("admitted child: %v %v", r, err)
+	}
+	c.Release()
+
+	c = start()
+	pc := c.(*procChild)
+	_ = pc.gate.Close() // never admitted: the gate closes without its byte
+	pc.gate = nil
+	if r, err := c.Reap(); err != nil || r.GetExitCode() != 8 {
+		t.Errorf("released child: %v %v", r, err)
+	}
+	c.Release()
+	if _, err := (processStarter{}).start(&startSpec{path: "/bin/true", argv: []string{"true"}, files: []*os.File{null, null, null}}); err == nil {
+		t.Error("a start without room for the gate accepted")
 	}
 }
 

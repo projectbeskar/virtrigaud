@@ -529,13 +529,14 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 		doneStart = v.vms.markStarting(name)
 		return nil
 	}
-	c, leaf, lo := v.startInLeaf(ctx, gen, pb.LeafKind_LEAF_KIND_VM, name, nil, check, func(cgroupFD int) (child, error) {
-		return v.o.start(&startSpec{path: launcherExecPath, argv: argv, files: files, cgroupFD: cgroupFD})
+	c, leaf, lo := v.startInLeaf(ctx, gen, pb.LeafKind_LEAF_KIND_VM, name, nil, check, func() (child, error) {
+		return v.o.start(&startSpec{path: launcherExecPath, argv: argv, files: files})
 	})
-	// In this order: the process is in the VM's leaf (born there); the shared
-	// scan result is dropped, so no later scan answers from a walk made
-	// before it; only then does the start stop being in flight. A scan
-	// therefore lists the start, its process, or both, never neither.
+	// In this order: the process is in the VM's leaf (moved there and
+	// verified before its gate opened; refused, it is killed before it
+	// ran); the shared scan result is dropped, so no later scan answers from
+	// a walk made before it; only then does the start stop being in flight.
+	// A scan therefore lists the start, its process, or both, never neither.
 	steps := []func(){
 		func() {
 			if c != nil {

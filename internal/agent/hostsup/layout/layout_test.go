@@ -130,12 +130,12 @@ func TestEscapePath(t *testing.T) {
 
 // TestRoleWritable: each role writes only its own control files.
 func TestRoleWritable(t *testing.T) {
-	for _, f := range []string{FileKill, FileMemoryMax, FilePidsMax, FileCPUWeight} {
+	for _, f := range []string{FileProcs, FileKill, FileMemoryMax, FilePidsMax, FileCPUWeight} {
 		if !VMMWritable(f) {
 			t.Errorf("vmm cannot write %s", f)
 		}
 	}
-	for _, f := range []string{FileProcs, FileSubtreeControl, FileMaxDescendants, FileEvents} {
+	for _, f := range []string{FileSubtreeControl, FileMaxDescendants, FileEvents} {
 		if VMMWritable(f) {
 			t.Errorf("vmm may write %s", f)
 		}
