@@ -21,11 +21,13 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -119,6 +121,30 @@ func TestVrtgAgainstAPIServer(t *testing.T) {
 		out, err := runVrtg(t, env.KubeconfigPath, "vm", "console-url", "web-1", "-n", "vrtg-a")
 		require.NoError(t, err)
 		assert.Contains(t, out, "No console URL available for VM web-1")
+	})
+
+	t.Run("vm reboot sets spec.rebootRequestedAt to now", func(t *testing.T) {
+		before := time.Now().UTC().Truncate(time.Second)
+		out, err := runVrtg(t, env.KubeconfigPath, "vm", "reboot", "web-1", "-n", "vrtg-a")
+		require.NoError(t, err)
+		assert.Contains(t, out, "Reboot requested for VM vrtg-a/web-1")
+		vm := &infrav1beta1.VirtualMachine{}
+		require.NoError(t, env.Client.Get(ctx, types.NamespacedName{Namespace: "vrtg-a", Name: "web-1"}, vm))
+		require.NotNil(t, vm.Spec.RebootRequestedAt)
+		assert.False(t, vm.Spec.RebootRequestedAt.Time.Before(before), "set to the current time")
+		assert.WithinDuration(t, time.Now(), vm.Spec.RebootRequestedAt.Time, time.Minute)
+		assert.Equal(t, "lab-provider", vm.Spec.ProviderRef.Name, "the rest of the spec is kept")
+
+		described, err := runVrtg(t, env.KubeconfigPath, "vm", "describe", "web-1", "-n", "vrtg-a")
+		require.NoError(t, err)
+		assert.Contains(t, described, "Reboot Requested At: "+vm.Spec.RebootRequestedAt.UTC().Format(time.RFC3339))
+		assert.Contains(t, described, "Last Reboot Requested At: <none>")
+	})
+
+	t.Run("vm reboot of a missing VM fails", func(t *testing.T) {
+		_, err := runVrtg(t, env.KubeconfigPath, "vm", "reboot", "nope", "-n", "vrtg-a")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not found")
 	})
 
 	t.Run("vm events", func(t *testing.T) {
