@@ -180,6 +180,48 @@ func TestOwnDir(t *testing.T) {
 	assert.Error(t, ownDir(file))
 }
 
+// The serial output must be a regular file: a FIFO in its place (with or
+// without a reader) is refused at once, never blocking the agent, and so is
+// a directory. The descriptor the VMM gets is blocking.
+func TestSerialRegularOnly(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, SerialFileName)
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	_, err := openSerial(dir)
+	assert.Error(t, err, "a FIFO without a reader")
+	r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- a test FIFO
+	require.NoError(t, err)
+	defer func() { _ = r.Close() }()
+	done := make(chan error, 1)
+	go func() { _, err := openSerial(dir); done <- err }()
+	select {
+	case err := <-done:
+		assert.ErrorContains(t, err, "not a regular file", "a FIFO with a reader")
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening a FIFO blocked")
+	}
+
+	dir2 := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir2, SerialFileName), 0o700))
+	_, err = openSerial(dir2)
+	assert.Error(t, err)
+
+	f, err := openSerial(t.TempDir())
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	fl, err := unixFcntlFlags(f)
+	require.NoError(t, err)
+	assert.Zero(t, fl&syscall.O_NONBLOCK, "a blocking descriptor for the VMM")
+}
+
+func unixFcntlFlags(f *os.File) (int, error) {
+	fl, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_GETFL, 0)
+	if errno != 0 {
+		return 0, errno
+	}
+	return int(fl), nil
+}
+
 // serve answers every request on a temporary unix socket with h.
 func serve(t *testing.T, h http.HandlerFunc) string {
 	t.Helper()

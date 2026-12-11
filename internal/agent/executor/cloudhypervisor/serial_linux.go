@@ -40,13 +40,25 @@ const DefaultSerialMaxBytes = 1 << 20
 const trimAlign = 4096
 
 // openSerial opens (creating it, mode 0600) the serial output file of the
-// runtime directory dir for appending, without following a symbolic link.
-// The VMM writes it as its standard output.
+// runtime directory dir for appending, without following a symbolic link
+// and without blocking (a FIFO in its place never stalls the agent), and
+// refuses anything but a regular file. The VMM writes it as its standard
+// output.
 func openSerial(dir string) (*os.File, error) {
 	fd, err := unix.Open(filepath.Join(dir, SerialFileName),
-		unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("cloudhypervisor: open the serial output: %w", err)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(fd)
+		return nil, errors.Join(errors.New("cloudhypervisor: the serial output is not a regular file"), err)
+	}
+	// The VMM gets an ordinary blocking descriptor.
+	if err := unix.SetNonblock(fd, false); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("cloudhypervisor: the serial output: %w", err)
 	}
 	return os.NewFile(uintptr(fd), SerialFileName), nil
 }
