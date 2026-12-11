@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 16:00] - Fixes from the first booting nested Cloud Hypervisor run: vCPU core scheduling and an unknown power state (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/launcher/profile/`, `cmd/vrtg-launcher/profiles_gen.h`, `internal/agent/launcher/golden/`: The `cloud-hypervisor` profile lets the VMM's vCPU threads tag themselves for core scheduling: `prctl` `PR_SCHED_CORE` with `PR_SCHED_CORE_CREATE` or `PR_SCHED_CORE_GET` for the calling thread and `PR_SCHED_CORE_SHARE_FROM`, thread scope only (never `SHARE_TO`, another task's cookie or a group scope; probes pin each). Cloud Hypervisor v54.0 creates a cookie per VM by default, and the launcher's filter answered `EPERM`, after which every vCPU thread returned without running: the guest never executed.
+- `internal/agent/server/reads.go`: `Describe` of an existing VM whose executor state cannot be read just now (for example while the VM scope is briefly not verified) reports the power state `Unknown`, never an empty one. The manager took the empty state for a mismatch and powered a running VM on, and that attempt ended `OutcomeUnknown`. Guard `describe-unknown-power`.
+
+### Changed
+- `test/agent-lab/ch-boot/`: `helper.json`'s `vmLeaves` names `hostMemoryBytes`; the guest writes a serial tick every second (the agent restart check).
+
+### Why
+The nested run booted a real Ubuntu guest through the manager, the clustered Provider and a per-host agent once the vCPU threads could take their core scheduling cookie, and the run then showed the empty power state's effect.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 15:00] - The storage component walk verifies containment after the walk and fails closed (development builds only)
 **Author:** @wrkode (William Rizzo)
 
