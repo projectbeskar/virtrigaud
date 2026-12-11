@@ -440,7 +440,8 @@ a pin change recycles the host's connection
 | `HostAuthority`: `Challenge`, `Attest`, `LedgerMark`, `RetireIfUnknown` | By `target_host_id`, to an agent of API version 5 or later (see [Host authority service](#host-authority-service)). | The request, byte for byte. |
 | `HostAuthority`: `Activate` (host-scoped fencing) | By `target_host_id`, to an agent of API version 5 or later; the agent serves it only for an enrolment in fencing mode ([Fencing activation](fencing-activation.md)). | The request, byte for byte. |
 | `HostAuthority`: `Admin`, `TimeSync` (reserved for host-scoped fencing) | Not routed: `Unimplemented`, answered by the Provider. | Nothing. |
-| Every other method (`ListVMs`, snapshots, clones, disk export and import, image preparation, ...) | Not served: `Unimplemented`. | Nothing. |
+| `ListVMs` with `owner_namespace` and `owner_name` | To **every** fronted host, and the answers merged (see [Owner-filtered ListVMs](#owner-filtered-listvms)). | A new request carrying the two filter fields only. |
+| Every other method (an unfiltered `ListVMs`, snapshots, clones, disk export and import, image preparation, ...) | Not served: `Unimplemented`. | Nothing. |
 
 A mutating call without `operation_envelope` is refused `FailedPrecondition`
 with the `IDENTITY_REQUIRED` reason, and one that sets any other field (or an
@@ -477,7 +478,8 @@ the reference length limit is replaced by `OUTCOME_UNKNOWN_RETRY` (the
 operation is then asked about by `op_id`).
 
 `GetCapabilities` reports `supports_operation_identity`,
-`requires_operation_identity` and `supports_clustering`, and nothing else.
+`requires_operation_identity`, `supports_clustering` and
+`supports_list_owner_filter`, and nothing else.
 
 ### Host authority service
 
@@ -523,6 +525,72 @@ service. The Provider only routes it:
   ceremony record with its grant (see
   [Host-scoped fencing (reserved)](operation-grants-wire-shape.md#host-scoped-fencing-reserved)).
 
+## Owner-filtered ListVMs
+
+Before a clustered VirtualMachine is scheduled for the first time, the manager
+asks its Provider whether any host already holds a VM for that
+VirtualMachine's namespace and name: one `ListVMs` with `owner_namespace` and
+`owner_name` (the [pre-schedule uniqueness
+check](clustered-restore.md#the-pre-schedule-uniqueness-check-r4)). The
+manager runs the check only through a Provider that reports
+`supports_list_owner_filter` and marks its answer `owner_filter_applied`;
+otherwise it holds the VM with `Placed=False/ProviderLacksListOwnerFilter`.
+
+**On each host.** A per-host agent names a VM by its owner's UID, so it
+answers from its own operation store, read-only:
+
+- An accepted `Create` records, on the VM's record, the Provider (from the
+  verified grant) and the owner's namespace and name (from the verified
+  request). A record's owner never changes.
+- The agent reports every record of that namespace and name under the
+  Provider its host certificate names, with `host_id`, `owner_namespace`,
+  `owner_name` and `provider_raw` `owner_uid` (the VM's UID, which is also its
+  `id`). A record of another Provider is never reported.
+- A record that names no owner is reported to **every** listing with
+  `provider_raw` `owner_stamp_state: unreadable`. That covers a record written
+  before owners were recorded, and one whose owner namespace or name
+  Kubernetes would not admit. Whose VM it is cannot be told, so the manager
+  holds the VirtualMachine (`RestorePending`) rather than create a second VM.
+- An answer carries at most 16 VMs. Two candidates already hold the
+  VirtualMachine, so a longer list cut to 16 gives the same result.
+- The agent refuses the listing, and never answers it empty, while its store
+  is quarantined (`QUARANTINED`), cannot be read (`Unavailable`), or its active
+  enrolment is of another Provider than its certificate names
+  (`UNATTESTED`, cause `enrolment_mismatch`).
+- A filter with one field, or with a namespace or name Kubernetes would not
+  admit, is `InvalidArgument`. An unfiltered listing is `Unimplemented`.
+
+**Across hosts.** The Provider asks every fronted host, at most 8 at once.
+Each host gets 10 seconds, inside the caller's deadline less a 2-second
+margin for the answer. The Provider merges the answers:
+
+| A host | Becomes |
+|--------|---------|
+| answered with `owner_filter_applied` | its VMs, each tagged with the host the Provider asked (whatever `host_id` the agent's answer names), at most 16 |
+| could not be reached, has its breaker open, did not answer in time, or refused or failed the listing | named in `unreachable_host_ids`: unknown, never empty, never left out |
+| answered `Unimplemented`, or without `owner_filter_applied` (its agent predates the filter) | the **whole** answer is returned without `owner_filter_applied` and with no VMs, so the manager holds the VM with `ProviderLacksListOwnerFilter` until that agent is upgraded |
+
+The manager treats a host in `unreachable_host_ids` as the contract says: the
+VM proceeds on what the hosts that answered report, and a VM whose restore
+marker names another UID is held anyway (see the
+[clustered restore](clustered-restore.md#the-pre-schedule-uniqueness-check-r4)
+page for the residual).
+
+At most 4 owner-filtered listings run at once in one Provider. A listing that
+gets no slot within 5 seconds fails closed with `ResourceExhausted`; the
+manager holds the VM with `UniquenessCheckFailed` and retries with its
+backoff. While the Provider is failed closed on a stale inventory, the
+listing is `HOST_UNAVAILABLE` (cause `InventoryStale`) as a whole.
+
+**Rollout.** The agents and the Provider need this change together. Roll the
+agents first: until every host's agent serves the filter, the Provider
+answers without `owner_filter_applied` and new clustered VMs wait with
+`ProviderLacksListOwnerFilter`. Records an agent wrote before it recorded
+owners are reported unreadable, so a host that holds such records holds every
+new VirtualMachine of the Provider with `RestorePending`. A record goes away
+when its VM's `Delete` completes, so delete those VMs through their
+VirtualMachines to release the hold.
+
 ## Per-host circuit breaker
 
 Each host has its own breaker (5 counted failures open it for 30 seconds). A
@@ -565,7 +633,11 @@ agent processes with the fake executor
   the Provider identity issuer is a development stand-in that the
   administrator provides, and the Provider reads a renewed certificate only
   when its pod restarts.
-- `ListVMs` is not served: a per-host agent does not list VMs yet.
+- `ListVMs` is served only with the owner filter. A per-host agent does not
+  serve an unfiltered listing, so adoption from a per-host agent is not
+  possible.
+- The owner filter finds a VM by the owner its `Create` recorded. A VM made on
+  a host outside VirtRigaud is not seen.
 - The Provider verifies only the answer to its own `Hello`. It relays every
   other signed answer unchanged; verifying them is the manager's job.
 - The breaker thresholds, the connection and call timeouts, the keepalive

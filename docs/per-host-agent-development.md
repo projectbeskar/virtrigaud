@@ -8,7 +8,10 @@ its operation store and answers reads with host-signed answers. A
 **development build** also executes signed operations, at most once each,
 through its development fake executor, and answers `TaskStatus` and
 `Describe` from its store with signed, request-bound answers (see
-[Operations](#operations)); a release build refuses every mutating call. It
+[Operations](#operations)), and the owner-filtered `ListVMs` from the owners
+its store recorded (see
+[Owner-filtered ListVMs](clustered-agent-provider-development.md#owner-filtered-listvms));
+a release build refuses every mutating call. It
 creates no VM, scope, cgroup or process, and holds no Linux capability. It
 does not hold its host private key either: a separate signer process, run as
 its own user, does (see [Host key signer](#host-key-signer)).

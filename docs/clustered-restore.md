@@ -124,6 +124,13 @@ A follow-up (ADR-0007, A6.2 follow-ups) makes R4 match by stamp.
 | one stamped under **another** UID, more than one, or a candidate whose stamp cannot be read | held: `Placed=False/RestorePending`. Nothing is scheduled or created |
 | only an unstamped domain, or one stamped for another VirtualMachine, that has the name | not counted. The slice 2 rule applies: that host is excluded when the create reaches it |
 
+**Per-host agents.** On the `cloudhypervisor` Provider (development builds),
+each host's agent answers from its own operation store instead of domain
+names: its candidates are the VMs whose recorded owner (written when their
+`Create` was accepted) is the VM's namespace and name. A VM record that names
+no owner counts as a candidate whose stamp cannot be read. See
+[Owner-filtered ListVMs](clustered-agent-provider-development.md#owner-filtered-listvms).
+
 **Hosts that could not be checked** (unreachable, draining, past their
 deadline) do not hold the VM (A6, decision 4). The VM proceeds on what the
 reachable hosts report. A VM whose marker names another UID is held by R1

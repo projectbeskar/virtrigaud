@@ -5,6 +5,38 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 20:00] - Owner-filtered ListVMs on the cloudhypervisor Provider and its per-host agents (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/providers/cloudhypervisor/ownerlist.go`, `internal/providers/cloudhypervisor/capabilities.go`: The Provider serves `ListVMs` with `owner_namespace` and `owner_name` and reports `supports_list_owner_filter`, so the manager's pre-schedule uniqueness check runs for a clustered VM on this Provider.
+  - It asks every fronted host's agent, at most 8 at once, each within 10 seconds inside the caller's deadline, and merges the answers. Each VM is tagged with the host the Provider asked.
+  - A host that could not be reached, did not answer in time, or refused or failed the listing is named in `unreachable_host_ids` (unknown, never empty, never left out).
+  - A host whose agent does not apply the filter (`Unimplemented`, or an answer without `owner_filter_applied`) makes the whole answer unmarked and empty, so the manager holds the VM with `ProviderLacksListOwnerFilter`.
+  - At most 16 VMs are taken from one host. At most 4 listings run at once; one that gets no slot within 5 seconds fails closed with `ResourceExhausted`.
+  - An unfiltered `ListVMs` stays `Unimplemented`.
+- `internal/agent/server/reads.go`: The agent serves the owner-filtered `ListVMs` from its operation store, read-only.
+  - It reports the VM records of that namespace and name under the Provider its host certificate names, with `host_id`, the owner's namespace and name, and `provider_raw` `owner_uid`.
+  - A record that names no owner is reported to every listing with `owner_stamp_state: unreadable`. A record of another Provider is never reported.
+  - At most 16 VMs per answer, marked `owner_filter_applied`.
+  - It refuses (never answers empty) while its store is quarantined, cannot be read, or is enrolled with another Provider than its certificate names.
+- `internal/agent/opstore/ownerlist.go`, `internal/agent/journal/journalpb/journal.proto`: An accepted `Create` records the Provider and the owner's namespace and name on its VM record (additive record fields; no store version change). `Store.ListOwnerVMs` answers the listing from those records.
+- `internal/agent/internal/guard/guard.go`, `internal/providers/cloudhypervisor/mutation_guard.go`: Mutation guards `owner-recorded-on-create`, `owner-list-provider-filter`, `owner-list-name-filter`, `owner-list-unreadable-reported`, `owner-list-bounded`, `owner-list-enrolment-provider`, `owner-list-refuses-quarantined`, `owner-list-unreachable-reported`, `owner-list-all-hosts-filter` and `owner-list-host-stamped`, each killed by a test. `hack/agent-mutation.sh` runs the Provider's owner-filtered listing tests in its Provider rounds.
+
+### Changed
+- `internal/agent/server/operation.go`, `internal/agent/daemon/operations.go`: The agent passes the owner a request names to its operation store, and the server's `Operations` interface gains `ListOwnerVMs`.
+- `internal/controller/virtualmachine_operation_agent_test.go`, `internal/controller/virtualmachine_owner_list_agent_test.go`: The controller tests against real agents use the real client instead of a shim that faked the capability. A new test shows a clustered VM on the `cloudhypervisor` Provider passes the check and is created once, and that a VirtualMachine recreated under another UID is held `RestorePending`. Manager behaviour is unchanged.
+- `docs/clustered-agent-provider-development.md`, `docs/clustered-restore.md`, `docs/per-host-agent-development.md`: The owner-filtered listing, how a host that cannot be listed is reported, the rollout order and the limits.
+
+### Why
+The manager held every new clustered VirtualMachine on the `cloudhypervisor` Provider with `Placed=False/ProviderLacksListOwnerFilter`, because the Provider did not serve the owner-filtered listing its pre-schedule check needs. This implements the existing contract on the agents and the Provider without changing the manager or the public proto.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 18:00] - The Cloud Hypervisor executor's VMM over the host helpers (development builds only)
 **Author:** @wrkode (William Rizzo)
 
