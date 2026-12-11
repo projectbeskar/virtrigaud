@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/agent/launcher/profile/policy.go`: `clone` is allowed only with `CLONE_THREAD` and with no `CLONE_NEW*` flag and no `CLONE_PIDFD`.
 - `internal/agent/hostsup/server/spawn_linux.go`: A profile that requires Landlock is refused when the launcher reports an ABI below 3 (the first that governs truncation).
 - `internal/agent/hostsup/server/vm_linux.go`: `O_NONBLOCK` is cleared on the agent's API listener only past every check of a VM spawn; a restarted helper adopts only a VMM whose every uid is its VM's bound uid and that is still in its leaf once pinned by its pidfd.
+- `internal/agent/daemon/chvmm_dev.go`, `internal/agent/executor/cloudhypervisor/`: `VMM.Find` takes the uid the VM claims; the adapter answers unknown for a process in the leaf of any other uid, and whenever the VMM scan overflowed (`overflow` or `vmms_overflow`), even with exactly one match.
+- `internal/agent/hostsup/fsident/`, `docs/per-host-agent-development.md`: The ext4 path-descriptor identity proof is documented as comparing a 64-bit fold of the UUID (not the full UUID), relying on an attacker not having mount privilege.
 - `docs/per-host-agent-development.md`: The VM scope's device policy, the VM leaf and `vms/` limits, the host checks, the serial pipes and the firmware read (the VMM opens the verified file again by path; the Landlock rule on its inode keeps it to that file).
 
 ### Why
