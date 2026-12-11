@@ -3551,7 +3551,10 @@ back:
 | `After` | `remote-fs.target`, `systemd-sysext.service`, the mount units of the state mount and the pools | the set read back holds these (systemd adds implicit ones) |
 | `Before` | `vrtg-vm-shutdown.service` | the set read back holds it |
 | `ControlGroup` | `/vrtg.slice/vrtg-vms.scope` | equal |
+| `DevicePolicy` | `closed` | equal |
+| `DeviceAllow` | `/dev/kvm`, `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, each `rw` | exactly these devices, each with exactly these rights |
 
+The device policy holds for every process in the scope, VM monitors included: they may open the KVM device and the basic pseudo devices, and no other device node (no disk, no tun, no vhost), whatever the file modes say.
 The anchor's `PIDs`/`PIDFDs` cannot be read back; the scope's `cgroup.procs`
 is checked instead. A mandatory property that systemd refuses, or that does
 not read back, is `UNSUPPORTED_HOST` (`scope_property`); an existing scope that

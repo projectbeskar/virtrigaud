@@ -153,6 +153,41 @@ func PIDFDsValue(fds []int) Value {
 	return Value{dbus.MakeVariant(out)}
 }
 
+// DeviceAllowEntry is one device access rule of a unit (DeviceAllow=): a
+// device node and its rights ("r", "w", "m").
+type DeviceAllowEntry struct {
+	Path, Rights string
+}
+
+// DeviceAllowValue is a device access list ("a(ss)").
+func DeviceAllowValue(e []DeviceAllowEntry) Value {
+	return Value{dbus.MakeVariant(append([]DeviceAllowEntry{}, e...))}
+}
+
+// DeviceAllow returns a device access list value, as built or as systemd
+// sends it back (an array of two-string structures).
+func (v Value) DeviceAllow() ([]DeviceAllowEntry, bool) {
+	switch x := v.v.Value().(type) {
+	case []DeviceAllowEntry:
+		return append([]DeviceAllowEntry{}, x...), true
+	case [][]any:
+		out := make([]DeviceAllowEntry, 0, len(x))
+		for _, f := range x {
+			if len(f) != 2 {
+				return nil, false
+			}
+			p, ok1 := f[0].(string)
+			r, ok2 := f[1].(string)
+			if !ok1 || !ok2 {
+				return nil, false
+			}
+			out = append(out, DeviceAllowEntry{Path: p, Rights: r})
+		}
+		return out, true
+	}
+	return nil, false
+}
+
 // Signature is the value's D-Bus signature.
 func (v Value) Signature() string { return v.v.Signature().String() }
 

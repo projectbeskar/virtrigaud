@@ -1633,6 +1633,8 @@ const (
 	VMMVMKVMDevice Name = "vmm-vm-kvm-device"
 	// VMMVMHostAccounts: VM verbs run only where no local account's uid or group's gid falls in the VM uid range and the kvm group is no service user's group.
 	VMMVMHostAccounts Name = "vmm-vm-host-accounts"
+	// ScopeDevicePolicy: the VM scope is created with a closed device policy allowing only /dev/kvm and the basic pseudo devices, read back exactly.
+	ScopeDevicePolicy Name = "scope-device-policy"
 )
 
 // All lists every guard, in a fixed order.
@@ -1830,7 +1832,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,
