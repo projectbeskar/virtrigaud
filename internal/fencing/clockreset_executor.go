@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,6 +88,12 @@ const (
 	DefaultResetMaxRadius = 10 * time.Second
 	// maxSourceNameLen bounds a time source's name.
 	maxSourceNameLen = 64
+	// MaxResetTimeAttempts is how many runs in a row may fail to read the
+	// authenticated time for one request of a batch past its generation
+	// advance before the request is left out of the batch (the batch is
+	// then closed without it, so that the fencing Providers are not held
+	// for a time source that stays down).
+	MaxResetTimeAttempts = 5
 )
 
 // ReasonBatching is the Execution reason of a consumed clock_floor_reset
@@ -175,6 +182,10 @@ type ResetExecutor struct {
 	// that starts it again only delays the batch).
 	mu   sync.Mutex
 	seen map[string]time.Time
+	// timeFailures counts, per batch generation and request, the runs in a
+	// row that failed to read the authenticated time past the batch's
+	// generation advance (guarded by mu).
+	timeFailures map[string]int
 
 	// hook, when set (tests), is called at each resetPoint; an error
 	// stops the executor there.
@@ -202,6 +213,28 @@ func (e *ResetExecutor) firstSeen(uid string, now time.Time) time.Time {
 		return now
 	}
 	return at
+}
+
+// noteTimeFailure counts one more run that failed to read the
+// authenticated time for request uid of the batch of generation g, and
+// returns the count.
+func (e *ResetExecutor) noteTimeFailure(g uint64, uid string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.timeFailures == nil {
+		e.timeFailures = map[string]int{}
+	}
+	k := strconv.FormatUint(g, 10) + "/" + uid
+	e.timeFailures[k]++
+	return e.timeFailures[k]
+}
+
+// clearTimeFailures forgets the failures counted for request uid of the
+// batch of generation g.
+func (e *ResetExecutor) clearTimeFailures(g uint64, uid string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.timeFailures, strconv.FormatUint(g, 10)+"/"+uid)
 }
 
 // check refuses an incomplete executor.

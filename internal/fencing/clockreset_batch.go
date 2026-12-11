@@ -368,7 +368,10 @@ func batchViewMust(w *restoreWorld) batchView {
 // resetOne writes request m's reset record in batch b: the host's RESET
 // challenge and current floor, and the authenticated time. It returns why
 // the request is left out of the batch ("" when its record is written), or
-// a transient error.
+// a transient error. The batch is past its commit point, so a failure that
+// would hold it for good is not transient: an authenticated time that
+// cannot be read in MaxResetTimeAttempts runs in a row leaves the request
+// out, as a failed host check does.
 func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b GenerationBatchOpen, m, certDigest string) (string, error) {
 	e, x := run.e, run.e.Restore
 	o := run.requests[m]
@@ -387,8 +390,13 @@ func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b Generation
 	}
 	floor, src, err := e.authenticatedFloor(ctx)
 	if err != nil {
-		return "", err
+		if n := e.noteTimeFailure(b.Generation, m); n < MaxResetTimeAttempts || mutationOff(guardResetTimeGivesUp) {
+			return "", fmt.Errorf("%w (attempt %d of %d before the request is left out)", err, n, MaxResetTimeAttempts)
+		}
+		e.clearTimeFailures(b.Generation, m)
+		return fmt.Sprintf("the authenticated time could not be read in %d attempts: %v", MaxResetTimeAttempts, err), nil
 	}
+	e.clearTimeFailures(b.Generation, m)
 	if reason := e.checkTarget(target, params.ObservedFloor.Time, floor); reason != "" {
 		return reason, nil
 	}

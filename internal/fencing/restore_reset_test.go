@@ -609,3 +609,38 @@ func TestReset_AuthenticatedFloor(t *testing.T) {
 	_, _, err = (&ResetExecutor{TimeSources: []ResetTimeSource{&fakeTime{name: "a", err: fmt.Errorf("down")}}}).authenticatedFloor(ctx)
 	require.ErrorContains(t, err, "down")
 }
+
+// Past the batch's generation advance, a request whose authenticated time
+// cannot be read is retried MaxResetTimeAttempts times, then left out with
+// the reason; the batch closes without it and the authority moves on, so
+// no fencing Provider stays held for a time source that stays down (guard
+// fencing-reset-time-gives-up).
+func TestReset_TimeDownPastAdvanceLeavesRequestOut(t *testing.T) {
+	f := newResetFixture(t, time.Nanosecond)
+	ch, other := string(f.provider.UID), string(f.other.UID)
+	req := f.consume(f.fileReset("reset", f.provider, "h-ch"))
+	require.Equal(t, infrav1alpha1.PhaseAwaitingIssuer, req.Status.Phase, "%+v", execCondition(req))
+	f.principal(req, 2)
+	f.times[1].err = errors.New("source down")
+	for i := 1; i < MaxResetTimeAttempts; i++ {
+		_ = f.reconcile(req)
+		req = f.get(req)
+		require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, "attempt %d: %+v", i, execCondition(req))
+		assert.Contains(t, execCondition(req).Message, "source down")
+		assert.Equal(t, 1, f.kinds(ch)[LogRecordGenerationAdvance], "past the commit point")
+		assert.NotNil(t, f.batchIn(ch), "the batch stays open while it retries")
+	}
+	_ = f.reconcile(req)
+	req = f.get(req)
+	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, "%+v", execCondition(req))
+	assert.Contains(t, execCondition(req).Message, "could not be read")
+	for _, u := range []string{ch, other} {
+		assert.Nil(t, f.batchIn(u), "the batch is closed")
+		assert.Zero(t, f.kinds(u)[LogRecordClockFloorReset])
+		recs := f.logRecords(t, u)
+		require.Equal(t, LogRecordGenerationBatchClose, recs[len(recs)-1].Kind)
+		assert.Empty(t, recs[len(recs)-1].BatchClose.RequestUIDs)
+	}
+	assert.Equal(t, uint64(2), leaseGen(t, f.admin, f.ns), "the authority moved to the batch's generation")
+	require.NoError(t, f.auth.CheckGrantGeneration(2))
+}

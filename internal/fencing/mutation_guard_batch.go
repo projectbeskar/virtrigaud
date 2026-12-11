@@ -87,6 +87,10 @@ const (
 	// guardResetAbandonOnFailure: a batch whose certification fails or
 	// whose lead expires is abandoned (closed) in every log.
 	guardResetAbandonOnFailure mutationGuard = "fencing-reset-abandon-on-failure"
+	// guardResetTimeGivesUp: past the batch's generation advance, a
+	// request whose authenticated time cannot be read in
+	// MaxResetTimeAttempts runs is left out and the batch is closed.
+	guardResetTimeGivesUp mutationGuard = "fencing-reset-time-gives-up"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -96,5 +100,5 @@ func batchMutationGuards() []mutationGuard {
 		guardResetFloorBelow, guardResetGenerationFloor, guardRestoreNoOpenBatch,
 		guardResetOneBatch, guardResetNoRestore, guardResetOthersHealthy, guardResetHostOfProvider, guardResetObservedFloor,
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
-		guardResetAbandonOnFailure}
+		guardResetAbandonOnFailure, guardResetTimeGivesUp}
 }
