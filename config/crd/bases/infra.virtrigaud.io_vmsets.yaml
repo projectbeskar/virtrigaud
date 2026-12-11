@@ -711,10 +711,14 @@ spec:
                           VM in a Suspended or Unknown state, or with another operation in
                           flight, waits. The RebootRequested condition and the VM's events say
                           what was done. A value more than five minutes in the future is refused
-                          by the VirtualMachine validating webhook and, where that webhook is
-                          not configured, is not acted on by the operator (RebootRequested=False,
-                          reason RebootRequestInFuture). Clearing the field is always allowed and
-                          does nothing.
+                          by the VirtualMachine validating webhook where it is installed; the
+                          operator records such a value as not applied the first time it sees it
+                          (reason RebootNotAppliedFuture: status.lastRebootRequestedAt is set to
+                          it, so it never fires later, and a further request is acted on only
+                          once it is later than that value). Values are compared at whole-second
+                          precision, also against metadata.creationTimestamp: a value not later
+                          than the VM's creation is recorded as not applied. Clearing the field
+                          is always allowed and does nothing.
                         format: date-time
                         type: string
                       resources:

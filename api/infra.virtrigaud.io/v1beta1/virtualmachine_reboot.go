@@ -27,9 +27,11 @@ import (
 // RebootRequestMaxFutureSkew is how far in the future spec.rebootRequestedAt
 // may be: enough for clock skew between a client and the API server, and no
 // more. A later value is refused by the VirtualMachine validating webhook
-// (ValidateRebootRequest) and not acted on by the operator (RebootRequestInFuture),
-// because a value far in the future would make every later request look like
-// one moving the time backwards, which is ignored.
+// (ValidateRebootRequest), where that webhook is installed. The operator,
+// webhook or not, records a later value as not applied the first time it sees
+// it (reason RebootNotAppliedFuture, status.lastRebootRequestedAt set to the
+// value), so it never fires once the clock reaches it; a further request is
+// acted on only once it is later than that value.
 const RebootRequestMaxFutureSkew = 5 * time.Minute
 
 // RebootRequestInFuture reports whether the reboot request at is more than

@@ -49,7 +49,7 @@ Other outcomes:
 | `RebootFailed` | The Provider answered the reboot with an error, or its task failed. Whether the guest rebooted is not known. |
 | `RebootOutcomeUnknown` | The operator cannot tell whether a reboot it recorded was performed. This happens when it restarted after recording the reboot and before it stored the Provider's answer, or when a signed Reboot attempt ended `FailedDirty` or `Superseded`. The reboot is not sent again for that request. |
 | `RebootNotAppliedPredatesVM` | The request is not later than the VirtualMachine's `metadata.creationTimestamp`, so it was made before this VM existed (a manifest applied again with an old value, for example). It is recorded and nothing is rebooted. |
-| `RebootRequestInFuture` | The value is more than five minutes ahead of the operator's clock. It is not acted on and not recorded. Set it to the current time. |
+| `RebootNotAppliedFuture` | The value was more than five minutes ahead of the operator's clock when the operator first saw it. It is recorded as not applied: `status.lastRebootRequestedAt` is set to it, so it never fires when the clock reaches it. A further request is acted on only once it is later than that value. |
 
 A reboot that the Provider proves it did not perform (the request never
 reached the Provider, or the Provider says it did nothing, for example because
@@ -102,8 +102,11 @@ When the VirtualMachine validating webhook is installed, it refuses a
 minutes in the future. Clearing the field, keeping it unchanged and moving it
 backwards are admitted. The Helm chart installs this webhook's configuration
 only when `manager.maxDiskSize` is set (it is the same webhook as the disk-size
-check). Where it is not installed, the operator applies the same rule itself
-and does not act on such a value (`RebootRequestInFuture`).
+check). The operator does not depend on it: the first time it sees a value more
+than five minutes ahead of its clock, it records the value as not applied
+(`RebootNotAppliedFuture`) and sets `status.lastRebootRequestedAt` to it. Such a
+value therefore never fires later, and any request up to it is ignored, so do
+not set a future value: use the current time.
 
 ## What a reboot does on each Provider
 

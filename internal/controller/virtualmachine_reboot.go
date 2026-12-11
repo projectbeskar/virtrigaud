@@ -92,8 +92,9 @@ var rebootEventMessages = map[string]string{
 		"The request is recorded; set spec.rebootRequestedAt to the current time to ask again",
 	k8s.ReasonRebootOutcomeUnknown: "The operator cannot tell whether the reboot it recorded was performed; it is not " +
 		"sent again for this request. Set spec.rebootRequestedAt to the current time to ask again",
-	k8s.ReasonRebootRequestInFuture: fmt.Sprintf("spec.rebootRequestedAt is more than %s in the future and is not acted on; "+
-		"set it to the current time to request a reboot", infravirtrigaudiov1beta1.RebootRequestMaxFutureSkew),
+	k8s.ReasonRebootNotAppliedFuture: fmt.Sprintf("spec.rebootRequestedAt was more than %s in the future: the request is "+
+		"recorded as not applied and never fires later. A later request is acted on only once it is later than this value",
+		infravirtrigaudiov1beta1.RebootRequestMaxFutureSkew),
 }
 
 // rebootEventTypes are the event types of the reasons that record a request:
@@ -104,6 +105,7 @@ var rebootEventTypes = map[string]string{
 	k8s.ReasonRebootNotAppliedVMOff:      corev1.EventTypeNormal,
 	k8s.ReasonRebootNotAppliedPowerOff:   corev1.EventTypeNormal,
 	k8s.ReasonRebootNotAppliedPredatesVM: corev1.EventTypeNormal,
+	k8s.ReasonRebootNotAppliedFuture:     corev1.EventTypeWarning,
 	k8s.ReasonRebootUnsupported:          corev1.EventTypeWarning,
 	k8s.ReasonRebootRefused:              corev1.EventTypeWarning,
 	k8s.ReasonRebootFailed:               corev1.EventTypeWarning,
@@ -440,11 +442,7 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 	if reason, wait := rebootNotSent(vm, want, desired, desc.PowerState, r.now()); reason != "" {
 		if wait {
 			// Not decided yet: the request is shown, and kept.
-			status := metav1.ConditionTrue
-			if reason == k8s.ReasonRebootRequestInFuture {
-				status = metav1.ConditionFalse
-			}
-			setRebootCondition(vm, status, reason)
+			setRebootCondition(vm, metav1.ConditionTrue, reason)
 			vm.Status.RebootInProgress = nil
 			return ctrl.Result{}, false, nil
 		}
@@ -488,7 +486,8 @@ func rebootNotSent(vm *infravirtrigaudiov1beta1.VirtualMachine, want metav1.Time
 	reported string, now time.Time) (reason string, wait bool) {
 	switch {
 	case infravirtrigaudiov1beta1.RebootRequestInFuture(&want, now):
-		return k8s.ReasonRebootRequestInFuture, true
+		// Recorded, so that it can never fire once the clock reaches it.
+		return k8s.ReasonRebootNotAppliedFuture, false
 	case !want.After(vm.CreationTimestamp.Time):
 		return k8s.ReasonRebootNotAppliedPredatesVM, false
 	case desired != infravirtrigaudiov1beta1.PowerStateOn:

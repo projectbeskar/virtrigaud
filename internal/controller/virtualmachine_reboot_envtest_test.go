@@ -395,7 +395,7 @@ var _ = Describe("VirtualMachine reboot request (envtest)", func() {
 		Expect(recordedAt(e.get(), at)).To(BeTrue())
 	})
 
-	It("records a request that predates the VM, and does not act on one far in the future", func() {
+	It("records a request that predates the VM, and records one far in the future so that it never fires", func() {
 		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
 		old := e.request(-60)
 		r := e.reconciler()
@@ -404,19 +404,27 @@ var _ = Describe("VirtualMachine reboot request (envtest)", func() {
 		Expect(recordedAt(got, old)).To(BeTrue())
 		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootNotAppliedPredatesVM))
 
-		future := metav1.NewTime(time.Now().Add(time.Hour))
+		// The creation second itself is not later than the creation.
+		same := e.request(0)
+		e.reconcile(r)
+		Expect(recordedAt(e.get(), same)).To(BeTrue())
+		Expect(rebootReason(e.get())).To(Equal(k8s.ReasonRebootNotAppliedPredatesVM))
+
+		future := metav1.NewTime(time.Now().Add(time.Hour).Truncate(time.Second))
 		e.update(func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.RebootRequestedAt = &future })
 		e.reconcile(r)
 		got = e.get()
-		Expect(recordedAt(got, old)).To(BeTrue(), "not recorded")
-		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootRequestInFuture))
-		Expect(e.rp.count(contracts.PowerOpReboot)).To(BeZero())
+		Expect(recordedAt(got, future)).To(BeTrue(), "recorded, so it can never fire later")
+		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootNotAppliedFuture))
+		Expect(e.hasEvent(k8s.ReasonRebootNotAppliedFuture)).To(BeTrue())
 
-		// Set to now: acted on.
-		now := e.request(1)
-		e.reconcile(r)
-		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1))
-		Expect(recordedAt(e.get(), now)).To(BeTrue())
+		// A request earlier than the recorded future value asks for nothing.
+		e.request(1)
+		for range 2 {
+			e.reconcile(r)
+		}
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(BeZero())
+		Expect(recordedAt(e.get(), future)).To(BeTrue())
 	})
 
 	// The specs below feed the reconciler a stale copy of the VM, as an

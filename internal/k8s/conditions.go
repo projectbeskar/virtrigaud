@@ -128,9 +128,9 @@ const ReasonNotSupportedByProvider = "NotSupportedByProvider"
 // reboot is in progress (reasons RebootWaiting, RebootInProgress), and False
 // once the request is recorded in status.lastRebootRequestedAt, with the
 // reason saying what was done (RebootCompleted, RebootNotAppliedVMOff,
-// RebootNotAppliedPowerOff, RebootNotAppliedPredatesVM, RebootUnsupported,
-// RebootRefused, RebootFailed, RebootOutcomeUnknown), or while the request is
-// not acted on (RebootRequestInFuture). It never changes Ready. The same
+// RebootNotAppliedPowerOff, RebootNotAppliedPredatesVM,
+// RebootNotAppliedFuture, RebootExpired, RebootUnsupported, RebootRefused,
+// RebootFailed, RebootOutcomeUnknown). It never changes Ready. The same
 // reasons name the VM's reboot events.
 const ConditionRebootRequested = "RebootRequested"
 
@@ -167,9 +167,15 @@ const (
 	// learning the outcome, or a signed attempt failed after an irreversible
 	// step); it is never sent again for the same request.
 	ReasonRebootOutcomeUnknown = "RebootOutcomeUnknown"
-	// ReasonRebootRequestInFuture: spec.rebootRequestedAt is more than the
-	// allowed skew ahead of the operator's clock; it is not acted on.
-	ReasonRebootRequestInFuture = "RebootRequestInFuture"
+	// ReasonRebootNotAppliedFuture: spec.rebootRequestedAt was more than the
+	// allowed skew ahead of the operator's clock when the operator first saw
+	// it. It is recorded as not applied (status.lastRebootRequestedAt is set
+	// to it), so it never fires later.
+	ReasonRebootNotAppliedFuture = "RebootNotAppliedFuture"
+	// ReasonRebootExpired: the request was older than the manager's
+	// --reboot-request-max-age when it would have been acted on; it is
+	// recorded as not applied.
+	ReasonRebootExpired = "RebootExpired"
 )
 
 // ConditionLinkedClonesDependOnDisk is True on a VirtualMachine whose disk other
