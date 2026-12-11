@@ -1,0 +1,203 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cloudhypervisor
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// A uid is claimed for one VM only: with one uid in the range, a second VM
+// gets none; a VM keeps its claim, and gets it back after a release.
+func TestUIDClaimExclusive(t *testing.T) {
+	r, err := newRecords(t.TempDir(), 400000, 1)
+	require.NoError(t, err)
+	uid, err := r.claim("vm-a", "b1")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(400000), uid)
+	again, err := r.claim("vm-a", "b1")
+	require.NoError(t, err)
+	assert.Equal(t, uid, again, "a VM keeps its uid")
+	_, err = r.claim("vm-b", "b2")
+	assert.Error(t, err, "the only uid belongs to vm-a")
+	got, c, ok, err := r.claimOf("vm-a")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, uid, got)
+	assert.Equal(t, uidClaim{VM: "vm-a", Binding: "b1"}, c)
+	_, err = r.claim("vm-a", "b9")
+	assert.Error(t, err, "a claim is for one placement")
+
+	require.NoError(t, r.release("vm-a"))
+	uid, err = r.claim("vm-b", "b2")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(400000), uid)
+}
+
+// Many VMs over a small range get pairwise distinct uids.
+func TestUIDClaimsDistinct(t *testing.T) {
+	r, err := newRecords(t.TempDir(), 500000, 8)
+	require.NoError(t, err)
+	seen := map[uint32]bool{}
+	for i := 0; i < 8; i++ {
+		uid, err := r.claim("vm-"+string(rune('a'+i)), "b")
+		require.NoError(t, err)
+		assert.False(t, seen[uid])
+		seen[uid] = true
+	}
+	_, err = r.claim("vm-z", "b")
+	assert.Error(t, err)
+}
+
+// The serial output is bounded: whatever the VMM writes, the space the file
+// holds stays near the bound, and the tail is the newest bytes.
+func TestSerialRingBound(t *testing.T) {
+	dir := t.TempDir()
+	const max = 64 << 10
+	w, err := openSerial(dir)
+	require.NoError(t, err)
+	defer func() { _ = w.Close() }()
+	fi, err := os.Stat(filepath.Join(dir, SerialFileName))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+
+	chunk := bytes.Repeat([]byte("0123456789abcdef"), 1<<10) // 16 KiB
+	for i := 0; i < 64; i++ {
+		_, err := w.Write(chunk)
+		require.NoError(t, err)
+		require.NoError(t, trimSerial(dir, max))
+	}
+	_, err = w.WriteString("last line\n")
+	require.NoError(t, err)
+	var st syscall.Stat_t
+	require.NoError(t, syscall.Stat(filepath.Join(dir, SerialFileName), &st))
+	assert.LessOrEqual(t, st.Blocks*512, int64(max+len(chunk)+2*trimAlign), "the space held is bounded")
+	assert.Greater(t, st.Size, int64(max), "the logical size keeps the writer's offsets")
+
+	tail, err := serialTail(dir, 1<<20, max)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(tail), max, "a tail is at most the bound")
+	assert.True(t, strings.HasSuffix(string(tail), "last line\n"))
+	small, err := serialTail(dir, 10, max)
+	require.NoError(t, err)
+	assert.Equal(t, "last line\n", string(small))
+}
+
+// A missing serial file has an empty tail; a symbolic link is never
+// followed.
+func TestSerialNoFollow(t *testing.T) {
+	dir := t.TempDir()
+	tail, err := serialTail(dir, 10, 100)
+	require.NoError(t, err)
+	assert.Empty(t, tail)
+	target := filepath.Join(t.TempDir(), "target")
+	require.NoError(t, os.WriteFile(target, []byte("secret"), 0o600))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, SerialFileName)))
+	_, err = serialTail(dir, 10, 100)
+	assert.Error(t, err)
+	_, err = openSerial(dir)
+	assert.Error(t, err)
+	assert.Error(t, trimSerial(dir, 1))
+}
+
+// serve answers every request on a temporary unix socket with h.
+func serve(t *testing.T, h http.HandlerFunc) string {
+	t.Helper()
+	d, err := os.MkdirTemp("", "chc")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	sock := filepath.Join(d, APISocketName)
+	ln, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	srv := &http.Server{Handler: h} // #nosec G112 -- a test server on a unix socket
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return sock
+}
+
+// The client refuses a response larger than its bound, never decodes it,
+// and accepts one at the bound.
+func TestClientResponseBound(t *testing.T) {
+	sock := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		pad := MaxResponseBytes - len(`{"version":"v","x":""}`)
+		if r.URL.Path == "/api/v1/vm.info" {
+			pad++
+		}
+		_, _ = w.Write([]byte(`{"version":"v","x":"` + strings.Repeat("y", pad) + `"}`))
+	})
+	c, err := NewClient(sock, ClientOptions{})
+	require.NoError(t, err)
+	p, err := c.Ping(context.Background())
+	require.NoError(t, err, "a response at the bound is read")
+	assert.Equal(t, "v", p.Version)
+	_, err = c.Info(context.Background())
+	assert.ErrorIs(t, err, ErrResponseTooLarge)
+}
+
+// Every call is bounded by its timeout; an error answer carries no control
+// characters; 404 on vm.info is "not created"; an unknown state is refused.
+func TestClientTimeoutsAndErrors(t *testing.T) {
+	sock := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/vm.boot":
+			<-r.Context().Done()
+		case "/api/v1/vm.reboot":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte("bad\x1b[31mstate\n"))
+		case "/api/v1/vm.info":
+			if r.Header.Get("X-Unknown") != "" {
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v1/vm.shutdown":
+			http.Redirect(w, r, "http://example.com/", http.StatusFound)
+		}
+	})
+	c, err := NewClient(sock, ClientOptions{RequestTimeout: 100 * time.Millisecond, BootTimeout: 150 * time.Millisecond})
+	require.NoError(t, err)
+	start := time.Now()
+	assert.Error(t, c.Boot(context.Background()))
+	assert.Less(t, time.Since(start), 2*time.Second)
+	err = c.Reboot(context.Background())
+	var se *StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, 409, se.Code)
+	assert.NotContains(t, se.Text, "\x1b")
+	_, err = c.Info(context.Background())
+	assert.ErrorIs(t, err, ErrNotCreated)
+	require.ErrorAs(t, c.Shutdown(context.Background()), &se, "a redirect is never followed")
+	assert.Equal(t, http.StatusFound, se.Code)
+
+	unknown := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"state":"Weird"}`)) })
+	c2, err := NewClient(unknown, ClientOptions{})
+	require.NoError(t, err)
+	_, err = c2.Info(context.Background())
+	assert.ErrorContains(t, err, "unknown state")
+}
