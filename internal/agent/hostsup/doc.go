@@ -79,10 +79,11 @@ limitations under the License.
 //     and leaves listen unlisted, so a second listen() that would reset the
 //     socket's peer credentials cannot happen. The VMM needs no access to
 //     the socket's directory; the agent connects through its own permissions.
-//     The helper clears O_NONBLOCK on the received descriptor (a Go
-//     listener's file is non-blocking; the flag belongs to the open file
-//     description the agent shares, so the agent must not accept on its
-//     copy afterwards).
+//     The helper clears O_NONBLOCK on the received descriptor, past every
+//     check and right before the start, so a refused SPAWN leaves it as it
+//     was (a Go listener's file is non-blocking; the flag belongs to the
+//     open file description the agent shares, so the agent must not accept
+//     on its copy afterwards).
 //
 //  6. SPAWN (vmm role, the only verb that carries descriptors; client.Spawn
 //     with SpawnRequest.VM and SpawnRequest.VMUID):

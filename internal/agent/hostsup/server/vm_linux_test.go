@@ -978,6 +978,31 @@ func TestVMSpawnClearsListenerNonblock(t *testing.T) {
 	}
 }
 
+// TestVMSpawnRefusedKeepsListenerNonblock: a SPAWN refused by a check (here
+// the VM's VMM already runs, so the claim and the start never happen)
+// leaves the agent's listener non-blocking.
+func TestVMSpawnRefusedKeepsListenerNonblock(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	o, uid := h.spawnVM("vm-a")
+	expectSpawn(t, "first spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	fds := h.vmFDs()
+	if err := unix.SetNonblock(fds[2], true); err != nil {
+		t.Fatal(err)
+	}
+	o = h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	if o.status == pb.Status_OK {
+		t.Fatal("a second VMM of the VM started")
+	}
+	fl, err := unix.FcntlInt(uintptr(fds[2]), unix.F_GETFL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fl&unix.O_NONBLOCK == 0 {
+		t.Fatalf("a refused SPAWN (%v) changed the agent's listener", o.status)
+	}
+}
+
 // TestVMUIDNeverPrivilegedOrAgent: even with a configuration whose VM range
 // covers root, the agent, the signer, the anchor or a slot uid, none of them
 // is bound to a VM or runs a VMM.

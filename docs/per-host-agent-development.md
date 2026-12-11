@@ -4309,7 +4309,8 @@ listening; the VMM serves it as is, and the filter denies `bind` and leaves
 credentials; the VMM never creates, binds or removes a socket path and
 needs no access to its directory; the helper clears `O_NONBLOCK` on the
 received descriptor, which shares its open file description with the
-agent's copy), 4 the VM's binding directory
+agent's copy, only past every check and right before the start, so a
+refused SPAWN leaves the agent's listener as it was), 4 the VM's binding directory
 (read-only), and 5 the firmware, which the launcher opens itself (an asset,
 below).
 

@@ -456,14 +456,6 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	}
 	v.launcherVerified.Store(true)
 	defer func() { _ = launcher.Close() }()
-	// The agent's listener is non-blocking (a Go listener's): the VMM's API
-	// server expects a blocking one. O_NONBLOCK belongs to the open file
-	// description the agent shares, which it has handed over; it is cleared
-	// on the received descriptor, nothing else about the socket changes (no
-	// bind, no listen).
-	if err := clearNonblock(fds, prof); err != nil {
-		return fail(pb.Status_INTERNAL, role.ReasonInternal, err)
-	}
 	files, rd, closeFiles, err := v.childFiles(launcher, fds)
 	if err != nil {
 		return fail(pb.Status_INTERNAL, role.ReasonInternal, err)
@@ -484,6 +476,11 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	// or, refused, killed and its leaf seen empty: a refused start's
 	// cleanup (a kill of the whole leaf) can never reach a VMM a later
 	// SPAWN started.
+	if guard.Off(guard.VMMVMNonblockLast) {
+		if err := clearNonblock(fds, prof); err != nil {
+			return fail(pb.Status_INTERNAL, role.ReasonInternal, err)
+		}
+	}
 	unlock := v.leafLocks.lock(vmLockKey(name))
 	defer func() {
 		if unlock != nil {
@@ -514,6 +511,18 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 		if err := ctx.Err(); err != nil {
 			o := leafFail(pb.Status_TIMEOUT, role.ReasonDeadline, err)
 			return &o
+		}
+		// The agent's listener is non-blocking (a Go listener's): the VMM's
+		// API server expects a blocking one. O_NONBLOCK belongs to the open
+		// file description the agent shares, so it is cleared only here,
+		// past every check and right before the start: a refused SPAWN
+		// leaves the agent's listener as it was. Nothing else about the
+		// socket changes (no bind, no listen).
+		if !guard.Off(guard.VMMVMNonblockLast) {
+			if err := clearNonblock(fds, prof); err != nil {
+				o := leafFail(pb.Status_INTERNAL, role.ReasonInternal, err)
+				return &o
+			}
 		}
 		// Past every check: the start is in flight until its process is in
 		// the leaf (and a scan lists it) or nothing started.

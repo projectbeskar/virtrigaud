@@ -1637,6 +1637,8 @@ const (
 	ScopeDevicePolicy Name = "scope-device-policy"
 	// VMMSpawnLandlockABI: a profile that requires Landlock is refused when the launcher reports an ABI below 3.
 	VMMSpawnLandlockABI Name = "vmm-spawn-landlock-abi"
+	// VMMVMNonblockLast: O_NONBLOCK is cleared on the agent's API listener only past every check of a VM SPAWN, right before the start.
+	VMMVMNonblockLast Name = "vmm-vm-nonblock-last"
 )
 
 // All lists every guard, in a fixed order.
@@ -1834,7 +1836,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,
