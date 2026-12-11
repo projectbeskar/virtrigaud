@@ -231,7 +231,10 @@ func sortUint64(a []uint64) {
 //     memfd_create, userfaultfd, mbind, CPU affinity changes, process
 //     creation, kill, rlimit reads or writes, readlink or directory reads;
 //   - clone only for threads (the policy), seccomp and prctl only to stack
-//     the VMM's own filters (StackedFilter).
+//     the VMM's own filters (StackedFilter), and prctl PR_SCHED_CORE for the
+//     vCPU threads' core scheduling cookie (CoreScheduling: Cloud Hypervisor
+//     v54.0 creates one per VM by default, and a vCPU thread whose cookie
+//     fails other than for a kernel without core scheduling never runs).
 func cloudHypervisorAllow() []Rule {
 	low32 := func(arg uint8, v uint64) Match { return Match{{Arg: arg, Value: v, Mask: 0xffffffff, Low32: true}} }
 	noExec := func(arg uint8) []Match { return []Match{{{Arg: arg, Mask: ProtExec, Value: 0, Low32: true}}} }
@@ -398,6 +401,13 @@ func cloudHypervisorProbes() []Probe {
 		deny("prctl-set-dumpable", "prctl", 4, 1),
 		deny("prctl-cap-ambient", "prctl", 47, 2, 21),
 		deny("prctl-set-mm", "prctl", 35, 1),
+		v("prctl-sched-core-create", "prctl", Allow, PRSchedCore, PRSchedCoreCreate, 0, PRSchedCoreScopeThread, 0),
+		v("prctl-sched-core-get", "prctl", Allow, PRSchedCore, PRSchedCoreGet, 0, PRSchedCoreScopeThread, 0x7ffe0000),
+		v("prctl-sched-core-share-from", "prctl", Allow, PRSchedCore, PRSchedCoreShareFrom, 4242, PRSchedCoreScopeThread, 0),
+		deny("prctl-sched-core-share-to", "prctl", PRSchedCore, 2, 4242, PRSchedCoreScopeThread, 0),
+		deny("prctl-sched-core-create-other-task", "prctl", PRSchedCore, PRSchedCoreCreate, 4242, PRSchedCoreScopeThread, 0),
+		deny("prctl-sched-core-create-thread-group", "prctl", PRSchedCore, PRSchedCoreCreate, 0, 1, 0),
+		deny("prctl-sched-core-share-from-process-group", "prctl", PRSchedCore, PRSchedCoreShareFrom, 4242, 2, 0),
 		v("accept4", "accept4", Allow, 3, 0, 0, 0x80800),
 		v("recvmsg", "recvmsg", Allow, 9, 0, 0),
 		v("sendto", "sendto", Allow, 9, 0, 0, 0x4000, 0, 0),
@@ -486,9 +496,10 @@ func cloudHypervisorProfile() Profile {
 			{Path: "/dev/kvm", Rights: RightReadFile | RightWriteFile | RightIoctlDev},
 			{Path: "/dev/urandom", Rights: RightReadFile},
 		}},
-		Allow:         cloudHypervisorAllow(),
-		StackedFilter: cloudHypervisorStackedFilter,
-		Probes:        cloudHypervisorProbes(),
+		Allow:          cloudHypervisorAllow(),
+		StackedFilter:  cloudHypervisorStackedFilter,
+		CoreScheduling: true,
+		Probes:         cloudHypervisorProbes(),
 	}
 }
 

@@ -112,6 +112,15 @@ const (
 	PRSetNoNewPrivs uint64 = 38
 	// PRGetNoNewPrivs is PR_GET_NO_NEW_PRIVS.
 	PRGetNoNewPrivs uint64 = 39
+	// PRSchedCore is PR_SCHED_CORE.
+	PRSchedCore uint64 = 62
+	// PRSchedCoreGet, PRSchedCoreCreate and PRSchedCoreShareFrom are its
+	// PR_SCHED_CORE_GET, PR_SCHED_CORE_CREATE and PR_SCHED_CORE_SHARE_FROM
+	// commands; PRSchedCoreScopeThread is PR_SCHED_CORE_SCOPE_THREAD.
+	PRSchedCoreGet         uint64 = 0
+	PRSchedCoreCreate      uint64 = 1
+	PRSchedCoreShareFrom   uint64 = 3
+	PRSchedCoreScopeThread uint64 = 0
 	// SeccompSetModeFilter is SECCOMP_SET_MODE_FILTER.
 	SeccompSetModeFilter uint64 = 1
 	// ArchSetFS is ARCH_SET_FS.
