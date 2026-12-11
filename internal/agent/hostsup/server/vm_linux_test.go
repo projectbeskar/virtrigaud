@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -990,5 +991,78 @@ func TestVMUIDNeverPrivilegedOrAgent(t *testing.T) {
 				t.Fatal("started")
 			}
 		})
+	}
+}
+
+// TestStartMarkTokens: the in-flight mark counts starts: one start's end
+// leaves another start of the same VM marked, and a release is once only.
+func TestStartMarkTokens(t *testing.T) {
+	var vt vmTable
+	a, b := vt.markStarting("vm-a"), vt.markStarting("vm-a")
+	a()
+	a()
+	if got := vt.inFlight(); len(got) != 1 || got[0] != "vm-a" {
+		t.Fatalf("after one release: %v", got)
+	}
+	b()
+	if got := vt.inFlight(); len(got) != 0 {
+		t.Fatalf("after both: %v", got)
+	}
+}
+
+// TestScanAtStartEnd: between the two steps that end a start's mark, a scan
+// lists the VM (its process, from a fresh walk, or the start), even when
+// the shared result was read before the start.
+func TestScanAtStartEnd(t *testing.T) {
+	h, _ := newVMHarness(t, nil, func(o *VMMOptions) { o.ScanEvery = time.Hour })
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	_ = h.b.scan() // the shared result, read before the start
+	var mid *pb.ScanResult
+	h.b.betweenStartSteps = func() { mid = h.b.scan() }
+	fds := h.vmFDs()
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	if mid == nil || len(mid.GetVmms()) == 0 {
+		t.Fatalf("a scan at the start's end lists nothing: %+v", mid.GetVmms())
+	}
+}
+
+// TestScanConcurrentWithStart: scans running concurrently with a VMM start
+// all list the VM once its start passed its last check.
+func TestScanConcurrentWithStart(t *testing.T) {
+	h, _ := newVMHarness(t, nil, func(o *VMMOptions) { o.ScanEvery = time.Millisecond })
+	uid := h.mustCreateVM("vm-a")
+	h.aclDirFor(uid)
+	var marked atomic.Bool
+	h.l.arrive = func() { marked.Store(true) } // after the mark, before the process
+	stop := make(chan struct{})
+	misses := make(chan int, 1)
+	go func() {
+		n := 0
+		defer func() { misses <- n }()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			was := marked.Load()
+			if res := h.b.scan(); was && len(res.GetVmms()) == 0 {
+				n++
+			}
+		}
+	}()
+	fds := h.vmFDs()
+	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
+	expectSpawn(t, "spawn", o, pb.Status_OK, "")
+	_ = unix.Close(o.pidfd)
+	for i := 0; i < 50; i++ {
+		_ = h.b.scan()
+	}
+	close(stop)
+	if n := <-misses; n != 0 {
+		t.Fatalf("%d scans after the mark listed no VMM", n)
 	}
 }

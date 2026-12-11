@@ -135,6 +135,9 @@ type vmmBackend struct {
 	// vmUIDs binds VM leaves to VM uids; vms are the running VMMs.
 	vmUIDs *vmUIDTable
 	vms    vmTable
+	// betweenStartSteps, in tests only, runs between the two steps that end
+	// a VMM start's mark (the scan's drop and the mark's release).
+	betweenStartSteps func()
 }
 
 // newVMMBackend fills in the defaults.

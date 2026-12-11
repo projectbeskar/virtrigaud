@@ -81,29 +81,36 @@ type vmmRecord struct {
 // vmTable is the VMMs the helper knows run, by VM, and the VMM starts in
 // flight.
 type vmTable struct {
-	mu       sync.Mutex
-	m        map[string]*vmmRecord
-	starting map[string]bool
+	mu sync.Mutex
+	m  map[string]*vmmRecord
+	// starting counts the starts in flight per VM: each start holds one
+	// token from its last check until its process is in the leaf and the
+	// shared scan result was dropped (or nothing started).
+	starting map[string]int
 }
 
-// markStarting records a start in flight for name (under its VM's lock).
-func (t *vmTable) markStarting(name string) {
+// markStarting records a start in flight for name (under its VM's lock)
+// and returns its token's release, which ends that start's mark only.
+func (t *vmTable) markStarting(name string) (done func()) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.starting == nil {
-		t.starting = map[string]bool{}
+		t.starting = map[string]int{}
 	}
-	t.starting[name] = true
+	t.starting[name]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if t.starting[name]--; t.starting[name] <= 0 {
+				delete(t.starting, name)
+			}
+		})
+	}
 }
 
-// doneStarting ends name's start in flight.
-func (t *vmTable) doneStarting(name string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.starting, name)
-}
-
-// inFlight lists the starts in flight.
+// inFlight lists the VMs with a start in flight.
 func (t *vmTable) inFlight() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -464,6 +471,7 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 	// Right before the start, under the VM's lock: no VMM of this VM runs
 	// that the helper knows of (one that left its leaf included), and the
 	// request's time is not up.
+	var doneStart func()
 	check := func() *leafOutcome {
 		// An agent that died with its request in flight gets no VMM: the
 		// start is abandoned while nothing has run, so a VM it never saw
@@ -485,21 +493,40 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 		}
 		// Past every check: the start is in flight until its process is in
 		// the leaf (and a scan lists it) or nothing started.
-		v.vms.markStarting(name)
+		doneStart = v.vms.markStarting(name)
 		return nil
 	}
 	c, leaf, lo := v.startInLeaf(ctx, gen, pb.LeafKind_LEAF_KIND_VM, name, nil, check, func(cgroupFD int) (child, error) {
 		return v.o.start(&startSpec{path: launcherExecPath, argv: argv, files: files, cgroupFD: cgroupFD})
 	})
-	v.vms.doneStarting(name)
+	// In this order: the process is in the VM's leaf (born there); the shared
+	// scan result is dropped, so no later scan answers from a walk made
+	// before it; only then does the start stop being in flight. A scan
+	// therefore lists the start, its process, or both, never neither.
+	steps := []func(){
+		func() {
+			if c != nil {
+				v.invalidateScan()
+			}
+		},
+		func() {
+			if doneStart != nil && !guard.Off(guard.VMMVMStartInFlight) {
+				doneStart()
+			}
+		},
+	}
+	if guard.Off(guard.VMMVMStartScanOrder) {
+		steps[0], steps[1] = steps[1], steps[0]
+	}
+	steps[0]()
+	if v.betweenStartSteps != nil {
+		v.betweenStartSteps()
+	}
+	steps[1]()
 	closeFiles()
 	if c == nil {
 		return spawnOutcome{status: lo.status, reason: lo.reason, err: lo.err, pidfd: -1, target: target}
 	}
-	// From here the process is in the VM's leaf (born there): the leaf reads
-	// populated and every later scan lists it, whatever becomes of this
-	// request (an agent that dies now finds it, never misses it).
-	v.invalidateScan()
 	defer func() { _ = leaf.Close() }()
 	if lo.status != pb.Status_OK {
 		v.killChild(ctx, c, leaf)

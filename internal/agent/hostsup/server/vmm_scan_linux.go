@@ -99,27 +99,39 @@ func (v *vmmBackend) invalidateScan() {
 func (v *vmmBackend) scan() *pb.ScanResult {
 	v.scanMu.Lock()
 	defer v.scanMu.Unlock()
+	// The starts in flight before the walk and after it: a start that ends
+	// during the walk is in the first set, one that begins during it in the
+	// second (and its process, once born, in the next walk).
+	before := v.vms.inFlight()
 	now := v.o.Now()
 	res := v.lastScan
 	if res == nil || now.Sub(v.lastAt) >= v.o.ScanEvery {
 		res = scanProc(v.o.Proc, v.cfg, now.Add(v.o.ScanBudget), v.o.Now)
 		v.lastScan, v.lastAt = res, now
 	}
-	return v.withStarting(res)
+	return v.withStarting(res, before)
 }
 
 // withStarting adds, to a copy of res, one entry with pid 0 for every VMM
-// start in flight (past its last check, its process not yet answered),
-// read after the scan itself: an agent never reads a VM as without a VMM
-// while one is being started for it (pid 0: ask again).
-func (v *vmmBackend) withStarting(res *pb.ScanResult) *pb.ScanResult {
-	names := v.vms.inFlight()
-	if len(names) == 0 && !guard.Off(guard.VMMVMStartInFlight) {
+// start in flight before the walk (before) or after it: an agent never
+// reads a VM as without a VMM while one is being started for it (pid 0:
+// ask again).
+func (v *vmmBackend) withStarting(res *pb.ScanResult, before []string) *pb.ScanResult {
+	names := before
+	for _, n := range v.vms.inFlight() {
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	if guard.Off(guard.VMMVMStartInFlight) {
+		names = nil
+	}
+	if len(names) == 0 {
 		return res
 	}
-	out := proto.Clone(res).(*pb.ScanResult) //nolint:errcheck // a clone of its own type
-	if guard.Off(guard.VMMVMStartInFlight) {
-		return out
+	out, ok := proto.Clone(res).(*pb.ScanResult)
+	if !ok {
+		return res
 	}
 	for _, n := range names {
 		out.Vmms = append(out.Vmms, &pb.ScanEntry{Cgroup: layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + n})

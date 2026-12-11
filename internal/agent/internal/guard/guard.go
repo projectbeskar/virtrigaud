@@ -1617,6 +1617,8 @@ const (
 	VMMVMStartInFlight Name = "vmm-vm-start-in-flight"
 	// VMMVMListenerBlocking: the API listener a VMM inherits is blocking (O_NONBLOCK cleared after it was received).
 	VMMVMListenerBlocking Name = "vmm-vm-listener-blocking"
+	// VMMVMStartScanOrder: a VMM start drops the shared scan result before its in-flight mark ends, so no scan answers from a walk older than the process while the mark is gone.
+	VMMVMStartScanOrder Name = "vmm-vm-start-scan-order"
 )
 
 // All lists every guard, in a fixed order.
@@ -1813,6 +1815,7 @@ func All() []Name {
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
+		VMMVMStartScanOrder,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,
