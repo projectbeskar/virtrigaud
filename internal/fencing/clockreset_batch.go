@@ -402,9 +402,10 @@ func batchViewMust(w *restoreWorld) batchView {
 //
 // A failure that would hold the batch for good is not transient: the
 // authenticated time that cannot be read in MaxResetTimeAttempts runs in a
-// row, a grant that cannot be delivered in MaxResetDeliveryAttempts runs,
-// more than MaxResetRecords challenges gone, and a refusal the host repeats
-// leave the request out, as a failed host check does.
+// row, a host that cannot be challenged, or a grant that cannot be
+// delivered, in MaxResetDeliveryAttempts runs, more than MaxResetRecords
+// challenges gone, and a refusal the host repeats leave the request out, as
+// a failed host check does.
 func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b GenerationBatchOpen, m, certDigest string) (bool, string, error) {
 	e, x, g := run.e, run.e.Restore, b.Generation
 	o := run.requests[m]
@@ -419,6 +420,11 @@ func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b Generation
 	}
 	target, err := e.Hosts.ResetTarget(ctx, p, params.Host)
 	if err != nil {
+		if n := e.noteFailure(g, m, failureDelivery); n < MaxResetDeliveryAttempts {
+			return false, "", fmt.Errorf("challenge Host %s/%s for the reset (attempt %d of %d before the request is left out): %w",
+				o.Namespace, params.Host, n, MaxResetDeliveryAttempts, err)
+		}
+		e.clearFailure(g, m, failureDelivery)
 		return false, fmt.Sprintf("challenge Host %s/%s for the reset: %v", o.Namespace, params.Host, err), nil
 	}
 	floor, src, err := e.authenticatedFloor(ctx)
