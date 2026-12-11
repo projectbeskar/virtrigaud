@@ -17,6 +17,34 @@ is the index and the sequencing, not a duplicate of that detail.
 > intermediate state that only matters if you deployed a `main` build from inside
 > that window.
 
+## After v0.4.2: VirtualMachine admission webhook
+
+This change is on `main` after v0.4.2 (see
+[VirtualMachine admission](../charts/virtrigaud/README.md#virtualmachine-admission)).
+
+| Change | Who is affected | Action |
+|---|---|---|
+| **The VirtualMachine webhook is renamed** from `vvirtualmachine-disksize.kb.io` to `vvirtualmachine.kb.io`. The path (`/validate-infra-virtrigaud-io-v1beta1-virtualmachine`) is unchanged. | Anyone whose tooling or monitoring refers to the webhook by name. | `helm upgrade` replaces the whole `ValidatingWebhookConfiguration`. Update references to the old name. |
+| **VirtualMachine writes go through the webhook whenever webhooks are enabled** (`webhooks.enabled=true`), not only when `manager.maxDiskSize` is set. Without `manager.maxDiskSize` its `failurePolicy` is `Ignore` and its timeout 5 s, so a VM write is never refused because the manager cannot be reached. It refuses a `spec.rebootRequestedAt` set, or changed, to more than five minutes in the future (the operator already ignored such a value), and warns about `spec.disks` a Provider type does not attach. With `manager.maxDiskSize` set it uses `webhooks.validating.failurePolicy` as before, with a 5 s timeout (it was the API server default of 10 s). | Helm installs with `webhooks.enabled=true`. | None. Stored VMs are checked only on the values an update changes, and updates of VMs being deleted are always admitted. |
+| **Kustomize: `config/webhook/manifests.yaml` now lists the VirtualMachine webhook with `failurePolicy: Ignore`** (it was `Fail`). | Kustomize installs that enable `config/webhook` and run the manager with `--max-disk-size`. | To keep refusing a disk above the limit at admission while the manager is unreachable, set it back to `Fail` (the controllers enforce the limit either way). See the patch below. |
+
+The patch for the kustomization that includes `config/webhook`, such as
+`config/default/kustomization.yaml`:
+
+```yaml
+patches:
+- target:
+    kind: ValidatingWebhookConfiguration
+  patch: |-
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingWebhookConfiguration
+    metadata:
+      name: validating-webhook-configuration
+    webhooks:
+    - name: vvirtualmachine.kb.io
+      failurePolicy: Fail
+```
+
 ## Upgrading from v0.4.1 to v0.4.2
 
 This section covers v0.4.2 (control-plane scalability, admission safety, fault
