@@ -78,7 +78,7 @@ func (rv *resolver) open(sys syscalls, dirfd int, rel string, flags int, mode ui
 		if err == nil {
 			return fd, nil
 		}
-		if !errors.Is(err, unix.ENOSYS) && !(guard.Off(guard.FsxWalkOnlyENOSYS) && err != nil) {
+		if !errors.Is(err, unix.ENOSYS) && !guard.Off(guard.FsxWalkOnlyENOSYS) {
 			return -1, err
 		}
 		rv.walking.Store(true)
