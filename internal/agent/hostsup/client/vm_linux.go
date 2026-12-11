@@ -106,6 +106,9 @@ type LeafInfo struct {
 	CgroupID uint64
 	// Populated is set while a process lives in the leaf.
 	Populated bool
+	// VMUID is the uid bound to a VM leaf (CreateLeaf of layout.KindVM): the
+	// uid its VMM runs as and its disk and seed files' access entry names.
+	VMUID uint32
 }
 
 // ScanEntry is one process the VMM scan reported.
@@ -222,7 +225,7 @@ func leafInfo(resp *pb.Response) (LeafInfo, error) {
 	if l == nil {
 		return LeafInfo{}, fmt.Errorf("leaf answer without a leaf: %w", ErrProtocol)
 	}
-	return LeafInfo{CgroupID: l.GetCgroupId(), Populated: l.GetPopulated()}, nil
+	return LeafInfo{CgroupID: l.GetCgroupId(), Populated: l.GetPopulated(), VMUID: l.GetVmUid()}, nil
 }
 
 // CreateLeaf implements VMM.

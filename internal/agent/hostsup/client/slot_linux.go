@@ -55,10 +55,19 @@ type SpawnParam struct {
 	IsEnum bool
 }
 
-// SpawnRequest is one workload start.
+// SpawnRequest is one workload start: a helper workload in the helper
+// leaf of Op, or, with VM set, the VMM of a VM in its VM leaf.
 type SpawnRequest struct {
 	// Op is the operation (16 bytes); its helper leaf runs the workload.
+	// Optional with VM (it then only names the request in the helper's
+	// audit).
 	Op []byte
+	// VM, when set, starts the VMM of the VM leaf of that name
+	// (pb.LeafKind_LEAF_KIND_VM): no ReservationID and no Limits; VMUID must
+	// be the uid CreateLeaf bound to the leaf.
+	VM string
+	// VMUID is the VM's bound uid (VM only).
+	VMUID uint32
 	// Gen is the scope generation the caller expects.
 	Gen uint64
 	// ReservationID is the operation's slot reservation.
@@ -81,8 +90,10 @@ type Started struct {
 	// PID and StartTime identify the process.
 	PID       int32
 	StartTime uint64
-	// SlotUID is the uid it runs as.
+	// SlotUID is the uid a helper workload runs as (0 for a VMM).
 	SlotUID uint32
+	// VMUID is the uid a VMM runs as (0 for a helper workload).
+	VMUID uint32
 	// FilterSHA256 and FilterID name the seccomp filter the launcher
 	// reported (the filter it was compiled to load).
 	FilterSHA256 []byte
@@ -144,16 +155,31 @@ func (c *Client) ReserveSlot(ctx context.Context, op []byte) (Slot, error) {
 
 // Spawn implements Workloads.
 func (c *Client) Spawn(ctx context.Context, r SpawnRequest) (Started, error) {
-	leaf, err := layout.HelperLeafName(r.Op)
-	if err != nil {
-		return Started{}, err
-	}
 	fds := append([]int{r.Stdout, r.Stderr}, r.Files...)
 	sp := &pb.Spawn{
-		Kind: pb.LeafKind_LEAF_KIND_HELPER, Leaf: leaf, ReservationId: r.ReservationID,
 		Profile: r.Profile, ProfileVersion: r.ProfileVersion,
-		Limits:  &pb.SpawnLimits{MemoryMax: r.Limits.MemoryMax, PidsMax: r.Limits.PidsMax},
 		FdCount: uint32(len(fds)), // #nosec G115 -- a handful of descriptors
+	}
+	if r.VM != "" {
+		if !layout.ValidName(layout.KindVM, r.VM) {
+			return Started{}, fmt.Errorf("%w: %q is not a VM leaf name", layout.ErrName, r.VM)
+		}
+		if r.Op != nil {
+			if err := checkOp(r.Op); err != nil {
+				return Started{}, err
+			}
+		}
+		if len(r.ReservationID) != 0 || r.Limits != (LeafLimits{}) || r.VMUID == 0 {
+			return Started{}, errors.New("a VMM spawn takes the VM's uid and no reservation or limits")
+		}
+		sp.Kind, sp.Leaf, sp.VmUid = pb.LeafKind_LEAF_KIND_VM, r.VM, r.VMUID
+	} else {
+		leaf, err := layout.HelperLeafName(r.Op)
+		if err != nil {
+			return Started{}, err
+		}
+		sp.Kind, sp.Leaf, sp.ReservationId = pb.LeafKind_LEAF_KIND_HELPER, leaf, r.ReservationID
+		sp.Limits = &pb.SpawnLimits{MemoryMax: r.Limits.MemoryMax, PidsMax: r.Limits.PidsMax}
 	}
 	for _, p := range r.Params {
 		v := &pb.SpawnParam{Slot: p.Slot, Value: &pb.SpawnParam_Number{Number: p.Number}}
@@ -171,14 +197,19 @@ func (c *Client) Spawn(ctx context.Context, r SpawnRequest) (Started, error) {
 		wire.CloseFDs(got)
 		return Started{}, fmt.Errorf("started answer without its pidfd: %w", ErrProtocol)
 	}
-	// The descriptor must be a pidfd of the process the answer names.
+	// The descriptor must be a pidfd of the process the answer names (a VMM
+	// that exited right after the answer may already be reaped too).
 	if pid, err := pidfdPID(got[0]); err != nil || (pid != st.GetPid() && pid != pidReaped) {
 		wire.CloseFDs(got)
 		return Started{}, fmt.Errorf("started answer for pid %d with a descriptor of pid %d (%v): %w", st.GetPid(), pid, err, ErrProtocol)
 	}
+	if r.VM != "" && (st.GetVmUid() != r.VMUID || st.GetSlotUid() != 0) {
+		wire.CloseFDs(got)
+		return Started{}, fmt.Errorf("started answer for uid %d, not the VM's %d: %w", st.GetVmUid(), r.VMUID, ErrProtocol)
+	}
 	rd := st.GetReadiness()
 	return Started{
-		PID: st.GetPid(), StartTime: st.GetStartTime(), SlotUID: st.GetSlotUid(), FilterSHA256: rd.GetFilterSha256(),
+		PID: st.GetPid(), StartTime: st.GetStartTime(), SlotUID: st.GetSlotUid(), VMUID: st.GetVmUid(), FilterSHA256: rd.GetFilterSha256(),
 		FilterID: rd.GetFilterId(), LandlockABI: rd.GetLandlockAbi(), PostExecSampled: rd.GetPostExecSampled(), PidFD: got[0],
 	}, nil
 }

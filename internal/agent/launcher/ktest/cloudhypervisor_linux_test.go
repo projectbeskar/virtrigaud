@@ -1,3 +1,5 @@
+//go:build virtrigaud_dev && linux
+
 /*
 Copyright 2026.
 
