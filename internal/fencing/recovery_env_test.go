@@ -63,42 +63,44 @@ func recoveryScheme(t *testing.T) *runtime.Scheme {
 func recoveryEnv(t *testing.T) *rest.Config {
 	t.Helper()
 	cfg := testEnv(t)
-	recoveryOnce.Do(func() {
-		_, recoveryErr = envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{
-			Paths:              []string{devCRDDir, filepath.Join("..", "..", "config", "crd", "bases", "infra.virtrigaud.io_providers.yaml")},
-			ErrorIfPathMissing: true,
-		})
-		if recoveryErr != nil {
-			return
-		}
-		var cs kubernetes.Interface
-		if cs, recoveryErr = kubernetes.NewForConfig(cfg); recoveryErr != nil {
-			return
-		}
-		policy, binding := RecoverySealPolicy()
-		ctx := context.Background()
-		if _, recoveryErr = cs.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(ctx, policy,
-			metav1.CreateOptions{}); recoveryErr != nil {
-			return
-		}
-		if _, recoveryErr = cs.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Create(ctx, binding,
-			metav1.CreateOptions{}); recoveryErr != nil {
-			return
-		}
-		// The authority objects policy under its own name (part of the
-		// recovery policy), for a namespace no test uses. TestCheckPolicy
-		// (policy_test.go, which runs before this file's tests) creates and
-		// deletes objects of the same names.
-		ap, ab := AuthorityPolicy("virtrigaud-recovery-tests", "system:serviceaccount:virtrigaud-recovery-tests:manager",
-			LeaderElectionID, DefaultCeremonyGroup)
-		if _, recoveryErr = cs.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(ctx, ap,
-			metav1.CreateOptions{}); recoveryErr != nil {
-			return
-		}
-		_, recoveryErr = cs.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Create(ctx, ab, metav1.CreateOptions{})
-	})
+	recoveryOnce.Do(func() { recoveryErr = installRecovery(cfg) })
 	require.NoError(t, recoveryErr)
 	return cfg
+}
+
+// installRecovery installs into the API server of cfg the recovery CRDs from
+// the chart's files, the Provider CRD, the seal policy with its binding, and
+// the authority objects policy under its own name.
+func installRecovery(cfg *rest.Config) error {
+	if _, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{
+		Paths:              []string{devCRDDir, filepath.Join("..", "..", "config", "crd", "bases", "infra.virtrigaud.io_providers.yaml")},
+		ErrorIfPathMissing: true,
+	}); err != nil {
+		return err
+	}
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	policy, binding := RecoverySealPolicy()
+	ctx := context.Background()
+	if _, err := cs.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(ctx, policy, metav1.CreateOptions{}); err != nil {
+		return err
+	}
+	if _, err := cs.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Create(ctx, binding, metav1.CreateOptions{}); err != nil {
+		return err
+	}
+	// The authority objects policy under its own name (part of the
+	// recovery policy), for a namespace no test uses. TestCheckPolicy
+	// (policy_test.go, which runs before this file's tests) creates and
+	// deletes objects of the same names.
+	ap, ab := AuthorityPolicy("virtrigaud-recovery-tests", "system:serviceaccount:virtrigaud-recovery-tests:manager",
+		LeaderElectionID, DefaultCeremonyGroup)
+	if _, err := cs.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(ctx, ap, metav1.CreateOptions{}); err != nil {
+		return err
+	}
+	_, err = cs.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Create(ctx, ab, metav1.CreateOptions{})
+	return err
 }
 
 // testUser is an identity a test impersonates.

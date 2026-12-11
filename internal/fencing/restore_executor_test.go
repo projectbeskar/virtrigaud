@@ -39,6 +39,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -213,14 +214,26 @@ func newRestoreFixture(t *testing.T) *restoreFixture {
 	t.Helper()
 	cfg := recoveryEnv(t)
 	var hostErr error
-	hostCRDOnce.Do(func() {
-		_, hostErr = envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{
-			Paths:              []string{filepath.Join("..", "..", "config", "crd", "bases", "infra.virtrigaud.io_hosts.yaml")},
-			ErrorIfPathMissing: true,
-		})
-	})
+	hostCRDOnce.Do(func() { hostErr = installHostCRD(cfg) })
 	require.NoError(t, hostErr)
 	admin, ns := testClient(t)
+	return newRestoreFixtureOn(t, cfg, admin, ns)
+}
+
+// installHostCRD installs the Host CRD into the API server of cfg.
+func installHostCRD(cfg *rest.Config) error {
+	_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{
+		Paths:              []string{filepath.Join("..", "..", "config", "crd", "bases", "infra.virtrigaud.io_hosts.yaml")},
+		ErrorIfPathMissing: true,
+	})
+	return err
+}
+
+// newRestoreFixtureOn builds the fixture on the API server of cfg (admin its
+// clientset) in namespace ns, which exists, with the recovery objects and the
+// Host CRD installed.
+func newRestoreFixtureOn(t *testing.T, cfg *rest.Config, admin kubernetes.Interface, ns string) *restoreFixture {
+	t.Helper()
 	cl, err := client.New(cfg, client.Options{Scheme: recoveryScheme(t)})
 	require.NoError(t, err)
 	lf := newLogFixture(t)
