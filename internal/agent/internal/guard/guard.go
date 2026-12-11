@@ -1476,6 +1476,8 @@ const (
 	CHSerialBounded Name = "ch-serial-bounded"
 	// CHUIDClaimExclusive: a VM unix uid is claimed exclusively; a uid claimed for another VM is never reused.
 	CHUIDClaimExclusive Name = "ch-uid-claim-exclusive"
+	// CHHeldBootUnknown: while a boot handle of the VM is kept (a lock confirmation not finished, or a failed VMM not confirmed gone), an inspection of a boot, reboot or wait-running step is unknown, never present.
+	CHHeldBootUnknown Name = "ch-held-boot-unknown"
 )
 
 // All lists every guard, in a fixed order.
@@ -1669,7 +1671,7 @@ func All() []Name {
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
-		CHUIDClaimExclusive,
+		CHUIDClaimExclusive, CHHeldBootUnknown,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,

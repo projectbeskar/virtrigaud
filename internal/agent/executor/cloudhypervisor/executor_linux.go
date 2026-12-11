@@ -281,6 +281,13 @@ func (e *Executor) takeHeld(vm string) *held {
 	return h
 }
 
+// hasHeld reports whether vm has a kept boot handle.
+func (e *Executor) hasHeld(vm string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.held[vm] != nil
+}
+
 // putHeld keeps h as vm's boot handle.
 func (e *Executor) putHeld(vm string, h *held) {
 	if h == nil {
@@ -697,8 +704,12 @@ func (e *Executor) discard(ctx context.Context, v VMM, vm string, h BootHandle, 
 	return fmt.Errorf("%w: %w", executor.ErrNotPerformed, cause)
 }
 
-// killConfirmed kills vm's leaf and checks that it is empty.
+// killConfirmed kills vm's leaf and checks that it is empty. It runs even
+// when ctx has ended (a step past its deadline must still clean up),
+// bounded by PowerOffWait.
 func (e *Executor) killConfirmed(ctx context.Context, v VMM, vm string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.o.PowerOffWait)
+	defer cancel()
 	if err := v.Kill(ctx, vm); err != nil {
 		return fmt.Errorf("cloudhypervisor: kill the VMM: %w", err)
 	}
@@ -1007,6 +1018,12 @@ func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step exec
 		}
 		return evidence(found), nil
 	case StepBoot, StepWaitRunning, StepReboot:
+		// A kept boot handle means a boot whose lock confirmation did not
+		// finish, or a failed VMM not confirmed gone: the VMM may run on
+		// files it never proved it locked. Never done.
+		if e.hasHeld(op.VMUID) && !guard.Off(guard.CHHeldBootUnknown) {
+			return executor.EvidenceUnknown, errors.New("cloudhypervisor: a boot of the VM is unconfirmed")
+		}
 		st, err := e.read(ctx, v, op.VMUID)
 		if err != nil {
 			return executor.EvidenceUnknown, err

@@ -160,7 +160,10 @@ func (f *fakeVMM) Find(_ context.Context, vm string) (ch.Process, bool, error) {
 	return ch.Process{PID: p.pid, StartTime: uint64(p.pid) * 7}, true, nil
 }
 
-func (f *fakeVMM) Kill(_ context.Context, vm string) error {
+func (f *fakeVMM) Kill(ctx context.Context, vm string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	f.kills++
 	noop := f.killNoop

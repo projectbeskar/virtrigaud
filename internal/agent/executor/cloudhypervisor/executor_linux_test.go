@@ -725,3 +725,47 @@ func TestSocketPaths(t *testing.T) {
 	_, err = e.SerialTail(strings.Repeat("a", 100), 10)
 	assert.ErrorIs(t, err, ch.ErrSocketPath, "a VM UID whose socket path does not fit")
 }
+
+// A boot whose lock confirmation fails and whose VMM cannot then be
+// confirmed gone is never marked done: the inspection of the boot step is
+// unknown while the boot handle is kept, although the VMM runs.
+func TestUnconfirmedBootNeverDone(t *testing.T) {
+	x := newHx(t)
+	x.vmm.knobs(func(f *fakeVMM) { f.noLock, f.killNoop = true, true })
+	vm := "vm-a"
+	v := x.run(vm, rid(), kCreate, payload(t, smallClass))
+	assert.Equal(t, opstore.StateOutcomeUnknown, v.State, "reason %s", v.Reason)
+	require.NotNil(t, x.vmm.proc(vm), "the VMM still runs")
+	_, open, released, _ := x.stor.handles()
+	assert.Equal(t, 1, open, "the binding stays locked")
+	assert.Zero(t, released)
+}
+
+// The same holds for a reboot that boots a stopped VM.
+func TestUnconfirmedRebootNeverDone(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, payload(t, smallClass)).State)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	x.vmm.knobs(func(f *fakeVMM) { f.noLock, f.killNoop = true, true })
+	v := x.run(vm, b, kReboot, nil)
+	assert.Equal(t, opstore.StateOutcomeUnknown, v.State, "reason %s", v.Reason)
+	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kReboot}
+	for _, st := range []string{ch.StepReboot, ch.StepWaitRunning, ch.StepBoot} {
+		ev, err := x.exec.Inspect(context.Background(), op, executor.Step{Name: st})
+		assert.Error(t, err, st)
+		assert.Equal(t, executor.EvidenceUnknown, ev, st)
+	}
+}
+
+// The kill of a failed VMM runs even when the step's context has ended.
+func TestKillRunsAfterDeadline(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, payload(t, smallClass)).State)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kDelete}
+	require.NoError(t, x.exec.Run(ctx, op, executor.Step{Name: ch.StepKill, Irreversible: true}))
+	assert.Nil(t, x.vmm.proc(vm))
+}
