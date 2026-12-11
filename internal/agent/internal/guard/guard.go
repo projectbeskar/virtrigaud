@@ -1717,6 +1717,8 @@ const (
 	CHFindBoundUID Name = "ch-find-bound-uid"
 	// VMMVMCPUMaxEmptyLeaf: a VM leaf's cpu.max is written only while the leaf is empty, never under a running VMM.
 	VMMVMCPUMaxEmptyLeaf Name = "vmm-vm-cpu-max-empty-leaf"
+	// VMMScanPerVM: a SCAN_VMM about one VM answers from that VM's own processes, never crowded out by other VMs.
+	VMMScanPerVM Name = "vmm-scan-per-vm"
 )
 
 // All lists every guard, in a fixed order.
@@ -1916,7 +1918,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

@@ -108,7 +108,7 @@ type vmmBackend struct {
 
 	// scanMu coalesces scans.
 	scanMu   sync.Mutex
-	lastScan *pb.ScanResult
+	lastScan *scanWalk
 	lastAt   time.Time
 
 	// slots are the workload slots; leafLocks serialise SPAWNs per leaf.

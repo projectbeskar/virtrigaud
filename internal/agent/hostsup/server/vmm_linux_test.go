@@ -335,12 +335,12 @@ func TestScanBounds(t *testing.T) {
 
 	now := time.Unix(1000, 0)
 	b := newVMMBackend(VMMOptions{Proc: p.root, Now: func() time.Time { return now }}, cfg)
-	first := b.scan()
-	if b.scan() != first {
+	first := b.scan("")
+	if b.scan("") != first {
 		t.Error("a scan within a second was not shared")
 	}
 	now = now.Add(2 * time.Second)
-	if b.scan() == first {
+	if b.scan("") == first {
 		t.Error("a later scan reused the old result")
 	}
 }

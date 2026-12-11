@@ -2598,7 +2598,8 @@ contract in the GoDoc of `internal/agent/hostsup`:
   be the profile's. The pidfd of the answer is not kept: the VMM is
   identified by its pid and start time and found through its leaf.
 - `Find` reads the leaf through the real fence: an empty or absent leaf is
-  not found. A populated leaf is found with the one process `SCAN_VMM` lists
+  not found. A populated leaf is found with the one process `SCAN_VMM` (about
+  this VM alone) lists
   in it (its pid and start time), running as the uid the VM claims (the
   executor passes it; the helper bound it to the leaf). A start in flight
   (pid 0), no listed process, several, a process of another uid (or any
@@ -3747,9 +3748,21 @@ leaf is reached from that one descriptor.
   it runs as root under a workload's command name; never another uid by its
   command name alone (any process can set its name). A second list, `vmms`,
   holds every other process inside a VM leaf (its pid, start time, uid and
-  cgroup), for an agent to adopt a VMM it lost track of. At most 256 entries
-  in both lists together (`overflow` beyond), 2 s (`unknown` beyond, or on
-  any unreadable process), and callers within one second share one scan.
+  cgroup), for an agent to adopt a VMM it lost track of. The two lists have
+  bounds of their own: at most 256 entries of processes outside their
+  leaves (`overflow` beyond), and at most 128 VMMs within half a response
+  (`vmms_overflow` beyond); a full list never stops the walk. 2 s
+  (`unknown` beyond, or on any unreadable process), and callers within one
+  second share one walk. `SCAN_VMM` with `vm` set asks about that VM leaf
+  alone: `vmms` holds only the processes in that leaf (at most 8) and its
+  start in flight, there are no other entries, and no other VM can make the
+  answer overflow, however many VMs the host runs; `vmms_overflow` then
+  means that this leaf held more than 8 processes, the walk saw processes
+  in more VM leaves than `vmLeaves.maxVMLeaves`, or the walk is incomplete.
+  The agent's `Find` uses this form. (A per-VM answer is used rather than
+  capping `maxVMLeaves` at the host-wide list's 128 entries: VM names of up
+  to 128 characters fit only about 30 entries in the list's half of a
+  response, so a cap would not keep a VM's VMM from being crowded out.)
 
 ### Workload slots, SPAWN and WAIT (development builds)
 

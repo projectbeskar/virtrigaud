@@ -982,11 +982,11 @@ func TestScanListsStartInFlight(t *testing.T) {
 	h, _ := newVMHarness(t, nil, func(o *VMMOptions) { o.ScanEvery = time.Hour })
 	uid := h.mustCreateVM("vm-a")
 	h.aclDirFor(uid)
-	if before := h.b.scan(); len(before.GetVmms()) != 0 {
+	if before := h.b.scan(""); len(before.GetVmms()) != 0 {
 		t.Fatalf("vmms before the start %+v", before.GetVmms())
 	}
 	var during *pb.ScanResult
-	h.l.arrive = func() { during = h.b.scan() }
+	h.l.arrive = func() { during = h.b.scan("") }
 	fds := h.vmFDs()
 	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
 	expectSpawn(t, "spawn", o, pb.Status_OK, "")
@@ -995,7 +995,7 @@ func TestScanListsStartInFlight(t *testing.T) {
 		during.GetVmms()[0].GetCgroup() != layout.ScopeCgroupPath+"/"+layout.VMsDir+"/vm-a" {
 		t.Fatalf("vmms during the start %+v", during.GetVmms())
 	}
-	after := h.b.scan()
+	after := h.b.scan("")
 	if len(after.GetVmms()) != 1 || after.GetVmms()[0].GetPid() != o.started.GetPid() {
 		t.Fatalf("vmms after the start %+v", after.GetVmms())
 	}
@@ -1108,9 +1108,9 @@ func TestScanAtStartEnd(t *testing.T) {
 	h, _ := newVMHarness(t, nil, func(o *VMMOptions) { o.ScanEvery = time.Hour })
 	uid := h.mustCreateVM("vm-a")
 	h.aclDirFor(uid)
-	_ = h.b.scan() // the shared result, read before the start
+	_ = h.b.scan("") // the shared result, read before the start
 	var mid *pb.ScanResult
-	h.b.betweenStartSteps = func() { mid = h.b.scan() }
+	h.b.betweenStartSteps = func() { mid = h.b.scan("") }
 	fds := h.vmFDs()
 	o := h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", uid, len(fds)), fds)
 	expectSpawn(t, "spawn", o, pb.Status_OK, "")
@@ -1140,7 +1140,7 @@ func TestScanConcurrentWithStart(t *testing.T) {
 			default:
 			}
 			was := marked.Load()
-			if res := h.b.scan(); was && len(res.GetVmms()) == 0 {
+			if res := h.b.scan(""); was && len(res.GetVmms()) == 0 {
 				n++
 			}
 		}
@@ -1150,7 +1150,7 @@ func TestScanConcurrentWithStart(t *testing.T) {
 	expectSpawn(t, "spawn", o, pb.Status_OK, "")
 	_ = unix.Close(o.pidfd)
 	for i := 0; i < 50; i++ {
-		_ = h.b.scan()
+		_ = h.b.scan("")
 	}
 	close(stop)
 	if n := <-misses; n != 0 {
@@ -1398,4 +1398,39 @@ func eventPidfd(int) (*os.File, error) {
 		return nil, err
 	}
 	return os.NewFile(uintptr(d), "pidfd"), nil
+}
+
+// TestScanPerVM: a scan about one VM lists that VM's VMM even when the
+// host-wide VMM list overflows (no other VM can crowd it out), holds no
+// escape entries and no other VM, and is unknown only when the walk keeps
+// fewer VM leaves apart than the host has.
+func TestScanPerVM(t *testing.T) {
+	h, _ := newVMHarness(t, func(c *config.Config) { c.VMLeaves.MaxVMLeaves = 256 }, nil)
+	for i := 0; i < maxVMMEntries+5; i++ {
+		h.placeVMProcess(fmt.Sprintf("vm-%d", i), 70000+i, h.cfg.VMUIDs.Base+uint32(i)) // #nosec G115 -- a test index
+	}
+	h.placeVMProcess("vm-target", 79999, h.cfg.VMUIDs.Base+200)
+	st := &procState{uid: fmt.Sprint(h.cfg.VMUIDs.Base + 9999), gid: "1", caps: map[string]string{}, cgroup: "/user.slice",
+		startTime: 9, limits: map[string][2]string{}}
+	h.l.writeProc(99999, st)
+	if all := h.b.scan(""); !all.GetVmmsOverflow() {
+		t.Fatal("the host-wide VMM list did not overflow; the test proves nothing")
+	}
+	one := h.b.scan("vm-target")
+	if one.GetVmmsOverflow() || one.GetUnknown() || one.GetOverflow() || len(one.GetEntries()) != 0 ||
+		len(one.GetVmms()) != 1 || one.GetVmms()[0].GetPid() != 79999 {
+		t.Fatalf("the answer about vm-target: %+v", one)
+	}
+	if none := h.b.scan("vm-absent"); len(none.GetVmms()) != 0 || none.GetVmmsOverflow() {
+		t.Fatalf("the answer about a VM without a process: %+v", none)
+	}
+	t.Run("more VM leaves than kept", func(t *testing.T) {
+		h, _ := newVMHarness(t, func(c *config.Config) { c.VMLeaves.MaxVMLeaves = 2 }, nil)
+		for i := 0; i < 3; i++ {
+			h.placeVMProcess(fmt.Sprintf("vm-%d", i), 71000+i, h.cfg.VMUIDs.Base+uint32(i)) // #nosec G115 -- a test index
+		}
+		if res := h.b.scan("vm-2"); !res.GetVmmsOverflow() {
+			t.Fatalf("an answer from an incomplete per-VM view: %+v", res)
+		}
+	})
 }

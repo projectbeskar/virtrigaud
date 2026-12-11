@@ -62,6 +62,7 @@ type fakeCHHelper struct {
 	dirFlags  int    // its access flags
 	pidfd     int    // the pidfd the spawn answered
 	gotRemove []string
+	scanVM    string // the VM the last scan asked about
 }
 
 func (f *fakeCHHelper) CreateVMLeaf(_ context.Context, gen uint64, name string, l client.LeafLimits, uid uint32) (client.LeafInfo, error) {
@@ -105,8 +106,9 @@ func (f *fakeCHHelper) RemoveLeaf(_ context.Context, gen uint64, k layout.Kind, 
 	return f.removeErr
 }
 
-func (f *fakeCHHelper) ScanVMM(context.Context) (client.ScanResult, error) {
+func (f *fakeCHHelper) ScanVMMFor(_ context.Context, vm string) (client.ScanResult, error) {
 	f.scans++
+	f.scanVM = vm
 	return f.scan, f.scanErr
 }
 
@@ -304,6 +306,7 @@ func TestCHVMMFind(t *testing.T) {
 	p, found, err := x.v.Find(ctx, "vm-a", 300001)
 	require.NoError(t, err)
 	assert.True(t, found)
+	assert.Equal(t, "vm-a", x.h.scanVM, "the scan asks about this VM alone")
 	assert.Equal(t, chexec.Process{PID: 4711, StartTime: 99}, p)
 
 	for name, scan := range map[string]client.ScanResult{

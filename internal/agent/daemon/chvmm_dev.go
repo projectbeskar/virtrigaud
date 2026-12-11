@@ -52,7 +52,7 @@ type chHelper interface {
 	CreateVMLeaf(ctx context.Context, gen uint64, name string, l client.LeafLimits, vmUID uint32) (client.LeafInfo, error)
 	Spawn(ctx context.Context, r client.SpawnRequest) (client.Started, error)
 	RemoveLeaf(ctx context.Context, gen uint64, k layout.Kind, name string) error
-	ScanVMM(ctx context.Context) (client.ScanResult, error)
+	ScanVMMFor(ctx context.Context, vm string) (client.ScanResult, error)
 }
 
 var _ chHelper = (*client.Client)(nil)
@@ -218,7 +218,9 @@ func (v *chVMM) Find(ctx context.Context, vmUID string, unixUID uint32) (chexec.
 	if absent {
 		return chexec.Process{}, false, nil
 	}
-	res, err := v.h.ScanVMM(ctx)
+	// The scan about this VM alone: however many VMs the host runs, they
+	// never crowd this one's VMM out of the answer.
+	res, err := v.h.ScanVMMFor(ctx, vmUID)
 	if err != nil {
 		return chexec.Process{}, false, fmt.Errorf("scan the VMMs: %w", err)
 	}
