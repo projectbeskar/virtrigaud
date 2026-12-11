@@ -1029,9 +1029,9 @@ func (v *vmmBackend) slotsInUse() (map[uint32]bool, error) {
 			return nil, err
 		}
 		for _, pid := range pids {
-			p, err := readProc(v.o.Proc, pid)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
+			p, err := readProcess(v.o.Proc, pid)
+			if procGone(err) {
+				continue // the process exited
 			}
 			if err != nil {
 				return nil, err
