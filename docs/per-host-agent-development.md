@@ -2448,7 +2448,12 @@ development fence).
 
 `firmware` is required: a clean absolute path to a regular file owned by
 root and not writable by group or others (the executor refuses to start
-otherwise). `runtimeDir` must be a private directory of the agent (mode
+otherwise). The agent also requires it to be the cloud-hypervisor launcher
+profile's firmware path,
+`/usr/lib/virtrigaud/runtimes/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd`
+(the launcher verifies that file and Landlock lets the VMM read no other), and
+refuses to start the executor otherwise; give the path itself, not a symbolic
+link to it. `runtimeDir` must be a private directory of the agent (mode
 0700, not a symbolic link; created when missing). Every directory above the
 runtime directory and above the firmware, both as written and with symbolic
 links resolved, must be owned by root or the agent and not writable by group
@@ -2463,22 +2468,47 @@ helpers' VM leaves and VM spawns:
 
 ```go
 type VMM interface {
-	EnsureLeaf(ctx context.Context, vmUID string, memoryMiB uint64) error
+	EnsureLeaf(ctx context.Context, vmUID string, unixUID uint32, memoryMiB uint64) error
 	Spawn(ctx context.Context, s VMSpawn) (Process, error) // refuses a populated leaf
 	Find(ctx context.Context, vmUID string) (p Process, found bool, err error)
-	Kill(ctx context.Context, vmUID string) error // returns once the leaf is empty
+	Kill(ctx context.Context, vmUID string) error   // returns once the leaf is empty
+	Remove(ctx context.Context, vmUID string) error // the empty leaf and its uid binding
 }
 ```
 
 `VMSpawn` carries the VM UID (the leaf name), the VM's unix uid, its vCPUs
 and memory, the API listener, the firmware, the root disk, the data disks,
-the seed and the serial output file. An implementation must keep two
-promises: the VMM never calls `listen()` again on the inherited API
-descriptor (nor binds another socket at its path), and the uid it runs the
-VMM under is never the agent's uid. No VMM implementation is wired
-in this build yet: the agent refuses to start the executor
-(`StorageConfigInvalid`) rather than run it without one, and the executor
-refuses every step without one.
+the seed, the serial output file and the VMM log file. An implementation
+must keep two promises: the VMM never calls `listen()` again on the
+inherited API descriptor (nor binds another socket at its path), and the uid
+it runs the VMM under is never the agent's uid. The executor refuses every
+step without an implementation, and the agent refuses to start the executor
+(`StorageConfigInvalid`) rather than run it without one.
+
+**The implementation over the host helpers.** The agent wires the interface
+to the `vmm` helper (`internal/agent/daemon/chvmm_dev.go`), following the
+contract in the GoDoc of `internal/agent/hostsup`:
+
+- `EnsureLeaf` is `CREATE_LEAF` of kind VM with the VM record's uid
+  (`vm_uid`), the verified scope generation, a `memory.max` of the guest
+  memory plus 512 MiB and the configured maximum `pids.max`; an answer that
+  does not bind that uid is refused.
+- `Spawn` is `SPAWN` of kind VM with the `cloud-hypervisor` profile, the
+  vCPUs and memory parameters, and four descriptors: the serial file as
+  standard output, the VMM log as standard error, the API listener and the
+  binding directory (the directory holding the root disk, the seed and every
+  data disk, opened `O_RDONLY|O_DIRECTORY`). The binding directory must be
+  on the default pool's mount and the VM scope's spawn gate must allow the
+  pool (the scope is ordered after the pool's mount), and the firmware must
+  be the profile's. The pidfd of the answer is not kept: the VMM is
+  identified by its pid and start time and found through its leaf.
+- `Find` reads the leaf through the real fence: an empty or absent leaf is
+  not found. A populated leaf is found with the one process `SCAN_VMM` lists
+  in it (its pid and start time); a start in flight (pid 0), no listed
+  process, several, or an incomplete scan is an error, never not found.
+- `Kill` is the real fence's kill (`KILL_LEAF`, then the agent's own read of
+  the leaf); `Remove` is `REMOVE_LEAF`, which releases the helper's binding
+  of the uid to the leaf.
 
 **The API socket is the agent's.** The agent creates
 `<runtimeDir>/<vm-uid>/` and its `api/` directory (owned by the agent, mode
@@ -2538,8 +2568,10 @@ above 256 KiB.
 - `power-off` sends `vmm.shutdown`, waits up to 10 s, then kills the leaf.
 - `kill` kills the leaf and checks it is empty; its goal is the leaf's
   absence.
-- `forget` removes the VM record, the uid claim and the runtime directory,
-  and refuses while a VMM is found.
+- `forget` removes the runtime directory, the VM leaf (which releases the
+  helper's uid binding), the VM record and the uid claim, in that order, and
+  refuses while a VMM is found. A leaf that cannot be removed keeps the
+  record and the claim.
 
 Reconfigure is not supported yet. A Create needs its request bytes; every
 other kind runs from the VM record.
@@ -2558,7 +2590,9 @@ uid. `forget` releases it.
 without following a symbolic link). Once a second, every byte older than
 the newest `serialMaxBytes` is deallocated, so the space the file holds
 stays bounded whatever the guest writes. The tail is available to the agent
-for debugging and evidence; it is never put into a Kubernetes status.
+for debugging and evidence; it is never put into a Kubernetes status. The
+VMM's own log (its standard error) goes to `<runtimeDir>/<vm-uid>/vmm.log`,
+opened and bounded the same way.
 
 **Files.** The VM records and uid claims live in
 `<state-dir>/cloudhypervisor-executor/`; the store's executor check refuses
@@ -2568,9 +2602,10 @@ a switch between this executor and any other.
 `ch-response-bounded`, `ch-launch-refuses-live`,
 `ch-relaunch-kill-confirmed`, `ch-serial-bounded`,
 `ch-uid-claim-exclusive`, `ch-held-boot-unknown`, `ch-api-peer-checked`,
-`ch-firmware-root-owned`, `ch-reboot-confirms-held` and
-`ch-path-parents-private`, each with a test that fails when it is switched
-off.
+`ch-firmware-root-owned`, `ch-reboot-confirms-held`,
+`ch-path-parents-private`, `ch-leaf-uid-bound`, `ch-spawn-pool-gated`,
+`ch-find-populated-unknown` and `ch-firmware-profile-path`, each with a test
+that fails when it is switched off.
 
 **Unconfirmed boots.** While a boot handle of a VM is kept (its lock
 confirmation did not finish, or a failed VMM could not be confirmed gone),
@@ -2597,10 +2632,8 @@ even after the step's deadline, bounded by 10 s.
 - One VM record that cannot be read fails the scans of every VM (Describe of
   others is unaffected, but the trace scan and the stop of all VMs are).
 
-**Not implemented yet.** The VMM implementation over the host helpers (the
-VM leaf, the long-lived VM spawn with its launcher profile, adoption after a
-helper restart); Reconfigure and online grow; networking; a cluster-wide uid
-allocator.
+**Not implemented yet.** Reconfigure and online grow; networking; a
+cluster-wide uid allocator.
 
 ### Per-binding project quotas and labels (development builds)
 

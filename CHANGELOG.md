@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 18:00] - The Cloud Hypervisor executor's VMM over the host helpers (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/daemon/chvmm_dev.go`: The agent wires the `cloudhypervisor` executor's VMM interface to the `vmm` host helper. `EnsureLeaf` is `CREATE_LEAF` of kind VM with the VM record's uid; `Spawn` is `SPAWN` of kind VM with the `cloud-hypervisor` profile, the serial file as standard output, the VMM log as standard error, the API listener and the binding directory (`O_RDONLY|O_DIRECTORY`, on the default pool's mount, through the VM scope's spawn gate); `Find` reads the leaf through the real fence and the VMM scan, and a populated leaf without exactly one started process is unknown, never not found; `Kill` is the fence's confirmed kill and `Remove` is `REMOVE_LEAF`.
+- `internal/agent/daemon/storage_dev.go`: The agent refuses to start the `cloudhypervisor` executor unless its firmware is the launcher profile's firmware path, the only firmware Landlock lets the VMM read.
+- `internal/agent/hostsup/client/vm_linux.go`: `CreateVMLeaf` sends `CREATE_LEAF` of kind VM with the VM's uid and refuses an answer that does not bind it.
+- `internal/agent/executor/cloudhypervisor/`: The VMM interface's `EnsureLeaf` takes the VM record's uid and gains `Remove`; `forget` removes the VM leaf after the runtime directory and before the record and the uid claim; the VMM's standard error goes to `vmm.log` in the VM's runtime directory, bounded like the serial output.
+- `internal/agent/internal/guard/guard.go`: Mutation guards `ch-leaf-uid-bound`, `ch-spawn-pool-gated`, `ch-find-populated-unknown` and `ch-firmware-profile-path`.
+- `docs/per-host-agent-development.md`: The VMM implementation over the host helpers, the firmware path rule, the VMM log and the leaf removal.
+
+### Why
+The executor and the host helpers' VM leaves and VMM spawns were built separately; this connects them so that a Create through the agent starts a real Cloud Hypervisor VMM under the launcher's confinement.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 19:00] - Agent storage resolves paths under the packaged unit's seccomp filter (development builds only)
 **Author:** @wrkode (William Rizzo)
 
