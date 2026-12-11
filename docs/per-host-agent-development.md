@@ -2927,6 +2927,16 @@ to the real filesystem UUID** (`blkid` or `findmnt -no UUID <mount point>`).
 The `scope` role never creates a scope while the state mount is unset or any
 of these UUIDs is empty or still the placeholder.
 
+VM leaves are off unless the file enables them with both `vmLeaves`
+(`maxVMLeaves`, at most 4,096 and no more than the VM uid range holds;
+`memoryMaxBytes` and `pidsMax`, the largest `memory.max` and `pids.max` of
+one VM leaf) and `kvmGID`, the group that owns `/dev/kvm` on the host (`stat
+-c %g /dev/kvm`), which may not fall in the slot or VM uid range. The sample
+enables neither: the kvm group differs per host. With VM leaves enabled the
+`scope` role gives `vms/` (and the scope's own bound) room for exactly
+`maxVMLeaves` leaves, repairing an existing scope to it at the next
+`ENSURE_SCOPE`.
+
 ### Filesystem role
 
 The `fs` role sets the project quota of a binding directory and the SELinux
@@ -3290,9 +3300,11 @@ directory is opened once per request, its inode compared with it
 leaf is reached from that one descriptor.
 
 - `CREATE_LEAF`: a helper leaf with `memory.max` and `pids.max` (the
-  configured maxima by default; above them `OUT_OF_RANGE`), idempotent. A VM
-  leaf is `NOT_YET`. At most `leaves.maxHelperLeaves` helper leaves
-  (`OUT_OF_RANGE`, `leaf_count`, as is the kernel's descendant bound).
+  configured maxima by default; above them `OUT_OF_RANGE`), idempotent. At
+  most `leaves.maxHelperLeaves` helper leaves (`OUT_OF_RANGE`, `leaf_count`,
+  as is the kernel's descendant bound). A VM leaf exists only on a host whose
+  configuration enables VM leaves (`NOT_YET`, `leaf_kind_vm` otherwise); see
+  [VM leaves and VMMs](#vm-leaves-and-vmms-development-builds).
 - `KILL_LEAF`, `KILL_HELPERS`: `cgroup.kill`, then a wait (change
   notification on `cgroup.events`, re-read at least every 100 ms) until the
   leaf is unpopulated, at most the requested wait (10 s by default, 60 s at
@@ -3304,16 +3316,20 @@ leaf is reached from that one descriptor.
   every process (never `exe` or `fd`), skips kernel threads, and reports a
   process outside its leaf when its uid is in the VM or slot range, or when
   it runs as root under a workload's command name; never another uid by its
-  command name alone (any process can set its name). At most 256 entries
-  (`overflow` beyond), 2 s (`unknown` beyond, or on any unreadable process),
-  and callers within one second share one scan.
+  command name alone (any process can set its name). A second list, `vmms`,
+  holds every other process inside a VM leaf (its pid, start time, uid and
+  cgroup), for an agent to adopt a VMM it lost track of. At most 256 entries
+  in both lists together (`overflow` beyond), 2 s (`unknown` beyond, or on
+  any unreadable process), and callers within one second share one scan.
 
 ### Workload slots, SPAWN and WAIT (development builds)
 
 The `vmm` role starts a workload (the development-only `selftest` profile
 and the `qemu-img-info` and `qemu-img-convert` profiles) through the
 [workload launcher](#the-workload-launcher-development-builds), in its
-operation's helper leaf, under a uid that no other live workload has.
+operation's helper leaf, under a uid that no other live workload has. (A
+VM's VMM runs in its VM leaf instead, as its VM uid: see
+[VM leaves and VMMs](#vm-leaves-and-vmms-development-builds).)
 
 **Slots.** `RESERVE_SLOT` (the operation in the request's `op_id`) reserves a
 slot uid from `slotUIDs` for that operation and answers its uid, a
@@ -3551,25 +3567,25 @@ its errno) to the report pipe and exits 127:
 | 0 | argv shape; root ids, no securebits, permitted and bounding sets exactly `SETUID`, `SETGID`, `SETPCAP`, no inheritable or ambient capability; the incoming layout above (probed up to the hard `RLIMIT_NOFILE`, at most 1,048,576), each profile descriptor of its declared type and access mode |
 | 1 | the profile, by name and version, from the compiled table |
 | 2 | the typed parameters, the uid and gid (neither 0 nor -1), the workload's argv |
-| 3 | the workload: its compiled path walked one directory at a time without following a symlink, every directory root-owned and not group- or other-writable; the file regular, owned by root, mode exactly `0711`, its SHA-256 in the profile's set |
+| 3 | the workload: its compiled path walked one directory at a time without following a symlink, every directory root-owned and not group- or other-writable; the file regular, owned by root, mode exactly `0711`, its SHA-256 in the profile's set; then each asset of the profile the same way, mode `0644` or `0444` |
 | 4 | every signal unblocked and at its default disposition, no parent-death signal, a new session |
-| 5 | descriptors renumbered: the report pipe to 100 and the workload to 101 (both close-on-exec), 3, 4 and the workload's first number closed, the profile descriptors moved down to 3 to 2+n in ascending order, and every descriptor from 3+n up marked close-on-exec |
+| 5 | descriptors renumbered: the report pipe to 100 and the workload to 101 (both close-on-exec), 3, 4 and the workload's first number closed, the profile descriptors moved down to 3 to 2+n in ascending order, the assets to 3+n onwards, and every descriptor above them marked close-on-exec |
 | 6 | the profile's rlimits, soft = hard |
-| 7–10 | no supplementary groups, the gid, the bounding set emptied and the ambient set cleared, the uid |
+| 7–10 | no supplementary groups (or the one `--sgid` of a profile that names the kvm group), the gid, the bounding set emptied and the ambient set cleared, the uid |
 | 11 | every capability set empty |
 | 12 | no new privileges |
 | 13 | Landlock (below) |
 | 14 | the ready record |
 | 15 | the profile's seccomp program |
-| 16 | the outgoing layout: 0 to 2+n open and inherited, 100 and 101 open and close-on-exec, everything else close-on-exec |
+| 16 | the outgoing layout: 0 to 2+n+a open and inherited (n descriptors, a assets), 100 and 101 open and close-on-exec, everything else close-on-exec |
 | 17 | `execveat` of descriptor 101 (the file hashed in step 3); if it fails, an error record for step 17 and exit 127 |
 
 **Report.** Fixed 128-byte little-endian records (`cmd/vrtg-launcher/report.h`,
 decoded by `internal/agent/launcher/report`): magic, format, kind (ready or
 error), step, errno, launcher version, profile id and version, the filter's
 SHA-256, the Landlock ABI enforced (0 for none), the target uid and gid, the
-rlimits applied, the host's last capability number and the number of profile
-descriptors. One ready record and then the pipe's end means only that the
+rlimits applied, the host's last capability number, the number of profile
+descriptors, the supplementary group (if any) and the number of assets. One ready record and then the pipe's end means only that the
 exec was attempted and no error was reported: the pipe is close-on-exec, so
 a successful exec closes it, but a launcher that died after the ready record
 looks the same. A ready record followed by an error record for step 17 means
@@ -3635,11 +3651,14 @@ or has more argv elements (32), typed parameters (16) or table entries than
 the launcher holds, and it refuses a golden call whose expected verdict
 disagrees with the policy. `make verify-launcher-profiles` and a unit test
 fail when a generated file is not current. The profiles are the
-development-only `selftest` and the qemu-img profiles
-([below](#the-static-qemu-img-and-its-profiles-development-builds)); the
+development-only `selftest`, the qemu-img profiles
+([below](#the-static-qemu-img-and-its-profiles-development-builds)) and the
+`cloud-hypervisor` profile
+([below](#the-cloud-hypervisor-profile-development-builds)); the
 unprivileged test build adds test-only profiles (descriptor plans for 0, 1
-and 3 descriptors, a workload whose exec fails, and copies of the qemu-img
-profiles for running them as the developer's own uid).
+and 3 descriptors, a workload whose exec fails, copies of the qemu-img
+profiles for running them as the developer's own uid, and a copy of the
+cloud-hypervisor profile that never runs a VMM).
 
 A workload's digest set is either pinned in the profile or supplied by the
 build (the selftest program, built with the launcher, and the static
@@ -3818,6 +3837,179 @@ will use the runner cannot convert there). Every component a host reports must b
 allow-list, or the host's components are not ready: a lab that installs the
 helper, the launcher or qemu-img must list them first. A release build's
 catalog has none of them.
+
+### VM leaves and VMMs (development builds)
+
+The `vmm` role starts the VMM of a VM in the VM's leaf, through the same
+launcher, descriptor checks, report and readiness sample as a helper
+workload, with the `cloud-hypervisor` profile
+([below](#the-cloud-hypervisor-profile-development-builds)). The agent's
+contract, verb by verb, is the GoDoc of `internal/agent/hostsup`.
+
+**VM uids.** `CREATE_LEAF` of a VM leaf (`vms/<vm>`, `[0-9a-z-]{1,128}`)
+binds the VM to one uid of `vmUIDs` and answers it (`vm_uid`): the uid the
+VMM runs as and its primary group, and the uid the VM's disk and seed files
+grant access to. The binding is written to
+`/var/lib/virtrigaud-helper-vmm/vm-uids.json` (the unit's state directory,
+root only) and synced before `CREATE_LEAF` answers; a failed write binds
+nothing. It is the same on every `CREATE_LEAF` of the VM and lasts until
+`REMOVE_LEAF` finds the leaf gone (an absent leaf releases it too), so
+neither a helper restart nor a reboot hands a uid that still owns a VM's
+files to another VM. A uid that any process in a VM leaf runs as is never
+bound to another VM, and among the free uids the one released longest ago is
+bound first. A record that names a leaf outside the grammar, a uid outside
+the range or a uid twice is refused whole: every VM verb then answers
+`INTERNAL` until an operator repairs it.
+
+**Leaves.** A VM leaf's `memory.max` and `pids.max` are the request's (the
+configured VM maxima by default, `OUT_OF_RANGE` above them), and its
+`cpu.weight` the request's when it names one (1 to 10,000). At most
+`vmLeaves.maxVMLeaves` VM leaves and bindings (`OUT_OF_RANGE`,
+`leaf_count`). A running VM's limits are never rewritten under it:
+`CREATE_LEAF` of a populated VM leaf answers `LEAF_BUSY`.
+
+**SPAWN of a VMM.** `SPAWN` with `kind` `LEAF_KIND_VM` names the leaf and the
+VM's uid (`vm_uid`, which must be the bound one: `TARGET_MISMATCH`
+otherwise), carries no reservation and no limits (the leaf's are set), and
+starts the VMM only in a leaf that exists (`LEAF_UNKNOWN` otherwise: it never
+creates one). Only a profile whose uid source is the VM's may run there, and
+a VM's profile never runs in a helper leaf (`BAD_REQUEST`). The launcher
+gets `--uid` and `--gid` set to the VM uid and `--sgid` set to `kvmGID`; the
+helper checks that the ready record names that group and the profile's
+asset, and that every thread of the running VMM shows exactly that one
+supplementary group. A VMM must be sampled running: one that exited before
+the sample is `READINESS_FAILED`. Regular-file descriptors must carry exactly
+one named-user access ACL entry, for the VM uid; the API socket descriptor
+must be a listening `AF_UNIX` stream socket. The answer carries the pid, the
+start time, the VM uid and a pidfd. There is no `WAIT`: the helper reaps the
+VMM when it exits and keeps no status; the agent watches its pidfd.
+
+**One VMM per VM.** A `SPAWN` while the VM leaf holds a process, or while the
+helper knows the VM's VMM runs (one that left its leaf included), answers
+`LEAF_BUSY` and starts nothing. `CREATE_LEAF`, `KILL_LEAF`, `REMOVE_LEAF` and
+`SPAWN` of one VM hold that VM's lock, so a kill never answers that the leaf
+is empty while a start can still populate it. `REMOVE_LEAF` is refused while
+the VMM runs.
+
+**Restarts.** A VMM lives in the VM scope, not in the helper's unit, and
+outlives a restart of the helper (including the drain after a binary or
+launcher change, which does not wait for VMMs). A restarted `vmm` helper
+adopts every VM-range process it finds in a VM leaf, pinned by a pidfd whose
+process is checked to be the one it read (start time unchanged), and keeps
+refusing a second VMM for that VM until it exits.
+
+**The unit.** The `vmm` unit's state directory holds the uid record
+(`StateDirectory=virtrigaud-helper-vmm`, mode `0700`), and `/dev/kvm` is
+bound read-only into its private `/dev` (`BindReadOnlyPaths=-/dev/kvm`; a
+device node opens read-write all the same), where the VMM opens it as its VM
+uid through the kvm group. The VMM inherits the helper's mount namespace
+(the read-only file system, the private `/dev`, `/tmp` and network) and its
+system call filter, beneath its own.
+
+### The cloud-hypervisor profile (development builds)
+
+The `cloud-hypervisor` profile (id 4, `PROFILE_CLOUD_HYPERVISOR`) runs the
+static Cloud Hypervisor v54.0 release binary as a VM's VMM: as the VM uid,
+with the kvm group as its only supplementary group, no capability, no new
+privileges, and no network device.
+
+**The artefacts.** The binary and its firmware are upstream releases, pinned
+by digest rather than built here. `hack/cloud-hypervisor-static.sh install
+<dir>` takes an already downloaded `cloud-hypervisor-static` and `CLOUDHV.fd`
+from `<dir>` (it fetches nothing), refuses either unless its SHA-256 is the
+pin (`4f4f98a3…c65b` for the binary, `f46ebc32…2b4e` for the firmware build
+`ch-13b4963ec4`), and installs `bin/cloud-hypervisor/54.0/cloud-hypervisor`
+mode `0711` and `bin/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd` mode
+`0644`, each with a host-components manifest (source `upstream-release`).
+The artefact check requires the binary to be a static PIE and the firmware a
+regular file of its mode, both with their manifest's digest, which must be
+the pin. When both are installed, `hack/launcher.sh` compiles their digests
+into the profile; a launcher built without them refuses every file for it. A
+host installs them, root-owned, at
+`/usr/lib/virtrigaud/runtimes/cloud-hypervisor/54.0/cloud-hypervisor` and
+`/usr/lib/virtrigaud/runtimes/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd`.
+
+**Descriptors.** 1 the serial console (a write-only pipe the agent reads:
+`--serial tty`), 2 the VMM's log (a write-only pipe), 3 the API socket (a
+listening `AF_UNIX` stream socket the agent made and bound in its own
+directory: `--api-socket fd=3`, so the VMM never creates, binds or removes a
+socket path), 4 the root disk (raw, read-write; Landlock read and write, no
+truncate), 5 the NoCloud seed (raw, read-only; Landlock read), and 6 the
+firmware, which the launcher opens itself (an asset, below). The VMM
+reopens 4, 5 and 6 through `/proc/self/fd/N`.
+
+**Arguments.** Two decimal parameters: `vcpus` (1 to 64) and `memory-mib`
+(128 to 1,048,576). The command line is fixed apart from them:
+
+```text
+cloud-hypervisor --api-socket fd=3 --cpus boot=<vcpus> --memory size=<memory-mib>M
+  --firmware /proc/self/fd/6
+  --disk path=/proc/self/fd/4,image_type=raw,_disable_io_uring=on,_disable_aio=on
+         path=/proc/self/fd/5,readonly=on,image_type=raw,_disable_io_uring=on,_disable_aio=on
+  --rng src=/dev/urandom --serial tty --console off --seccomp true
+```
+
+`image_type=raw` is explicit (v54 refuses a disk without it); the disks use
+synchronous I/O, so the filter denies io_uring and asynchronous I/O and the
+VMM never probes them.
+
+**Limits.** `RLIMIT_FSIZE` 16 TiB (the largest disk offset written),
+`RLIMIT_CORE` 0, `RLIMIT_NPROC` the vCPUs plus 64 (the uid is the VM's
+alone), `RLIMIT_NOFILE` 1,024, `RLIMIT_MEMLOCK` 0 (the VMM never locks
+memory, and a lockable budget would let a compromised VMM pin host memory)
+and `RLIMIT_AS` the guest memory plus 4 GiB; no CPU limit. The leaf's
+`memory.max` bounds what is resident.
+
+**Landlock.** Required. Rules on the descriptors, the firmware (read) and
+two paths: `/dev/kvm` (read, write and, on ABI 5 and later, device ioctls)
+and `/dev/urandom` (read, the entropy device). Nothing else on the host can
+be opened.
+
+**Seccomp.** The allow-list is derived from Cloud Hypervisor v54.0's own
+per-thread filters (its main, VMM, vCPU, HTTP API, signal and device
+threads), narrowed to this configuration: the read, write, positional and
+vectored file calls; `open` and `openat` (without `O_CREAT`, `O_TMPFILE`,
+`O_TRUNC` or `O_PATH`); `fcntl` only to read and set descriptor and status
+flags, duplicate close-on-exec and take or test an open-file-description
+lock (the disk lock that keeps a second VMM off a disk); `ioctl` only the
+KVM requests a VM of this profile makes (no confidential-computing,
+migration, debugger or device-assignment request) and three terminal and
+socket flags requests; `fallocate` only to punch holes; memory mapping never
+executable; threads only; `accept4`, `recvfrom`, `recvmsg` and `sendto` for
+the API connections, and no socket creation, binding or connection
+(`socket`, `socketpair`, `bind` and `connect` stay denied); epoll, eventfds,
+timers and clocks. The VMM keeps its own filters (`--seccomp true`), which
+stack beneath the launcher's and can only narrow it: the profile's
+`StackedFilter` lets it call `seccomp(SECCOMP_SET_MODE_FILTER)` with no
+flags (no listener, no thread sync) and `prctl` `PR_SET_NO_NEW_PRIVS` (1),
+`PR_GET_NO_NEW_PRIVS` and `PR_GET_NAME`; every other profile keeps `seccomp`
+denied and `prctl` limited to `PR_SET_NAME`. Its signal thread needs a socket
+pair, which the filter denies, so the VMM ignores `SIGTERM`: it is stopped
+through its API or by its leaf's kill.
+
+**Launcher support.** The profile uses four launcher features the earlier
+profiles do not: an **asset** (a file the launcher opens from a compiled
+path, verified like the workload: every directory root-owned and not group-
+or other-writable, the file root-owned, regular, mode `0644` or `0444`, its
+SHA-256 in the digest set; handed to the workload after the profile's
+descriptors and reported in the ready record), a **supplementary group**
+(`--sgid`, required exactly when the profile names the kvm group, never the
+primary group, set with `setgroups` in step 7 and reported in the ready
+record), **socket descriptors** (checked as listening `AF_UNIX` stream
+sockets in step 0), and argv suffixes and slot-derived rlimits (`(slot <<
+shift) + value`, which the generator refuses when the largest slot value
+would overflow).
+
+**Testing without a VMM.** No test runs Cloud Hypervisor or needs `/dev/kvm`
+or root. The profile's test-only copy runs the exec-failure file instead,
+with a small pinned test firmware and no `/dev/kvm` rule: the real-kernel
+tests take every launcher step of the real profile (descriptors, the
+asset, the group, the parameters and limits, Landlock, the real filter) up
+to the exec, which the kernel refuses with `ENOEXEC`, and check the
+refusals (a missing or primary group, a group for a profile without one, a
+memory size out of range, a regular file or connected socket as the API
+socket, a tampered, group-writable or missing firmware). They skip on a host
+without Landlock. Booting a VM is validated separately, under nested KVM.
 
 ### The helper workload runner (development builds)
 
