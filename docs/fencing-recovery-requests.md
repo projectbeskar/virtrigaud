@@ -477,8 +477,14 @@ Provider at g:
   that restarts, or a new leader, does not trust the Host conditions: anyone allowed to
   write Host status could change them. If a floor record names a ceremony at the
   current generation, every host of every fencing Provider is pending again until its
-  own signed answer shows that generation. A host already at it completes through its
-  next challenge, with no attestation. The excluded hosts come from the request the
+  own signed answer shows that generation. **Expect this after every manager restart or
+  leader change while the current generation is a ceremony's:** the request's
+  `status.hosts` shows every host `pending` again and each Host's
+  `AwaitingGenerationAttestation` condition turns `True` again, until a challenge
+  answer from that host shows a minimum generation of at least g. Nothing is
+  re-attested twice: a host already at g completes through its next challenge, with no
+  attestation and no new grant, and the challenges share the install-wide bucket above.
+  Until then the host is not activated. The excluded hosts come from the request the
   ceremony records name. The record is read at the position the floor record names,
   however many records followed it. Only the leader attests hosts.
 - **Agents that do not support ceremony records.** An agent built before this change
@@ -486,6 +492,15 @@ Provider at g:
   condition's reason is `AgentUpgradeNeeded`, and its step in `status.hosts` is `failed`
   with that reason. **Upgrade every agent before you run a restore.** An upgraded agent
   completes at its next attempt.
+- **A host that missed an earlier ceremony.** A restore record judges a host's
+  authority log position only in the incarnations it names: the old head's and those of
+  the tails it acknowledges. A host whose position lies below all of them was away
+  across an earlier ceremony that closed its incarnation, and this record cannot tell
+  whether that ceremony found the record the position names. The host refuses the
+  record (`EAL_BEHIND`) and stays pending; [re-enrol it](#host-actions) (`reenrol`).
+  Likewise a tail the ceremony found in an incarnation newer than the old head's covers
+  exactly the keys it lists: a position before its first key names a record nobody
+  found, and the host refuses.
 - **A record past retention.** If a host comes back after its Provider's ceremony
   record expired from the authority log, the record can no longer be read and the
   attempt fails. Enrol the host again: a new enrolment starts at the current generation.

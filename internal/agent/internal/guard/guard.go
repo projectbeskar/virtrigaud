@@ -589,6 +589,16 @@ const (
 	// the generations the record names, never by reading its generation as
 	// an incarnation.
 	CeremonyPositionGeneration Name = "ceremony-position-generation"
+	// CeremonyPositionUnjudged: a host position below every incarnation a
+	// restore record names (the host was offline across an earlier
+	// ceremony) refuses the record instead of being accepted unjudged.
+	CeremonyPositionUnjudged Name = "ceremony-position-unjudged"
+	// CeremonyTailAfterSeq: the after-sequence rule of an acknowledged tail
+	// covers only positions in a tail whose after-sequence names a record
+	// that was read (its authority generation is known) or that lies below
+	// the old head's incarnation; a tail of a newer incarnation than the
+	// old head's covers its exact keys only.
+	CeremonyTailAfterSeq Name = "ceremony-tail-after-seq"
 	// GenerationEveryGrant: an operation, ledger mark or retirement grant of a
 	// fencing-mode enrolment passes the minimum generation and its jump
 	// bound too, not only an activation.
@@ -1712,6 +1722,7 @@ func All() []Name {
 		StoragePutOpOwnerMatch,
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, CeremonyGenerationBound, CeremonyEpochBound, CeremonyReplay, CeremonyConsumed, CeremonyHostPosition, CeremonyPositionGeneration,
+		CeremonyPositionUnjudged, CeremonyTailAfterSeq,
 		GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 		ClockFloorVerifyAtFeff, ClockFloorDerate, ClockFloorTickNoRebase, ClockFloorNoWallRaise, ClockCatchUpFresh, ClockCatchUpAgree,

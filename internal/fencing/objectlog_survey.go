@@ -382,13 +382,20 @@ func (l *ObjectLog) surveyPrefix(ctx context.Context, providerUID, pp string, ke
 
 // suffixTails groups the keys after head (the last valid record) into one
 // range per incarnation, with the revocations their valid versions record.
+// A range in head's incarnation follows head; a range in a newer
+// incarnation follows no record the survey read, so it follows sequence 0
+// (the whole incarnation): a host position before its first key names a
+// record nobody found and must not be covered by the range.
 func suffixTails(headRec LogRecord, suffix []keyVersions, byKey map[string]tailInfo) []AcknowledgedTail {
 	head := headRec.Position
 	var out []AcknowledgedTail
 	for _, kv := range suffix {
 		n := len(out)
 		if n == 0 || out[n-1].Incarnation != kv.pos.Incarnation {
-			after, afterGen := kv.pos.Seq-1, uint64(0)
+			after, afterGen := uint64(0), uint64(0)
+			if mutationOff(guardSuffixTailAfterZero) {
+				after = kv.pos.Seq - 1
+			}
 			if kv.pos.Incarnation == head.Incarnation {
 				after, afterGen = head.Seq, headRec.Generation
 			}

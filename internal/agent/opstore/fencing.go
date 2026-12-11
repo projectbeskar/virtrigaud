@@ -522,13 +522,23 @@ func ceremonyEpochAllowed(g AuthorityGrant) bool {
 // generation within an incarnation, so the incarnation a position lies in is
 // the highest incarnation the record names (its old head's, or an
 // acknowledged tail's) at or below the position's generation. Without a
-// restore record, at or above the record's generation, or below every
-// incarnation the record names, it cannot be judged: true. Otherwise the
+// restore record, or at or above the record's generation, it is not judged
+// by the record: true. Otherwise the
 // position must lie at or before the old head, by sequence and generation,
 // in the old head's incarnation; or at or before an acknowledged tail's
 // head, or on exactly one of its keys within the generations it names, in
 // that tail's incarnation. A position past them names a record the ceremony
 // did not find: the host keeps its evidence and refuses (EAL_BEHIND).
+//
+// A position below every incarnation the record names lies in an
+// incarnation an earlier ceremony closed while the host was away: this
+// record cannot tell whether that ceremony found the record the position
+// names, so the host refuses (EAL_BEHIND) and must be re-enrolled. A tail's
+// after-sequence rule (positions at or before after_seq) applies only when
+// the record at after_seq was read (after_generation set) or the tail lies
+// below the old head's incarnation: a tail of a newer incarnation than the
+// old head's follows no head the ceremony found, so only its exact keys
+// count.
 func ceremonyCoversPosition(c *grantverify.CeremonyRecord, pos EALPosition) bool {
 	if c == nil || c.Kind != grantverify.CeremonyRestore || pos.Generation >= c.Generation {
 		return true
@@ -556,7 +566,7 @@ func ceremonyCoversPosition(c *grantverify.CeremonyRecord, pos EALPosition) bool
 		tail = nil
 	}
 	if inc == 0 {
-		return true
+		return guard.Off(guard.CeremonyPositionUnjudged)
 	}
 	if inc == c.OldHeadIncarnation && pos.Seq <= c.OldHeadSeq && pos.Generation <= c.OldHeadGeneration {
 		return true
@@ -564,7 +574,8 @@ func ceremonyCoversPosition(c *grantverify.CeremonyRecord, pos EALPosition) bool
 	if tail == nil {
 		return inc != c.OldHeadIncarnation
 	}
-	if pos.Seq <= tail.AfterSeq && (tail.AfterGeneration == 0 || pos.Generation <= tail.AfterGeneration) {
+	afterKnown := tail.AfterGeneration != 0 || tail.Generation < c.OldHeadIncarnation || guard.Off(guard.CeremonyTailAfterSeq)
+	if afterKnown && pos.Seq <= tail.AfterSeq && (tail.AfterGeneration == 0 || pos.Generation <= tail.AfterGeneration) {
 		return true
 	}
 	return tail.Acknowledges(pos.Seq) && pos.Generation <= max(tail.AfterGeneration, tail.MaxGeneration)
