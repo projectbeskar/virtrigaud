@@ -40,6 +40,9 @@ var _ contracts.HostTimeSyncer = (*Client)(nil)
 // Compile-time assertion that the client delivers administrative grants.
 var _ contracts.HostAdministrator = (*Client)(nil)
 
+// Compile-time assertion that the client relays RESET grants.
+var _ contracts.HostResetter = (*Client)(nil)
+
 // authorityCallTimeout bounds one host authority call.
 const authorityCallTimeout = 30 * time.Second
 
@@ -279,10 +282,44 @@ func (c *Client) TimeSync(ctx context.Context, o contracts.TimeSyncOrder) (contr
 	read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce}, GrantDigest: grantverify.GrantDigest(grant)}
 	ctx, cancel := context.WithTimeout(ctx, authorityCallTimeout)
 	defer cancel()
-	resp, err := ha.TimeSync(ctx, &providerv1.TimeSyncRequest{TargetHostId: o.HostID, AnswerNonce: nonce, Grant: grant})
+	resp, err := ha.TimeSync(ctx, &providerv1.TimeSyncRequest{TargetHostId: o.HostID, AnswerNonce: nonce, Grant: grant,
+		TimeProofs: o.TimeProofs})
 	if err != nil {
 		read.Answer = answerFromStatus(err)
 		return read, c.mapGRPCError("timeSync", err)
+	}
+	read.Answer = answerFromField(resp.GetHostAnswer())
+	return read, nil
+}
+
+// ResetClock implements contracts.HostResetter: it relays the RESET grant o
+// carries, minted by the reset custody, with the stored reset record, by
+// HostAuthority Admin. It needs the client's host authority path (a client
+// in operation-identity mode of a development build).
+func (c *Client) ResetClock(ctx context.Context, o contracts.ResetClockOrder) (contracts.AuthorityRead, error) {
+	ha, err := c.authorityClient("clock-floor reset")
+	if err != nil {
+		return contracts.AuthorityRead{}, err
+	}
+	if o.Grant == nil {
+		return contracts.AuthorityRead{}, fmt.Errorf("clock-floor reset: no grant")
+	}
+	record, _, err := operation.CeremonyRecordOf(o.Record)
+	if err != nil {
+		return contracts.AuthorityRead{}, fmt.Errorf("clock-floor reset: %w", err)
+	}
+	nonce, err := drawAnswerNonce()
+	if err != nil {
+		return contracts.AuthorityRead{}, err
+	}
+	read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce}, GrantDigest: grantverify.GrantDigest(o.Grant)}
+	ctx, cancel := context.WithTimeout(ctx, authorityCallTimeout)
+	defer cancel()
+	resp, err := ha.Admin(ctx, &providerv1.AdminRequest{TargetHostId: o.HostID, AnswerNonce: nonce, Grant: o.Grant,
+		AuthorityRecord: record})
+	if err != nil {
+		read.Answer = answerFromStatus(err)
+		return read, c.mapGRPCError("admin", err)
 	}
 	read.Answer = answerFromField(resp.GetHostAnswer())
 	return read, nil

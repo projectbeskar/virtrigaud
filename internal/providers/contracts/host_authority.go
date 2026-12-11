@@ -129,6 +129,10 @@ type TimeSyncOrder struct {
 	// ChallengeNonce is the nonce of the host's time challenge, from its
 	// verified challenge answer.
 	ChallengeNonce []byte
+	// TimeProofs are time proofs for the challenge by authenticated time
+	// sources, for a host in clock probation (at most 4); sent beside the
+	// grant, not covered by it.
+	TimeProofs []*providerv1.TimeProof
 }
 
 // HostTimeSyncer is an optional capability of a Provider client: the time
@@ -257,4 +261,24 @@ type HostAdministrator interface {
 	// Admin delivers an administrative grant minted over exactly what o
 	// names, with a fresh single-use nonce.
 	Admin(ctx context.Context, o AdminOrder) (AuthorityRead, error)
+}
+
+// ResetClockOrder is a RESET grant to relay (host-scoped fencing,
+// development builds): minted by the reset custody, not by the client's
+// signer, with the stored reset record it names.
+type ResetClockOrder struct {
+	// HostID is the host.
+	HostID string
+	// Grant is the RESET grant.
+	Grant *providerv1.OperationGrant
+	// Record is the exact stored SignedBlob of the reset record.
+	Record []byte
+}
+
+// HostResetter is an optional capability of a Provider client: it relays a
+// RESET grant by HostAuthority Admin (development builds). A release build
+// refuses and sends nothing.
+type HostResetter interface {
+	// ResetClock delivers o's grant with its reset record.
+	ResetClock(ctx context.Context, o ResetClockOrder) (AuthorityRead, error)
 }
