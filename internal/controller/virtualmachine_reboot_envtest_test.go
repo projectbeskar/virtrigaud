@@ -627,9 +627,12 @@ var _ = Describe("VirtualMachine reboot request (envtest)", func() {
 		Expect(recordedAt(e.get(), second)).To(BeTrue())
 		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(2))
 
-		// A manager with the first reboot's view finds its task done.
+		// A manager with the first reboot's view finds its task done. Its
+		// write is refused, and it records no event.
+		e.hasEvent(k8s.ReasonRebootCompleted) // drain
 		_, err := e.reconciler().reconcileVM(ctx, staleFirst.DeepCopy())
 		Expect(err).NotTo(HaveOccurred())
+		Expect(e.hasEvent(k8s.ReasonRebootCompleted)).To(BeFalse(), "no event for a write that was refused")
 		got := e.get()
 		Expect(recordedAt(got, second)).To(BeTrue(), "status.lastRebootRequestedAt never moves backwards")
 		for range 3 {

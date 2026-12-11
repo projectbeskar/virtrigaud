@@ -146,9 +146,10 @@ const DefaultRebootRequestMaxAge = 15 * time.Minute
 const rebootRetryMaxInterval = 2 * time.Minute
 
 // finishReboot records the request at as acted on with reason: it becomes
-// status.lastRebootRequestedAt, status.rebootInProgress is cleared, the
-// RebootRequested condition is set False and an event is recorded. The
-// caller writes the status.
+// status.lastRebootRequestedAt, status.rebootInProgress is cleared and the
+// RebootRequested condition is set False. The caller writes the status and,
+// once that write succeeded, records the event (rebootEvent): a write that is
+// refused (and retried by a later reconcile) records no event.
 func (r *VirtualMachineReconciler) finishReboot(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, at metav1.Time,
 	reason string) {
 	// status.lastRebootRequestedAt never moves backwards.
@@ -160,6 +161,11 @@ func (r *VirtualMachineReconciler) finishReboot(ctx context.Context, vm *infravi
 	r.rebootRetry.reset(vmSchedulingUID(vm))
 	setRebootCondition(vm, metav1.ConditionFalse, reason)
 	log.FromContext(ctx).Info("Reboot request recorded", "requestedAt", at.UTC(), "reason", reason)
+}
+
+// rebootEvent records the event of a request recorded with reason
+// (finishReboot), after its status write succeeded.
+func (r *VirtualMachineReconciler) rebootEvent(vm *infravirtrigaudiov1beta1.VirtualMachine, reason string) {
 	eventType := rebootEventTypes[reason]
 	if eventType == "" {
 		eventType = corev1.EventTypeNormal
@@ -177,7 +183,11 @@ var errVMRecreated = errors.New("the VirtualMachine was re-created")
 func (r *VirtualMachineReconciler) finishRebootAndWrite(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	at metav1.Time, reason string) error {
 	r.finishReboot(ctx, vm, at, reason)
-	return r.writeRebootStatus(ctx, vm)
+	if err := r.writeRebootStatus(ctx, vm); err != nil {
+		return err
+	}
+	r.rebootEvent(vm, reason)
+	return nil
 }
 
 // rebootFields is a VM's reboot record: status.lastRebootRequestedAt,
@@ -716,6 +726,7 @@ func (r *VirtualMachineReconciler) sendReboot(ctx context.Context, vm *infravirt
 		if werr := r.writeRebootStatus(ctx, vm); werr != nil {
 			return rebootResult(werr)
 		}
+		r.rebootEvent(vm, reason)
 		return res, true, nil
 	case taskRef == "":
 		// Performed when the Provider answered.
