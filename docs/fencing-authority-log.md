@@ -191,8 +191,10 @@ opens an incarnation. The host actions of approved recovery requests add `host_a
 (one host's part of a quarantine, fence, jump approval or re-enrolment: the action, the
 host and the enrolment it held, the request's uid and spec digest, and only the fields
 the action uses: the store for a quarantine and a jump approval, the target counter for
-a jump approval, the forced acquisition's counter for a fence), written after the
-request's `request_consumed` and before anything is done for the host. It reads any
+a jump approval, the fence's counter floor for a fence), written after the
+request's `request_consumed` and before anything is done for the host. A fence also
+has one Provider-level `host_action` record, with no host and no enrolment, written
+before its forced acquisition and naming its counter floor. It reads any
 other defined kind as history it cannot absorb.
 
 **Strict parsing:** every kind-specific field only on its kind: a counter only on a
@@ -273,10 +275,11 @@ A checkpoint record summarises the log up to the record before it: that record's
 position and digest, the highest counter reserved in this and every older
 incarnation, the highest authority generation, every revoked enrolment id (16 bytes
 each, ascending), whether the Provider was retired, the uid of every consumed recovery
-request (ascending), the newest recovery policy, and every issuer certification (one
-per generation, ascending). A consumed request therefore stays
-consumed, and the policy in force stays known, after the records before the checkpoint
-expire. The manager writes one
+request (ascending), the newest recovery policy, every issuer certification (one
+per generation, ascending), and the counter floor of every fence (one per request,
+ascending by request uid). A consumed request therefore stays consumed, the policy in
+force stays known, and a fence is never acquired twice, after the records before the
+checkpoint expire. The manager writes one
 once 1,024 records follow the newest checkpoint (or the genesis), or once a record is
 stored at least 24 hours after it (both times on the store's clock, so a skewed
 manager clock moves nothing). A checkpoint is written like any record: the log first,

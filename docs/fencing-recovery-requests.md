@@ -573,10 +573,10 @@ the recovery policy and its continuity, and distinct people.
 
 | Action | What it does | What the host shows when it took effect |
 |---|---|---|
-| `quarantine` | An administrative grant tells the host to quarantine its operation store. The grant is bound to the store the host's own signed answer named, so a host whose store was replaced since refuses it. A quarantined store refuses every operation until the host is enrolled again. | The host answers the grant `QUARANTINED`. |
-| `fence` | The manager forces a new acquisition of the Provider's epoch, without a ceremony. It reserves the next counter in the authority log, raises the floor record and commits the counter on the Lease with a fresh holder. Every host must activate the new epoch before it runs anything, so a grant issued under the old epoch is refused at every host that did. Use it when a manager term may have leaked or been taken over. | The host has activated the fence's epoch, or a later one. |
+| `quarantine` | An administrative grant tells the host to quarantine its operation store. The grant is bound to the store the host's own signed answer named, so a host whose store was replaced since refuses it. A quarantined store refuses every operation until the host is enrolled again. The grant carries no authority log record: the host acts on the manager-signed grant, its request uid and spec digest, and journals the request uid; the `host_action` record stays in the manager's log. | The host answers the grant `QUARANTINED` (or `REQUEST_CONSUMED`: it journalled the request already). |
+| `fence` | The manager first records the fence's counter floor (one above every counter the floor record and the Lease name) in a Provider-level `host_action` record, then forces a new acquisition of the Provider's epoch, without a ceremony, if the term's epoch is below the floor. The acquisition reserves the next counter in the authority log, raises the floor record and commits the counter on the Lease with a fresh holder. Every host must activate the new epoch before it runs anything, so a grant issued under an epoch from before the fence is refused at every host that did. Checkpoints carry the floor, and a restarted manager's new term reserves its epoch after the record, so a fence is acquired at most once. Use it when a manager term may have leaked or been taken over. | The host has activated an epoch at or above the fence's counter floor. |
 | `jump_approval` | An administrative grant lets the host activate once, at exactly the term's epoch, beyond its activation jump bound (2^20 counters above its activated epoch). It is meant for rebase drills: a host whose activated epoch lies far below the term's refuses the activation with `JUMP_TOO_LARGE`, and the approval lifts that once. `parameters.jumpApproval.targetCounter` must be the term's epoch counter. The grant carries its host action record, which the host verifies like a ceremony record. | The host answers the grant `APPLIED` or `ALREADY_APPLIED`. Its next activation, at that epoch, then succeeds. |
-| `reenrol` | The manager opens the Host's re-key window by setting its `enrolment.virtrigaud.io/rekey-requested` annotation. A new enrolment is then requested and approved as every re-key is (a `HostEnrolmentRequest` by someone allowed the `rekey` verb, with the fencing floor drawn and checked again at approval). Use it for a host that refuses a restore record because it missed an earlier ceremony. | The host answers under another enrolment than the one its record names. |
+| `reenrol` | The manager opens the Host's re-key window by setting its `enrolment.virtrigaud.io/rekey-requested` annotation, once: a Host whose annotation already names a time at or after the request's creation is not asked again. A new enrolment is then requested and approved as every re-key is (a `HostEnrolmentRequest` by someone allowed the `rekey` verb, with the fencing floor drawn and checked again at approval). Use it for a host that refuses a restore record because it missed an earlier ceremony. | The re-key window is requested. |
 
 **Preconditions, checked before anything is consumed:**
 
@@ -595,15 +595,15 @@ the recovery policy and its continuity, and distinct people.
    and settled for 30 seconds. A `request_consumed` record is then appended to the
    Provider's log. From then on the request is `Executing`, and it is never consumed
    again.
-2. **The fence's acquisition**, for a `fence`. Its reservation record lands in the log
-   before the Lease moves.
+2. **The fence's counter floor and acquisition**, for a `fence`. The floor record lands
+   first; the acquisition's reservation record lands before the Lease moves.
 3. **One `host_action` record per host**, written at the host's next verified answer and
    before anything is sent to the host or done for it. The record names the host, the
    enrolment from that signed answer, the request's uid and spec digest, and only the
    fields the action uses:
    - the store, for a quarantine or a jump approval;
    - the target counter, for a jump approval;
-   - the forced acquisition's counter, for a fence.
+   - the fence's counter floor, for a fence.
 
    The first record of a host is the one the action follows: a later answer from
    another store or enrolment does not replace it, and the grant then names what the
@@ -621,8 +621,8 @@ the recovery policy and its continuity, and distinct people.
   request's `notAfter`.
 
 A refusal is final when the host would refuse the same grant every time: another store
-(`PRECONDITION_FAILED`), a request it already used (`REQUEST_CONSUMED`), a full journal
-of used requests, or a quarantined store asked for a jump approval. Any other failed
+(`PRECONDITION_FAILED`), a jump approval it already used (`REQUEST_CONSUMED`), a full
+journal of used requests, or a quarantined store asked for a jump approval. Any other failed
 attempt is retried after a back-off per host: 5 seconds at first, doubling up to 5
 minutes.
 
@@ -635,14 +635,23 @@ pending and at least one failed. While hosts are pending it stays `Executing` (r
 leader, reads the consumption and the host records from the log again, and every host
 is `pending` again until its next answer:
 
-- a quarantined host answers the grant again with `QUARANTINED`;
+- a quarantined host answers the grant again with `QUARANTINED`, and a host that
+  stopped after journalling the request and before quarantining quarantines then;
 - a host that holds its jump approval answers `ALREADY_APPLIED`;
-- a new term re-activates every host at an epoch above the fence's.
+- the fence's floor is read from the log (or the checkpoint that carries it), and a new
+  term re-activates every host at an epoch above it; nothing is acquired again;
+- a Host whose re-key window was requested for the request is not asked again.
+
+A per-host record behind a checkpoint is no longer seen, so its host gets a second
+record at its next answer. That changes nothing the host is sent: the host journals the
+request and applies a quarantine or a held jump approval once.
 
 A request the log consumed with another spec digest is `Failed` and never executed.
 
 **Agents.** An agent built before administrative grants answers `Admin` with
-`Unimplemented`. Its host stays `pending` and fails at `notAfter`. Upgrade the agents
+`Unimplemented`. Its host stays `pending` with the reason "the host's agent does not
+support administrative grants; upgrade the agent", is retried, and fails at `notAfter`
+unless its agent is upgraded before then. Upgrade the agents
 before you rely on `quarantine` or `jump_approval`. What the host checks is described
 under [Administrative grants](per-host-agent-development.md#administrative-grants).
 
@@ -760,13 +769,17 @@ Against envtest's API server (`internal/fencing`):
 - the host action executor end to end on envtest with a fake object store: a quarantine
   consumed only after the APIService settled, its record written from the host's answer
   before the grant and kept across a restart, a final refusal and the `notAfter`
-  deadline, the back-off, Hosts of another Provider or missing, a fence's forced
-  acquisition and a host applied only at the new epoch, a jump approval only at the
-  target counter (waiting below it, rejected past it, failing once the term moved) with
-  its record carried in the grant, a re-enrolment's re-key window and a host applied
-  under a new enrolment, a request consumed with another spec, and the record's shape
-  and the authority's append rules (`internal/fencing`); the driver's hand-off of
-  answers and its judgement of administrative answers (`internal/controller`);
+  deadline, the back-off, Hosts of another Provider or missing, a fence's counter floor
+  recorded before its forced acquisition and a host applied only at or above it, a fence
+  acquired once across a restart after two checkpoints and across a stop between its
+  floor record and its acquisition, a jump approval only at the target counter (waiting
+  below it, rejected past it, failing once the term moved) with its record carried in
+  the grant, a re-enrolment's re-key window requested once (also after a restart behind
+  a checkpoint), a request consumed with another spec, the record's and the checkpoint's
+  shapes and the authority's append rules (`internal/fencing`); the driver's hand-off of
+  answers, its judgement of administrative answers and an agent without them
+  (`internal/controller`); a quarantine whose agent stopped between journalling the
+  request and quarantining the store (`internal/agent/opstore`);
 - mutation guards (`internal/fencing/mutation_guard.go`,
   `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`, `internal/controller/mutation_guard.go`,
   `internal/operation/grantverify/mutation_guard.go`,

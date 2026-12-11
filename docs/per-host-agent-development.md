@@ -807,8 +807,10 @@ Under the store lock, in order, and with nothing changed on a refusal:
    could never be used;
 4. the request must not be in the consumed request journal (`REQUEST_CONSUMED`), unless
    it is the very jump approval the host already holds, which is answered
-   `ALREADY_APPLIED`; a request that needs a new entry in a full journal is refused
-   `REQUEST_JOURNAL_FULL`.
+   `ALREADY_APPLIED`, or a quarantine, which is applied again (an agent that stopped
+   after journalling the request and before quarantining the store quarantines it when
+   the grant comes again); a request that needs a new entry in a full journal is
+   refused `REQUEST_JOURNAL_FULL`.
 
 No attestation session is needed: a quarantine must reach a host the manager cannot
 attest. The effects:
