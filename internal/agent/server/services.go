@@ -81,9 +81,14 @@ func (p *providerService) GetHostInfo(ctx context.Context, req *providerv1.GetHo
 		storeCapacity: req.GetStoreCapacityVersion(), ledger: req.GetLedgerVersion(), fencing: req.GetFencingVersion(),
 		storage: req.GetStorageVersion()}
 	blob := p.s.hostAnswerWithInventory(ctx, req.GetAnswerNonce(), req.GetContinuitySeq(), asks)
+	cpus, memMiB := p.s.opts.Capacity()
 	return &providerv1.HostInfo{
 		Id:     hostID,
 		Health: health,
+		// The host's own size, as the field defines it (before overcommit
+		// and before VMs); the manager's scheduler subtracts its VMs.
+		AllocatableCpu:    cpus,
+		AllocatableMemMib: memMiB,
 		// From the storage snapshot: a load, never a wait.
 		AllocatableStorage: p.s.storageState(ctx).AllocatableBytes,
 		HostAnswer:         blob,
