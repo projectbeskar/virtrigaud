@@ -138,6 +138,12 @@ func (l *lyingProvider) Reconfigure(ctx context.Context, req *providerv1.Reconfi
 	return l.inner.Reconfigure(ctx, req)
 }
 
+// ListVMs forwards the owner-filtered listing the pre-schedule uniqueness
+// check asks for.
+func (l *lyingProvider) ListVMs(ctx context.Context, req *providerv1.ListVMsRequest) (*providerv1.ListVMsResponse, error) {
+	return l.inner.ListVMs(ctx, req)
+}
+
 func (l *lyingProvider) ListHosts(ctx context.Context, req *providerv1.ListHostsRequest) (*providerv1.ListHostsResponse, error) {
 	return l.inner.ListHosts(ctx, req)
 }
@@ -343,7 +349,9 @@ func newAgentEnvWith(t *testing.T, managerLedger bool) *agentEnv {
 	host := readyHost(agentHost, ns, pool.Name, providerCR.Name)
 	host.Spec.Identity = "serial-" + agentHost
 	host.UID = "5e1f0c2a-2222-4333-8444-955566667777"
-	r := newTestReconciler(coverageTestScheme(t), &stubResolver{provider: ownerFilterClient{Client: cli}}, vm, providerCR, pool, host,
+	// The real client: the Provider reports the owner filter and its agents
+	// answer the pre-schedule uniqueness check from their own stores.
+	r := newTestReconciler(coverageTestScheme(t), &stubResolver{provider: cli}, vm, providerCR, pool, host,
 		smallVMClass(ns), minimalVMImage(ns))
 	r.OperationIntentAuth = operation.IntentAuthenticatorOf(cfg.Signer)
 
