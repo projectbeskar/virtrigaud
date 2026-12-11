@@ -44,6 +44,16 @@ var Syscalls = map[string]uint32{
 	"execveat": 322, "memfd_create": 319, "userfaultfd": 323, "preadv2": 327, "pwritev2": 328, "statx": 332, "rseq": 334,
 	"io_uring_setup": 425, "pidfd_open": 434, "clone3": 435, "openat2": 437,
 	"pidfd_getfd": 438,
+	// Calls of the VMM profile.
+	"stat": 4, "poll": 7, "sched_yield": 24, "mincore": 27, "dup": 32, "sendto": 44,
+	"recvfrom": 45, "sendmsg": 46, "recvmsg": 47, "shutdown": 48, "getpgid": 121,
+	"statfs": 137, "fstatfs": 138, "sched_setaffinity": 203, "sched_getaffinity": 204,
+	"io_setup": 206, "io_destroy": 207, "io_getevents": 208, "io_submit": 209,
+	"getdents64": 217, "timer_create": 222, "clock_nanosleep": 230, "epoll_wait": 232,
+	"epoll_ctl": 233, "tgkill": 234, "newfstatat": 262, "epoll_pwait": 281,
+	"timerfd_create": 283, "timerfd_settime": 286, "timerfd_gettime": 287, "accept4": 288,
+	"dup3": 292, "pipe2": 293, "io_uring_enter": 426, "io_uring_register": 427,
+	"listen": 50, "kill": 62, "landlock_create_ruleset": 444,
 }
 
 // Errnos are the errno values the policy and the probes name (Linux,
@@ -86,6 +96,14 @@ const (
 	OPath uint64 = 0x200000
 	// PRSetName is PR_SET_NAME.
 	PRSetName uint64 = 15
+	// PRGetName is PR_GET_NAME.
+	PRGetName uint64 = 16
+	// PRSetNoNewPrivs is PR_SET_NO_NEW_PRIVS.
+	PRSetNoNewPrivs uint64 = 38
+	// PRGetNoNewPrivs is PR_GET_NO_NEW_PRIVS.
+	PRGetNoNewPrivs uint64 = 39
+	// SeccompSetModeFilter is SECCOMP_SET_MODE_FILTER.
+	SeccompSetModeFilter uint64 = 1
 	// ArchSetFS is ARCH_SET_FS.
 	ArchSetFS uint64 = 0x1002
 	// FGetFD is F_GETFD.

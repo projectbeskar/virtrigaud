@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 )
 
@@ -52,8 +53,10 @@ var errReadiness = errors.New("readiness mismatch")
 type readinessExpect struct {
 	// pid is the child's pid (unreaped).
 	pid int
-	// uid and gid are the slot's.
+	// uid and gid are the workload's (a slot's or a VM's).
 	uid, gid uint32
+	// groups are its supplementary groups (none, or the kvm group).
+	groups []uint32
 	// minFilters is the least Seccomp_filters count of every thread: the
 	// helper's own (inherited) plus the launcher's.
 	minFilters int
@@ -168,8 +171,17 @@ func checkStatus(b []byte, e readinessExpect) error {
 			}
 		}
 	}
-	if v, ok := statusField(b, "Groups:"); !ok || v != "" {
-		return fmt.Errorf("%w: supplementary groups %q", errReadiness, v)
+	want := make([]string, 0, len(e.groups))
+	for _, g := range e.groups {
+		want = append(want, strconv.FormatUint(uint64(g), 10))
+	}
+	v, ok := statusField(b, "Groups:")
+	got := strings.Join(strings.Fields(v), " ")
+	if guard.Off(guard.VMMVMReadinessGroups) && got != "" {
+		got = strings.Join(want, " ")
+	}
+	if !ok || got != strings.Join(want, " ") {
+		return fmt.Errorf("%w: supplementary groups %q, want %q", errReadiness, v, strings.Join(want, " "))
 	}
 	for _, key := range capFields {
 		v, ok := statusField(b, key)
@@ -183,7 +195,7 @@ func checkStatus(b []byte, e readinessExpect) error {
 	if v, ok := statusField(b, "Seccomp:"); !ok || v != "2" {
 		return fmt.Errorf("%w: Seccomp %q", errReadiness, v)
 	}
-	v, ok := statusField(b, "Seccomp_filters:")
+	v, ok = statusField(b, "Seccomp_filters:")
 	n, err := strconv.Atoi(v)
 	if !ok || err != nil || n < e.minFilters {
 		return fmt.Errorf("%w: Seccomp_filters %q, want at least %d", errReadiness, v, e.minFilters)

@@ -42,7 +42,9 @@ import (
 
 // The host-wide VMM scan (SCAN_VMM) is corroboration only: a process it
 // reports is evidence that a VMM may run outside its leaf, never proof that
-// none runs. It reads, per process, only stat, status and cgroup (never exe
+// none runs. Its second list (vmms) is the processes inside VM leaves, for
+// an agent to adopt a VMM it lost track of (its pid and start time, to
+// pin with a pidfd and check again). It reads, per process, only stat, status and cgroup (never exe
 // or fd, which need ptrace access), skips kernel threads, and reports a
 // process when its uid is in the VM or slot range, or when it runs as root
 // under a known workload name, and it is not in the leaf such a process
@@ -84,17 +86,45 @@ type procInfo struct {
 	kernel bool
 }
 
+// invalidateScan drops the shared scan result: a VMM start calls it once its
+// process is in its leaf, so that no scan asked after the start answers
+// from a result read before it.
+func (v *vmmBackend) invalidateScan() {
+	v.scanMu.Lock()
+	v.lastScan = nil
+	v.scanMu.Unlock()
+}
+
 // scan serves SCAN_VMM.
 func (v *vmmBackend) scan() *pb.ScanResult {
 	v.scanMu.Lock()
 	defer v.scanMu.Unlock()
 	now := v.o.Now()
-	if v.lastScan != nil && now.Sub(v.lastAt) < v.o.ScanEvery {
-		return v.lastScan
+	res := v.lastScan
+	if res == nil || now.Sub(v.lastAt) >= v.o.ScanEvery {
+		res = scanProc(v.o.Proc, v.cfg, now.Add(v.o.ScanBudget), v.o.Now)
+		v.lastScan, v.lastAt = res, now
 	}
-	res := scanProc(v.o.Proc, v.cfg, now.Add(v.o.ScanBudget), v.o.Now)
-	v.lastScan, v.lastAt = res, now
-	return res
+	return v.withStarting(res)
+}
+
+// withStarting adds, to a copy of res, one entry with pid 0 for every VMM
+// start in flight (past its last check, its process not yet answered),
+// read after the scan itself: an agent never reads a VM as without a VMM
+// while one is being started for it (pid 0: ask again).
+func (v *vmmBackend) withStarting(res *pb.ScanResult) *pb.ScanResult {
+	names := v.vms.inFlight()
+	if len(names) == 0 && !guard.Off(guard.VMMVMStartInFlight) {
+		return res
+	}
+	out := proto.Clone(res).(*pb.ScanResult) //nolint:errcheck // a clone of its own type
+	if guard.Off(guard.VMMVMStartInFlight) {
+		return out
+	}
+	for _, n := range names {
+		out.Vmms = append(out.Vmms, &pb.ScanEntry{Cgroup: layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + n})
+	}
+	return out
 }
 
 // scanProc walks a proc file system until deadline.
@@ -123,10 +153,16 @@ func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 			res.Unknown = true
 			continue
 		}
-		if p.kernel || !reportable(p, cfg) {
+		if p.kernel {
 			continue
 		}
-		if len(res.Entries) == maxScanEntries {
+		// A process that is reportable (outside the leaf it belongs in) is
+		// an entry; any other process inside a VM leaf is a VMM to adopt.
+		inVMLeaf := !reportable(p, cfg) && inLeaf(p.cgroup, layout.VMsDir)
+		if !inVMLeaf && !reportable(p, cfg) {
+			continue
+		}
+		if len(res.Entries)+len(res.Vmms) == maxScanEntries {
 			res.Overflow = true
 			break
 		}
@@ -142,6 +178,10 @@ func scanProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 			break
 		}
 		size += n
+		if inVMLeaf {
+			res.Vmms = append(res.Vmms, e)
+			continue
+		}
 		res.Entries = append(res.Entries, e)
 	}
 	return res

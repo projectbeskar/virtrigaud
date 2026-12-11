@@ -16,7 +16,9 @@ limitations under the License.
 
 // Package artefact checks and describes a workload artefact the launcher
 // runs (development builds only, through its users and hack/
-// qemu-img-static.sh): the statically linked qemu-img.
+// qemu-img-static.sh and hack/cloud-hypervisor-static.sh): the statically
+// linked qemu-img, the static Cloud Hypervisor release binary, and the
+// firmware the launcher hands it (a data file: CheckFirmware).
 //
 // The launcher pins a workload by the SHA-256 of the file it executes, so
 // the pin covers all code that runs only when the file is a static ELF: a
@@ -54,11 +56,20 @@ import (
 // WorkloadMode is the mode a workload artefact is installed with.
 const WorkloadMode os.FileMode = 0o711
 
+// FirmwareMode is the mode a firmware artefact is installed with: the
+// launcher requires an asset readable by the workload's uid and writable by
+// root only.
+const FirmwareMode os.FileMode = 0o644
+
 // ManifestSchemaVersion is the host-components manifest schema.
 const ManifestSchemaVersion = 1
 
 // Source is the manifest source of an artefact this repository builds.
 const Source = "virtrigaud-build"
+
+// SourceUpstream is the manifest source of an upstream release the
+// repository pins by digest.
+const SourceUpstream = "upstream-release"
 
 // digestPrefix starts a manifest digest.
 const digestPrefix = "sha256:"
@@ -74,8 +85,11 @@ var (
 	ErrDynamic = errors.New("a dynamically linked ELF (interpreter or NEEDED entry)")
 	// ErrNotPIE: a static ELF that is not position-independent (ET_EXEC).
 	ErrNotPIE = errors.New("a static ELF that is not a static PIE")
-	// ErrMode: the file's mode is not WorkloadMode.
-	ErrMode = errors.New("the workload artefact's mode is not 0711")
+	// ErrMode: the file's mode is not WorkloadMode (FirmwareMode for a
+	// firmware).
+	ErrMode = errors.New("the artefact's mode is not the one it is installed with")
+	// ErrPin: the file is not the release the repository pins.
+	ErrPin = errors.New("the artefact's SHA-256 is not the pinned release's")
 	// ErrDigest: the file's SHA-256 is not the manifest's.
 	ErrDigest = errors.New("the artefact's SHA-256 is not the manifest's")
 	// ErrManifest: the manifest is malformed or names something else.
@@ -286,6 +300,40 @@ func Check(path string, m Manifest, fileName string) error {
 	}
 	if sum != want {
 		return fmt.Errorf("%w: %s is %x, the manifest says %x", ErrDigest, path, sum, want)
+	}
+	return nil
+}
+
+// CheckFirmware is the artefact check of a firmware file against its
+// manifest: a regular file (never an ELF check: it is data the VMM loads),
+// mode 0644, and the SHA-256 the manifest declares for fileName.
+func CheckFirmware(path string, m Manifest, fileName string) error {
+	want, err := m.FileDigest(fileName)
+	if err != nil {
+		return err
+	}
+	sum, mode, err := Hash(path)
+	if err != nil {
+		return err
+	}
+	if mode.Perm() != FirmwareMode || mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+		return fmt.Errorf("%w: %s is %v", ErrMode, path, mode)
+	}
+	if sum != want {
+		return fmt.Errorf("%w: %s is %x, the manifest says %x", ErrDigest, path, sum, want)
+	}
+	return nil
+}
+
+// CheckPin refuses a file whose SHA-256 is not pin (hex): an upstream
+// release the repository pins rather than builds.
+func CheckPin(path, pin string) error {
+	sum, _, err := Hash(path)
+	if err != nil {
+		return err
+	}
+	if hex.EncodeToString(sum[:]) != pin {
+		return fmt.Errorf("%w: %s is %x, the pin is %s", ErrPin, path, sum, pin)
 	}
 	return nil
 }

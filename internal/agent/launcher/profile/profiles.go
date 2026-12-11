@@ -41,6 +41,8 @@ type BuildArtefact struct {
 var BuildArtefacts = []BuildArtefact{
 	{Name: SelftestBuildDigest, Macro: "VRTG_SELFTEST_SHA256", Required: true},
 	{Name: QemuImgBuildDigest, Macro: "VRTG_QEMU_IMG_SHA256"},
+	{Name: CloudHypervisorBuildDigest, Macro: "VRTG_CLOUD_HYPERVISOR_SHA256"},
+	{Name: CloudHypervisorFirmwareBuildDigest, Macro: "VRTG_CH_FIRMWARE_SHA256"},
 }
 
 // LookupBuildArtefact returns the build artefact called name.
@@ -248,19 +250,21 @@ var (
 )
 
 // All returns every profile: the development selftest profile, the
-// qemu-img profiles, and the profiles only the unprivileged test build of
-// the launcher carries (the fd plans for 0, 1 and 3 descriptors, a
-// workload whose exec fails, and the qemu-img copies for the unprivileged
-// tests).
+// qemu-img profiles, the cloud-hypervisor profile, and the profiles only
+// the unprivileged test build of the launcher carries (the fd plans for 0,
+// 1 and 3 descriptors, a workload whose exec fails, the qemu-img copies and
+// the cloud-hypervisor copy for the unprivileged tests).
 func All() []Profile {
 	execFail := selftest("execfail", idTestBase+4, true, ExecFailPath, nil)
 	execFail.Workload = Workload{Path: ExecFailPath, Digests: []string{ExecFailSHA256}}
 	out := []Profile{selftest("selftest", IDSelftest, false, SelftestPath, []FD{readFD, rwFD})}
 	out = append(out, qemuImgProfiles()...)
-	return append(append(out,
+	out = append(out, cloudHypervisorProfile())
+	out = append(append(out,
 		selftest("fdplan-0", idTestBase+0, true, SelftestPath, nil),
 		selftest("fdplan-1", idTestBase+1, true, SelftestPath, []FD{readFD}),
 		selftest("fdplan-3", idTestBase+3, true, SelftestPath, []FD{readFD, rwFD, pipeW}),
 		execFail,
 	), qemuImgTestProfiles()...)
+	return append(out, cloudHypervisorTestProfile())
 }

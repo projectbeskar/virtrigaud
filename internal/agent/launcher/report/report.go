@@ -95,6 +95,10 @@ type Record struct {
 	NFDs uint32
 	// Flags are record flags.
 	Flags uint32
+	// SGID is the supplementary group (NGroups 1), else 0.
+	SGID uint32
+	// NAssets is the number of assets handed after the profile fds.
+	NAssets uint32
 }
 
 // Decode splits a report stream into records.
@@ -114,7 +118,7 @@ func Decode(b []byte) ([]Record, error) {
 			LauncherVersion: le.Uint32(r[16:]), ProfileID: le.Uint16(r[20:]), ProfileVersion: le.Uint16(r[22:]),
 			LandlockABI: le.Uint32(r[56:]), UID: le.Uint32(r[60:]), GID: le.Uint32(r[64:]),
 			NGroups: le.Uint32(r[68:]), RlimitsApplied: le.Uint32(r[72:]), CapLastCap: le.Uint32(r[76:]),
-			NFDs: le.Uint32(r[80:]), Flags: le.Uint32(r[84:]),
+			NFDs: le.Uint32(r[80:]), Flags: le.Uint32(r[84:]), SGID: le.Uint32(r[88:]), NAssets: le.Uint32(r[92:]),
 		}
 		copy(rec.FilterSHA256[:], r[24:56])
 		if rec.Kind != KindReady && rec.Kind != KindError {

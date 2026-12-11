@@ -106,6 +106,9 @@ type LeafInfo struct {
 	CgroupID uint64
 	// Populated is set while a process lives in the leaf.
 	Populated bool
+	// VMUID is the uid bound to a VM leaf (CreateLeaf of layout.KindVM): the
+	// uid its VMM runs as and its disk and seed files' access entry names.
+	VMUID uint32
 }
 
 // ScanEntry is one process the VMM scan reported.
@@ -126,6 +129,9 @@ type ScanResult struct {
 	Overflow bool
 	// Unknown: the scan could not complete; nothing can be concluded.
 	Unknown bool
+	// VMMs are the processes inside VM leaves (cgroup
+	// /vrtg.slice/vrtg-vms.scope/vms/<vm>), for adopting a VMM.
+	VMMs []ScanEntry
 }
 
 // Scope is the scope role.
@@ -222,7 +228,7 @@ func leafInfo(resp *pb.Response) (LeafInfo, error) {
 	if l == nil {
 		return LeafInfo{}, fmt.Errorf("leaf answer without a leaf: %w", ErrProtocol)
 	}
-	return LeafInfo{CgroupID: l.GetCgroupId(), Populated: l.GetPopulated()}, nil
+	return LeafInfo{CgroupID: l.GetCgroupId(), Populated: l.GetPopulated(), VMUID: l.GetVmUid()}, nil
 }
 
 // CreateLeaf implements VMM.
@@ -304,6 +310,9 @@ func (c *Client) ScanVMM(ctx context.Context) (ScanResult, error) {
 	out := ScanResult{Overflow: s.GetOverflow(), Unknown: s.GetUnknown()}
 	for _, e := range s.GetEntries() {
 		out.Entries = append(out.Entries, ScanEntry{PID: e.GetPid(), StartTime: e.GetStartTime(), UID: e.GetUid(), Cgroup: e.GetCgroup(), Comm: e.GetComm()})
+	}
+	for _, e := range s.GetVmms() {
+		out.VMMs = append(out.VMMs, ScanEntry{PID: e.GetPid(), StartTime: e.GetStartTime(), UID: e.GetUid(), Cgroup: e.GetCgroup(), Comm: e.GetComm()})
 	}
 	return out, nil
 }

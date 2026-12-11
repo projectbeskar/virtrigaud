@@ -89,6 +89,36 @@ This is the executor below the agent's operation store that turns a verified Cre
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-13 12:00] - VM leaves bound to durable VM uids, long-lived Cloud Hypervisor VMM spawns and the cloud-hypervisor launcher profile (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostsup/server/vm_linux.go`, `internal/agent/hostsup/server/vmuid_linux.go`: The vmm helper creates VM leaves (`CREATE_LEAF` kind VM) within the configured VM leaf maxima and binds the uid the agent claims for each VM (in `CREATE_LEAF` or the first `SPAWN`) only when it lies in the VM uid range, is bound to no other VM leaf and runs in no other VM leaf; the binding is written durably to its state directory before the verb answers and released only once the leaf is gone, and a malformed record stops every VM verb. `SPAWN` kind VM starts a VM's VMM in its existing leaf as that uid with the kvm group: no reservation, no limits, no `WAIT`, one VMM per VM, the pid, start time, uid and pidfd answered after the launcher's report and a readiness sample of the running VMM. A start whose requester hung up is abandoned before anything runs, and the scan lists a start in flight, so an agent never reads a VM as without a VMM while one is being started. Kills, removals and spawns of one VM are serialised; a restarted helper adopts the VMMs it finds in VM leaves.
+- `internal/agent/launcher/profile/cloudhypervisor.go`, `cmd/vrtg-launcher/`: The `cloud-hypervisor` launcher profile runs the static Cloud Hypervisor v54.0 release as the VM uid with no capability and only `--api-socket fd=3` on its command line (the VM is configured through the API): the API socket passed as the agent's listening descriptor, the serial console as standard output, the VM's binding directory as a read-only descriptor whose Landlock rule lets the VMM read and write the existing disk files beneath it by path, the firmware as a launcher-verified asset, `/dev/kvm` and `/dev/urandom`, no writable location anywhere else, and a seccomp allow-list derived from the VMM's own per-thread filters, which it may stack beneath the launcher's (`seccomp` with no flags and the matching `prctl` calls only).
+- `cmd/vrtg-launcher/launcher.c`, `cmd/vrtg-launcher/profile.h`, `internal/agent/launcher/profile/`, `internal/agent/launcher/codegen/`: Launcher assets (files opened from compiled paths and pinned by digest, handed after the profile descriptors), one helper-named supplementary group (`--sgid`, required exactly when a profile names the kvm group), listening AF_UNIX socket descriptors, read-only directory descriptors with a Landlock rule beneath them, argv suffixes and slot-derived rlimits; the ready record also names the group and the asset count. Three new launcher mutation rounds.
+- `hack/cloud-hypervisor-static.sh`, `internal/agent/launcher/artefact/`: The Cloud Hypervisor binary and firmware are installed under `bin/` only when they are the pinned release, with host-components manifests; `hack/launcher.sh` compiles their checked digests into the profile, which otherwise refuses every file.
+- `internal/agent/hostsup/hostsuppb/hostsup.proto`: Additive `PROFILE_CLOUD_HYPERVISOR`, `CreateLeaf.vm_uid`, `LeafInfo.vm_uid`, `Started.vm_uid` and `ScanResult.vmms` (the processes inside VM leaves and the starts in flight, for adoption).
+- `internal/agent/hostsup/config/config.go`: Optional `vmLeaves` (cap, largest memory and task limits) and `kvmGID`; VM leaves stay off unless both are set, and the VM scope's room for VM leaves follows the cap.
+- `internal/agent/hostsup/client/`: VMM spawn options (`SpawnRequest.VM`, `SpawnRequest.VMUID`), the bound uid in `LeafInfo.VMUID` and `Started.VMUID`, and `ScanResult.VMMs`.
+- `internal/agent/hostsup/doc.go`: The agent's contract for running a VM's VMM, verb by verb.
+- `internal/agent/internal/guard/guard.go`: Fifteen mutation guards for the VM uid record, the VMM spawn checks, the serialisation, a start whose requester hung up, the starts in flight, the blocking API listener and the readiness of the kvm group.
+
+### Changed
+- `packaging/systemd/vrtg-helper-vmm.service`: A state directory for the VM uid record, and `/dev/kvm` bound read-only into the helper's private `/dev`.
+- `internal/agent/hostsup/server/spawn_linux.go`: A helper spawn refuses a VM's profile; a workload whose readiness is required must be sampled running; a VMM's standard output and error may be the agent's write-only files.
+- `internal/devgate/launcher_release_test.go`: The release gate also refuses a release build that reaches the Cloud Hypervisor install script or its artefacts.
+- `docs/per-host-agent-development.md`: VM leaves and VMMs, and the cloud-hypervisor profile.
+
+### Why
+The first VM through the helpers needs a VM leaf with a uid of its own that survives restarts, a VMM started in it under the launcher's confinement, and a VMM that outlives the helper without ever running twice.
+
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-12 09:00] - Authority restore executor, jam exit and the custody's move to a new generation (development builds only)
 **Author:** @wrkode (William Rizzo)
 

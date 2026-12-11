@@ -128,7 +128,8 @@ func TestGeneratorRefusals(t *testing.T) {
 }
 
 // TestAllProfilesValid: every shipped and test profile validates, and only
-// the selftest and qemu-img profiles outside the test build.
+// the selftest, qemu-img and cloud-hypervisor profiles outside the test
+// build.
 func TestAllProfilesValid(t *testing.T) {
 	ids := map[uint16]bool{}
 	for _, p := range All() {
@@ -139,7 +140,7 @@ func TestAllProfilesValid(t *testing.T) {
 			t.Fatalf("duplicate id %d", p.ID)
 		}
 		ids[p.ID] = true
-		if !p.TestOnly && p.Name != "selftest" && p.Name != "qemu-img-info" && p.Name != "qemu-img-convert" {
+		if !p.TestOnly && p.Name != "selftest" && p.Name != "qemu-img-info" && p.Name != "qemu-img-convert" && p.Name != "cloud-hypervisor" {
 			t.Fatalf("profile %s outside the test build", p.Key())
 		}
 		if !p.Dev {

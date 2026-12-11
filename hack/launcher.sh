@@ -16,6 +16,11 @@
 #                                check switched off; every one must make a test
 #                                fail ("N guards, 0 surviving")
 #
+# When the static Cloud Hypervisor and its firmware are installed
+# (hack/cloud-hypervisor-static.sh install) and pass their checks, both
+# builds compile their SHA-256s into the cloud-hypervisor profile; otherwise
+# that profile carries no digest and refuses every file. No test runs them.
+#
 # When the static qemu-img is built (hack/qemu-img-static.sh build) and passes
 # its artefact check, both builds compile its SHA-256 into the qemu-img
 # profiles and the test build installs it next to the selftest program, so the
@@ -40,6 +45,12 @@ QEMU_IMG_MANIFEST="$("${REPO_ROOT}/hack/qemu-img-static.sh" manifest)"
 QEMU_IMG_DEFS=()
 QEMU_IMG_SHA256=""
 QEMU_IMG_CHECKED=0
+CH="$("${REPO_ROOT}/hack/cloud-hypervisor-static.sh" path)"
+CH_MANIFEST="$("${REPO_ROOT}/hack/cloud-hypervisor-static.sh" manifest)"
+CH_FIRMWARE="$("${REPO_ROOT}/hack/cloud-hypervisor-static.sh" firmware-path)"
+CH_FIRMWARE_MANIFEST="$("${REPO_ROOT}/hack/cloud-hypervisor-static.sh" firmware-manifest)"
+CH_DEFS=()
+CH_CHECKED=0
 
 # The shipped flags. Nothing comes from the environment, so the shipped
 # build cannot be turned into the test build or a mutation build; the source
@@ -85,6 +96,33 @@ qemu_img_defs() {
 	QEMU_IMG_DEFS=("-DVRTG_QEMU_IMG_SHA256=$(echo "${QEMU_IMG_SHA256}" | sed -E 's/(..)/0x\1,/g; s/,$//')")
 }
 
+# ch_digest <component> <file> <manifest> prints the checked digest as C
+# byte initialisers (the artefact check also requires the release pin).
+ch_digest() {
+	local d
+	d="$(go run -tags "${TAG}" ./internal/agent/launcher/artefact/artefactcheck -component "$1" -file "$2" -manifest "$3" -print-digest)"
+	if ! [[ "${d}" =~ ^[0-9a-f]{64}$ ]]; then
+		echo "launcher: the $1 check printed no digest" >&2
+		exit 1
+	fi
+	echo "${d}" | sed -E 's/(..)/0x\1,/g; s/,$//'
+}
+
+# ch_defs sets CH_DEFS to the -D flags of the Cloud Hypervisor binary's and
+# firmware's digests when both are installed and pass their checks; an
+# artefact that fails its check fails the build. Without them CH_DEFS stays
+# empty.
+ch_defs() {
+	[ "${CH_CHECKED}" -eq 1 ] && return
+	CH_CHECKED=1
+	if [ ! -e "${CH}" ] || [ ! -e "${CH_FIRMWARE}" ]; then
+		echo "launcher: no static cloud-hypervisor or firmware; the cloud-hypervisor profile refuses every file" >&2
+		return
+	fi
+	CH_DEFS=("-DVRTG_CLOUD_HYPERVISOR_SHA256=$(ch_digest cloud-hypervisor "${CH}" "${CH_MANIFEST}")"
+		"-DVRTG_CH_FIRMWARE_SHA256=$(ch_digest cloud-hypervisor-firmware "${CH_FIRMWARE}" "${CH_FIRMWARE_MANIFEST}")")
+}
+
 # compile <srcdir> <out> <sources...> [-- extra flags]
 compile() {
 	local src="$1" out="$2"
@@ -105,9 +143,10 @@ build_shipped() {
 	local src="$1" out="$2"
 	mkdir -p "${out}"
 	qemu_img_defs
+	ch_defs
 	compile "${src}" "${out}/vrtg-launcher-selftest" selftest.c
 	compile "${src}" "${out}/vrtg-launcher" launcher.c sha256.c -- \
-		-DVRTG_LAUNCHER_SHIPPED "-DVRTG_SELFTEST_SHA256=$(hex_c "${out}/vrtg-launcher-selftest")" "${QEMU_IMG_DEFS[@]}"
+		-DVRTG_LAUNCHER_SHIPPED "-DVRTG_SELFTEST_SHA256=$(hex_c "${out}/vrtg-launcher-selftest")" "${QEMU_IMG_DEFS[@]}" "${CH_DEFS[@]}"
 }
 
 # build_test <outdir> [extra -D flags]: the unprivileged test build (and its
@@ -127,8 +166,9 @@ build_test() {
 			exit 1
 		fi
 	fi
+	ch_defs
 	local defs=(-DVRTG_LAUNCHER_TEST_BUILD "-DVRTG_TEST_WORKLOAD_DIR=\"${out}/w\""
-		"-DVRTG_SELFTEST_SHA256=$(hex_c "${out}/vrtg-launcher-selftest")" "${QEMU_IMG_DEFS[@]}" "$@")
+		"-DVRTG_SELFTEST_SHA256=$(hex_c "${out}/vrtg-launcher-selftest")" "${QEMU_IMG_DEFS[@]}" "${CH_DEFS[@]}" "$@")
 	compile "${SRC}" "${out}/vrtg-launcher" launcher.c sha256.c -- "${defs[@]}"
 	compile "${SRC}" "${out}/unittest" test/unittest.c sha256.c -- "${defs[@]}"
 	compile "${SRC}" "${out}/harness" test/harness.c
@@ -251,7 +291,10 @@ MUTATIONS=(
 	"step0-fds|VRTG_MUT_STEP0_FDS|"
 	"step0-creds|VRTG_MUT_STEP0_CREDS|"
 	"step2-range|VRTG_MUT_STEP2_RANGE|"
+	"step0-socket|VRTG_MUT_STEP0_SOCKET|"
+	"step2-sgid|VRTG_MUT_STEP2_SGID|"
 	"step3-digest|VRTG_MUT_STEP3_DIGEST|"
+	"step3-asset|VRTG_MUT_STEP3_ASSET|"
 	"step4-signals|VRTG_MUT_STEP4_SIGNALS|^TestSelftest"
 	"step4-setsid|VRTG_MUT_STEP4_SETSID|^TestSelftest"
 	"step5-cloexec|VRTG_MUT_STEP5_CLOEXEC|"

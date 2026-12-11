@@ -81,7 +81,8 @@ func TestHelperUnitProperties(t *testing.T) {
 			"ProtectProc": "default", "ProcSubset": "all", "TasksMax": "40", "MemoryMax": "64M"},
 		"vmm": {"Restart": "always", "CapabilityBoundingSet": "CAP_SETUID CAP_SETGID CAP_SETPCAP", "ReadWritePaths": "/sys/fs/cgroup/vrtg.slice",
 			"ProtectProc": "default", "ProcSubset": "all", "TasksMax": "64", "MemoryMax": "128M",
-			"TemporaryFileSystem": "/run:ro", "BindReadOnlyPaths": "/run/systemd/notify"},
+			"TemporaryFileSystem": "/run:ro", "BindReadOnlyPaths": "/run/systemd/notify -/dev/kvm",
+			"StateDirectory": "virtrigaud-helper-vmm", "StateDirectoryMode": "0700"},
 		// The fs role exits with status 0 when idle; socket activation,
 		// not a restart, starts it again.
 		"fs": {"Restart": "on-failure", "CapabilityBoundingSet": "CAP_SYS_ADMIN CAP_FOWNER CAP_DAC_READ_SEARCH",

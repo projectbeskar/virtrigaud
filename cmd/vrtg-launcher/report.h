@@ -57,11 +57,14 @@ struct vrtg_report {
 	uint32_t cap_last_cap;
 	uint32_t nfds;
 	uint32_t flags;
-	uint8_t reserved[40];
+	uint32_t sgid;    /* the supplementary group (ngroups 1), else 0 */
+	uint32_t nassets; /* the assets handed after the profile's fds */
+	uint8_t reserved[32];
 };
 
 _Static_assert(sizeof(struct vrtg_report) == 128, "the report record is 128 bytes");
 _Static_assert(offsetof(struct vrtg_report, filter_sha256) == 24, "report layout");
 _Static_assert(offsetof(struct vrtg_report, landlock_abi) == 56, "report layout");
+_Static_assert(offsetof(struct vrtg_report, sgid) == 88, "report layout");
 
 #endif
