@@ -5,6 +5,54 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 09:00] - Host actions of fencing recovery requests: quarantine, fence, jump approval and re-enrolment (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/fencing/hostaction_executor.go`, `internal/fencing/hostaction.go`: A host action executor carries out approved `quarantine`, `fence`, `jump_approval` and `reenrol` requests, with the authority log first at every step.
+  - Before anything is consumed, every host must be a Host of the target Provider. A `fence` needs the Provider not held. A `jump_approval` needs the term's epoch counter to be the target counter: it waits below it and is rejected past it.
+  - Consumption: the request is read again uncached and evaluated in full under the Provider's evaluation lock. The v1alpha1 APIService must be unchanged across the read and settled. Then `request_consumed` is appended, and the request is `Executing`.
+  - A `fence` forces a new acquisition of the Provider's epoch without a ceremony. The next counter is reserved in the log, the floor record is raised first, and the counter is committed with a fresh holder.
+  - Each host gets a `host_action` record at its next verified answer, before anything is sent to it or done for it. The record names the enrolment and the store from that signed answer. The first record of a host is the one the action follows.
+  - Effects: the administrative grant (`quarantine`; `jump_approval`, carrying its record), the activation of the new epoch (`fence`), or the Host's re-key window (`reenrol`).
+  - A host is `applied` when its verified answer shows the effect. A refusal the host repeats, or no effect by `notAfter`, fails the host.
+  - The request is `Completed` when every host is applied, `Failed` otherwise. A restarted manager reads the consumption and the records from the log again.
+- `internal/fencing/logrecord_hostaction.go`, `internal/fencing/logrecord.go`, `internal/fencing/log.go`: The `host_action` authority log record. Each action carries only the fields it uses, and a record one ahead of the floor record is absorbed like a consumed request record.
+- `internal/controller/host_actions.go`, `internal/controller/host_ledger_driver.go`, `internal/controller/host_answers.go`: The host attestation driver hands the executor every verified answer of a host in fencing mode. It delivers the administrative grants the executor asks for and counts an answer only when it verifies as signed by the host.
+- `cmd/manager/fencing.go`, `cmd/manager/main.go`: The manager runs the host action executor when an authority log is configured.
+- `internal/operation/grantverify/admin.go`, `internal/operation/grant_admin.go`: At grant version 3, an administrative grant (`quarantine` or `jump_approval`) is verified and minted. It must carry:
+  - the request's uid and spec digest, a single-use nonce, and the host's store as its precondition;
+  - for a jump approval only, the host action record, verified like a ceremony record (the grant's issuer with the authority log role; the host, the enrolment, the store, the target counter equal to the grant's epoch counter, and the request).
+- `internal/agent/opstore/admin.go`, `internal/agent/server/fencing.go`, `internal/agent/daemon/daemon.go`: A host in fencing mode serves `Admin` under its store lock.
+  - It checks the precondition store (`PRECONDITION_FAILED`), the generation rule, the epoch (`STALE_EPOCH`) and the consumed request journal (`REQUEST_CONSUMED`).
+  - A quarantine journals the request and quarantines the store durably (lost reason `admin_quarantine`).
+  - A jump approval lets one activation at exactly its epoch skip the activation jump bound. It is cleared once the activated epoch reaches it.
+- `internal/transport/grpc/client_authority.go`, `internal/providers/cloudhypervisor/authority.go`, `internal/providers/contracts/host_authority.go`: The gRPC client delivers administrative grants, and the clustered Provider routes `Admin` to the addressed agent.
+- `proto/provider/v1/authority.proto`: The `EAL_RECORD_KIND_HOST_ACTION` kind and its `HostAction` payload. This is additive; buf breaking (FILE) is clean.
+- `internal/agent/journal/journalpb/journal.proto`: The fencing state records a held jump approval (an internal journal field, additive).
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `charts/virtrigaud/files/dev-crds/`: The host step `applied`.
+
+### Changed
+- `internal/fencing/recovery_controller.go`: The reconciler runs the host action executor for host actions. Before, an approved host action stayed `Approved` until it expired.
+- `internal/hostidentity/`, `internal/agent/answer/`: A version 3 answer may name an administrative grant, from a host in fencing mode only, with the outcome reason `PRECONDITION_FAILED` and the lost reason `admin_quarantine`.
+- `docs/fencing-recovery-requests.md`, `docs/per-host-agent-development.md`, `docs/fencing-authority-log.md`, `docs/fencing-activation.md`, `docs/operation-grants-wire-shape.md`: The host actions, the administrative grant at the agent, the `host_action` record, and restarts.
+
+### Fixed
+- `internal/agent/opstore/fencing.go`: A host now refuses a restore record (`EAL_BEHIND`) when its authority log position lies below every incarnation the record names. Such a host missed an earlier ceremony, and the record cannot tell whether that ceremony found the record the position names; the host is re-enrolled. Before, such a position was accepted.
+- `internal/agent/opstore/fencing.go`, `internal/fencing/objectlog_survey.go`: An acknowledged tail in an incarnation newer than the old head's covered positions before its first key, which name records nobody found. Fixed on both sides:
+  - the host applies the tail's after-sequence rule only when that record was read or the tail lies below the old head's incarnation;
+  - the survey records such a tail as following sequence 0.
+- `docs/fencing-recovery-requests.md`: The page now states that a manager restart or leader change puts every host back to `pending` until a challenge answer shows the ceremony's generation.
+
+### Why
+A held or compromised host, a manager term that may have leaked, a host whose counter is far behind after a drill, and a host that missed a ceremony all needed a human-approved way out. Before this change they could be handled only by hand. Two gaps let a host accept a restore record that could not vouch for its log position.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 16:00] - Fixes from the first booting nested Cloud Hypervisor run: vCPU core scheduling and an unknown power state (development builds only)
 **Author:** @wrkode (William Rizzo)
 
