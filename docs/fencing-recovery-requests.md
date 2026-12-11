@@ -689,13 +689,21 @@ new generation), it enters **restored mode** in the same commit:
 - every operation of its enrolment that was accepted or executing, and is not running
   in the agent at that moment, becomes `OutcomeUnknown` with the reason `site_restore`:
   its store was restored, so whether its effect happened is not known. It keeps holding
-  its VM. An operation running at that moment completes on its own evidence;
-- a retire-if-unknown of an operation minted before the site restore is refused
-  `SITE_RESTORED`: the restored store may have forgotten it. Operations minted at or
+  its VM. An operation running at that moment finishes the step it is in; if that
+  step ends it, its outcome stands, and otherwise the commit that ends the step (or the
+  end of its run) records it `OutcomeUnknown{site_restore}` too, so its next step never
+  runs;
+- a retire-if-unknown of any operation minted before the site restore is refused
+  `SITE_RESTORED`, whether or not the agent holds a record of it (and so whether or not
+  it was marked): the restored store may have forgotten it. Operations minted at or
   after the epoch of the attestation that carried the record are retired as before;
+- a later, different site restore replaces the mode's epoch, so the refusal widens to
+  operations minted before the later one;
 - no VM is stopped. A VM with no open operation takes new operations at once.
 
-Hosts of the other Providers only move to the new generation.
+Hosts of the other Providers (those that only received a generation advance, even one
+whose cause is `site_restore`) do not enter restored mode: they only move to the new
+generation.
 
 ## Restore runbook
 
@@ -832,7 +840,9 @@ Against envtest's API server (`internal/fencing`):
   record and refuses any other restore action (`internal/operation`); restored mode at
   the agent through an activation and an attestation, across a restart
   (`internal/agent/opstore`);
-- an etcd restore harness (`internal/fencing`, `TestRestore_EtcdRestoreHarness`): a
+- an etcd restore harness (`internal/fencing`, `TestRestore_EtcdRestoreHarness`),
+  which exercises an `authority_restore` (a `site_restore` is covered by
+  `restore_site_test.go` and the operation store's unit tests): a
   control plane whose etcd keeps its data in a directory the test owns; the etcd
   process is stopped and the directory copied (the snapshot); the cluster moves on from
   the original directory (a new manager term acquires two new epochs, recorded in the

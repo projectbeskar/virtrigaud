@@ -16,7 +16,9 @@ limitations under the License.
 
 package fencing
 
-// An etcd restore harness without etcdutl: the envtest assets carry no
+// An etcd restore harness without etcdutl, exercising an authority_restore
+// (a site_restore is covered by restore_site_test.go and the operation
+// store's unit tests): the envtest assets carry no
 // etcdutl or etcdctl, and nothing is downloaded. A control plane is started
 // whose etcd keeps its data in a directory the test owns; the etcd process
 // is stopped cleanly and its data directory copied (the "snapshot"); the

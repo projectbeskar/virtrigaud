@@ -781,10 +781,14 @@ restore's and reported as a site restore; any other restore action is refused. W
 host applies it (in an attestation or an activation), its enrolment enters restored
 mode in the same commit: every operation of the enrolment that is accepted or executing
 and has no runner in the agent becomes `OutcomeUnknown{site_restore}` (it keeps holding
-its VM), and from then on a retire-if-unknown of an operation minted below the epoch of
-the grant that carried the record is refused `SITE_RESTORED`. The mode is recorded in
-the fencing state (the request and that epoch) and survives a restart; the same record
-again changes nothing.
+its VM). An operation that had a runner, minted below the epoch of the grant that
+carried the record, becomes `OutcomeUnknown{site_restore}` in the commit that ends its
+current step (or when its run stops), unless that step ended it. From then on a
+retire-if-unknown of any operation minted below that epoch is refused `SITE_RESTORED`,
+whether or not the store holds a record of it. The mode is recorded in the fencing
+state (the request and that epoch) and survives a restart; the same record again
+changes nothing, and a later, different site restore replaces the epoch. A generation
+advance never enters restored mode, whatever its cause.
 
 ### Administrative grants
 
