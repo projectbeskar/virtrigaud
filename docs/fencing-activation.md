@@ -251,7 +251,8 @@ The manager verifies an answer against the enrolment mode it holds for the host:
   version 3 attestation, echoes the request's inherited cursor, carries at most 1,024
   well-formed inherited operations and a log position only with its grant. The
   upper-case outcome reasons (`STALE_EPOCH`, `STALE_ISSUED`, `EPOCH_NOT_ACTIVATED`,
-  `JUMP_TOO_LARGE`, `EAL_BEHIND`, `HW_REGRESSED`, `CLOCK_UNCORROBORATED`) are accepted
+  `JUMP_TOO_LARGE`, `EAL_BEHIND`, `HW_REGRESSED`, `CLOCK_UNCORROBORATED`,
+  `REQUEST_CONSUMED`, `REQUEST_JOURNAL_FULL`) are accepted
   only from such a host, and so are `TIME` challenge answers and time synchronisation
   answers (which carry no activation field). A fencing state's clock alarms must be
   words of the closed set in strictly ascending order; a fencing state that reports
@@ -364,11 +365,12 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
 
 ## Not implemented yet
 
-- **Recovery and restore ceremonies**: a Provider held for an authority-history reason
-  stays held; an activation beyond the agent's jump bound needs a re-enrolment. The
-  request and approval resources exist and are evaluated up to `Approved` (see
-  [Fencing recovery requests](fencing-recovery-requests.md)), but nothing carries out an
-  approved request.
+- **Recovery actions other than the authority restore**: an approved `authority_restore`
+  is carried out, and every host is then attested at the new generation with its
+  Provider's ceremony record (see
+  [Attestation at the new generation](fencing-recovery-requests.md#attestation-at-the-new-generation)).
+  The host actions and the site restore are not implemented. An activation beyond the
+  agent's jump bound outside a ceremony still needs a re-enrolment.
 - Cancelling an inherited operation (held instead).
 - Operation receipts from a host in fencing mode: the manager verifies and records
   receipts of sends at grant version 2 only, so for a host in fencing mode no receipt is

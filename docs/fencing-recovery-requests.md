@@ -24,9 +24,10 @@ continuity in each covered Provider's authority log, and whether the request was
 already consumed), the `request_consumed` and `recovery_policy` records in the
 authority log, and the **authority restore executor**, which carries out an approved
 `authority_restore` request install-wide up to `Completed`
-([Carrying out an authority restore](#carrying-out-an-authority-restore)). Every other
-action stays `Approved` until its `notAfter`, then becomes `Expired`. The per-host
-attestation at the new generation that follows a restore is not implemented yet; see
+([Carrying out an authority restore](#carrying-out-an-authority-restore)), followed by
+the attestation of every host at the new generation
+([Attestation at the new generation](#attestation-at-the-new-generation)). Every other
+action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 [Not implemented yet](#not-implemented-yet).
 
 ## Contents
@@ -39,6 +40,7 @@ attestation at the new generation that follows a restore is not implemented yet;
 - [The recovery policy and its continuity](#the-recovery-policy-and-its-continuity)
 - [Consumed requests](#consumed-requests)
 - [Carrying out an authority restore](#carrying-out-an-authority-restore)
+- [Attestation at the new generation](#attestation-at-the-new-generation)
 - [Restore runbook](#restore-runbook)
 - [Approvers and impersonation](#approvers-and-impersonation)
 - [Status, conditions and reasons](#status-conditions-and-reasons)
@@ -409,8 +411,9 @@ the authority objects before the request's status:
 
 The request is then `Completed`. Every host of every fencing Provider is listed in
 `status.hosts` (`pending`, or `excluded` for a host in `spec.excludedHosts`) and carries
-the Host condition `AwaitingGenerationAttestation=True`. The attestation of each host
-at g is the next step and is not implemented yet.
+the Host condition `AwaitingGenerationAttestation=True`. Each host is then attested at
+g, as a task of its own that does not hold the request open
+([Attestation at the new generation](#attestation-at-the-new-generation)).
 
 Before the certification, a request whose `notAfter` passes becomes `Expired`: no
 generation was used and the restored Providers leave the ceremony's hold. Once an
@@ -429,6 +432,66 @@ a request kept alive this way collects no later approvals. A request that cannot
 becomes `Failed` (an issuer ConfigMap that does not verify, is bound to another request
 or does not carry the custody's key; a restored head that is no longer verified current
 when the proposal took no margin; a counter floor that would leave g's region).
+
+## Attestation at the new generation
+
+A completed restore moved the authority to g, but each host still holds the minimum
+generation it last accepted. Until it accepts g it refuses every grant at g, so nothing
+new runs on it. The manager's **generation driver** attests every host of every fencing
+Provider at g:
+
+- **One attempt** is a challenge and a version 3 attestation at g. The request carries,
+  beside the grant, the host's Provider's **ceremony record**: for a restored Provider,
+  the restore record that opened incarnation g; for every other Provider, its
+  generation advance to g. The manager reads the record from the authority log and
+  sends the stored bytes unchanged. The grant names the record by the SHA-256 digest of
+  its body (`ceremony_record_digest`). A restored Provider's hosts are attested under
+  the new term's epoch, just above the new counter floor. Every other Provider's hosts
+  keep their usual epoch, one term later.
+- **When.** The host attestation driver makes the attempt the next time the host
+  answers. It uses ATTEST when the host waits for its first attestation and REATTEST
+  otherwise. Meanwhile the host is not activated: an activation across the ceremony
+  would be refused.
+- **Pacing.** All attempts, across every host of every Provider, share one token
+  bucket: by default 5 attempts per second with a burst of 10. A host whose attempt did
+  not complete waits for its own back-off before the next one: 5 seconds at first,
+  doubling up to 5 minutes. A failed attempt is a host that did not answer, a challenge
+  that did not verify, or a refusal.
+- **Done.** A host is done when a signed answer from it shows a minimum generation of
+  at least g. This can be the attestation's answer, an activation's answer, or a
+  challenge answer from a host that some other grant already moved. The host's step
+  becomes `activated` when that answer activated the term's epoch, `attested`
+  otherwise.
+- **Progress.** Progress is written every 15 seconds:
+  - the Host condition `AwaitingGenerationAttestation` turns `False` (reason
+    `GenerationAttested`) once the host is done; while the host is pending it stays
+    `True` and its message carries the last failure;
+  - the request's `status.hosts` shows each host's step: `pending`, `failed` with the
+    reason and the retry, `excluded`, then `attested` or `activated`. The request stays
+    `Completed` throughout.
+- **Hosts that are down or excluded.** A host that is down when the ceremony completes,
+  or that the request excludes, stays pending with no deadline. It is attested whenever
+  it next answers, with no new request and no new generation.
+- **Restarts.** What is pending is durable: it is the Host conditions the ceremony set.
+  A manager that restarts, or a new leader, reads them again and continues the task. It
+  finds each Provider's ceremony record in the log again: the restore record at
+  sequence 1 of incarnation g, or the generation advance to g, searched back from the
+  head. Only the leader attests hosts.
+
+What the host checks before it accepts g with the record is described under
+[Host-scoped fencing at the agent](per-host-agent-development.md#host-scoped-fencing-development-builds).
+In short, the record must:
+
+- be signed by the very issuer that certifies the grant's signing key, which must hold
+  the authority log role;
+- be for the host's own Provider, installation and generation;
+- be one of the two kinds above.
+
+With the record, the generation may move by up to 256 + 1 + 16 when the ceremony took
+the margin, and by 16 when it verified its head current. A restore record also lets the
+activated epoch jump to just above its counter floor. The record's request is journalled
+with the new state, in the same commit, so a record of the same request with another
+digest is refused as a replay. The minimum generation is never lowered.
 
 ### Uncached consumption
 
@@ -464,7 +527,7 @@ refuses the restore.
 | `generation.certified`, `issuerCertificateDigest` | the issuer certificate verified, and its digest |
 | `generation.providers` | per fencing Provider: restored or not, the head the verdict is about, verified current, jammed, the reason |
 | `execution.step` | the last step completed: `Consumed`, `Certified`, `IncarnationsOpened`, `HistoryReplayed`, `AuthorityMoved`, `GrantKeyDelegated`, `MarkersGated` |
-| `hosts`, `hostsOmitted` | every host of every fencing Provider and its step (at most 4096 listed) |
+| `hosts`, `hostsOmitted` | every host of every fencing Provider and its step (at most 4096 listed): `pending`, `failed`, `excluded`, then `attested` or `activated`, updated after `Completed` by the generation driver |
 | condition `Execution` | `PreconditionFailed`, `APIServiceSettling`, `AwaitingIssuerCertification`, `Executing`, `ExecutionFailed`, `Completed` |
 
 The status is derived again from the authority log and the authority objects on every
@@ -490,6 +553,9 @@ evaluation: a manager that stops anywhere resumes from them.
    Do not restart the authority signer: the manager has it load the new issuer.
 6. Wait for `Completed` (the request is evaluated again every 30 seconds). Every host
    then shows `AwaitingGenerationAttestation`.
+7. Watch `status.hosts` and the Host conditions turn to `GenerationAttested` as the
+   hosts are attested at the new generation. A host that stays `failed` names its last
+   failure. A host that is down completes when it comes back: no new request is needed.
 
 ## Approvers and impersonation
 
@@ -565,16 +631,32 @@ Against envtest's API server (`internal/fencing`):
   while the request is read, stale reads of the floor record and the Lease, a head no
   longer current, and a stop after every step followed by a restart that resumes from
   the log;
+- the executor end to end with a jammed tail that has a gap: the restore record
+  acknowledges exactly the keys found, the log reads again, and a record written into
+  the gap later still jams;
+- the generation driver: the install-wide bucket and the per-host back-off, a host
+  completed only by an answer at the new generation, the Host conditions and
+  `status.hosts` written while the request stays `Completed`, a host that does not answer
+  and an excluded host completed later, and a restarted manager resuming from the Host
+  conditions and finding the records in the logs again (`internal/fencing`). The host
+  attestation driver carries the record, attests a pending host before activating it,
+  reports every answer's minimum generation, and reports a failed attempt
+  (`internal/controller`). The agent's checks of the record and of the jumps are tested
+  at the grant verifier (`internal/operation`), the operation store
+  (`internal/agent/opstore`) and the agent's server (`internal/agent/server`);
 - mutation guards (`internal/fencing/mutation_guard.go`,
-  `internal/fencing/mutation_guard_restore.go`, `hack/agent-mutation.sh`): each
-  switched off must make one of these tests fail.
+  `internal/fencing/mutation_guard_restore.go`, `internal/controller/mutation_guard.go`,
+  `internal/operation/grantverify/mutation_guard.go`,
+  `internal/agent/internal/guard/guard.go`, `hack/agent-mutation.sh`): each switched off
+  must make one of these tests fail.
 
 ## Not implemented yet
 
-- The attestation of every host at the new generation after a restore (hosts stay
-  `pending` with `AwaitingGenerationAttestation`), the agents' check of the ceremony
-  record and their generation floor, and the host actions (`fence`, `quarantine`,
-  `reenrol`, `jump_approval`) and `site_restore`.
+- The host actions (`fence`, `quarantine`, `reenrol`, `jump_approval`) and
+  `site_restore`. A host whose store lost its state across the ceremony is quarantined or
+  enrolled again by hand.
+- An activation request carrying a ceremony record: the agent verifies one, but the
+  manager attests across a ceremony only, never activates across one.
 - A restored Provider whose readable log has revocations queued in its floor record is
   not consumed until they are written (a jammed one is: the queue drains into the new
   incarnation).

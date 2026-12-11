@@ -517,7 +517,9 @@ service. The Provider only routes it:
   `Unimplemented` itself (without the `HOST_AUTHORITY_UNSUPPORTED` reason) and no
   agent receives them. The fencing fields of the routed requests
   (`ChallengeRequest.fencing_version`, `AttestRequest.authority_record`) are
-  forwarded byte for byte like every other field; the agent refuses them (see
+  forwarded byte for byte like every other field; the agent judges them: a host in
+  identity mode refuses them, and a host in fencing mode verifies an attestation's
+  ceremony record with its grant (see
   [Host-scoped fencing (reserved)](operation-grants-wire-shape.md#host-scoped-fencing-reserved)).
 
 ## Per-host circuit breaker
