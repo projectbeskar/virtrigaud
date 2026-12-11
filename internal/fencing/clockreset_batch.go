@@ -245,12 +245,15 @@ func (run *resetRun) drive(ctx context.Context, w *restoreWorld, bv batchView, b
 			return run.rr.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("prepare records at generation %d: %w", g, err))
 		}
 	}
-	// The commit point: every log advances to g.
+	// The commit point: every log advances to g. The advance names the
+	// batch, not one of its requests: a host journals the advance's cause
+	// request as executed, and the lead request's own reset must not find
+	// it there.
 	for _, p := range w.all() {
 		if w.advancedTo(p.UID, g) {
 			continue
 		}
-		adv := GenerationAdvance{Generation: g, Cause: b.Cause, CauseRequestUID: b.LeadRequestUID, VerifiedCurrent: true,
+		adv := GenerationAdvance{Generation: g, Cause: b.Cause, CauseRequestUID: GenerationBatchUID(g), VerifiedCurrent: true,
 			IssuerCertDigest: certDigest}
 		if _, err := x.Authority.appendAdvance(ctx, p.UID, adv); err != nil {
 			return run.rr.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("advance Provider %s/%s's log to generation %d: %w",

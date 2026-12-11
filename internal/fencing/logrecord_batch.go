@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,9 +37,10 @@ import (
 //   - generation_batch_open{g, cause, requests, lead}: signed at the log's
 //     current generation, below g. From here until the close, the append
 //     choke point (logAppend) refuses every record at or above g except the
-//     batch's own: its generation advance (cause and lead request as the
-//     open names them), its clock-floor reset records (one per carried-out
-//     request, in the host's Provider's log) and its close. A second open is
+//     batch's own: its generation advance (the open's cause, naming the
+//     batch identifier GenerationBatchUID(g) as its cause request, never a
+//     request of the batch), its clock-floor reset records (one per
+//     carried-out request, in the host's Provider's log) and its close. A second open is
 //     refused while one is open. The authority holds a Provider whose log
 //     has an open batch at or below the authority's generation, and refuses
 //     a grant key at or above an open batch's generation
@@ -78,6 +80,20 @@ const (
 
 // batchCauses are the causes a generation batch may name.
 var batchCauses = map[string]bool{CauseClockFloorReset: true}
+
+// generationBatchUIDPrefix starts a generation batch identifier.
+const generationBatchUIDPrefix = "generation-batch-"
+
+// GenerationBatchUID is the identifier the generation advance of the batch
+// of generation g names as its cause request. A host journals the cause
+// request of every generation advance it accepts as executed (so that a
+// ceremony record is never applied twice); naming the batch rather than one
+// of its requests keeps that journal entry apart from the clock-floor reset
+// of each request, which the host also journals. It is never a Kubernetes
+// uid, so no request is ever mistaken for it.
+func GenerationBatchUID(g uint64) string {
+	return generationBatchUIDPrefix + strconv.FormatUint(g, 10)
+}
 
 // GenerationBatchOpen is the content of a generation_batch_open record.
 type GenerationBatchOpen struct {
@@ -355,8 +371,8 @@ var errBatchRefused = fmt.Errorf("%w: a generation batch is open", ErrLogUnavail
 //     record after the open record; or abandoned, below its generation,
 //     when nothing was written at it;
 //   - while a batch is open, at or above its generation only its own
-//     generation advance (its cause, its lead request) and reset records
-//     of its requests at its generation;
+//     generation advance (its cause, naming GenerationBatchUID of its
+//     generation) and reset records of its requests at its generation;
 //   - a reset record only inside an open batch of cause clock_floor_reset.
 func checkAppendBatch(recs []LogRecord, rec LogRecord) error {
 	open := openBatchOf(recs)
@@ -382,7 +398,7 @@ func checkAppendBatch(recs []LogRecord, rec LogRecord) error {
 	switch {
 	case rec.Kind == LogRecordGenerationAdvance && rec.Advance != nil:
 		if rec.Advance.Generation == open.Generation && rec.Advance.Cause == open.Cause &&
-			(rec.Advance.CauseRequestUID == open.LeadRequestUID || mutationOff(guardBatchAdvanceIsBatch)) {
+			(rec.Advance.CauseRequestUID == GenerationBatchUID(open.Generation) || mutationOff(guardBatchAdvanceIsBatch)) {
 			return nil
 		}
 	case rec.Kind == LogRecordClockFloorReset && rec.Reset != nil:

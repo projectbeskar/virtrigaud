@@ -28,7 +28,7 @@ const (
 	// batch's own is appended at or above its generation.
 	guardBatchBlocksMinting mutationGuard = "fencing-batch-blocks-minting"
 	// guardBatchAdvanceIsBatch: the only generation advance appended
-	// while a batch is open names the batch's lead request.
+	// while a batch is open names the batch (GenerationBatchUID).
 	guardBatchAdvanceIsBatch mutationGuard = "fencing-batch-advance-is-batch"
 	// guardBatchResetMember: a reset record appended in a batch is of one
 	// of the batch's requests.

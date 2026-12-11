@@ -278,6 +278,12 @@ func TestReset_TwoRequestsOneBatchEndToEnd(t *testing.T) {
 		assert.Equal(t, recs[len(recs)-1].Position, fl.applied, "the floor record is at the close")
 		assert.Equal(t, LogRecordGenerationBatchClose, recs[len(recs)-1].Kind)
 		assert.ElementsMatch(t, b.RequestUIDs, recs[len(recs)-1].BatchClose.RequestUIDs)
+		for _, r := range recs {
+			if r.Kind == LogRecordGenerationAdvance {
+				assert.Equal(t, GenerationBatchUID(2), r.Advance.CauseRequestUID,
+					"the advance names the batch, never a request a host also resets under")
+			}
+		}
 	}
 	rec := f.resetRecord(ch, string(r1.UID))
 	require.NotNil(t, rec)
