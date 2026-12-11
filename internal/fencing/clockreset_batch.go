@@ -288,19 +288,23 @@ func (run *resetRun) drive(ctx context.Context, w *restoreWorld, bv batchView, b
 	if err != nil {
 		return run.rr.transient(infrav1alpha1.PhaseExecuting, err)
 	}
-	// One reset record per request, in its host's Provider's log.
+	// Each request's host is reset: its reset record in its host's
+	// Provider's log, then its RESET grant, minted by the reset custody from
+	// that stored record, delivered to the host. The close names the
+	// requests whose host verifiably applied its reset.
 	skipped := map[string]string{}
+	var done []string
 	for _, m := range b.RequestUIDs {
-		if bv.resets[m] {
-			continue
-		}
-		reason, err := run.resetOne(ctx, w, b, m, certDigest)
+		applied, reason, err := run.resetOne(ctx, w, b, m, certDigest)
 		if err != nil {
 			return run.rr.transient(infrav1alpha1.PhaseExecuting, err)
 		}
 		if reason != "" {
 			skipped[m] = reason
 			continue
+		}
+		if applied {
+			done = append(done, m)
 		}
 		if err := e.stop(resetAfterReset); err != nil {
 			return run.rr.transient(infrav1alpha1.PhaseExecuting, err)
@@ -310,12 +314,6 @@ func (run *resetRun) drive(ctx context.Context, w *restoreWorld, bv batchView, b
 		return run.rr.transient(infrav1alpha1.PhaseExecuting, err)
 	}
 	run.rr.step(infrav1alpha1.StepResetsRecorded)
-	var done []string
-	for _, m := range b.RequestUIDs {
-		if bv.resets[m] {
-			done = append(done, m)
-		}
-	}
 	return run.complete(ctx, w, bv, b, GenerationBatchClose{Generation: g, Cause: b.Cause, RequestUIDs: done}, skipped)
 }
 
@@ -386,51 +384,118 @@ func batchViewMust(w *restoreWorld) batchView {
 	return bv
 }
 
-// resetOne writes request m's reset record in batch b: the host's RESET
-// challenge and current floor, and the authenticated time. It returns why
-// the request is left out of the batch ("" when its record is written), or
-// a transient error. The batch is past its commit point, so a failure that
-// would hold it for good is not transient: an authenticated time that
-// cannot be read in MaxResetTimeAttempts runs in a row leaves the request
-// out, as a failed host check does.
-func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b GenerationBatchOpen, m, certDigest string) (string, error) {
-	e, x := run.e, run.e.Restore
+// resetOne resets request m's host in batch b, past the batch's commit
+// point. It returns whether the host verifiably applied the reset, why the
+// request is left out of the batch ("" when it is not), or a transient
+// error. In order:
+//
+//  1. the host's RESET challenge is drawn (its nonce, clock floor, activated
+//     epoch and wall clock), then the authenticated time is read;
+//  2. when the request already has a reset record in the batch, the RESET
+//     grant of the newest one is delivered: the host applies it, or answers
+//     that it applied it already (a manager that stopped after the
+//     delivery); a host whose challenge for it is gone is recorded again;
+//  3. otherwise (or again) the host's floor is checked, the reset record is
+//     appended with the challenge just drawn (so that the challenge is as
+//     fresh as it can be when the grant arrives), read back from the log,
+//     and its RESET grant delivered.
+//
+// A failure that would hold the batch for good is not transient: the
+// authenticated time that cannot be read in MaxResetTimeAttempts runs in a
+// row, a grant that cannot be delivered in MaxResetDeliveryAttempts runs,
+// more than MaxResetRecords challenges gone, and a refusal the host repeats
+// leave the request out, as a failed host check does.
+func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b GenerationBatchOpen, m, certDigest string) (bool, string, error) {
+	e, x, g := run.e, run.e.Restore, b.Generation
 	o := run.requests[m]
 	if o == nil || o.Spec.Parameters == nil || o.Spec.Parameters.ClockFloorReset == nil {
-		return "the request no longer exists, or names no host", nil
+		return false, "the request no longer exists, or names no host", nil
 	}
 	params := o.Spec.Parameters.ClockFloorReset
 	p := ProviderRef{Namespace: o.Namespace, Name: o.Spec.ProviderRef.Name, UID: o.Spec.ProviderUID}
 	c := consumedRecordOf(w, p.UID, m)
 	if c == nil {
-		return fmt.Sprintf("its consumption record cannot be read from Provider %s/%s's log", p.Namespace, p.Name), nil
+		return false, fmt.Sprintf("its consumption record cannot be read from Provider %s/%s's log", p.Namespace, p.Name), nil
 	}
 	target, err := e.Hosts.ResetTarget(ctx, p, params.Host)
 	if err != nil {
-		return fmt.Sprintf("challenge Host %s/%s for the reset: %v", o.Namespace, params.Host, err), nil
+		return false, fmt.Sprintf("challenge Host %s/%s for the reset: %v", o.Namespace, params.Host, err), nil
 	}
 	floor, src, err := e.authenticatedFloor(ctx)
 	if err != nil {
-		if n := e.noteTimeFailure(b.Generation, m); n < MaxResetTimeAttempts || mutationOff(guardResetTimeGivesUp) {
-			return "", fmt.Errorf("%w (attempt %d of %d before the request is left out)", err, n, MaxResetTimeAttempts)
+		if n := e.noteFailure(g, m, failureTime); n < MaxResetTimeAttempts || mutationOff(guardResetTimeGivesUp) {
+			return false, "", fmt.Errorf("%w (attempt %d of %d before the request is left out)", err, n, MaxResetTimeAttempts)
 		}
-		e.clearTimeFailures(b.Generation, m)
-		return fmt.Sprintf("the authenticated time could not be read in %d attempts: %v", MaxResetTimeAttempts, err), nil
+		e.clearFailure(g, m, failureTime)
+		return false, fmt.Sprintf("the authenticated time could not be read in %d attempts: %v", MaxResetTimeAttempts, err), nil
 	}
-	e.clearTimeFailures(b.Generation, m)
+	e.clearFailure(g, m, failureTime)
+	order := ResetOrder{TargetNamespace: o.Namespace, Epoch: target.Activated, HostWall: target.HostWall, CustodyTime: floor}
+	recs := resetRecordsIn(w.surveys[p.UID].Records, m, g)
+	if n := len(recs); n > 0 {
+		applied, reason, gone, err := run.deliver(ctx, p, params.Host, g, m, recs[n-1].Position, order)
+		if err != nil || applied || reason != "" || !gone {
+			return applied, reason, err
+		}
+		if n >= MaxResetRecords && !mutationOff(guardResetRecordAgain) {
+			return false, fmt.Sprintf("the host's RESET challenge was gone before its grant arrived %d times", n), nil
+		}
+	}
 	if reason := e.checkTarget(target, params.ObservedFloor.Time, floor); reason != "" {
-		return reason, nil
+		return false, reason, nil
 	}
 	rec := LogRecord{Kind: LogRecordClockFloorReset, HostID: target.HostID, EnrolmentID: target.EnrolmentID,
 		Reset: &ClockFloorReset{ChallengeNonce: hex.EncodeToString(target.ChallengeNonce), PreconditionFloor: target.ClockFloor.UTC(),
-			ResetFloor: floor, GenerationFloor: b.Generation - 1, CustodySource: src, IssuerCertDigest: certDigest, Request: *c}}
-	if _, err := x.Authority.AppendClockFloorReset(ctx, p.UID, b.Generation, rec); err != nil {
+			ResetFloor: floor, GenerationFloor: g - 1, CustodySource: src, IssuerCertDigest: certDigest, Request: *c}}
+	written, err := x.Authority.AppendClockFloorReset(ctx, p.UID, g, rec)
+	if err != nil {
 		if errors.Is(err, errRecordInvalid) {
-			return fmt.Sprintf("its reset record is refused: %v", err), nil
+			return false, fmt.Sprintf("its reset record is refused: %v", err), nil
 		}
-		return "", fmt.Errorf("record the reset of Host %s/%s: %w", o.Namespace, params.Host, err)
+		return false, "", fmt.Errorf("record the reset of Host %s/%s: %w", o.Namespace, params.Host, err)
 	}
-	return "", nil
+	applied, reason, gone, err := run.deliver(ctx, p, params.Host, g, m, written.Position, order)
+	if gone && err == nil && reason == "" {
+		// Recorded again on the next run, with a new challenge.
+		return false, "", fmt.Errorf("Host %s/%s's RESET challenge was gone before its grant arrived", o.Namespace, params.Host)
+	}
+	return applied, reason, err
+}
+
+// deliver has the RESET grant of the reset record at pos of p's log (batch
+// generation g, request m) minted and delivered to host. It returns whether
+// the host applied it, why the request is left out ("" when it is not),
+// whether the host no longer holds the record's challenge, or a transient
+// error (a grant that cannot be delivered, MaxResetDeliveryAttempts runs in
+// a row at most).
+func (run *resetRun) deliver(ctx context.Context, p ProviderRef, host string, g uint64, m string, pos LogPosition,
+	o ResetOrder) (applied bool, reason string, gone bool, err error) {
+	e := run.e
+	blob, err := e.Records.ResetRecord(ctx, p.UID, g, pos)
+	if err != nil {
+		return false, "", false, fmt.Errorf("read the reset record of Host %s/%s at %d/%d: %w", p.Namespace, host, pos.Incarnation,
+			pos.Seq, err)
+	}
+	o.Record = blob
+	out, err := e.Hosts.Reset(ctx, p, host, o)
+	if err != nil {
+		if n := e.noteFailure(g, m, failureDelivery); n < MaxResetDeliveryAttempts {
+			return false, "", false, fmt.Errorf("deliver the RESET grant to Host %s/%s (attempt %d of %d before the request is left "+
+				"out): %w", p.Namespace, host, n, MaxResetDeliveryAttempts, err)
+		}
+		e.clearFailure(g, m, failureDelivery)
+		return false, fmt.Sprintf("its RESET grant could not be delivered in %d attempts: %v", MaxResetDeliveryAttempts, err), false, nil
+	}
+	e.clearFailure(g, m, failureDelivery)
+	switch {
+	case out.Applied:
+		return true, "", false, nil
+	case out.ChallengeGone:
+		return false, "", true, nil
+	case out.Final:
+		return false, fmt.Sprintf("the host refused its RESET grant: %s", out.Reason), false, nil
+	}
+	return false, "", false, fmt.Errorf("Host %s/%s did not apply its RESET grant: %s", p.Namespace, host, out.Reason)
 }
 
 // complete closes batch b with close c in every log (a stop between them

@@ -114,3 +114,45 @@ func (l *ObjectLog) ceremonyRecordAt(ctx context.Context, providerUID string, g 
 	}
 	return blob, nil
 }
+
+// ResetRecords reads the exact stored reset records a RESET grant is minted
+// from (ObjectLog.ResetRecord).
+type ResetRecords interface {
+	// ResetRecord returns the stored clock-floor reset record at pos of
+	// providerUID's log, of the batch of generation g.
+	ResetRecord(ctx context.Context, providerUID string, g uint64, pos LogPosition) ([]byte, error)
+}
+
+var _ ResetRecords = (*ObjectLog)(nil)
+
+// errNoResetRecord: the record at the position is not a clock-floor reset
+// record of the batch's generation.
+var errNoResetRecord = errors.New("not a clock-floor reset record of the batch")
+
+// ResetRecord implements ResetRecords: the current object at pos of
+// providerUID's log, verified as a record of this install and of
+// providerUID at pos (signature, chain, position), which must be a
+// clock-floor reset record signed at generation g. A RESET grant is minted
+// from these exact bytes only, so it is never issued for a reset that the
+// log does not hold.
+func (l *ObjectLog) ResetRecord(ctx context.Context, providerUID string, g uint64, pos LogPosition) ([]byte, error) {
+	if err := l.ready(ctx); err != nil {
+		return nil, err
+	}
+	blob, _, err := l.cfg.Store.Get(ctx, recordKey(l.cfg.Prefix, l.installHex, providerUID, pos), "")
+	if err != nil {
+		return nil, err
+	}
+	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID)
+	if err != nil {
+		return nil, fmt.Errorf("the record at %d/%d of Provider %s: %w", pos.Incarnation, pos.Seq, providerUID, err)
+	}
+	if o.rec.Position != pos || o.rec.ProviderUID != providerUID {
+		return nil, fmt.Errorf("the record at %d/%d of Provider %s is stored at another position or for another Provider: %w",
+			pos.Incarnation, pos.Seq, providerUID, errRecordInvalid)
+	}
+	if (o.rec.Kind != LogRecordClockFloorReset || o.rec.Reset == nil || o.rec.Generation != g) && !mutationOff(guardResetRecordRead) {
+		return nil, fmt.Errorf("the record at %d/%d of Provider %s: %w %d", pos.Incarnation, pos.Seq, providerUID, errNoResetRecord, g)
+	}
+	return blob, nil
+}

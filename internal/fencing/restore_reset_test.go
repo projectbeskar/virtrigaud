@@ -17,8 +17,10 @@ limitations under the License.
 package fencing
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -35,6 +37,7 @@ import (
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 )
 
 // The clock-floor reset executor: batched requests, the batch's records in
@@ -62,16 +65,32 @@ func (s *fakeTime) ReadTime(context.Context) (TimeReading, error) {
 }
 
 // fakeResetHosts is a simulated host side of the reset: every host's clock
-// floor (default a year ahead) and a fresh challenge nonce each time.
+// floor (default a year ahead), a fresh challenge nonce each time (held as
+// the host's outstanding RESET challenges), and the reset records each host
+// applied.
 type fakeResetHosts struct {
 	mu     sync.Mutex
 	floors map[string]time.Time
 	calls  map[string]int
 	err    error
+	// issued are each host's outstanding challenge nonces (hex).
+	issued map[string]map[string]bool
+	// applied are the record digests each host applied.
+	applied map[string]map[string]bool
+	// orders are the orders each host received.
+	orders map[string][]ResetOrder
+	// resetErr fails every delivery (no verified answer); gone forgets
+	// every challenge before a delivery; final refuses every delivery.
+	resetErr error
+	gone     bool
+	final    string
 }
 
 // poisoned is the default (poisoned) clock floor of a simulated host.
 var poisoned = time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+
+// testHolder is the holder of the simulated hosts' activated epoch.
+var testHolder = bytes.Repeat([]byte{0x5A}, 16)
 
 // ResetTarget implements ResetHosts.
 func (h *fakeResetHosts) ResetTarget(_ context.Context, p ProviderRef, host string) (ResetTarget, error) {
@@ -92,8 +111,69 @@ func (h *fakeResetHosts) ResetTarget(_ context.Context, p ProviderRef, host stri
 	if _, err := rand.Read(nonce); err != nil {
 		return ResetTarget{}, err
 	}
+	if h.issued == nil {
+		h.issued = map[string]map[string]bool{}
+	}
+	if h.issued[host] == nil {
+		h.issued[host] = map[string]bool{}
+	}
+	h.issued[host][hex.EncodeToString(nonce)] = true
 	n := byte(len(host))
-	return ResetTarget{HostID: p.Namespace + "/" + host, EnrolmentID: testEnrolment(n), ChallengeNonce: nonce, ClockFloor: floor}, nil
+	return ResetTarget{HostID: p.Namespace + "/" + host, EnrolmentID: testEnrolment(n), ChallengeNonce: nonce, ClockFloor: floor,
+		Activated: operation.Epoch{Counter: 3, Holder: testHolder}, HostWall: time.Now()}, nil
+}
+
+// Reset implements ResetHosts as a host's agent would: a record it applied
+// already is applied; one whose challenge it does not hold is gone;
+// otherwise the challenge is used and the floor reset.
+func (h *fakeResetHosts) Reset(_ context.Context, _ ProviderRef, host string, o ResetOrder) (ResetOutcome, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.orders == nil {
+		h.orders = map[string][]ResetOrder{}
+	}
+	h.orders[host] = append(h.orders[host], o)
+	if h.resetErr != nil {
+		return ResetOutcome{}, h.resetErr
+	}
+	sb, digest, err := operation.CeremonyRecordOf(o.Record)
+	if err != nil {
+		return ResetOutcome{}, err
+	}
+	m, err := operation.DecodeAuthorityRecord(sb.GetBody())
+	if err != nil {
+		return ResetOutcome{}, err
+	}
+	if h.applied == nil {
+		h.applied = map[string]map[string]bool{}
+	}
+	if h.applied[host][hex.EncodeToString(digest)] {
+		return ResetOutcome{Applied: true, Reason: "already applied"}, nil
+	}
+	if h.final != "" {
+		return ResetOutcome{Final: true, Reason: h.final}, nil
+	}
+	if h.gone {
+		h.issued[host] = nil
+	}
+	nonce := hex.EncodeToString(m.GetClockFloorReset().GetChallengeNonce())
+	if !h.issued[host][nonce] {
+		return ResetOutcome{ChallengeGone: true, Reason: "challenge_unknown"}, nil
+	}
+	delete(h.issued[host], nonce)
+	if h.applied[host] == nil {
+		h.applied[host] = map[string]bool{}
+	}
+	h.applied[host][hex.EncodeToString(digest)] = true
+	h.floors[host] = m.GetClockFloorReset().GetResetFloor().AsTime()
+	return ResetOutcome{Applied: true}, nil
+}
+
+// appliedCount is how many reset records host applied.
+func (h *fakeResetHosts) appliedCount(host string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.applied[host])
 }
 
 // resetFixture is a restore fixture with the reset executor: hosts h-ch (of
@@ -127,7 +207,7 @@ func (f *resetFixture) attach() {
 		sources = append(sources, s)
 	}
 	f.x.Now = func() time.Time { return time.Now().Add(f.skew) }
-	f.e = &ResetExecutor{Restore: f.x, Hosts: f.hosts, TimeSources: sources, Window: f.window}
+	f.e = &ResetExecutor{Restore: f.x, Hosts: f.hosts, Records: f.olog, TimeSources: sources, Window: f.window}
 	f.r.Reset = f.e
 }
 
@@ -722,9 +802,137 @@ func TestReset_ExecutorNeedsTwoTimeSources(t *testing.T) {
 		"two sources":             {[]ResetTimeSource{a, b}, false, incomplete},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := &ResetExecutor{Restore: &RestoreExecutor{}, Hosts: &fakeResetHosts{}, TimeSources: tc.sources,
+			e := &ResetExecutor{Restore: &RestoreExecutor{}, Hosts: &fakeResetHosts{}, Records: &ObjectLog{}, TimeSources: tc.sources,
 				AllowSingleTimeSource: tc.single}
 			require.ErrorContains(t, e.check(), tc.want)
 		})
 	}
+}
+
+// runToAdvance files and consumes a reset of h-ch and certifies its batch's
+// generation 2 (the batch window is a nanosecond), ready to pass its
+// advance at the next reconcile.
+func (f *resetFixture) runToAdvance(t *testing.T) *infrav1alpha1.FencingRecoveryRequest {
+	t.Helper()
+	req := f.consume(f.fileReset("reset", f.provider, "h-ch"))
+	require.Equal(t, infrav1alpha1.PhaseAwaitingIssuer, req.Status.Phase, "%+v", execCondition(req))
+	f.principal(req, 2)
+	return req
+}
+
+// The RESET grant is delivered from the stored record: the host applies it
+// once, the order carries the exact stored record read back from the log,
+// the host's activated epoch and the Provider's namespace; a delivery that
+// gets no verified answer is retried, and the existing record's grant is
+// delivered again rather than a new record written (guard
+// fencing-reset-record-read).
+func TestReset_DeliversTheStoredRecord(t *testing.T) {
+	ctx := context.Background()
+	f := newResetFixture(t, time.Nanosecond)
+	ch := string(f.provider.UID)
+	req := f.runToAdvance(t)
+	f.hosts.resetErr = errors.New("the host did not answer")
+	require.Error(t, f.reconcile(req), "transient")
+	req = f.get(req)
+	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, "%+v", execCondition(req))
+	assert.Contains(t, execCondition(req).Message, "did not answer")
+	assert.Equal(t, 1, f.kinds(ch)[LogRecordClockFloorReset])
+
+	f.hosts.resetErr = nil
+	require.NoError(t, f.reconcile(req))
+	req = f.get(req)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, "%+v", execCondition(req))
+	assert.Equal(t, 1, f.kinds(ch)[LogRecordClockFloorReset], "the existing record's grant is delivered again")
+	assert.Equal(t, 1, f.hosts.appliedCount("h-ch"))
+	rec := f.resetRecord(ch, string(req.UID))
+	require.NotNil(t, rec)
+	orders := f.hosts.orders["h-ch"]
+	require.Len(t, orders, 2)
+	stored, err := f.olog.RecordBlob(ctx, ch, rec.Position)
+	require.NoError(t, err)
+	for _, o := range orders {
+		assert.Equal(t, stored, o.Record, "the exact stored record")
+		assert.Equal(t, f.ns, o.TargetNamespace)
+		assert.Equal(t, operation.Epoch{Counter: 3, Holder: testHolder}, o.Epoch)
+		assert.WithinDuration(t, rec.Reset.ResetFloor, o.CustodyTime, 5*time.Second)
+	}
+	recs := f.logRecords(t, ch)
+	assert.ElementsMatch(t, []string{string(req.UID)}, recs[len(recs)-1].BatchClose.RequestUIDs)
+
+	// Only a reset record of the batch's generation is read.
+	var adv LogRecord
+	for _, r := range recs {
+		if r.Kind == LogRecordGenerationAdvance {
+			adv = r
+		}
+	}
+	_, err = f.olog.ResetRecord(ctx, ch, 2, adv.Position)
+	require.ErrorIs(t, err, errNoResetRecord)
+	_, err = f.olog.ResetRecord(ctx, ch, 3, rec.Position)
+	require.ErrorIs(t, err, errNoResetRecord)
+}
+
+// A host whose challenge is gone before its grant arrives is recorded again
+// with a new challenge, and resets with it; one whose challenge is always
+// gone is left out after MaxResetRecords records, and the batch closes
+// without it (guard fencing-reset-record-again).
+func TestReset_ChallengeGoneRecordsAgain(t *testing.T) {
+	f := newResetFixture(t, time.Nanosecond)
+	ch := string(f.provider.UID)
+	req := f.runToAdvance(t)
+	f.hosts.gone = true
+	require.Error(t, f.reconcile(req), "transient")
+	assert.Equal(t, infrav1alpha1.PhaseExecuting, f.get(req).Status.Phase)
+	f.hosts.gone = false
+	require.NoError(t, f.reconcile(req))
+	req = f.get(req)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, "%+v", execCondition(req))
+	assert.Equal(t, 2, f.kinds(ch)[LogRecordClockFloorReset], "recorded again with a new challenge")
+	assert.Equal(t, 1, f.hosts.appliedCount("h-ch"))
+
+	g := newResetFixture(t, time.Nanosecond)
+	ch = string(g.provider.UID)
+	req = g.runToAdvance(t)
+	g.hosts.gone = true
+	for i := 0; i < MaxResetRecords; i++ {
+		require.Error(t, g.reconcile(req), "transient")
+		require.Equal(t, infrav1alpha1.PhaseExecuting, g.get(req).Status.Phase, "run %d", i)
+	}
+	require.NoError(t, g.reconcile(req))
+	req = g.get(req)
+	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, "%+v", execCondition(req))
+	assert.Contains(t, execCondition(req).Message, "was gone before its grant arrived")
+	assert.Equal(t, MaxResetRecords, g.kinds(ch)[LogRecordClockFloorReset])
+	assert.Zero(t, g.hosts.appliedCount("h-ch"))
+	recs := g.logRecords(t, ch)
+	require.Equal(t, LogRecordGenerationBatchClose, recs[len(recs)-1].Kind)
+	assert.Empty(t, recs[len(recs)-1].BatchClose.RequestUIDs, "a host that did not apply its reset is not named")
+}
+
+// A host that refuses its RESET grant for good, or that never answers, is
+// left out with the reason; the batch closes without it.
+func TestReset_RefusedOrSilentHostLeftOut(t *testing.T) {
+	f := newResetFixture(t, time.Nanosecond)
+	ch := string(f.provider.UID)
+	req := f.runToAdvance(t)
+	f.hosts.final = "REQUEST_CONSUMED"
+	require.NoError(t, f.reconcile(req))
+	req = f.get(req)
+	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, "%+v", execCondition(req))
+	assert.Contains(t, execCondition(req).Message, "REQUEST_CONSUMED")
+	recs := f.logRecords(t, ch)
+	require.Equal(t, LogRecordGenerationBatchClose, recs[len(recs)-1].Kind)
+	assert.Empty(t, recs[len(recs)-1].BatchClose.RequestUIDs)
+
+	g := newResetFixture(t, time.Nanosecond)
+	req = g.runToAdvance(t)
+	g.hosts.resetErr = errors.New("unreachable")
+	for i := 1; i < MaxResetDeliveryAttempts; i++ {
+		_ = g.reconcile(req)
+		require.Equal(t, infrav1alpha1.PhaseExecuting, g.get(req).Status.Phase, "attempt %d", i)
+	}
+	_ = g.reconcile(req)
+	req = g.get(req)
+	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, "%+v", execCondition(req))
+	assert.Contains(t, execCondition(req).Message, "could not be delivered")
 }

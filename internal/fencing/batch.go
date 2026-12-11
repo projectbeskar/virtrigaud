@@ -197,9 +197,11 @@ func (a *Authority) AbandonGenerationBatch(ctx context.Context, providerUID stri
 // providerUID's log, signed at g after the batch's generation advance: the
 // log is then ahead of the floor record (the advance's effect is applied
 // once the batch is closed), and the floor record is left as it is. A reset
-// record of the same request and host already after the open record is
-// returned as it is. The custody must sign at g (prepared). It fails closed
-// as ConsumeRequest does and needs a current term.
+// record of the same request, host and challenge nonce already in the log
+// is returned as it is (a request whose host's challenge expired before its
+// grant was delivered is recorded again, with a new challenge). The custody
+// must sign at g (prepared). It fails closed as ConsumeRequest does and
+// needs a current term.
 func (a *Authority) AppendClockFloorReset(ctx context.Context, providerUID string, g uint64, rec LogRecord) (LogRecord, error) {
 	if rec.Kind != LogRecordClockFloorReset || rec.Reset == nil {
 		return LogRecord{}, fmt.Errorf("append clock-floor reset: %w: not a clock-floor reset record", errRecordInvalid)
@@ -210,7 +212,7 @@ func (a *Authority) AppendClockFloorReset(ctx context.Context, providerUID strin
 		return LogRecord{}, fmt.Errorf("append clock-floor reset: %w", err)
 	}
 	return a.appendInBatch(ctx, providerUID, g, func(v view, ob *GenerationBatchOpen) (*LogRecord, *LogRecord, error) {
-		if r, ok := resetRecordOf(v.recs, rec.Reset.Request.RequestUID, rec.HostID); ok {
+		if r, ok := resetRecordOf(v.recs, rec.Reset.Request.RequestUID, rec.HostID, rec.Reset.ChallengeNonce); ok {
 			return nil, &r, nil
 		}
 		if ob == nil || ob.Generation != g {
@@ -222,14 +224,28 @@ func (a *Authority) AppendClockFloorReset(ctx context.Context, providerUID strin
 	})
 }
 
-// resetRecordOf finds the reset record of request uid and host in recs.
-func resetRecordOf(recs []LogRecord, uid, host string) (LogRecord, bool) {
+// resetRecordOf finds the reset record of request uid, host and challenge
+// nonce in recs.
+func resetRecordOf(recs []LogRecord, uid, host, nonce string) (LogRecord, bool) {
 	for _, r := range recs {
-		if r.Kind == LogRecordClockFloorReset && r.Reset != nil && r.Reset.Request.RequestUID == uid && r.HostID == host {
+		if r.Kind == LogRecordClockFloorReset && r.Reset != nil && r.Reset.Request.RequestUID == uid && r.HostID == host &&
+			r.Reset.ChallengeNonce == nonce {
 			return r, true
 		}
 	}
 	return LogRecord{}, false
+}
+
+// resetRecordsIn are the reset records of request uid at generation g in
+// recs, in log order.
+func resetRecordsIn(recs []LogRecord, uid string, g uint64) []LogRecord {
+	var out []LogRecord
+	for _, r := range recs {
+		if r.Kind == LogRecordClockFloorReset && r.Reset != nil && r.Reset.Request.RequestUID == uid && r.Generation == g {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // cloneReset returns a deep copy of r.

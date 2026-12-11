@@ -97,6 +97,12 @@ const (
 	// guardResetTwoSources: a reset executor needs at least two time
 	// sources unless a single one is explicitly allowed.
 	guardResetTwoSources mutationGuard = "fencing-reset-two-sources"
+	// guardResetRecordRead: a RESET grant is minted only from a stored
+	// clock-floor reset record of the batch's generation.
+	guardResetRecordRead mutationGuard = "fencing-reset-record-read"
+	// guardResetRecordAgain: a request whose host's challenge is gone is
+	// recorded again with a new challenge, at most MaxResetRecords times.
+	guardResetRecordAgain mutationGuard = "fencing-reset-record-again"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -106,5 +112,6 @@ func batchMutationGuards() []mutationGuard {
 		guardResetFloorBelow, guardResetGenerationFloor, guardRestoreNoOpenBatch,
 		guardResetOneBatch, guardResetNoRestore, guardResetOthersHealthy, guardResetHostOfProvider, guardResetObservedFloor,
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
-		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried, guardResetTwoSources}
+		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried, guardResetTwoSources, guardResetRecordRead,
+		guardResetRecordAgain}
 }
