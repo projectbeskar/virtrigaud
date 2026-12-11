@@ -60,6 +60,9 @@ type Operations interface {
 	// Describe reads a VM's state on the host; ok is false when the executor
 	// cannot read it.
 	Describe(ctx context.Context, vmUID string) (state executor.VMState, ok bool, err error)
+	// ListOwnerVMs lists the VM records of one VirtualMachine of a Provider
+	// (opstore.Store.ListOwnerVMs).
+	ListOwnerVMs(ctx context.Context, providerUID, namespace, name string) (opstore.OwnerListing, error)
 }
 
 // TaskRefPrefix starts the task reference of an operation the agent accepted:
@@ -247,6 +250,12 @@ func (s *Server) operate(ctx context.Context, method string, req any) (any, erro
 		Actor:        truncate(actor, actorMax),
 		ExpectKnown:  body.GetExpectKnown(),
 		RequestBytes: verified.RequestBytes,
+	}
+	if o, ok := verified.Request.(interface {
+		GetOwner() *providerv1.ObjectIdentity
+	}); ok {
+		// Recorded by an accepted Create, for the owner-filtered listing.
+		r.OwnerNamespace, r.OwnerName = o.GetOwner().GetNamespace(), o.GetOwner().GetName()
 	}
 	if s.fencingMode() {
 		// Host-scoped fencing: the store accepts only under the activated
