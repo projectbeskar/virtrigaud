@@ -2481,9 +2481,34 @@ a switch between this executor and any other.
 
 **Mutation guards.** `ch-vmm-required`, `ch-socket-path-checked`,
 `ch-response-bounded`, `ch-launch-refuses-live`,
-`ch-relaunch-kill-confirmed`, `ch-serial-bounded` and
-`ch-uid-claim-exclusive`, each with a test that fails when it is switched
+`ch-relaunch-kill-confirmed`, `ch-serial-bounded`,
+`ch-uid-claim-exclusive`, `ch-held-boot-unknown`, `ch-api-peer-checked` and
+`ch-firmware-root-owned`, each with a test that fails when it is switched
 off.
+
+**Unconfirmed boots.** While a boot handle of a VM is kept (its lock
+confirmation did not finish, or a failed VMM could not be confirmed gone),
+the inspection of a boot, reboot or wait-running step is unknown, never
+done, even though the VMM runs: the operation ends `OutcomeUnknown` and the
+binding stays locked. The kill that cleans up a failed launch or boot runs
+even after the step's deadline, bounded by 10 s.
+
+**Known limits.**
+
+- A VM found running after an agent restart is taken as booted: there is no
+  durable record that a boot was still waiting for its lock confirmation
+  (closing that needs re-probing the VMM's locks, or a kill and relaunch).
+- The serial output file is shared with the VMM on the runtime file system
+  (tmpfs); its bound is enforced by the agent's periodic trim, not by the
+  file system (an agent-drained pipe or a size-limited file system would
+  close that).
+- A host shutdown does not stop guests gracefully yet: the shutdown command
+  has no VMM implementation attached.
+- uid claims whose VM record is gone are not collected.
+- A boot handle kept by a failed launch is held in memory until a kill of
+  the VM confirms it gone; nothing collects it otherwise.
+- One VM record that cannot be read fails the scans of every VM (Describe of
+  others is unaffected, but the trace scan and the stop of all VMs are).
 
 **Not implemented yet.** The VMM implementation over the host helpers (the
 VM leaf, the long-lived VM spawn with its launcher profile, adoption after a
