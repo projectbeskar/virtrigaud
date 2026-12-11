@@ -18,6 +18,7 @@ package opstore_test
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
@@ -115,4 +116,86 @@ func TestFencingSite_AttestationEntersRestoredMode(t *testing.T) {
 		!bytes.Equal(st.SiteRestored.Epoch.Holder, e.Holder) {
 		t.Fatalf("restored mode after a restart: %+v", st.SiteRestored)
 	}
+}
+
+// TestFencingSite_RunningOperationEndsUnknown: an operation minted before a
+// site restore and running (mid-step, a runner holding it) when the record
+// is applied is skipped by the marking, and then ends its step
+// OutcomeUnknown{site_restore} in the commit that ends the step (guard
+// site-restore-runner-exit): its next step never runs and it does not stay
+// executing.
+func TestFencingSite_RunningOperationEndsUnknown(t *testing.T) {
+	h, c := fencingHarness(t)
+	hw := opstore.Epoch{Counter: testFloor, Holder: zeroH()}
+	r := fencedReq(h, "vm-run", hw, c)
+	h.mustAccept(r)
+	block, started := make(chan struct{}), make(chan struct{}, 1)
+	h.exec.mu.Lock()
+	h.exec.block, h.exec.started = block, started
+	h.exec.mu.Unlock()
+	type result struct {
+		v   opstore.OpView
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		v, err := h.s.Execute(context.Background(), ref(r), nil)
+		done <- result{v, err}
+	}()
+	<-started
+	const g = 3
+	floor := uint64(g) << 40
+	rec := siteRestore(g, "req-site", floor, 1, 1)
+	if _, err := activate(t, h, c, withCeremony(grant(h, floor+1, holderOf(2), g, 2), rec)); err != nil {
+		t.Fatalf("activate with the site restore's record: %v", err)
+	}
+	if v, _ := h.lookup(r); v.State != opstore.StateExecuting {
+		t.Fatalf("the running operation was marked under its runner: %+v", v)
+	}
+	h.exec.mu.Lock()
+	h.exec.block = nil
+	h.exec.mu.Unlock()
+	close(block)
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("execute: %v", res.err)
+	}
+	v, _ := h.lookup(r)
+	if v.State != opstore.StateOutcomeUnknown || v.Reason != opstore.ReasonSiteRestore {
+		t.Fatalf("after its step: %+v", v)
+	}
+	if n := h.exec.effects(r.OpID, "start"); n != 0 {
+		t.Fatalf("the next step ran %d times", n)
+	}
+}
+
+// TestFencingSite_SecondSiteRestoreWidens: a second, different site
+// restore replaces the restored mode's epoch, so the retire-if-unknown
+// refusal widens to operations minted before the second.
+func TestFencingSite_SecondSiteRestoreWidens(t *testing.T) {
+	h, c := fencingHarness(t)
+	floor3 := uint64(3) << 40
+	e3 := grant(h, floor3+1, holderOf(2), 3, 2)
+	if _, err := activate(t, h, c, withCeremony(e3, siteRestore(3, "req-site-1", floor3, 1, 1))); err != nil {
+		t.Fatalf("first site restore: %v", err)
+	}
+	between := h.req("vm-b", rid(), kCreate, 1)
+	between.MintEpoch = e3.Epoch
+	_, err := h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: between, Epoch: &e3.Epoch, Generation: 3})
+	if opstore.FencingReason(err) == opstore.ReasonSiteRestored {
+		t.Fatalf("an operation minted at the first site restore's epoch was refused: %v", err)
+	}
+	floor5 := uint64(5) << 40
+	e5 := grant(h, floor5+1, holderOf(3), 5, 2)
+	if _, err := activate(t, h, c, withCeremony(e5, siteRestore(5, "req-site-2", floor5, 3, 2))); err != nil {
+		t.Fatalf("second site restore: %v", err)
+	}
+	st := fencingState(t, h)
+	if st.SiteRestored == nil || st.SiteRestored.RequestUID != "req-site-2" || st.SiteRestored.Epoch.Counter != floor5+1 {
+		t.Fatalf("the second site restore did not replace the mode: %+v", st.SiteRestored)
+	}
+	again := h.req("vm-a", rid(), kCreate, 1)
+	again.MintEpoch = e3.Epoch
+	_, err = h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: again, Epoch: &e5.Epoch, Generation: 5})
+	wantFencingRefusal(t, err, opstore.ReasonSiteRestored)
 }

@@ -615,6 +615,11 @@ const (
 	// SiteRestoreRetireRefused: in restored mode a retire-if-unknown of an
 	// operation minted before the site restore is refused SITE_RESTORED.
 	SiteRestoreRetireRefused Name = "site-restore-retire-refused"
+	// SiteRestoreRunnerExit: an operation minted before the site restore
+	// that was running when the record was applied ends OutcomeUnknown{
+	// site_restore} in the commit that ends its step, or when its run
+	// stops.
+	SiteRestoreRunnerExit Name = "site-restore-runner-exit"
 	// AdminConsumed: an applied administrative grant's request is
 	// journalled in the same commit.
 	AdminConsumed Name = "admin-consumed"
@@ -1779,7 +1784,7 @@ func All() []Name {
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, CeremonyGenerationBound, CeremonyEpochBound, CeremonyReplay, CeremonyConsumed, CeremonyHostPosition, CeremonyPositionGeneration,
 		AdminPrecondition, AdminGeneration, AdminEpochFloor, AdminReplay, AdminConsumed, JumpApprovalAboveHW, JumpApprovalExact, JumpApprovalOnce,
-		CeremonyPositionUnjudged, CeremonyTailAfterSeq, AdminQuarantineIdempotent, SiteRestoreMode, SiteRestoreMarksOps, SiteRestoreRetireRefused,
+		CeremonyPositionUnjudged, CeremonyTailAfterSeq, AdminQuarantineIdempotent, SiteRestoreMode, SiteRestoreMarksOps, SiteRestoreRetireRefused, SiteRestoreRunnerExit,
 		GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
 		ClockFloorVerifyAtFeff, ClockFloorDerate, ClockFloorTickNoRebase, ClockFloorNoWallRaise, ClockCatchUpFresh, ClockCatchUpAgree,

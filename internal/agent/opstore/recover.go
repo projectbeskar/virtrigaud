@@ -354,7 +354,10 @@ func (s *Store) recoverOp(ctx context.Context, rec *pb.OpRecord) (still bool, er
 		}
 	}
 	if changed {
-		if err := s.saveOp(ctx, rec, nil); err != nil {
+		// An operation of an enrolment in restored mode, minted before the
+		// site restore, is recorded OutcomeUnknown{site_restore} by the
+		// commit instead (ErrSiteRestored): it is settled.
+		if err := s.saveOp(ctx, rec, nil); err != nil && !errors.Is(err, ErrSiteRestored) {
 			return false, err
 		}
 	}
