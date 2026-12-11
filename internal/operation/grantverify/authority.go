@@ -19,6 +19,7 @@ package grantverify
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/binary"
 	"time"
 
@@ -49,6 +50,10 @@ type VerifiedAuthority struct {
 	// GrantDigest is GrantDigest of the grant, which the host's signed
 	// answer echoes.
 	GrantDigest []byte
+	// Ceremony is the verified ceremony record the grant names (nil when it
+	// names none): only an attestation or activation grant at
+	// FencingGrantVersion names one.
+	Ceremony *CeremonyRecord
 }
 
 // authorityKinds maps each HostAuthority method that carries a grant to the
@@ -159,7 +164,10 @@ func CheckNoFencingRequest(m proto.Message) *Refusal {
 //     CheckLedgerMarkBodyAt, CheckRetireBodyAt, CheckActivateBody,
 //     CheckTimeSyncBody);
 //  6. authority_generation, validity, and the installation, Provider, host
-//     and enrolment are the verifier's.
+//     and enrolment are the verifier's;
+//  7. at FencingGrantVersion, a ceremony record the request carries is the
+//     one the grant names and verifies (checkCeremony; else GRANT_MISMATCH or
+//     GRANT_UNAUTHENTICATED).
 //
 // The host-scoped fencing rules that depend on host state (the epoch against
 // the activated one, the minimum authority generation and its jump, the
@@ -257,7 +265,20 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 	if refusal := checkGenerationBinding(authority, body.GetAuthorityGeneration(), body.GetInstallId()); refusal != nil {
 		return nil, refusal
 	}
-	return &VerifiedAuthority{Body: body, GrantDigest: GrantDigest(grant)}, nil
+	out := &VerifiedAuthority{Body: body, GrantDigest: GrantDigest(grant)}
+	if v.version == FencingGrantVersion {
+		// The chain verified above (authenticate), so its issuer parses.
+		issuer, err := x509.ParseCertificate(grant.GetSignerCertChain()[1])
+		if err != nil {
+			return nil, unauthenticated(RuleChain, "the issuer certificate does not parse")
+		}
+		c, refusal := checkCeremony(req, body, issuer)
+		if refusal != nil {
+			return nil, refusal
+		}
+		out.Ceremony = c
+	}
+	return out, nil
 }
 
 // authorityGrantOf returns the grant of req, which must be the request type
@@ -323,8 +344,8 @@ func CheckAttestBody(b *providerv1.GrantBody) *Refusal {
 // attestation also carries the host-scoped fencing fields: eal_seq (26),
 // issued_floor (35) and ledger_hw_acked (36) are required (counters at least
 // 1, a 16-byte holder, which may be all zero), reset_floor (28) stays unset
-// and a ceremony_record_digest (29) is refused (ceremonies are not yet
-// implemented); at LedgerGrantVersion every one of them is unset.
+// and a ceremony_record_digest (29), when set, is CeremonyRecordDigestLen
+// bytes; at LedgerGrantVersion every one of them is unset.
 func CheckAttestBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 	if r := walkMessage(b.ProtoReflect(), "GrantBody"); r != nil {
 		return r
@@ -336,7 +357,7 @@ func CheckAttestBodyAt(b *providerv1.GrantBody, version uint32) *Refusal {
 		return mismatch(RuleGrantKind, "grant_kind %s is not an attestation grant", b.GetGrantKind())
 	}
 	if version == FencingGrantVersion {
-		if r := checkAuthorityCommonV3(b, "an attestation grant"); r != nil {
+		if r := checkAuthorityCommonV3(b, "an attestation grant", true); r != nil {
 			return r
 		}
 		if r := checkAttestFencingFields(b); r != nil {

@@ -410,6 +410,19 @@ func newRestoreExecutor(authority *fencing.Authority, log *fencing.ObjectLog, si
 	}
 }
 
+// newGenerationDriver builds the attestation of every host at a new
+// authority generation after a restore ceremony and makes it the executor's
+// (nil without an executor: no ceremony completes).
+func newGenerationDriver(c client.Client, authority *fencing.Authority, log *fencing.ObjectLog,
+	executor *fencing.RestoreExecutor) *fencing.GenerationDriver {
+	if executor == nil || authority == nil || log == nil {
+		return nil
+	}
+	d := &fencing.GenerationDriver{Client: c, Authority: authority, Records: log}
+	executor.Attestation = d
+	return d
+}
+
 // setupRecoveryRequests registers the fencing recovery request reconciler
 // (development builds with the fencing authority) when the recovery request
 // CRDs are served, with the restore executor when there is one. Without

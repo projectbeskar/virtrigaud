@@ -56,7 +56,8 @@ func TestSurvey_JammedButConsistent(t *testing.T) {
 	require.NotNil(t, s.Jam)
 	assert.True(t, s.Consistent)
 	assert.Equal(t, pos(2), s.Head().Position)
-	assert.Equal(t, []AcknowledgedTail{{Incarnation: 1, AfterSeq: 2, LastSeq: 3, Seqs: []uint64{3}}}, s.Tails)
+	assert.Equal(t, []AcknowledgedTail{{Incarnation: 1, AfterSeq: 2, LastSeq: 3, Seqs: []uint64{3}, AfterGeneration: 1}}, s.Tails,
+		"the tail names the generation of the head it follows")
 	assert.Equal(t, uint64(1), s.TailIncarnation)
 }
 
@@ -93,7 +94,8 @@ func TestSurvey_OldIncarnationTail(t *testing.T) {
 	require.NotNil(t, s.Jam)
 	assert.True(t, s.Consistent, "an old incarnation's tail does not unverify the newest incarnation")
 	assert.Equal(t, at(3, 2), s.Head().Position)
-	assert.Equal(t, []AcknowledgedTail{{Incarnation: 1, AfterSeq: 2, LastSeq: 3, RevokedEnrolments: []string{rev.EnrolmentID}, Seqs: []uint64{3}}}, s.Tails)
+	assert.Equal(t, []AcknowledgedTail{{Incarnation: 1, AfterSeq: 2, LastSeq: 3, RevokedEnrolments: []string{rev.EnrolmentID}, Seqs: []uint64{3},
+		MaxGeneration: 1}}, s.Tails, "the tail names the highest generation its records were signed under")
 	assert.Contains(t, s.Revoked, rev.EnrolmentID)
 	assert.Equal(t, uint64(3), s.MaxGeneration)
 }

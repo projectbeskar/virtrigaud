@@ -54,15 +54,16 @@ func (s *Server) grantVersion() uint32 {
 	return answer.GrantVersionFor(s.opts.Credentials.Load().Identity.Record)
 }
 
-// authorityGrant is the fencing part of a verified version 3 authority grant
-// g (body b).
-func authorityGrant(b *providerv1.GrantBody, g *providerv1.OperationGrant) (opstore.AuthorityGrant, error) {
+// authorityGrant is the fencing part of the verified version 3 authority
+// grant g (verified as got), with the ceremony record it names, if any.
+func authorityGrant(got *grantverify.VerifiedAuthority, g *providerv1.OperationGrant) (opstore.AuthorityGrant, error) {
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(g)
 	if err != nil {
 		return opstore.AuthorityGrant{}, err
 	}
+	b := got.Body
 	return opstore.AuthorityGrant{EnrolmentID: bytes.Clone(b.GetEnrolmentId()), Epoch: epochOf(b.GetEpoch()),
-		Generation: b.GetAuthorityGeneration(), EALSeq: b.GetEalSeq(), Grant: raw}, nil
+		Generation: b.GetAuthorityGeneration(), EALSeq: b.GetEalSeq(), Grant: raw, Ceremony: got.Ceremony}, nil
 }
 
 // epochOf is the store form of a grant's epoch.
@@ -266,9 +267,13 @@ type activation struct {
 //  4. the store applies it under its lock (opstore.Store.Activate): another
 //     session REFUSED stale_attestation, none REFUSED not_attested; a
 //     generation below the minimum REFUSED grant_invalid; JUMP_TOO_LARGE,
-//     EAL_BEHIND or STALE_EPOCH refused; otherwise the new fencing state is
+//     EAL_BEHIND, STALE_EPOCH or, for a ceremony record, REQUEST_CONSUMED or
+//     REQUEST_JOURNAL_FULL refused; otherwise the new fencing state is
 //     durable and the answer is APPLIED (the epoch was raised) or
 //     ALREADY_APPLIED.
+//
+// A ceremony record beside the grant (authority_record) is verified with it
+// in step 2 and judged against the fencing state in step 4.
 //
 // The answer carries the fencing state after the grant (hw, hw_grant,
 // min_generation, eal_position, eal_grant), the inherited operations of the
@@ -323,7 +328,7 @@ func (s *Server) activate(ctx context.Context, req *providerv1.ActivateRequest) 
 	if state, _ := s.opts.Agent.TrustState(); state == providerv1.AgentState_AGENT_STATE_QUARANTINED {
 		return activation{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED}
 	}
-	g, err := authorityGrant(got.Body, req.GetGrant())
+	g, err := authorityGrant(got, req.GetGrant())
 	if err != nil {
 		return refused(answer.ReasonGrantInvalid)
 	}

@@ -89,9 +89,15 @@ message AttestRequest {
   // authority_record is a SignedBlob of an EALRecord, signed by the
   // manager's authority: the record of a generation advance or a ceremony
   // that lets the host accept a larger authority generation jump. The grant
-  // names it by ceremony_record_digest. Reserved for host-scoped fencing;
-  // not yet implemented: the manager never sets it, and an agent refuses a
-  // request that sets it (INVALID_ARGUMENT). Additive.
+  // names it by ceremony_record_digest (the SHA-256 digest of its body).
+  // Under host-scoped fencing (development builds) the manager sets it on
+  // the attestation of a host at a new authority generation after a restore
+  // ceremony: the stored restore record of the host's Provider's log, or
+  // its generation advance; a host in fencing mode verifies it with the
+  // grant at grant_version 3 (signed by the grant's own issuer in its
+  // authority log role, for the grant's installation, Provider and
+  // generation). A host in identity mode refuses a request that sets it.
+  // Additive.
   SignedBlob authority_record = 4;
 }
 
@@ -312,6 +318,13 @@ message AuthorityRestore {
   // that follows this record. At most one range per incarnation, in
   // ascending incarnation order.
   repeated EALAcknowledgedTail acknowledged_tails = 7;
+  // old_head_generation is the authority generation the old head record was
+  // signed under (at least old_head's incarnation; 0 when not recorded).
+  // A host's authority log position names the authority generation of the
+  // grant that set it, which a generation advance moves within an
+  // incarnation, so a host judges a position in the old head's incarnation
+  // against (old_head_generation, old_head.seq). Additive.
+  uint64 old_head_generation = 8;
 }
 
 // EALAcknowledgedTail is a range of keys of one older incarnation, after a
@@ -333,6 +346,15 @@ message EALAcknowledgedTail {
   // ascending order, the last one last_seq: a key that appears later in a
   // gap between them is not acknowledged.
   repeated uint64 seqs = 5;
+  // after_generation is the authority generation of the record at
+  // after_seq (0 when not known: after_seq is 0, or the record was not
+  // read). Additive.
+  uint64 after_generation = 6;
+  // max_generation is the highest authority generation any valid version
+  // of a key in the range was signed under (0 when none was read). A host
+  // position on an acknowledged key whose authority generation is above
+  // both after_generation and max_generation is not acknowledged. Additive.
+  uint64 max_generation = 7;
 }
 
 // EALCheckpoint is the payload of an EAL_RECORD_KIND_CHECKPOINT record: a

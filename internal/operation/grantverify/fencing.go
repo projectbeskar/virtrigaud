@@ -39,11 +39,11 @@ func authorityVersion(version uint32) bool {
 // CheckStrictRequestAt is CheckStrictRequest for a host whose grant verifier
 // is at grant_version version. At FencingGrantVersion (a development build,
 // a host enrolled in fencing mode) a ChallengeRequest may carry a
-// fencing_version and name the TIME purpose, and ActivateRequest and
+// fencing_version and name the TIME purpose, ActivateRequest and
 // TimeSyncRequest are requests this host serves (an after_op_id, when set,
-// is one op_id); a RESET challenge, an authority_record on any request
-// (ceremonies are not yet implemented), and any AdminRequest are still
-// refused. At every other version it is CheckStrictRequest. The error is a
+// is one op_id), and an AttestRequest or ActivateRequest may carry a
+// ceremony record (authority_record, verified with its grant); a RESET
+// challenge and any AdminRequest are still refused. At every other version it is CheckStrictRequest. The error is a
 // *Refusal.
 func CheckStrictRequestAt(m proto.Message, version uint32) error {
 	if version != FencingGrantVersion || !FencingCompiled {
@@ -72,22 +72,17 @@ func checkRequestShape(m proto.Message, version uint32) *Refusal {
 }
 
 // checkFencingRequest is the request shape rule of a host enrolled in
-// fencing mode (see CheckStrictRequestAt).
+// fencing mode (see CheckStrictRequestAt). An authority_record on an
+// AttestRequest or an ActivateRequest is a ceremony record, verified with the
+// grant (VerifyAuthority); this shape check does not refuse it.
 func checkFencingRequest(m proto.Message) *Refusal {
-	const notYet = "; ceremonies and administrative grants are not yet implemented"
+	const notYet = "; administrative grants and clock-floor resets are not yet implemented"
 	switch r := m.(type) {
 	case *providerv1.ChallengeRequest:
 		if r.GetPurpose() == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET && !mutationOff(guardResetChallengeRefused) {
 			return mismatch(RuleFencingReserved, "ChallengeRequest names the reserved purpose %s"+notYet, r.GetPurpose())
 		}
-	case *providerv1.AttestRequest:
-		if r.GetAuthorityRecord() != nil && !mutationOff(guardCeremonyRecordRefused) {
-			return mismatch(RuleFencingReserved, "AttestRequest sets authority_record (4)"+notYet)
-		}
 	case *providerv1.ActivateRequest:
-		if r.GetAuthorityRecord() != nil && !mutationOff(guardCeremonyRecordRefused) {
-			return mismatch(RuleFencingReserved, "ActivateRequest sets authority_record (4)"+notYet)
-		}
 		if n := len(r.GetAfterOpId()); n != 0 && n != MaxInheritedCursorLen {
 			return mismatch(RuleMalformedField, "after_op_id is %d bytes, not 0 or %d", n, MaxInheritedCursorLen)
 		}
@@ -114,13 +109,13 @@ func checkEpochHolderAt(b *providerv1.GrantBody, version uint32) *Refusal {
 }
 
 // checkAuthorityCommonV3 checks what the version 3 authority grant kinds
-// that carry the authority log position (ATTEST and ACTIVATE) share: the
-// common fields (1 to 8, 30 and 31), no operation or administrative field,
-// reset_floor (28) unset, and no ceremony_record_digest (29): a ceremony
-// record is never verified by this build, so a grant that names one is
-// refused rather than read as if it named none. what names the kind in
-// errors.
-func checkAuthorityCommonV3(b *providerv1.GrantBody, what string) *Refusal {
+// share: the common fields (1 to 8, 30 and 31), no operation or
+// administrative field and reset_floor (28) unset. A ceremony_record_digest
+// (29) is allowed only where ceremony is set (ATTEST and ACTIVATE, which
+// carry the record beside the grant), as exactly CeremonyRecordDigestLen
+// bytes; any other kind that names one is refused rather than read as if it
+// named none. what names the kind in errors.
+func checkAuthorityCommonV3(b *providerv1.GrantBody, what string, ceremony bool) *Refusal {
 	if r := checkCommonFields(b); r != nil {
 		return r
 	}
@@ -133,8 +128,12 @@ func checkAuthorityCommonV3(b *providerv1.GrantBody, what string) *Refusal {
 	if b.GetResetFloor() != nil {
 		return mismatch(RuleFieldNotForKind, "reset_floor (28) is set in %s", what)
 	}
-	if len(b.GetCeremonyRecordDigest()) > 0 && !mutationOff(guardCeremonyDigestRefused) {
-		return mismatch(RuleFencingReserved, "ceremony_record_digest (29) is set in %s; ceremonies are not yet implemented", what)
+	switch n := len(b.GetCeremonyRecordDigest()); {
+	case n == 0:
+	case !ceremony && !mutationOff(guardCeremonyDigestRefused):
+		return mismatch(RuleFieldNotForKind, "ceremony_record_digest (29) is set in %s", what)
+	case ceremony && n != CeremonyRecordDigestLen:
+		return mismatch(RuleMalformedField, "ceremony_record_digest is %d bytes, not %d", n, CeremonyRecordDigestLen)
 	}
 	return nil
 }
@@ -162,9 +161,10 @@ func checkAttestFencingFields(b *providerv1.GrantBody) *Refusal {
 // 1; attestation_id (34) of AttestationIDLen bytes (the host's current
 // attestation session); and every other field unset: the challenge nonce,
 // the ledger fields 32 and 33, reset_floor, issued_floor and
-// ledger_hw_acked. A ceremony_record_digest is refused: ceremonies are not
-// yet implemented. A release build refuses every body (FencingGrantVersion
-// is not implemented there).
+// ledger_hw_acked. A ceremony_record_digest, when set, is
+// CeremonyRecordDigestLen bytes (the record travels beside the grant). A
+// release build refuses every body (FencingGrantVersion is not implemented
+// there).
 func CheckActivateBody(b *providerv1.GrantBody) *Refusal {
 	if r := walkMessage(b.ProtoReflect(), "GrantBody"); r != nil {
 		return r
@@ -175,7 +175,7 @@ func CheckActivateBody(b *providerv1.GrantBody) *Refusal {
 	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_ACTIVATE {
 		return mismatch(RuleGrantKind, "grant_kind %s is not an activation grant", b.GetGrantKind())
 	}
-	if r := checkAuthorityCommonV3(b, "an activation grant"); r != nil {
+	if r := checkAuthorityCommonV3(b, "an activation grant", true); r != nil {
 		return r
 	}
 	if len(b.GetSingleUseNonce()) > 0 {
@@ -217,7 +217,7 @@ func CheckTimeSyncBody(b *providerv1.GrantBody) *Refusal {
 	if b.GetGrantKind() != providerv1.GrantKind_GRANT_KIND_TIME_SYNC {
 		return mismatch(RuleGrantKind, "grant_kind %s is not a time synchronisation grant", b.GetGrantKind())
 	}
-	if r := checkAuthorityCommonV3(b, "a time synchronisation grant"); r != nil {
+	if r := checkAuthorityCommonV3(b, "a time synchronisation grant", false); r != nil {
 		return r
 	}
 	if mutationOff(guardTimeSyncFields) {

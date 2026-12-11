@@ -145,6 +145,10 @@ type IncarnationRestore struct {
 	CounterFloor uint64
 	// OldHead is the position of the previous incarnation's last record.
 	OldHead LogPosition
+	// OldHeadGeneration is the authority generation that record was signed
+	// under (0 in a record that does not carry it). Hosts judge their own
+	// log positions, which name authority generations, against it.
+	OldHeadGeneration uint64
 	// VerifiedCurrent reports that the old head was verified current.
 	VerifiedCurrent bool
 	// ExcludedHosts are the hosts the ceremony does not wait for,
@@ -180,6 +184,12 @@ type AcknowledgedTail struct {
 	// Seqs are exactly the sequence numbers acknowledged, ascending, the
 	// last LastSeq: a key that appears later in a gap is not covered.
 	Seqs []uint64
+	// AfterGeneration is the authority generation of the record at
+	// AfterSeq (0: not known).
+	AfterGeneration uint64
+	// MaxGeneration is the highest authority generation any valid version
+	// of a key in the range was signed under (0: none read).
+	MaxGeneration uint64
 }
 
 // Covers reports whether t covers pos: one of its sequence numbers in its

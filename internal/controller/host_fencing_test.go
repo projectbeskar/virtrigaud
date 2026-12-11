@@ -459,7 +459,7 @@ func TestFencingManager_AuthorityGrantsV3(t *testing.T) {
 	tr := HostTrust{FencingMode: true, FenceFloor: 4, Enrolment: operation.Enrolment{EnrolmentID: enrol, Epoch: term}}
 
 	rec := &HostLedgerRecord{StoreID: [16]byte{1}, Position: HostLedgerPosition{Seq: 9}}
-	e, fo, err := h.attestEpoch(ctx, provider, tr, rec)
+	e, fo, err := h.attestEpoch(ctx, provider, tr, rec, nil)
 	require.NoError(t, err)
 	assert.Equal(t, term, e)
 	require.NotNil(t, fo, "a version 3 attestation")
@@ -468,9 +468,9 @@ func TestFencingManager_AuthorityGrantsV3(t *testing.T) {
 	assert.Equal(t, contracts.OperationEpoch{Counter: 4, Holder: make([]byte, 16)}, fo.HWAcked)
 	held := fencingHostAnswers(provider, term, enrol)
 	held.Fencing = &fakeFencingAuthority{}
-	_, _, err = held.attestEpoch(ctx, provider, tr, rec)
+	_, _, err = held.attestEpoch(ctx, provider, tr, rec, nil)
 	require.ErrorIs(t, err, errNotAttestable, "held: no attestation")
-	_, fo, err = h.attestEpoch(ctx, provider, HostTrust{Enrolment: tr.Enrolment}, rec)
+	_, fo, err = h.attestEpoch(ctx, provider, HostTrust{Enrolment: tr.Enrolment}, rec, nil)
 	require.NoError(t, err)
 	assert.Nil(t, fo, "a host in identity mode: grant version 2")
 	if !grantverify.FencingCompiled {

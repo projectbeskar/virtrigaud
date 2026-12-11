@@ -459,6 +459,11 @@ func (h *HostAnswers) activationAnswer(ctx context.Context, provider *infravirtr
 	if err := h.judgeHostPosition(provider, hostID, enrol, a); err != nil {
 		return nil, 0, err
 	}
+	if !mutationOff(guardGenerationObserved) {
+		// The host activated the term's epoch at its minimum generation:
+		// at or above a new generation it is attested at it.
+		h.noteGeneration(provider, hostID, a.GetMinGeneration(), true)
+	}
 	if h.Ledger != nil {
 		if _, err := h.Ledger.AckActivation(ctx, provider, hostID, store, session, enrol, hw); err != nil {
 			return nil, 0, fmt.Errorf("acknowledge the activation in the host's ledger: %w", err)

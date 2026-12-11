@@ -49,7 +49,22 @@ import (
 //     that set it (evidence the host reports; a position without it is a
 //     bare claim);
 //   - consumed request uids, a bounded journal of executed approved
-//     requests.
+//     requests;
+//   - applied_ceremony_digest, the digest of the last restore ceremony
+//     record an attestation or activation applied.
+//
+// Across a restore ceremony a grant carries a verified ceremony record
+// (AuthorityGrant.Ceremony): the restore record of the host's Provider's log
+// or the generation advance of it. Only such a record raises the bounds: the
+// generation may then exceed the minimum by up to CeremonyGenerationJumpBound
+// when the ceremony took the generation margin (by GenerationJumpBound when
+// it verified its log head current), and a restore record lets the activated
+// epoch jump to just above its counter floor (at most ActivationJumpBound
+// above it). The host's own authority log position must not lie past the
+// restore record's old head in an incarnation the record does not
+// acknowledge exactly. The record's request is journalled with the fencing
+// state it sets, in the same commit; a record of a consumed request with
+// another digest is a replay (REQUEST_CONSUMED).
 //
 // Operations are accepted only under hw (the grant's epoch equal to it) and
 // into the current attestation session, and a step of an operation starts
@@ -61,12 +76,19 @@ const bucketFencing = "fencing"
 // Constants of host-scoped fencing.
 const (
 	// ActivationJumpBound is the most an activation may raise the activated
-	// epoch's counter by (2^20). A larger jump needs a ceremony, which this
-	// build does not implement: it is refused JUMP_TOO_LARGE.
+	// epoch's counter by (2^20). A larger jump needs a verified restore
+	// record of the host's Provider, and lands at most this far above the
+	// record's counter floor; any other is refused JUMP_TOO_LARGE.
 	ActivationJumpBound uint64 = 1 << 20
 	// GenerationJumpBound is the most an authority generation may exceed
-	// the minimum the host accepts once it has one.
+	// the minimum the host accepts once it has one, without a ceremony
+	// record that took the generation margin.
 	GenerationJumpBound uint64 = 16
+	// CeremonyGenerationJumpBound is the most an authority generation may
+	// exceed the minimum with a verified ceremony record of the host's
+	// Provider whose ceremony took the generation margin: the margin, one,
+	// and GenerationJumpBound.
+	CeremonyGenerationJumpBound = grantverify.CeremonyGenerationMargin + 1 + GenerationJumpBound
 	// MaxConsumedRequests bounds the consumed request journal of one
 	// enrolment; a full journal refuses every further request
 	// (ErrRequestJournalFull).
@@ -202,6 +224,9 @@ type FencingState struct {
 	// ConsumedRequests is the number of entries in the consumed request
 	// journal.
 	ConsumedRequests int
+	// AppliedCeremonyDigest is the digest of the last ceremony record an
+	// attestation or activation applied (nil when none).
+	AppliedCeremonyDigest []byte
 }
 
 // fencingStateOf converts a stored record.
@@ -215,6 +240,8 @@ func fencingStateOf(m *pb.FencingState) FencingState {
 		MinGeneration:    m.GetMinGeneration(),
 		EALGrant:         bytes.Clone(m.GetEalGrant()),
 		ConsumedRequests: len(m.GetConsumedRequestUids()),
+
+		AppliedCeremonyDigest: bytes.Clone(m.GetAppliedCeremonyDigest()),
 	}
 	if p := m.GetEalPosition(); p != nil {
 		st.EALPosition = &EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}
@@ -322,10 +349,25 @@ func (s *Store) Fencing(ctx context.Context) (st FencingState, ok bool, err erro
 // above it by more than GenerationJumpBound JUMP_TOO_LARGE (once the host has
 // a minimum). Neither changes anything.
 func checkGeneration(f *pb.FencingState, gen uint64) error {
+	return checkGenerationWith(f, gen, nil)
+}
+
+// checkGenerationWith is checkGeneration for a grant that carries the
+// verified ceremony record c (nil: none): with a record whose ceremony took
+// the generation margin, the jump bound is CeremonyGenerationJumpBound.
+func checkGenerationWith(f *pb.FencingState, gen uint64, c *grantverify.CeremonyRecord) error {
 	if gen < f.GetMinGeneration() && !guard.Off(guard.MinGeneration) {
 		return ErrGenerationBelowMinimum
 	}
-	if minGen := f.GetMinGeneration(); minGen != 0 && gen > minGen && gen-minGen > GenerationJumpBound &&
+	bound := GenerationJumpBound
+	switch {
+	case c == nil:
+	case guard.Off(guard.CeremonyGenerationBound):
+		return nil
+	case !c.VerifiedCurrent:
+		bound = CeremonyGenerationJumpBound
+	}
+	if minGen := f.GetMinGeneration(); minGen != 0 && gen > minGen && gen-minGen > bound &&
 		!guard.Off(guard.GenerationJumpBound) {
 		return fencingRefused(ReasonJumpTooLarge)
 	}
@@ -394,6 +436,9 @@ type AuthorityGrant struct {
 	// Grant is the exact serialised grant, kept as evidence when it sets
 	// the activated epoch or the authority log position.
 	Grant []byte
+	// Ceremony is the verified ceremony record the grant names (nil when
+	// none): it is for the grant's Provider and authority generation.
+	Ceremony *grantverify.CeremonyRecord
 }
 
 // position is the grant's authority log position.
@@ -410,6 +455,9 @@ func (g AuthorityGrant) validate() error {
 		return errors.New("authority generation and log position count from 1")
 	case len(g.Grant) == 0 || len(g.Grant) > maxGrantEvidenceBytes:
 		return errors.New("grant evidence empty or too large")
+	case g.Ceremony != nil && (g.Ceremony.Generation != g.Generation || len(g.Ceremony.Digest) != grantverify.CeremonyRecordDigestLen ||
+		g.Ceremony.RequestUID == "" || len(g.Ceremony.RequestUID) > maxNameLen):
+		return errors.New("a ceremony record that does not belong to the grant")
 	}
 	return nil
 }
@@ -421,11 +469,18 @@ func (g AuthorityGrant) validate() error {
 // ActivationJumpBound JUMP_TOO_LARGE). raise reports whether g raises the
 // activated epoch. Nothing is changed.
 func activationVerdict(f *pb.FencingState, g AuthorityGrant) (raise bool, err error) {
-	if err := checkGeneration(f, g.Generation); err != nil {
+	if err := checkGenerationWith(f, g.Generation, g.Ceremony); err != nil {
+		return false, err
+	}
+	if err := checkCeremonyReplay(f, g.Ceremony); err != nil {
 		return false, err
 	}
 	if p := f.GetEalPosition(); p != nil && !guard.Off(guard.EALPosition) {
-		if g.position().less(EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}) {
+		pos := EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}
+		if g.position().less(pos) {
+			return false, fencingRefused(ReasonEALBehind)
+		}
+		if !ceremonyCoversPosition(g.Ceremony, pos) && !guard.Off(guard.CeremonyHostPosition) {
 			return false, fencingRefused(ReasonEALBehind)
 		}
 	}
@@ -436,10 +491,102 @@ func activationVerdict(f *pb.FencingState, g AuthorityGrant) (raise bool, err er
 	case c == 0:
 		return false, nil
 	}
-	if g.Epoch.Counter > hw.Counter && g.Epoch.Counter-hw.Counter > ActivationJumpBound && !guard.Off(guard.ActivateJumpBound) {
+	if g.Epoch.Counter > hw.Counter && g.Epoch.Counter-hw.Counter > ActivationJumpBound && !guard.Off(guard.ActivateJumpBound) &&
+		!ceremonyEpochAllowed(g) {
 		return false, fencingRefused(ReasonJumpTooLarge)
 	}
 	return true, nil
+}
+
+// ceremonyEpochAllowed reports whether the verified ceremony record of g
+// allows its epoch beyond the ordinary jump bound: a restore record of the
+// host's Provider lets the activated epoch land just above the record's
+// counter floor, at most ActivationJumpBound above it. A generation advance
+// allows no epoch jump (the other Providers' epochs did not move).
+func ceremonyEpochAllowed(g AuthorityGrant) bool {
+	c := g.Ceremony
+	switch {
+	case c == nil:
+		return false
+	case guard.Off(guard.CeremonyEpochBound):
+		return true
+	}
+	return c.Kind == grantverify.CeremonyRestore && g.Epoch.Counter > c.CounterFloor &&
+		g.Epoch.Counter-c.CounterFloor <= ActivationJumpBound
+}
+
+// ceremonyCoversPosition reports whether the host's authority log position
+// pos is consistent with the verified ceremony record c. A position names
+// the authority generation of the grant that set it and a sequence number in
+// the incarnation that was then the newest; a generation advance moves the
+// generation within an incarnation, so the incarnation a position lies in is
+// the highest incarnation the record names (its old head's, or an
+// acknowledged tail's) at or below the position's generation. Without a
+// restore record, at or above the record's generation, or below every
+// incarnation the record names, it cannot be judged: true. Otherwise the
+// position must lie at or before the old head, by sequence and generation,
+// in the old head's incarnation; or at or before an acknowledged tail's
+// head, or on exactly one of its keys within the generations it names, in
+// that tail's incarnation. A position past them names a record the ceremony
+// did not find: the host keeps its evidence and refuses (EAL_BEHIND).
+func ceremonyCoversPosition(c *grantverify.CeremonyRecord, pos EALPosition) bool {
+	if c == nil || c.Kind != grantverify.CeremonyRestore || pos.Generation >= c.Generation {
+		return true
+	}
+	if guard.Off(guard.CeremonyPositionGeneration) {
+		// The mutant reads the position's generation as its incarnation.
+		for _, t := range c.Tails {
+			if t.Generation == pos.Generation {
+				return pos.Seq <= t.AfterSeq || t.Acknowledges(pos.Seq)
+			}
+		}
+		return pos.Generation != c.OldHeadIncarnation || pos.Seq <= c.OldHeadSeq
+	}
+	inc := uint64(0)
+	if c.OldHeadIncarnation <= pos.Generation {
+		inc = c.OldHeadIncarnation
+	}
+	var tail *grantverify.CeremonyTail
+	for i := range c.Tails {
+		if t := &c.Tails[i]; t.Generation <= pos.Generation && t.Generation >= inc {
+			inc, tail = t.Generation, t
+		}
+	}
+	if tail != nil && tail.Generation != inc {
+		tail = nil
+	}
+	if inc == 0 {
+		return true
+	}
+	if inc == c.OldHeadIncarnation && pos.Seq <= c.OldHeadSeq && pos.Generation <= c.OldHeadGeneration {
+		return true
+	}
+	if tail == nil {
+		return inc != c.OldHeadIncarnation
+	}
+	if pos.Seq <= tail.AfterSeq && (tail.AfterGeneration == 0 || pos.Generation <= tail.AfterGeneration) {
+		return true
+	}
+	return tail.Acknowledges(pos.Seq) && pos.Generation <= max(tail.AfterGeneration, tail.MaxGeneration)
+}
+
+// checkCeremonyReplay refuses a ceremony record c whose request the
+// enrolment has executed under another record (REQUEST_CONSUMED: a replay),
+// and one that would need a new entry in a full consumed request journal
+// (REQUEST_JOURNAL_FULL). The record last applied may come again (a retried
+// attestation): it changes nothing.
+func checkCeremonyReplay(f *pb.FencingState, c *grantverify.CeremonyRecord) error {
+	if c == nil {
+		return nil
+	}
+	consumed := slices.Contains(f.GetConsumedRequestUids(), c.RequestUID)
+	switch {
+	case consumed && !bytes.Equal(f.GetAppliedCeremonyDigest(), c.Digest) && !guard.Off(guard.CeremonyReplay):
+		return fencingRefused(ReasonRequestConsumed)
+	case !consumed && len(f.GetConsumedRequestUids()) >= MaxConsumedRequests && !guard.Off(guard.RequestJournalBound):
+		return fencingRefused(ReasonRequestJournalFull)
+	}
+	return nil
 }
 
 // applyActivation returns the fencing state after the accepted authority
@@ -464,6 +611,16 @@ func applyActivation(f *pb.FencingState, g AuthorityGrant, raise bool) (*pb.Fenc
 			next.EalGrant = bytes.Clone(g.Grant)
 		}
 		changed = true
+	}
+	if c := g.Ceremony; c != nil {
+		if !slices.Contains(next.GetConsumedRequestUids(), c.RequestUID) && !guard.Off(guard.CeremonyConsumed) {
+			next.ConsumedRequestUids = append(next.ConsumedRequestUids, c.RequestUID)
+			changed = true
+		}
+		if !bytes.Equal(next.GetAppliedCeremonyDigest(), c.Digest) {
+			next.AppliedCeremonyDigest = bytes.Clone(c.Digest)
+			changed = true
+		}
 	}
 	return next, changed
 }

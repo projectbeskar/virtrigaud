@@ -547,9 +547,10 @@ The agent keeps, durably in its store and for the enrolment, the fencing state:
 | Field | Meaning |
 |-------|---------|
 | activated epoch | The manager epoch (counter, holder) the host accepts mutations under. It starts at the record's fencing floor with an all-zero holder, written in the transaction that activates the enrolment, and only an activation raises it. The grant that set it is kept with it. |
-| minimum generation | The lowest authority generation the host accepts: 0 until the first activation, then the highest activated generation. A grant whose generation is below it is refused, and one that exceeds it by more than 16 is refused `JUMP_TOO_LARGE`. |
+| minimum generation | The lowest authority generation the host accepts: 0 until the first activation, then the highest activated generation. A grant whose generation is below it is refused, and one that exceeds it by more than 16 is refused `JUMP_TOO_LARGE`, unless it carries a ceremony record that allows more (see below). It is never lowered. |
 | authority log position | The highest position (generation, sequence) of the manager's external authority log the host has accepted, with the exact manager-signed grant that set it. The grant is the evidence: a position without it would be a bare claim. |
-| consumed requests | A bounded journal (1024) of approved requests executed under the enrolment; a full journal refuses every further one. No grant kind of this build executes an approved request yet. |
+| consumed requests | A bounded journal (1024) of approved requests executed under the enrolment; a full journal refuses every further one. An applied ceremony record journals its request here. |
+| applied ceremony | The SHA-256 digest of the body of the last ceremony record an attestation or activation applied. |
 
 A host in fencing mode verifies grants at grant version 3 only, and applies, under the
 store lock every activation takes:
@@ -559,7 +560,7 @@ store lock every activation takes:
   first attestation), its generation must pass the minimum and its jump, and its log
   position must not be below the host's (`EAL_BEHIND`). Then the epoch: below the
   activated one `STALE_EPOCH`, equal `ALREADY_APPLIED`, above it by more than 2^20
-  `JUMP_TOO_LARGE` (a larger jump needs a ceremony, which is not implemented), otherwise
+  `JUMP_TOO_LARGE` (a larger jump needs a restore ceremony record, see below), otherwise
   `APPLIED`. The new state is committed before the answer. The signed answer carries the
   activated epoch and its grant, the minimum generation, the log position and its grant,
   and one page (ascending `op_id`) of the operations the new epoch has not
@@ -588,7 +589,8 @@ store lock every activation takes:
 - **Every grant** (operations, ledger marks and retirements as well as activations and
   attestations): the authority generation must not be below the minimum (an operation is
   refused `STALE_EPOCH` with the cause `generation_below_minimum`, an authority grant
-  `grant_invalid`) nor above it by more than 16 (`JUMP_TOO_LARGE`), checked under the
+  `grant_invalid`) nor above it by more than 16 (`JUMP_TOO_LARGE`; an attestation or
+  activation with a ceremony record may move further, see below), checked under the
   store lock before anything else; neither is a definite not-performed.
 - **Operations**: the grant's epoch must be the activated one (`STALE_EPOCH` below,
   `EPOCH_NOT_ACTIVATED` above; neither is a definite not-performed). A new operation's
@@ -716,9 +718,54 @@ journal are dropped, since a frozen or discarded enrolment accepts no grant; the
 state stays after the discard so that later enrolments can carry the minimum generation (a store that was lost or
 replaced starts from none: the minimum then comes back with the first activation).
 
-Not implemented yet: ceremonies (a grant or request that names a ceremony record is
-refused, so a jump beyond the bounds always needs a re-enrolment), administrative
-grants, and the clock-floor reset with its probation. The manager side (attestation
+**Across a restore ceremony.** An attestation or activation at grant version 3 may carry
+a ceremony record beside its grant (`authority_record`). The grant names the record by
+the SHA-256 digest of its body (`ceremony_record_digest`). One is never present without
+the other. The grant verifier checks the record on its own:
+
+- it is an authority log record within 1 MiB whose digest is the one the grant names;
+- it is signed, with a low-S ECDSA P-256 signature over the authority record framing, by
+  the very issuer certificate in the grant's chain, and that issuer carries the authority
+  log role;
+- it decodes strictly and is for the grant's installation and Provider, signed under the
+  grant's authority generation g;
+- it is either the restore record that opens incarnation g (sequence 1, action
+  `authority_restore`, an old head in an older incarnation, a counter floor in g's
+  counter region, acknowledged tails that list exactly their keys) or the generation
+  advance to g;
+- it names its request.
+
+A record that fails any of these is `grant_invalid`. Under the store lock the record
+then changes the rules, and nothing else does:
+
+- the generation may exceed the minimum by up to 256 + 1 + 16 when the record's ceremony
+  took the margin (not verified current), and by 16 otherwise;
+- only a restore record lets the activated epoch jump beyond 2^20, and only to just
+  above its counter floor, at most 2^20 above it. A generation advance moves no epoch;
+- the host's own log position must be consistent with the restore record. A position
+  names the authority generation of the grant that set it, and the sequence number in
+  the incarnation that was then the newest. A generation advance moves the generation
+  past the incarnation, so the position is placed in the highest incarnation the record
+  names (its old head's, or an acknowledged tail's) at or below its generation. There it
+  must lie at or before the old head, both by sequence and by the old head record's
+  authority generation (`old_head_generation`). Otherwise it must lie at or before a
+  tail's head, or on exactly one of the tail's keys, at a generation no higher than the
+  tail names (`after_generation`, `max_generation`). Anything else means the ceremony did
+  not see a record the host saw: the host refuses (`EAL_BEHIND`) and keeps its evidence.
+  A position below every incarnation the record names cannot be judged and is accepted.
+  A restore record without `old_head_generation` is refused;
+- the record's request must not be in the consumed request journal under another record
+  (`REQUEST_CONSUMED`: a replay). The record last applied may come again from a retried
+  attestation and changes nothing. A request that needs a new entry in a full journal
+  is refused `REQUEST_JOURNAL_FULL`;
+- an accepted record journals its request and its digest in the same commit as the
+  fencing state it sets, before the answer. The minimum generation only rises.
+
+The manager sends records only on attestations
+([Attestation at the new generation](fencing-recovery-requests.md#attestation-at-the-new-generation)).
+
+Not implemented yet: administrative grants, and the clock-floor reset with its
+probation. The manager side (attestation
 with the authority half, activation, inherited operations, time synchronisation,
 version 3 grants) and the Cloud Hypervisor Provider's routing of `Activate` and
 `TimeSync` are described in [Fencing activation](fencing-activation.md).

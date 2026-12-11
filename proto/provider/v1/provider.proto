@@ -1785,7 +1785,9 @@ message GrantBody {
   // reset_floor is the new clock floor that a clock-floor reset sets.
   google.protobuf.Timestamp reset_floor = 28;
   // ceremony_record_digest is the SHA-256 digest of the signed record of the
-  // ceremony that this grant executes.
+  // ceremony that this grant executes: at grant_version 3, the body of the
+  // authority log record an attestation or activation request carries
+  // beside the grant (AttestRequest.authority_record).
   bytes ceremony_record_digest = 29;
 
   // not_after ends the grant's validity. It is defence in depth only and is

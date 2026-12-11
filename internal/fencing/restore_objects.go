@@ -88,6 +88,9 @@ type ceremonyTarget struct {
 	// checkpoint is the digest of the restored Provider's new checkpoint,
 	// and restore the digest of its restore record.
 	checkpoint, restore string
+	// record is where the Provider's ceremony record sits: its restore
+	// record, or its generation advance.
+	record LogPosition
 }
 
 // ceremonyTargets reads, from the logs after the new incarnations and
@@ -99,7 +102,7 @@ func ceremonyTargets(w *restoreWorld, g uint64) ([]ceremonyTarget, error) {
 	for _, p := range w.all() {
 		s := w.surveys[p.UID]
 		head := s.Head()
-		t := ceremonyTarget{p: p, restored: w.isRestored(p.UID), applied: head.Position}
+		t := ceremonyTarget{p: p, restored: w.isRestored(p.UID), applied: head.Position, record: ceremonyRecordOf(w, p, g)}
 		if t.restored {
 			cp, ok := checkpointAt(s.Records, LogPosition{Incarnation: g, Seq: 2})
 			if !ok || cp.Checkpoint == nil {
@@ -195,6 +198,9 @@ func (x *RestoreExecutor) moveFloorFrom(ctx context.Context, t ceremonyTarget, g
 		}
 		data := floorData(t.p.UID, issued, g, t.applied, 1)
 		data[floorKeyCheckpoint], data[floorKeyCeremonyAt] = t.checkpoint, at
+		if !t.record.IsZero() {
+			data[floorKeyCeremonyRecord] = ceremonyRecordValue(g, t.record)
+		}
 		err := a.obj.create(ctx, a.obj.authorityConfigMap(FloorName(t.p.UID), data))
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
@@ -223,6 +229,9 @@ func (x *RestoreExecutor) moveFloorFrom(ctx context.Context, t ceremonyTarget, g
 		p.str(opAdd, dataPath(floorKeyCheckpoint), t.checkpoint)
 	}
 	p.str(opAdd, dataPath(floorKeyCeremonyAt), at)
+	if !t.record.IsZero() && !mutationOff(guardCeremonyRecordPositionKept) {
+		p.str(opAdd, dataPath(floorKeyCeremonyRecord), ceremonyRecordValue(g, t.record))
+	}
 	body, err := p.bytes()
 	if err != nil {
 		return err
@@ -317,6 +326,35 @@ func (x *RestoreExecutor) floorsAtGeneration(ctx context.Context, w *restoreWorl
 		}
 	}
 	return true, nil
+}
+
+// ceremonyRecordValue is the floor record value naming the ceremony record
+// of generation g at pos.
+func ceremonyRecordValue(g uint64, pos LogPosition) string {
+	return fmt.Sprintf("%d:%d/%d", g, pos.Incarnation, pos.Seq)
+}
+
+// CeremonyRecordPosition returns where providerUID's ceremony record of the
+// last restore ceremony sits and its generation, as the ceremony recorded it
+// in the floor record (an authority object only the manager writes); ok is
+// false when the floor record names none. It reads the floor record
+// uncached.
+func (a *Authority) CeremonyRecordPosition(ctx context.Context, providerUID string) (uint64, LogPosition, bool, error) {
+	f, err := a.obj.readFloor(ctx, providerUID)
+	if err != nil {
+		return 0, LogPosition{}, false, err
+	}
+	raw := f.data[floorKeyCeremonyRecord]
+	if !f.exists || raw == "" {
+		return 0, LogPosition{}, false, nil
+	}
+	var g uint64
+	var pos LogPosition
+	if n, err := fmt.Sscanf(raw, "%d:%d/%d", &g, &pos.Incarnation, &pos.Seq); err != nil || n != 3 || g == 0 || pos.Seq == 0 ||
+		ceremonyRecordValue(g, pos) != raw {
+		return 0, LogPosition{}, false, fmt.Errorf("floor record of %s: the ceremony record position %q does not parse", providerUID, raw)
+	}
+	return g, pos, true, nil
 }
 
 // CeremonyCutoff returns the time of the last restore ceremony that moved

@@ -70,6 +70,8 @@ type certOpts struct {
 	// install and generation, unless noAuthority is set.
 	uris        []*url.URL
 	noAuthority bool
+	// policies are the certificate policies (the issuer roles).
+	policies []x509.OID
 }
 
 // testTrustDomain is the trust domain of the test PKI's authority names.
@@ -102,6 +104,7 @@ func mustCert(t testing.TB, cn string, o certOpts, pub any, parent *x509.Certifi
 		UnknownExtKeyUsage:    o.unknownEKU,
 		DNSNames:              o.dnsNames,
 		URIs:                  o.uris,
+		Policies:              o.policies,
 	}
 	if parent == nil {
 		parent = tmpl

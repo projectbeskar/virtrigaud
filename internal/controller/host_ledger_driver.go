@@ -58,6 +58,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -338,8 +339,16 @@ func (h *HostAnswers) driveLedger(ctx context.Context, provider *infravirtrigaud
 	}
 	switch ev.SessionState() {
 	case providerv1.LedgerSessionState_LEDGER_SESSION_STATE_AWAITING_ATTESTATION:
-		if auth != nil && h.paced(provider, hostID, h.attestRetry(), func(st *hostLedgerState) *time.Time { return &st.attestAt }) {
-			h.attest(ctx, provider, auth, hostID, hr.trust, rec, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST)
+		switch {
+		case auth == nil:
+		case h.generationPending(provider, hostID, hr.trust):
+			// Attested at the new authority generation, paced by the
+			// generation driver.
+			if a, ok := h.generationAttempt(ctx, provider, hostID); ok {
+				h.attest(ctx, provider, auth, hostID, hr.trust, rec, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST, a)
+			}
+		case h.paced(provider, hostID, h.attestRetry(), func(st *hostLedgerState) *time.Time { return &st.attestAt }):
+			h.attest(ctx, provider, auth, hostID, hr.trust, rec, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST, fencing.GenerationAttempt{})
 		}
 	case providerv1.LedgerSessionState_LEDGER_SESSION_STATE_ATTESTED:
 		session := ev.Session()
@@ -353,8 +362,15 @@ func (h *HostAnswers) driveLedger(ctx context.Context, provider *infravirtrigaud
 			h.inSession(ctx, provider, auth, hostID, hr.trust, rec, v, ev)
 			return
 		}
-		if auth != nil && h.paced(provider, hostID, reattestInterval, func(st *hostLedgerState) *time.Time { return &st.reattestAt }) {
-			h.attest(ctx, provider, auth, hostID, hr.trust, rec, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST)
+		switch {
+		case auth == nil:
+		case h.generationPending(provider, hostID, hr.trust):
+			if a, ok := h.generationAttempt(ctx, provider, hostID); ok {
+				h.attest(ctx, provider, auth, hostID, hr.trust, rec, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST, a)
+			}
+		case h.paced(provider, hostID, reattestInterval, func(st *hostLedgerState) *time.Time { return &st.reattestAt }):
+			h.attest(ctx, provider, auth, hostID, hr.trust, rec, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST,
+				fencing.GenerationAttempt{})
 		}
 	}
 }
@@ -384,14 +400,24 @@ func (h *HostAnswers) inSession(ctx context.Context, provider *infravirtrigaudio
 			logger.Info("The host's ledger mark was not raised", "error", err.Error())
 		}
 	}
-	if t.FencingMode && auth != nil && !h.readyAtTerm(provider, hostID, t.Enrolment.EnrolmentID) {
+	switch step := h.fencingInSessionStep(provider, hostID, t); {
+	case auth == nil:
+	case step == fencingStepGeneration:
+		// A host awaiting attestation at a new authority generation is
+		// re-attested at it with its Provider's ceremony record (paced by
+		// the generation driver) and is not activated meanwhile: it would
+		// refuse an activation across the ceremony.
+		if a, ok := h.generationAttempt(ctx, provider, hostID); ok {
+			h.attest(ctx, provider, auth, hostID, t, rec, providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST, a)
+		}
+	case step == fencingStepActivate:
 		// A host in fencing mode runs nothing until it has activated the
 		// term's epoch (a new term, or a restarted manager) and every
 		// inherited page was read (an incomplete run resumes).
 		if err := h.activate(ctx, provider, auth, hostID, t, rec); err != nil {
 			logger.Info("The term's epoch was not activated at the host", "error", err.Error())
 		}
-	} else if t.FencingMode && auth != nil && h.adoptionsToVerify(provider, hostID) {
+	case step == fencingStepVerifyAdoptions:
 		// Operations re-sent for adoption: the host's signed inherited list
 		// says which it adopted.
 		if err := h.verifyAdoptions(ctx, provider, auth, hostID, t, rec); err != nil {
@@ -408,6 +434,42 @@ func (h *HostAnswers) inSession(ctx context.Context, provider *infravirtrigaudio
 		}
 	}
 	h.markReady(ctx, provider, hostID, rec.StoreID, v)
+}
+
+// fencingStep is the fencing step the attestation driver takes for a host
+// attested in the ledger's session.
+type fencingStep int
+
+const (
+	// fencingStepNone: nothing (identity mode, or ready at the term).
+	fencingStepNone fencingStep = iota
+	// fencingStepGeneration: re-attest the host at a new authority
+	// generation with its Provider's ceremony record.
+	fencingStepGeneration
+	// fencingStepActivate: activate the term's epoch (or resume the run).
+	fencingStepActivate
+	// fencingStepVerifyAdoptions: check the adoptions re-sent at the term's
+	// epoch.
+	fencingStepVerifyAdoptions
+)
+
+// fencingInSessionStep decides the fencing step for the host of trust t
+// attested in the ledger's session: a host awaiting attestation at a new
+// generation is attested at it first, never activated across the ceremony;
+// otherwise a host not ready at the term activates, and a ready one with
+// adoptions re-sent has them checked.
+func (h *HostAnswers) fencingInSessionStep(provider *infravirtrigaudiov1beta1.Provider, hostID string, t HostTrust) fencingStep {
+	switch {
+	case !t.FencingMode:
+		return fencingStepNone
+	case h.generationPending(provider, hostID, t) && !mutationOff(guardGenerationAttestFirst):
+		return fencingStepGeneration
+	case !h.readyAtTerm(provider, hostID, t.Enrolment.EnrolmentID):
+		return fencingStepActivate
+	case h.adoptionsToVerify(provider, hostID):
+		return fencingStepVerifyAdoptions
+	}
+	return fencingStepNone
 }
 
 // markReady marks the host ready for grant version 2 only after an explicit
@@ -434,12 +496,16 @@ func (h *HostAnswers) markReady(ctx context.Context, provider *infravirtrigaudio
 // attest asks the host for an attestation challenge of purpose, begins its
 // session in the ledger rec and delivers an attestation grant signed from
 // the record of that write; a verified nonce-bound answer naming a pending
-// session adopts it.
+// session adopts it. ga, when it carries a record, is an attestation at a
+// new authority generation: the grant carries the record, and its outcome
+// is reported to the generation driver (a host whose challenge answer
+// already shows the generation is not attested again).
 func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, auth contracts.HostAuthorityCaller,
-	hostID string, t HostTrust, rec *HostLedgerRecord, purpose providerv1.ChallengePurpose) {
+	hostID string, t HostTrust, rec *HostLedgerRecord, purpose providerv1.ChallengePurpose, ga fencing.GenerationAttempt) {
 	logger := log.FromContext(ctx).WithValues("host", hostID, "purpose", purpose.String())
 	l := h.Ledger
 	if !h.buckets.allow(trafficAttest, h.now()) {
+		h.generationFailed(provider, hostID, ga.Record, "the attestation token bucket is empty")
 		return
 	}
 	q := contracts.ChallengeQuery{HostID: hostID, Purpose: purpose}
@@ -449,6 +515,7 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 	read, err := auth.Challenge(ctx, q)
 	if read.Answer == nil {
 		logger.Info("No signed attestation challenge from the host", "error", errString(err))
+		h.generationFailed(provider, hostID, ga.Record, "no signed attestation challenge from the host")
 		return
 	}
 	exp := t.expectation(provider, hostID, hostidentity.BodyTypeChallengeAnswer, read.Nonce, h.now())
@@ -456,10 +523,12 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 	vc, err := hostidentity.VerifyAnswer(blobOf(read.Answer), exp)
 	if err != nil {
 		logger.Info("The host's attestation challenge did not verify; nothing is signed", "check", err.Error())
+		h.generationFailed(provider, hostID, ga.Record, "the host's attestation challenge did not verify")
 		return
 	}
 	if vc.Position.StoreID != rec.StoreID {
 		logger.Info("The host's attestation challenge names another store than its ledger; nothing is signed")
+		h.generationFailed(provider, hostID, ga.Record, "the host's challenge names another store than its ledger")
 		return
 	}
 	if ev, err := vc.LedgerEvidence(); err == nil {
@@ -473,9 +542,17 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 	case "":
 	case hostidentity.ChallengeNotIssuedQuarantined:
 		h.holdQuarantined(ctx, provider, hostID, rec.StoreID)
+		h.generationFailed(provider, hostID, ga.Record, "the host's store is quarantined")
 		return
 	default:
 		logger.Info("The host issued no attestation challenge; it is asked again later", "reason", ch.GetNotIssuedReason())
+		h.generationFailed(provider, hostID, ga.Record, "the host issued no attestation challenge (%s)", ch.GetNotIssuedReason())
+		return
+	}
+	if ga.Record != nil && ga.Generation != 0 && ch.GetFencing().GetMinGeneration() >= ga.Generation {
+		// Already at the new generation (an ordinary grant moved it): the
+		// next drive activates it as usual.
+		h.noteGeneration(provider, hostID, ch.GetFencing().GetMinGeneration(), false)
 		return
 	}
 	if s, ok := sessionOf(vc.Context); ok && rec.HasPendingSession(s) {
@@ -500,11 +577,15 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 		HostLedgerPosition{Seq: vc.Position.Seq, Head: vc.Position.Head})
 	if err != nil {
 		logger.Info("The attestation session was not begun in the host's ledger; nothing is signed", "error", err.Error())
+		h.generationFailed(provider, hostID, ga.Record, "the attestation session was not begun in the host's ledger")
 		return
 	}
-	ar, fe, err := h.sendAttest(ctx, provider, auth, hostID, t, begun, nonce)
+	ar, fe, err := h.sendAttest(ctx, provider, auth, hostID, t, begun, nonce, ga.Record)
 	if ar.Answer == nil {
 		logger.Info("No signed answer to the attestation", "error", errString(err))
+		if !h.generationRefusedRecord(provider, hostID, ga.Record, err) {
+			h.generationFailed(provider, hostID, ga.Record, "no signed answer to the attestation")
+		}
 		return
 	}
 	expA := t.expectation(provider, hostID, hostidentity.BodyTypeAuthorityAnswer, ar.Nonce, h.now())
@@ -512,6 +593,7 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 	va, err := hostidentity.VerifyAnswer(blobOf(ar.Answer), expA)
 	if err != nil {
 		logger.Info("The host's answer to the attestation did not verify", "check", err.Error())
+		h.generationFailed(provider, hostID, ga.Record, "the host's answer to the attestation did not verify")
 		return
 	}
 	switch a := va.Authority; a.GetOutcome() {
@@ -519,6 +601,7 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 		if s, ok := sessionOf(va.Context); ok && s == nonce {
 			if _, err := l.Adopt(ctx, provider, hostID, rec.StoreID, s, LedgerEvidenceAuthorityAnswer); err != nil {
 				logger.Info("The host's attestation session was not adopted", "error", err.Error())
+				h.generationFailed(provider, hostID, ga.Record, "the host's attestation session was not adopted")
 				return
 			}
 			if t.FencingMode {
@@ -529,14 +612,17 @@ func (h *HostAnswers) attest(ctx context.Context, provider *infravirtrigaudiov1b
 				// drive (inSession).
 				if _, _, err := h.activationAnswer(ctx, provider, hostID, t, rec.StoreID, s, fe, nil, va, nil); err != nil {
 					logger.Info("The attestation's activation was not recorded", "error", err.Error())
+					h.generationFailed(provider, hostID, ga.Record, "the attestation's activation was not recorded")
 				}
 			}
 		}
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED:
 		h.holdQuarantined(ctx, provider, hostID, rec.StoreID)
+		h.generationFailed(provider, hostID, ga.Record, "the host's agent quarantined its store on the attestation")
 	default:
 		logger.Info("The host refused the attestation; it is challenged again later", "outcome", a.GetOutcome().String(),
 			"reason", a.GetOutcomeReason())
+		h.generationFailed(provider, hostID, ga.Record, "the host refused the attestation (%s, %s)", a.GetOutcome(), a.GetOutcomeReason())
 	}
 }
 
@@ -551,8 +637,11 @@ var errNotAttestable = errors.New("no ledger object of the store holds this atte
 // tag-verified ledger object), holding nonce as a pending session; and only
 // after re-reading that ledger object and finding it unchanged since. No
 // ledger object for the store: no grant.
+//
+// record, when set, is the ceremony record a host in fencing mode is sent
+// beside an attestation at a new authority generation.
 func (h *HostAnswers) sendAttest(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, auth contracts.HostAuthorityCaller,
-	hostID string, t HostTrust, rec *HostLedgerRecord, nonce [16]byte) (contracts.AuthorityRead, operation.Epoch, error) {
+	hostID string, t HostTrust, rec *HostLedgerRecord, nonce [16]byte, record []byte) (contracts.AuthorityRead, operation.Epoch, error) {
 	if h.Ledger == nil || rec == nil || rec.resourceVersion == "" || rec.Archived || !rec.HasPendingSession(nonce) {
 		return contracts.AuthorityRead{}, operation.Epoch{}, errNotAttestable
 	}
@@ -563,7 +652,7 @@ func (h *HostAnswers) sendAttest(ctx context.Context, provider *infravirtrigaudi
 	if cur.WriteCounter != rec.WriteCounter || cur.StoreID != rec.StoreID || !cur.HasPendingSession(nonce) {
 		return contracts.AuthorityRead{}, operation.Epoch{}, fmt.Errorf("the ledger changed since its session was begun: %w", errNotAttestable)
 	}
-	epoch, fo, err := h.attestEpoch(ctx, provider, t, cur)
+	epoch, fo, err := h.attestEpoch(ctx, provider, t, cur, record)
 	if err != nil {
 		return contracts.AuthorityRead{}, operation.Epoch{}, err
 	}
@@ -584,9 +673,11 @@ func (h *HostAnswers) sendAttest(ctx context.Context, provider *infravirtrigaudi
 // re-read before signing: for a host in fencing mode, the term's epoch and
 // the authority half from a fresh evaluation (grant version 3; an error
 // while the Provider is held); otherwise the enrolment's epoch and no
-// authority half (grant version 2).
+// authority half (grant version 2). record, when set, is the ceremony record
+// the version 3 attestation carries (a host attested at a new authority
+// generation); it is never sent at grant version 2.
 func (h *HostAnswers) attestEpoch(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, t HostTrust,
-	cur *HostLedgerRecord) (operation.Epoch, *contracts.AttestFencingOrder, error) {
+	cur *HostLedgerRecord, record []byte) (operation.Epoch, *contracts.AttestFencingOrder, error) {
 	if !t.FencingMode || mutationOff(guardFencingSendVersion) {
 		return t.Enrolment.Epoch, nil, nil
 	}
@@ -596,6 +687,9 @@ func (h *HostAnswers) attestEpoch(ctx context.Context, provider *infravirtrigaud
 	epoch, fo, ok := h.attestFencing(ctx, provider, t, cur)
 	if !ok {
 		return operation.Epoch{}, nil, fmt.Errorf("the Provider's fencing authority is held: %w", errNotAttestable)
+	}
+	if len(record) > 0 && !mutationOff(guardGenerationRecordAttached) {
+		fo.CeremonyRecord = append([]byte(nil), record...)
 	}
 	return epoch, fo, nil
 }

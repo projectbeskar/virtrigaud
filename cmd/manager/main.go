@@ -798,6 +798,18 @@ func main() {
 		// chart's fencing values install them); approved authority
 		// restores are carried out by the restore executor.
 		executor := newRestoreExecutor(authority, authorityLog, devOperationSigner, devOperationSigner.InstallID(), restore)
+		// After a completed ceremony every host is attested at the new
+		// authority generation, paced install-wide, by the generation
+		// driver; the host attestation driver makes each attempt.
+		if driver := newGenerationDriver(mgr.GetClient(), authority, authorityLog, executor); driver != nil {
+			if hostAnswers != nil {
+				hostAnswers.Generations = driver
+			}
+			if err := mgr.Add(driver); err != nil {
+				setupLog.Error(err, "unable to set up the attestation at a new authority generation")
+				os.Exit(1)
+			}
+		}
 		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
 			devRecoveryMaxPending, executor); err != nil {
 			setupLog.Error(err, "unable to set up fencing recovery requests")

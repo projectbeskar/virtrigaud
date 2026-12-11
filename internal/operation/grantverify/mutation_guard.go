@@ -44,12 +44,37 @@ const (
 	// guardActivateFields: an activation grant carries eal_seq and a 16-byte
 	// attestation session.
 	guardActivateFields mutationGuard = "verify-activate-fields"
-	// guardCeremonyDigestRefused: a version 3 grant that names a ceremony
-	// record (29) is refused: this build verifies no ceremony record.
+	// guardCeremonyDigestRefused: a version 3 grant of a kind that carries
+	// no ceremony record (a time synchronisation) and names one (29) is
+	// refused.
 	guardCeremonyDigestRefused mutationGuard = "verify-ceremony-digest-refused"
-	// guardCeremonyRecordRefused: a host authority request of a host in
-	// fencing mode that carries an authority record is refused.
-	guardCeremonyRecordRefused mutationGuard = "verify-ceremony-record-refused"
+	// guardCeremonyRecordPaired: a grant names a ceremony record exactly
+	// when its request carries one.
+	guardCeremonyRecordPaired mutationGuard = "verify-ceremony-record-paired"
+	// guardCeremonyRecordDigest: the ceremony record's body digest is the
+	// grant's ceremony_record_digest.
+	guardCeremonyRecordDigest mutationGuard = "verify-ceremony-record-digest"
+	// guardCeremonyRecordProvider: the ceremony record is for the grant's
+	// Provider.
+	guardCeremonyRecordProvider mutationGuard = "verify-ceremony-record-provider"
+	// guardCeremonyRecordGeneration: the ceremony record moves to, and is
+	// signed under, the grant's authority generation.
+	guardCeremonyRecordGeneration mutationGuard = "verify-ceremony-record-generation"
+	// guardCeremonyRecordSigner: the ceremony record is signed by the very
+	// issuer of the grant's chain.
+	guardCeremonyRecordSigner mutationGuard = "verify-ceremony-record-signer"
+	// guardCeremonyRecordRole: that issuer carries the authority log role.
+	guardCeremonyRecordRole mutationGuard = "verify-ceremony-record-role"
+	// guardCeremonyRecordSignature: the ceremony record's signature
+	// verifies.
+	guardCeremonyRecordSignature mutationGuard = "verify-ceremony-record-signature"
+	// guardCeremonyTailExact: a restore record's acknowledged tail lists
+	// exactly its keys and acknowledges only those, not the gaps between.
+	guardCeremonyTailExact mutationGuard = "verify-ceremony-tail-exact"
+	// guardCeremonyOldHeadGeneration: a restore record names its old head
+	// record's authority generation, within the old head's incarnation and
+	// below the new generation.
+	guardCeremonyOldHeadGeneration mutationGuard = "verify-ceremony-old-head-generation"
 	// guardEpochHolderNonzero: a version 3 grant's epoch has a holder that is
 	// not all zero.
 	guardEpochHolderNonzero mutationGuard = "verify-epoch-holder-nonzero"
@@ -64,6 +89,9 @@ const (
 // mutationGuards lists every verifier mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardGenerationBinding, guardLeafAuthorityName, guardLeafLifetimeCap, guardOperationSessionRequired,
-		guardAttestFencingFields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordRefused,
+		guardAttestFencingFields, guardActivateFields, guardCeremonyDigestRefused, guardCeremonyRecordPaired,
+		guardCeremonyRecordDigest, guardCeremonyRecordProvider, guardCeremonyRecordGeneration, guardCeremonyRecordSigner,
+		guardCeremonyRecordRole, guardCeremonyRecordSignature, guardCeremonyTailExact,
+		guardCeremonyOldHeadGeneration,
 		guardEpochHolderNonzero, guardTimeSyncFields, guardResetChallengeRefused}
 }

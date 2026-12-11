@@ -620,6 +620,13 @@ type HostAnswers struct {
 	// Provider: an operation marker that last changed at or before it is
 	// never retired as unknown to its host.
 	Ceremonies FencingCeremonies
+	// Generations, when set (development builds with the restore
+	// executor), is the attestation of hosts at a new authority generation
+	// after a restore ceremony (fencing.GenerationDriver): a host in
+	// fencing mode it names as pending is re-attested at the new generation
+	// with its Provider's ceremony record, and every verified activation
+	// or attestation answer is reported to it.
+	Generations GenerationAttestor
 
 	mu    sync.Mutex
 	hosts map[string]*hostAnswerState

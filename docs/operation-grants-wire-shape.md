@@ -1017,15 +1017,23 @@ present, even empty, wherever it is not implemented.
   (rule `verify-time-sync-fields`); `LEDGER_MARK` and `RETIRE_IF_UNKNOWN` keep their
   version 2 fields. A grant whose epoch has an all-zero holder is refused
   (`malformed_field`): that holder marks only the epoch a host initialises at enrolment,
-  which no manager term holds (`ledger_hw_acked` may carry it). A grant that names a
-  ceremony record (29), and a request that carries an `authority_record`, are refused
-  (`fencing_reserved`): ceremonies are not implemented. A verifier at grant version 2 (a host in identity mode) still refuses
+  which no manager term holds (`ledger_hw_acked` may carry it). An `ATTEST` or
+  `ACTIVATE` grant may name a ceremony record (29, 32 bytes) exactly when its request
+  carries one in `authority_record`. The record must be a stored authority log record
+  whose body has that digest, signed by the very issuer in the grant's chain (which
+  carries the authority log role), for the grant's installation, Provider and
+  generation g. It must be the restore record opening incarnation g or the generation
+  advance to g (rule `ceremony_record`; [Host-scoped fencing](per-host-agent-development.md#host-scoped-fencing-development-builds)
+  says what the host then allows). Any other kind that names one is refused
+  (`field_not_for_kind`). A verifier at grant version 2 (a host in identity mode) still refuses
   every fencing shape, in every build. The strict host authority request check of a host
   in fencing mode accepts a `ChallengeRequest` with a `fencing_version` or the `TIME`
   purpose, an `ActivateRequest` (an `after_op_id` of 0 or 16 bytes) and a
-  `TimeSyncRequest`, and still refuses a `RESET` challenge and `AdminRequest`. A
-  development build's minter issues version 3 `OPERATION` (with the session), `ATTEST`
-  (with the authority half), `ACTIVATE`, `TIME_SYNC`, `LEDGER_MARK` and
+  `TimeSyncRequest`, as well as an `authority_record` on an `AttestRequest` or
+  `ActivateRequest` (judged with the grant), and still refuses a `RESET` challenge and
+  `AdminRequest`. A development build's minter issues version 3 `OPERATION` (with the
+  session), `ATTEST` (with the authority half, and the digest of a carried ceremony
+  record), `ACTIVATE`, `TIME_SYNC`, `LEDGER_MARK` and
   `RETIRE_IF_UNKNOWN` grants, each checked against
   these rules before it is signed; a release build's minter issues none
   ([Fencing activation](fencing-activation.md)).
@@ -1065,9 +1073,12 @@ present, even empty, wherever it is not implemented.
   `TimeSync` to the addressed agent, and does not route `Admin`: it answers it
   `Unimplemented` itself, without the `HOST_AUTHORITY_UNSUPPORTED` reason, and no agent
   receives it through it. No other bundled provider registers `HostAuthority`.
-- **Manager**: never draws a fencing-mode enrolment record, never sends a
-  `fencing_version`, never calls the reserved methods, and never mints a grant at
-  version 3 or with field 35 or 36.
+- **Manager**: a release build never draws a fencing-mode enrolment record, never
+  sends a `fencing_version`, never calls the reserved methods, and never mints a grant
+  at version 3 or with field 35 or 36. A development build with the fencing authority
+  does all of these for hosts in fencing mode ([Fencing activation](fencing-activation.md)),
+  including attestations that carry a ceremony record after a restore, but never calls
+  `Admin`.
 
 `grant_version` 3 is the version reserved for fencing. The field sets each grant kind
 will use at it are documented on `GrantBody` in `provider.proto`: `ACTIVATE` (1–8, 26,
@@ -1139,7 +1150,7 @@ New methods and messages, in [`authority.proto`](../proto/provider/v1/authority.
 | `EALApproval` | One approval of the request a record executes, naming the approver only by digest (fields 1–3). |
 | `GenerationAdvance` | The payload of a generation advance (fields 1–5): the new generation, the cause, the cause request's uid, whether every restored head was verified current, and the SHA-256 digest of the new generation issuer's DER certificate (5, additive). The record is signed at the generation it announces. |
 | `IssuerCertified` | The payload of an issuer certification record (`EALRecord.payload` field 24, and `EALCheckpoint` field 9; fields 1–4): the certified generation, the SHA-256 digest of its issuer's DER certificate, and the uid (3) and spec digest (4) of the approved request the certification was made for. See [fencing-authority-issuer.md](fencing-authority-issuer.md). |
-| `AuthorityRestore` | The payload of the ceremony record that opens a new log incarnation at sequence 1 (`EALRecord.payload` field 23; fields 1–6): the action, the new counter floor, the old head the record chains to, whether it was verified current, the excluded hosts (ascending) and the new issuer's certificate digest, which must be the digest of the record's own signer certificate; the record's `request_uid`, `spec_digest` and `approvals` name the approved request. |
+| `AuthorityRestore` | The payload of the ceremony record that opens a new log incarnation at sequence 1 (`EALRecord.payload` field 23; fields 1–6): the action, the new counter floor, the old head the record chains to, whether it was verified current, the excluded hosts (ascending) and the new issuer's certificate digest, which must be the digest of the record's own signer certificate; the record's `request_uid`, `spec_digest` and `approvals` name the approved request. Field 7 lists the acknowledged tails (`EALAcknowledgedTail`: the incarnation, the head the range follows, its last and exact keys, the revocations found there, and, at fields 6 and 7, the authority generation of the head it follows and the highest generation its records name); field 8, `old_head_generation`, is the authority generation the old head record was signed under, against which hosts judge their own log positions. |
 | `EALCheckpoint` | The payload of a checkpoint (fields 1–9): the head it summarises, the highest counter and generation, the revoked enrolments, the retired flag, the uids of every consumed recovery request (7, ascending), the newest recovery policy (8) and every issuer certification (9, ascending by generation). Fields 7 to 9 are additive; a checkpoint written without them summarises a log that held none of those kinds. |
 | `RecoveryPolicy` | The payload of a recovery policy record (`EALRecord.payload` field 22, and `EALCheckpoint` field 8): the policy's objects (1) and when it took force (`effective_since`, 2). See [fencing-recovery-requests.md](fencing-recovery-requests.md#the-recovery-policy-and-its-continuity). |
 | `RecoveryPolicyObject` | One object of a recovery policy (fields 1–4): `role`, `name`, `uid`, `generation`. |
