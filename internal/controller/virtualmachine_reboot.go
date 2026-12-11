@@ -458,10 +458,17 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 		vm.Status.RebootInProgress, rec = nil, nil
 	}
 
-	if reason, wait := rebootNotSent(vm, want, desired, desc.PowerState, r.now(), r.RebootRequestMaxAge); reason != "" {
+	migration := r.activeSourceMigration(ctx, vm)
+	if reason, wait := rebootNotSent(vm, want, desired, desc.PowerState, r.now(), r.RebootRequestMaxAge, migration); reason != "" {
 		if wait {
 			// Not decided yet: the request is shown, and kept.
-			setRebootCondition(vm, metav1.ConditionTrue, reason)
+			if migration != "" && reason == k8s.ReasonRebootWaiting {
+				setRebootConditionMessage(vm, metav1.ConditionTrue, reason, fmt.Sprintf(
+					"The VM is the source of VMMigration %s, which is in progress; the reboot request waits until it is over",
+					migration))
+			} else {
+				setRebootCondition(vm, metav1.ConditionTrue, reason)
+			}
 			vm.Status.RebootInProgress = nil
 			return ctrl.Result{}, false, nil
 		}
@@ -516,9 +523,10 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 // true). "" means the VM is On and asked to stay On: the reboot is sent.
 // Nothing is recorded while the VM is in a state no decision can be made in.
 // A request older than maxAge (0: no limit) when it would be acted on is
-// recorded as RebootExpired.
+// recorded as RebootExpired. While migration names a VMMigration in progress
+// whose source is the VM, the request waits.
 func rebootNotSent(vm *infravirtrigaudiov1beta1.VirtualMachine, want metav1.Time, desired infravirtrigaudiov1beta1.PowerState,
-	reported string, now time.Time, maxAge time.Duration) (reason string, wait bool) {
+	reported string, now time.Time, maxAge time.Duration, migration string) (reason string, wait bool) {
 	switch {
 	case infravirtrigaudiov1beta1.RebootRequestInFuture(&want, now):
 		// Recorded, so that it can never fire once the clock reaches it.
@@ -532,6 +540,9 @@ func rebootNotSent(vm *infravirtrigaudiov1beta1.VirtualMachine, want metav1.Time
 		// Too old to act on: a reboot long after it was asked for would
 		// surprise its owner.
 		return k8s.ReasonRebootExpired, false
+	case migration != "":
+		// A reboot of a migration's source could break its snapshot or export.
+		return k8s.ReasonRebootWaiting, true
 	case powerStateUnmanaged(reported):
 		return k8s.ReasonRebootWaiting, true
 	case reported == string(contracts.PowerStateOff):
@@ -542,6 +553,32 @@ func rebootNotSent(vm *infravirtrigaudiov1beta1.VirtualMachine, want metav1.Time
 	}
 	return "", false
 }
+
+// activeSourceMigration returns the name of a VMMigration in vm's namespace,
+// in a non-terminal phase (not Ready, and not Failed for good), whose
+// spec.source.vmRef names vm; "" when there is none. A list that fails is
+// answered as a migration in progress ("(unknown)"): the reboot waits rather
+// than risk one.
+func (r *VirtualMachineReconciler) activeSourceMigration(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) string {
+	list := &infravirtrigaudiov1beta1.VMMigrationList{}
+	if err := r.List(ctx, list, client.InNamespace(vm.Namespace)); err != nil {
+		log.FromContext(ctx).Info("Cannot list the VMMigrations; the reboot request waits", "error", err.Error())
+		return migrationUnknown
+	}
+	for i := range list.Items {
+		m := &list.Items[i]
+		if m.Spec.Source.VMRef.Name != vm.Name || m.Status.Phase == infravirtrigaudiov1beta1.MigrationPhaseReady ||
+			migrationTerminallyFailed(m) {
+			continue
+		}
+		return m.Name
+	}
+	return ""
+}
+
+// migrationUnknown names the migration of activeSourceMigration when the
+// VMMigrations could not be listed.
+const migrationUnknown = "(unknown)"
 
 // startIdentityReboot starts (or, while it cannot start yet, keeps asking
 // for) the signed Reboot attempt of the recorded reboot rec. An attempt that

@@ -38,7 +38,11 @@ before it reconciles the VM's power state and size:
 | `spec.powerState` is `Off` or `OffGraceful` | The power change wins. The request is recorded as not applied, and the VM is powered off as usual. | `False/RebootNotAppliedPowerOff` |
 | Observed `Off` (and `spec.powerState` asks for `On`) | The request is recorded as not applied. The VM is powered on as usual. | `False/RebootNotAppliedVMOff` |
 | Observed `Suspended` or `Unknown`, or no power state reported yet | The request waits until the VM is `On` or `Off`. | `True/RebootWaiting` |
+| The source of a `VMMigration` in progress (any phase but `Ready`, or `Failed` with retries left) | The request waits until the migration is over: a reboot could break its snapshot or disk export. | `True/RebootWaiting` (the message names the migration) |
 | A task or a signed operation is already in flight | The request waits until that is over, and is then decided as above. | (unchanged) |
+
+A request that waits is still subject to the maximum age: once it is older
+than `--reboot-request-max-age` it is recorded as `RebootExpired`.
 
 Other outcomes:
 

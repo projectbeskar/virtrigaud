@@ -481,6 +481,53 @@ var _ = Describe("VirtualMachine reboot request (envtest)", func() {
 		Expect(recordedAt(e.get(), future)).To(BeTrue())
 	})
 
+	It("waits while the VM is the source of a migration in progress, and still expires", func() {
+		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
+		m := &infravirtrigaudiov1beta1.VMMigration{
+			ObjectMeta: metav1.ObjectMeta{Name: "move-web", Namespace: e.key.Namespace},
+			Spec: infravirtrigaudiov1beta1.VMMigrationSpec{
+				Source: infravirtrigaudiov1beta1.MigrationSource{VMRef: infravirtrigaudiov1beta1.LocalObjectReference{Name: e.key.Name}},
+				Target: infravirtrigaudiov1beta1.MigrationTarget{Name: "web-moved", ProviderRef: infravirtrigaudiov1beta1.ObjectRef{Name: "prov-1"}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		m.Status.Phase = infravirtrigaudiov1beta1.MigrationPhaseExporting
+		Expect(k8sClient.Status().Update(ctx, m)).To(Succeed())
+
+		r := e.reconciler()
+		r.RebootRequestMaxAge = DefaultRebootRequestMaxAge
+		var offset time.Duration
+		r.clock = func() time.Time { return time.Now().Add(offset) }
+		first := e.request(1)
+		e.reconcile(r)
+		got := e.get()
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(BeZero(), "no reboot of a migration's source")
+		Expect(got.Status.LastRebootRequestedAt).To(BeNil())
+		c := meta.FindStatusCondition(got.Status.Conditions, k8s.ConditionRebootRequested)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Reason).To(Equal(k8s.ReasonRebootWaiting))
+		Expect(c.Message).To(ContainSubstring("VMMigration move-web"))
+
+		// Expiry still applies while it waits.
+		offset = DefaultRebootRequestMaxAge + time.Minute
+		e.reconcile(r)
+		got = e.get()
+		Expect(recordedAt(got, first)).To(BeTrue())
+		Expect(rebootReason(got)).To(Equal(k8s.ReasonRebootExpired))
+
+		// Once the migration is over, a new request reboots the VM.
+		offset = 0
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.Status.Phase = infravirtrigaudiov1beta1.MigrationPhaseReady
+			return k8sClient.Status().Update(ctx, m)
+		})).To(Succeed())
+		second := e.request(2)
+		e.reconcile(r)
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1))
+		Expect(recordedAt(e.get(), second)).To(BeTrue())
+	})
+
 	// The specs below feed the reconciler a stale copy of the VM, as an
 	// informer cache that lags the API server, or a second manager, would.
 
