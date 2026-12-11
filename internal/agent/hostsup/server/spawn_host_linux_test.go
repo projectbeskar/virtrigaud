@@ -453,7 +453,10 @@ func TestProcessStarterGate(t *testing.T) {
 	c.Release()
 
 	c = start()
-	pc := c.(*procChild)
+	pc, ok := c.(*procChild)
+	if !ok {
+		t.Fatalf("a real start gave %T", c)
+	}
 	_ = pc.gate.Close() // never admitted: the gate closes without its byte
 	pc.gate = nil
 	if r, err := c.Reap(); err != nil || r.GetExitCode() != 8 {
