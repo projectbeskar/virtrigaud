@@ -177,6 +177,17 @@ const (
 	// guardCeremonyRetiresEnrolments: a restore ceremony retires every
 	// enrolment the restored authority logs revoke.
 	guardCeremonyRetiresEnrolments mutationGuard = "ceremony-retires-enrolments"
+	// guardGenerationRecordAttached: the attestation of a host at a new
+	// authority generation carries its Provider's ceremony record.
+	guardGenerationRecordAttached mutationGuard = "generation-record-attached"
+	// guardGenerationObserved: every verified activation or attestation
+	// answer reports the host's minimum generation to the generation
+	// driver.
+	guardGenerationObserved mutationGuard = "generation-observed"
+	// guardGenerationAttestFirst: a host awaiting attestation at a new
+	// generation is re-attested with the ceremony record, never activated
+	// across the ceremony.
+	guardGenerationAttestFirst mutationGuard = "generation-attest-first"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -191,6 +202,6 @@ func mutationGuards() []mutationGuard {
 		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo,
 		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk, guardStorageDefaultPoolReady,
 		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale, guardRetireAfterCeremony,
-		guardCeremonyRetiresEnrolments,
+		guardCeremonyRetiresEnrolments, guardGenerationRecordAttached, guardGenerationObserved, guardGenerationAttestFirst,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
 }

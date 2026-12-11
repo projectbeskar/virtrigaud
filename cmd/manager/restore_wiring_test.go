@@ -63,6 +63,17 @@ func TestNewRestoreExecutorNeedsCustodyAndLog(t *testing.T) {
 	assert.Nil(t, newRestoreExecutor(nil, nil, struct{}{}, make([]byte, 16), &restoreHooks{}))
 }
 
+// The generation driver exists only with a restore executor, and is the
+// executor's attestation.
+func TestNewGenerationDriver(t *testing.T) {
+	assert.Nil(t, newGenerationDriver(nil, &fencing.Authority{}, &fencing.ObjectLog{}, nil))
+	x := &fencing.RestoreExecutor{}
+	d := newGenerationDriver(nil, &fencing.Authority{}, &fencing.ObjectLog{}, x)
+	require.NotNil(t, d)
+	assert.Same(t, d, x.Attestation)
+	assert.True(t, d.NeedLeaderElection(), "only the leader attests hosts")
+}
+
 // fakeGenSigner is a signer that can move and lists its custody's
 // generations.
 type fakeGenSigner struct {
