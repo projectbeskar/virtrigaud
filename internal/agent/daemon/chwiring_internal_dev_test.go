@@ -48,7 +48,9 @@ func (stubVMM) Kill(context.Context, string) error { return nil }
 
 func newCHExecutor(t *testing.T) *chexec.Executor {
 	t.Helper()
-	rt, err := os.MkdirTemp("", "chd")
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	rt, err := os.MkdirTemp(home, ".chd")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(rt) })
 	e, err := chexec.New(chexec.Options{StateDir: t.TempDir(), RuntimeDir: rt, Pool: "pool-a", UIDBase: 300000, UIDCount: 10,

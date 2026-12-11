@@ -209,17 +209,56 @@ func New(o Options) (*Executor, error) {
 	case o.Pool == "" || o.UIDCount == 0 || o.UIDBase == 0 || uint64(o.UIDBase)+uint64(o.UIDCount) > 1<<32-2:
 		return nil, errors.New("cloudhypervisor: a pool and a non-empty VM uid range above 0 are required")
 	}
+	if euid := uint64(os.Geteuid()); euid >= uint64(o.UIDBase) && euid < uint64(o.UIDBase)+uint64(o.UIDCount) {
+		return nil, errors.New("cloudhypervisor: the agent's uid is inside the VM uid range: a VMM must never run as the agent")
+	}
 	if err := checkFirmware(o.Firmware); err != nil {
+		return nil, err
+	}
+	if err := checkParents(filepath.Dir(o.Firmware)); err != nil {
+		return nil, fmt.Errorf("cloudhypervisor: the firmware: %w", err)
+	}
+	if err := checkParents(filepath.Dir(o.RuntimeDir)); err != nil {
+		return nil, fmt.Errorf("cloudhypervisor: the runtime directory: %w", err)
+	}
+	if err := ownDir(o.RuntimeDir); err != nil {
 		return nil, err
 	}
 	rec, err := newRecords(o.StateDir, o.UIDBase, o.UIDCount)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(o.RuntimeDir, 0o700); err != nil {
-		return nil, fmt.Errorf("cloudhypervisor: create the runtime directory: %w", err)
-	}
 	return &Executor{o: o, rec: rec, held: map[string]*held{}}, nil
+}
+
+// checkParents checks dir and every directory above it, up to /, both as
+// written and with its symbolic links resolved: each must be owned by root
+// or the agent, and each directory not writable by group or others (a
+// symbolic link's own mode means nothing; its directory is checked). No one
+// else can then replace anything below them.
+func checkParents(dir string) error {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", dir, err)
+	}
+	euid := uint32(os.Geteuid()) // #nosec G115 -- an euid fits
+	for _, start := range []string{dir, real} {
+		for p := start; ; p = filepath.Dir(p) {
+			var st unix.Stat_t
+			if err := unix.Lstat(p, &st); err != nil {
+				return fmt.Errorf("stat %s: %w", p, err)
+			}
+			owned := st.Uid == 0 || st.Uid == euid
+			kind := st.Mode & unix.S_IFMT
+			if (!owned || (kind != unix.S_IFLNK && (kind != unix.S_IFDIR || st.Mode&0o022 != 0))) && !guard.Off(guard.CHPathParentsPrivate) {
+				return fmt.Errorf("%s must be a directory owned by root or the agent and not writable by group or others", p)
+			}
+			if p == "/" {
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // checkFirmware refuses a firmware that is not a regular file owned by root

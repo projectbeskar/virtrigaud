@@ -37,7 +37,11 @@ func withCH(section string) string {
 // real one) and the configuration's cloudHypervisor section.
 func TestCloudHypervisorExecutorConfig(t *testing.T) {
 	dir := t.TempDir()
-	runtime, err := os.MkdirTemp("", "chcfg")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := os.MkdirTemp(home, ".chcfg")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -575,7 +575,11 @@ func (h *fakeHandle) Abort() {
 // 107 bytes).
 func shortDir(t *testing.T) string {
 	t.Helper()
-	d, err := os.MkdirTemp("", "chx")
+	// Not under the shared temporary directory: the executor refuses a
+	// runtime directory below a directory others can write.
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	d, err := os.MkdirTemp(home, ".chx")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(d) })
 	return d

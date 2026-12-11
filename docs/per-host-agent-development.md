@@ -2372,7 +2372,12 @@ development fence).
 
 `firmware` is required: a clean absolute path to a regular file owned by
 root and not writable by group or others (the executor refuses to start
-otherwise). The other members are
+otherwise). `runtimeDir` must be a private directory of the agent (mode
+0700, not a symbolic link; created when missing). Every directory above the
+runtime directory and above the firmware, both as written and with symbolic
+links resolved, must be owned by root or the agent and not writable by group
+or others: a path below a shared temporary directory is refused. The agent's
+own uid must not be inside the VM uid range. The other members are
 optional and show their defaults. The section sits beside the other members
 of the storage configuration file.
 

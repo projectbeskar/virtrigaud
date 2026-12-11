@@ -774,6 +774,46 @@ func TestFirmwareChecked(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// The runtime directory must be private and sit below directories only root
+// or the agent can write; so must the firmware, as written and resolved.
+// The agent's uid must not be a VM uid.
+func TestPathsAndUIDsChecked(t *testing.T) {
+	tmp, err := os.MkdirTemp("", "chq") // below the shared, world-writable temporary directory
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+
+	o := testOptions(t)
+	o.RuntimeDir = filepath.Join(tmp, "rt")
+	_, err = ch.New(o)
+	assert.ErrorContains(t, err, "runtime directory", "below a world-writable directory")
+
+	o = testOptions(t)
+	require.NoError(t, os.Chmod(o.RuntimeDir, 0o755))
+	_, err = ch.New(o)
+	assert.ErrorContains(t, err, "private directory", "a runtime directory others can read")
+
+	o = testOptions(t)
+	link := filepath.Join(o.RuntimeDir, "fw-link")
+	require.NoError(t, os.Symlink(firmware, link))
+	o.Firmware = link
+	_, err = ch.New(o)
+	assert.NoError(t, err, "a link to a root-owned firmware in a private directory")
+	tlink := filepath.Join(tmp, "fw-link")
+	require.NoError(t, os.Symlink(firmware, tlink))
+	o = testOptions(t)
+	o.Firmware = tlink
+	_, err = ch.New(o)
+	assert.ErrorContains(t, err, "firmware", "a link others could replace")
+
+	o = testOptions(t)
+	o.UIDBase, o.UIDCount = uint32(os.Geteuid()), 1 // #nosec G115 -- an euid fits
+	if o.UIDBase == 0 {
+		t.Skip("running as root")
+	}
+	_, err = ch.New(o)
+	assert.ErrorContains(t, err, "VM uid range")
+}
+
 // A boot whose lock confirmation fails and whose VMM cannot then be
 // confirmed gone is never marked done: the inspection of the boot step is
 // unknown while the boot handle is kept, although the VMM runs.
