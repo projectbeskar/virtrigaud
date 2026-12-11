@@ -81,7 +81,9 @@ func TestAdmin_Refusals(t *testing.T) {
 			atGeneration(t, h, c, 5, 2)
 			r.Generation, r.Epoch.Counter = 4, testFloor+2
 		}, err: opstore.ErrGenerationBelowMinimum},
-		"a generation jump": {edit: func(_ *harness, _ []byte, r *opstore.AdminRequest) { r.Generation = 1 + opstore.GenerationJumpBound + 1 },
+		"a generation jump": {edit: func(_ *harness, _ []byte, r *opstore.AdminRequest) {
+			r.Generation = 1 + opstore.GenerationJumpBound + 1
+		},
 			reason: opstore.ReasonJumpTooLarge},
 		"a jump approval at the activated epoch": {edit: func(_ *harness, _ []byte, r *opstore.AdminRequest) {
 			r.Action, r.Epoch = opstore.AdminActionJumpApproval, opstore.Epoch{Counter: testFloor + 1, Holder: holderOf(1)}
