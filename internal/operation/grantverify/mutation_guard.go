@@ -84,9 +84,35 @@ const (
 	// guardTimeSyncFields: a time synchronisation grant carries a 16-byte
 	// time challenge nonce and none of the other kinds' fields.
 	guardTimeSyncFields mutationGuard = "verify-time-sync-fields"
-	// guardResetChallengeRefused: a RESET challenge is refused (the reset
-	// ceremony is not implemented).
-	guardResetChallengeRefused mutationGuard = "verify-reset-challenge-refused"
+	// guardResetKeyRefused: an ordinary grant whose chain carries a pinned
+	// reset issuer's key is refused.
+	guardResetKeyRefused mutationGuard = "verify-reset-key-refused"
+	// guardResetBodyFloorBelow: a RESET grant's reset floor lies below its
+	// precondition floor.
+	guardResetBodyFloorBelow mutationGuard = "verify-reset-body-floor-below"
+	// guardResetNotAfter: a RESET grant's not_after is after the host's
+	// wall clock.
+	guardResetNotAfter mutationGuard = "verify-reset-not-after"
+	// guardResetIssuerPinned: a RESET grant's issuer is a current pinned
+	// reset issuer.
+	guardResetIssuerPinned mutationGuard = "verify-reset-issuer-pinned"
+	// guardResetLeafWindow: a reset leaf is at most two hours wide, lies
+	// after the reset floor and covers the host's clock floor.
+	guardResetLeafWindow mutationGuard = "verify-reset-leaf-window"
+	// guardResetRecordDigest: the reset record is the one the grant names.
+	guardResetRecordDigest mutationGuard = "verify-reset-record-digest"
+	// guardResetRecordAuthority: the reset record's signer is the authority
+	// issuer of the grant's generation under a pinned anchor.
+	guardResetRecordAuthority mutationGuard = "verify-reset-record-authority"
+	// guardResetRecordGenerationFloor: the reset record's generation floor
+	// is one below its generation.
+	guardResetRecordGenerationFloor mutationGuard = "verify-reset-record-generation-floor"
+	// guardResetRecordBinding: the reset record names the grant's host,
+	// enrolment, request, challenge, floors and its signer's certificate.
+	guardResetRecordBinding mutationGuard = "verify-reset-record-binding"
+	// guardResetApprovers: the reset record names at least two distinct
+	// approvers.
+	guardResetApprovers mutationGuard = "verify-reset-approvers"
 	// guardAdminFields: an administrative grant carries a target namespace,
 	// a request uid, an action of the closed set, a 32-byte spec digest, a
 	// 16-byte single-use nonce and an authority log position.
@@ -115,7 +141,9 @@ func mutationGuards() []mutationGuard {
 		guardCeremonyRecordDigest, guardCeremonyRecordProvider, guardCeremonyRecordGeneration, guardCeremonyRecordSigner,
 		guardCeremonyRecordRole, guardCeremonyRecordSignature, guardCeremonyTailExact,
 		guardCeremonyOldHeadGeneration, guardCeremonySiteRestore,
-		guardEpochHolderNonzero, guardTimeSyncFields, guardResetChallengeRefused,
+		guardEpochHolderNonzero, guardTimeSyncFields, guardResetKeyRefused, guardResetBodyFloorBelow, guardResetNotAfter,
+		guardResetIssuerPinned, guardResetLeafWindow, guardResetRecordDigest, guardResetRecordAuthority,
+		guardResetRecordGenerationFloor, guardResetRecordBinding, guardResetApprovers,
 		guardAdminFields, guardAdminPrecondition, guardAdminRecordPaired, guardAdminRecordDigest, guardAdminRecordKind,
 		guardAdminRecordBinding}
 }

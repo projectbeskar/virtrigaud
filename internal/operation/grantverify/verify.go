@@ -101,6 +101,10 @@ type VerifierConfig struct {
 	// GrantVersion (also when 0) or LedgerGrantVersion. Only a verifier at
 	// LedgerGrantVersion verifies authority grants (VerifyAuthority).
 	GrantVersion uint32
+	// ResetPins are the host's reset issuer pins (development builds): a
+	// grant whose chain carries a key one of them names, current or not, is
+	// refused, since a reset issuer signs RESET grants only (VerifyReset).
+	ResetPins []ClockPin
 }
 
 // Verifier verifies operation grants for one installation, Provider, host and
@@ -115,6 +119,7 @@ type Verifier struct {
 	maxSkew       time.Duration
 	clock         Clock
 	version       uint32
+	resetKeys     [][]byte
 }
 
 // Verified is a call that passed every rule.
@@ -170,6 +175,11 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 	}
 	if v.minGeneration == 0 {
 		v.minGeneration = 1
+	}
+	for _, p := range cfg.ResetPins {
+		if p.Name == "" && len(p.Key) == ClockPinKeyLen {
+			v.resetKeys = append(v.resetKeys, bytes.Clone(p.Key))
+		}
 	}
 	v.version = cfg.GrantVersion
 	if v.version == 0 {
@@ -436,6 +446,9 @@ func (v *Verifier) authenticate(g *providerv1.OperationGrant, now time.Time) (Au
 	if err != nil {
 		return AuthorityName{}, unauthenticated(RuleChain, "the issuer certificate does not parse")
 	}
+	if v.carriesResetKey(leaf, issuer) {
+		return AuthorityName{}, unauthenticated(RuleChain, "the chain carries a pinned reset issuer's key")
+	}
 	if !IsGrantSigningLeaf(leaf) {
 		return AuthorityName{}, unauthenticated(RuleChain, "the leaf is not a grant-signing certificate (profile: not a CA, key usage "+
 			"digitalSignature only, no extended key usage, ECDSA P-256 key)")
@@ -500,4 +513,22 @@ func IsGrantSigningLeaf(c *x509.Certificate) bool {
 func isP256(key any) bool {
 	pub, ok := key.(*ecdsa.PublicKey)
 	return ok && pub.Curve == elliptic.P256()
+}
+
+// carriesResetKey reports whether a certificate of a grant chain carries a
+// key a reset pin names: a reset issuer signs RESET grants only, never an
+// ordinary grant, whatever chain it appears in.
+func (v *Verifier) carriesResetKey(certs ...*x509.Certificate) bool {
+	if mutationOff(guardResetKeyRefused) {
+		return false
+	}
+	for _, c := range certs {
+		d := SPKIDigest(c)
+		for _, k := range v.resetKeys {
+			if bytes.Equal(k, d) {
+				return true
+			}
+		}
+	}
+	return false
 }
