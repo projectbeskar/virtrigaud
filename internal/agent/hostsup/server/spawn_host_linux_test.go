@@ -426,7 +426,8 @@ func TestPoolDevices(t *testing.T) {
 	}
 	ops := func(isRoot bool, root string) *fsOps {
 		o := realFSOps()
-		o.openPool = func(string) (int, error) {
+		o.openPool = func(string) (int, error) { return -1, errors.New("the vmm role never opens a pool for reading") }
+		o.openPoolPath = func(string) (int, error) {
 			return unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 		}
 		o.mountOf = func(int) (uint64, bool, error) { return 42, isRoot, nil }
@@ -446,9 +447,36 @@ func TestPoolDevices(t *testing.T) {
 		t.Error("a bind of a sub-directory named a device")
 	}
 	broken := ops(true, "/")
-	broken.openPool = func(string) (int, error) { return -1, errFake }
+	broken.openPoolPath = func(string) (int, error) { return -1, errFake }
 	if _, err := poolDevices([]string{"/srv/pool"}, broken); err == nil {
 		t.Error("an unopenable pool named a device")
+	}
+}
+
+// TestOpenPoolPathSearchOnly: on the real kernel, a pool root the caller
+// may search but not read (a registered pool's root is the agent's, mode
+// 0711, and the vmm role holds no capability) opens as a path descriptor,
+// and not for reading.
+func TestOpenPoolPathSearchOnly(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	dir := filepath.Join(t.TempDir(), "pool")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	fd, err := openPoolPath(dir)
+	if err != nil {
+		t.Fatalf("a search-only pool root as a path descriptor: %v", err)
+	}
+	_ = unix.Close(fd)
+	if fd, err := openPool(dir); err == nil {
+		_ = unix.Close(fd)
+		t.Error("a search-only pool root opened for reading")
 	}
 }
 

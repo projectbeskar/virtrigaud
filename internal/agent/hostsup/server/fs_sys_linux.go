@@ -127,6 +127,11 @@ type fsOps struct {
 	// openPool opens a pool's mount point as a directory, refusing a
 	// symbolic link anywhere in the path.
 	openPool func(mount string) (int, error)
+	// openPoolPath opens it the same way as a path descriptor (O_PATH),
+	// which needs search permission only: the vmm role, which holds no
+	// capability to read a registered pool's root (the agent's, mode
+	// 0711), checks the pool's mount and device through it.
+	openPoolPath func(mount string) (int, error)
 	// openat2 resolves a path under a directory descriptor.
 	openat2 func(dirfd int, path string, how *unix.OpenHow) (int, error)
 	// statx reads a descriptor's status, birth time included.
@@ -168,8 +173,9 @@ type fsOps struct {
 // realFSOps are the system's.
 func realFSOps() *fsOps {
 	return &fsOps{
-		openPool: openPool,
-		openat2:  openat2,
+		openPool:     openPool,
+		openPoolPath: openPoolPath,
+		openat2:      openat2,
 		statx: func(fd int, st *unix.Statx_t) error {
 			return unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, st)
 		},
@@ -261,13 +267,23 @@ var openat2 = fsx.NewOpenat2(unix.Openat2)
 // equivalent walk when it is filtered), refusing a symbolic or magic link in
 // any component.
 func openPool(mount string) (int, error) {
+	return openPoolFlags(mount, unix.O_RDONLY)
+}
+
+// openPoolPath is openPool for a path descriptor (O_PATH).
+func openPoolPath(mount string) (int, error) {
+	return openPoolFlags(mount, unix.O_PATH)
+}
+
+// openPoolFlags opens mount as openPool does, with the access flags flags.
+func openPoolFlags(mount string, flags int) (int, error) {
 	slash, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, fmt.Errorf("open /: %w", err)
 	}
 	defer func() { _ = unix.Close(slash) }()
 	how := unix.OpenHow{
-		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
+		Flags:   uint64(flags) | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC, // #nosec G115 -- open flags
 		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
 	}
 	fd, err := openat2(slash, strings.TrimPrefix(mount, "/"), &how)
