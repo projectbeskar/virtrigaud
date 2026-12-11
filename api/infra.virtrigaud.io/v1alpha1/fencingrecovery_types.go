@@ -365,6 +365,142 @@ type RecoveryGenerationStatus struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	IssuerConfigMap string `json:"issuerConfigMap,omitempty"`
+	// Base is the authority generation in force when the generation was
+	// proposed.
+	// +optional
+	Base int64 `json:"base,omitempty"`
+	// Margin reports that the proposal takes the generation margin: a
+	// restored Provider's authority log head was not verified current.
+	// +optional
+	Margin bool `json:"margin,omitempty"`
+	// IssuerCertificateDigest is the SHA-256 digest (lower-case hex) of the
+	// certified issuer certificate, once verified.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	// +optional
+	IssuerCertificateDigest string `json:"issuerCertificateDigest,omitempty"`
+	// Providers are the per-Provider authority log verdicts the proposal
+	// rests on, for every fencing Provider of the installation.
+	// +listType=map
+	// +listMapKey=uid
+	// +kubebuilder:validation:MaxItems=1024
+	// +optional
+	Providers []RecoveryProviderLogStatus `json:"providers,omitempty"`
+}
+
+// RecoveryProviderLogStatus is the manager's verdict on one fencing
+// Provider's authority log when it proposed a generation.
+type RecoveryProviderLogStatus struct {
+	// UID is the Provider's metadata.uid.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	UID string `json:"uid"`
+	// Namespace and Name locate the Provider.
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace"`
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// Restored reports that the request covers the Provider (its log gets
+	// a new incarnation; every other Provider's log gets a generation
+	// advance).
+	// +optional
+	Restored bool `json:"restored,omitempty"`
+	// Head is the log head the verdict was taken at: for a restored
+	// Provider, its last valid record before the request was consumed.
+	// +optional
+	Head *RecoveryLogPosition `json:"head,omitempty"`
+	// VerifiedCurrent reports that the head was verified current (the
+	// floor record's applied position, with no valid record after it).
+	// +optional
+	VerifiedCurrent bool `json:"verifiedCurrent,omitempty"`
+	// Jammed reports that the log does not read and was surveyed over
+	// every object version.
+	// +optional
+	Jammed bool `json:"jammed,omitempty"`
+	// Reason explains a verdict that is not verified current.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Reason string `json:"reason,omitempty"`
+}
+
+// RecoveryExecutionStep is the last step of an authority restore the
+// manager completed.
+// +kubebuilder:validation:Enum=Consumed;Certified;IncarnationsOpened;HistoryReplayed;AuthorityMoved;GrantKeyDelegated;MarkersGated
+type RecoveryExecutionStep string
+
+// Authority restore steps, in order.
+const (
+	// StepConsumed: the request is consumed in every readable restored log.
+	StepConsumed RecoveryExecutionStep = "Consumed"
+	// StepCertified: the new generation's issuer certification is verified
+	// and recorded in every log.
+	StepCertified RecoveryExecutionStep = "Certified"
+	// StepIncarnationsOpened: every restored log has its new incarnation
+	// and every other log its generation advance.
+	StepIncarnationsOpened RecoveryExecutionStep = "IncarnationsOpened"
+	// StepHistoryReplayed: every revoked enrolment the restored logs name
+	// is retired.
+	StepHistoryReplayed RecoveryExecutionStep = "HistoryReplayed"
+	// StepAuthorityMoved: the Lease, the floor records and the initialised
+	// markers are at the new generation.
+	StepAuthorityMoved RecoveryExecutionStep = "AuthorityMoved"
+	// StepGrantKeyDelegated: the grant key is at the new generation; the
+	// restored Providers are no longer held by the ceremony.
+	StepGrantKeyDelegated RecoveryExecutionStep = "GrantKeyDelegated"
+	// StepMarkersGated: operation markers older than the ceremony may no
+	// longer be retired as unknown.
+	StepMarkersGated RecoveryExecutionStep = "MarkersGated"
+)
+
+// RecoveryExecutionStatus is where the manager stands in carrying out an
+// approved authority restore. It is derived from the authority log and the
+// authority objects on every evaluation, never trusted.
+type RecoveryExecutionStatus struct {
+	// Step is the last step completed.
+	// +optional
+	Step RecoveryExecutionStep `json:"step,omitempty"`
+	// Message describes the step in progress or what it waits for.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// RecoveryHostStep is where one host stands after an authority restore.
+// +kubebuilder:validation:Enum=pending;attested;activated;failed;excluded
+type RecoveryHostStep string
+
+// Host steps after an authority restore.
+const (
+	// HostStepPending: the host has not been attested at the new
+	// generation yet.
+	HostStepPending RecoveryHostStep = "pending"
+	// HostStepAttested: the host attested at the new generation.
+	HostStepAttested RecoveryHostStep = "attested"
+	// HostStepActivated: the host activated an epoch of the new
+	// generation.
+	HostStepActivated RecoveryHostStep = "activated"
+	// HostStepFailed: the host's attestation failed (it is retried).
+	HostStepFailed RecoveryHostStep = "failed"
+	// HostStepExcluded: the request excludes the host; it completes
+	// whenever it next answers.
+	HostStepExcluded RecoveryHostStep = "excluded"
+)
+
+// RecoveryHostStatus is one host's progress after an authority restore.
+type RecoveryHostStatus struct {
+	// ProviderUID is the uid of the host's Provider.
+	// +kubebuilder:validation:MaxLength=128
+	ProviderUID string `json:"providerUID"`
+	// Namespace and Name locate the Host.
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace"`
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// Step is where the host stands.
+	Step RecoveryHostStep `json:"step"`
+	// Reason explains the step.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Reason string `json:"reason,omitempty"`
 }
 
 // FencingRecoveryRequestStatus is the manager's evaluation of a request.
@@ -396,12 +532,29 @@ type FencingRecoveryRequestStatus struct {
 	// proposes, and whether the ceremony principal certified its issuer.
 	// +optional
 	Generation *RecoveryGenerationStatus `json:"generation,omitempty"`
+	// Execution is where the manager stands in carrying out an approved
+	// authority restore.
+	// +optional
+	Execution *RecoveryExecutionStatus `json:"execution,omitempty"`
+	// Hosts are the hosts of every fencing Provider and their progress
+	// towards the new authority generation (at most MaxRecoveryStatusHosts;
+	// HostsOmitted counts the rest).
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=4096
+	// +optional
+	Hosts []RecoveryHostStatus `json:"hosts,omitempty"`
+	// HostsOmitted counts the hosts Hosts does not list.
+	// +optional
+	HostsOmitted int32 `json:"hostsOmitted,omitempty"`
 	// Conditions are the request's conditions.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
+
+// MaxRecoveryStatusHosts bounds the hosts a request's status lists.
+const MaxRecoveryStatusHosts = 4096
 
 // FencingRecoveryRequest asks for a fencing recovery action (development
 // builds only). Its spec is immutable and sealed to its creator.

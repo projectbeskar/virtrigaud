@@ -116,8 +116,17 @@ func LoadSecretBackend(dir string, now time.Time) (*SecretBackend, error) {
 	b := &SecretBackend{anchor: anchor, issuers: map[uint64]issuer{}}
 	roots := x509.NewCertPool()
 	roots.AddCert(anchor)
-	for _, g := range gens {
-		iss, name, err := loadIssuer(dir, g, roots, now)
+	for i, g := range gens {
+		// Only the current (highest) generation must be valid now: an
+		// earlier generation's issuer may have expired while its history
+		// stays valid, and a sidecar must still start (and reload) a year
+		// after the install. An earlier issuer is checked at its own
+		// notBefore (signed by the anchor, the issuer profile, the name).
+		at := now
+		if i < len(gens)-1 {
+			at = time.Time{}
+		}
+		iss, name, err := loadIssuer(dir, g, roots, anchor, at)
 		if err != nil {
 			return nil, fmt.Errorf("%w: generation %d: %w", errBackend, g, err)
 		}
@@ -181,8 +190,10 @@ func listGenerations(dir string) ([]uint64, error) {
 	return gens, nil
 }
 
-// loadIssuer reads and checks generation g's issuer.
-func loadIssuer(dir string, g uint64, roots *x509.CertPool, now time.Time) (issuer, grantverify.AuthorityName, error) {
+// loadIssuer reads and checks generation g's issuer, verifying its chain at
+// now (the zero time: at the first instant both the issuer and the anchor
+// were valid).
+func loadIssuer(dir string, g uint64, roots *x509.CertPool, anchor *x509.Certificate, now time.Time) (issuer, grantverify.AuthorityName, error) {
 	cert, err := readCert(filepath.Join(dir, IssuerCertFile(g)))
 	if err != nil {
 		return issuer{}, grantverify.AuthorityName{}, err
@@ -190,6 +201,12 @@ func loadIssuer(dir string, g uint64, roots *x509.CertPool, now time.Time) (issu
 	if !cert.IsCA || !cert.BasicConstraintsValid || cert.MaxPathLen != 0 || !cert.MaxPathLenZero ||
 		cert.KeyUsage&x509.KeyUsageCertSign == 0 || !isP256(cert.PublicKey) {
 		return issuer{}, grantverify.AuthorityName{}, errors.New("the issuer is not a path length 0 CA with an ECDSA P-256 key")
+	}
+	if now.IsZero() {
+		now = cert.NotBefore
+		if anchor.NotBefore.After(now) {
+			now = anchor.NotBefore
+		}
 	}
 	if !mutationOff(guardIssuerUnderAnchor) {
 		if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now,

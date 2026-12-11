@@ -76,7 +76,7 @@ func TestSigner_SignsAuthorityRecords(t *testing.T) {
 // named generation (guard custody-record-input-shape).
 func TestServer_RecordRoleRefusesOtherInputs(t *testing.T) {
 	f := newFixture(t, 1, 2)
-	path := serve(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now})
+	path := serveDeclared(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now}, 2)
 	c := NewClient(path)
 	ctx := context.Background()
 	other := bytes.Repeat([]byte{9}, 16)
@@ -98,7 +98,7 @@ func TestServer_RecordRoleRefusesOtherInputs(t *testing.T) {
 	// record of its own generation (guard custody-record-current-generation).
 	_, err = c.SignAuthorityRecord(ctx, 1, recordInput(t, f.installID, 1))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "(403)")
+	assert.Contains(t, err.Error(), "(409)")
 }
 
 // iss1Raw is generation 1's issuer certificate, DER.

@@ -22,15 +22,20 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/kubernetes"
+	coordinationv1client "k8s.io/client-go/kubernetes/typed/coordination/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -80,7 +85,11 @@ func timeoutConfig(restConfig *rest.Config) *rest.Config {
 // newFencingLock builds the fencing election lock on the manager's Lease in
 // namespace, at the install's authority generation, with a client whose
 // requests time out within the renew deadline (as client-go's own lock).
-func newFencingLock(restConfig *rest.Config, namespace string, generation uint64) (*fencing.LeaseLock, error) {
+//
+// holdAll creates the Lease without a generation: a manager that holds every
+// fencing Provider because it could not tell the install's generation leaves
+// the next start unable to tell either, so the hold survives a restart.
+func newFencingLock(restConfig *rest.Config, namespace string, generation uint64, holdAll bool) (*fencing.LeaseLock, error) {
 	cfg := rest.CopyConfig(restConfig)
 	cfg.Timeout = fencing.RenewDeadline / 2
 	cs, err := kubernetes.NewForConfig(rest.AddUserAgent(cfg, "leader-election"))
@@ -93,7 +102,8 @@ func newFencingLock(restConfig *rest.Config, namespace string, generation uint64
 	}
 	return fencing.NewLeaseLock(fencing.LeaseLockConfig{
 		Client: cs.CoordinationV1(), Namespace: namespace, Name: fencing.LeaderElectionID,
-		Identity: host + "_" + string(uuid.NewUUID()), Generation: generation, LeaseDuration: fencing.LeaseDuration,
+		Identity: host + "_" + string(uuid.NewUUID()), Generation: generation, OmitGeneration: holdAll,
+		LeaseDuration: fencing.LeaseDuration,
 	})
 }
 
@@ -208,12 +218,205 @@ func fencingRevocationsOf(a *fencing.Authority) controller.FencingRevocations {
 	return a
 }
 
+// restoreHooks are what the host controllers contribute to the restore
+// executor, bound once they exist (they are built after the recovery
+// request reconciler). Without host enrolment there is no enrolment to
+// retire and no acknowledged counter.
+type restoreHooks struct {
+	mu       sync.Mutex
+	retire   func(ctx context.Context, p fencing.ProviderRef, ids []string) error
+	evidence fencing.HostEvidence
+}
+
+// bind sets the host enrolment controller's retirement and the host
+// ledger's evidence (either may be nil).
+func (h *restoreHooks) bind(retire func(ctx context.Context, p fencing.ProviderRef, ids []string) error, evidence fencing.HostEvidence) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.retire, h.evidence = retire, evidence
+}
+
+// RetireEnrolments retires ids on p's Hosts through the host enrolment
+// controller (nothing to retire without one).
+func (h *restoreHooks) RetireEnrolments(ctx context.Context, p fencing.ProviderRef, ids []string) error {
+	h.mu.Lock()
+	f := h.retire
+	h.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	return f(ctx, p, ids)
+}
+
+// HighestAckedCounter implements fencing.HostEvidence through the host
+// ledger (0 without one).
+func (h *restoreHooks) HighestAckedCounter(ctx context.Context, providerUID string) (uint64, error) {
+	h.mu.Lock()
+	e := h.evidence
+	h.mu.Unlock()
+	if e == nil {
+		return 0, nil
+	}
+	return e.HighestAckedCounter(ctx, providerUID)
+}
+
+// generationSigner is a signer that can run at an older generation than the
+// highest its custody holds (the custody signer).
+type generationSigner interface {
+	UseGeneration(ctx context.Context, g uint64) error
+}
+
+// leaseGeneration reads the install's authority generation from the fencing
+// Lease in namespace (ok false when there is no Lease or no generation on
+// it).
+func leaseGeneration(ctx context.Context, restConfig *rest.Config, namespace string) (uint64, bool, error) {
+	cs, err := kubernetes.NewForConfig(timeoutConfig(restConfig))
+	if err != nil {
+		return 0, false, fmt.Errorf("build the Lease client: %w", err)
+	}
+	return leaseGenerationFrom(ctx, cs.CoordinationV1(), namespace)
+}
+
+// leaseGenerationFrom reads the install's authority generation from the
+// fencing Lease through leases; ok false when there is no Lease or no
+// generation on it.
+func leaseGenerationFrom(ctx context.Context, leases coordinationv1client.LeasesGetter, namespace string) (uint64, bool, error) {
+	lease, err := leases.Leases(namespace).Get(ctx, fencing.LeaderElectionID, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read the fencing Lease: %w", err)
+	}
+	raw, ok := lease.Annotations[fencing.GenerationAnnotation]
+	if !ok {
+		return 0, false, nil
+	}
+	g, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("the fencing Lease's generation %q is not a number", raw)
+	}
+	return g, true, nil
+}
+
+// heldGenerationsSource is a signer whose custody lists the generations it
+// holds (the custody signer).
+type heldGenerationsSource interface {
+	HeldGenerations(ctx context.Context) ([]uint64, error)
+}
+
+// Retries of the start-time Lease read.
+const (
+	// leaseReadAttempts bounds them.
+	leaseReadAttempts = 6
+	// leaseReadBackoff is the first wait; it doubles.
+	leaseReadBackoff = time.Second
+)
+
+// startGeneration decides the generation the manager starts at, failing
+// closed. It reads the install's generation from the fencing Lease (retried
+// with back-off; a read that keeps failing is an error, and the manager
+// exits). With a generation there, the signer runs at it (a restore ceremony
+// may be in progress: nothing may be signed under the new generation before
+// its records are written); a signer that cannot, or a custody without it,
+// is an error. Without one (no Lease yet, or none on it), a custody that
+// holds one generation is used; one that holds several is ambiguous: the
+// signer runs at the lowest and hold reports that every fencing Provider
+// must be held, never the highest picked.
+func startGeneration(ctx context.Context, restConfig *rest.Config, namespace string, signer any,
+	current uint64) (uint64, bool, error) {
+	read := func() (uint64, bool, error) { return leaseGeneration(ctx, restConfig, namespace) }
+	return decideStartGeneration(ctx, read, signer, current, leaseReadBackoff)
+}
+
+// decideStartGeneration is startGeneration with the Lease read read and the
+// first back-off wait.
+func decideStartGeneration(ctx context.Context, read func() (uint64, bool, error), signer any, current uint64,
+	wait time.Duration) (uint64, bool, error) {
+	var g uint64
+	var ok bool
+	var err error
+	for attempt := 0; attempt < leaseReadAttempts; attempt++ {
+		if g, ok, err = read(); err == nil {
+			break
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return 0, false, ctx.Err()
+		case <-t.C:
+		}
+		wait *= 2
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read the install's authority generation from the fencing Lease: %w", err)
+	}
+	gs, canMove := signer.(generationSigner)
+	if !ok {
+		hs, canList := signer.(heldGenerationsSource)
+		if !canList {
+			return current, false, nil
+		}
+		held, err := hs.HeldGenerations(ctx)
+		if err != nil {
+			return 0, false, fmt.Errorf("list the custody's generations: %w", err)
+		}
+		if len(held) <= 1 {
+			return current, false, nil
+		}
+		lowest := slices.Min(held)
+		if canMove && lowest != current {
+			if err := gs.UseGeneration(ctx, lowest); err != nil {
+				return 0, false, fmt.Errorf("run the custody signer at generation %d: %w", lowest, err)
+			}
+		}
+		setupLog.Info("WARNING: the fencing Lease names no authority generation and the custody holds several; every "+
+			"fencing Provider is held", "held", held)
+		return lowest, true, nil
+	}
+	if g == current {
+		return current, false, nil
+	}
+	if !canMove {
+		return 0, false, fmt.Errorf("the fencing Lease names authority generation %d, the signer runs at %d and cannot move", g, current)
+	}
+	if err := gs.UseGeneration(ctx, g); err != nil {
+		return 0, false, fmt.Errorf("run the custody signer at the install's authority generation %d: %w", g, err)
+	}
+	setupLog.Info("The custody signer runs at the install's authority generation (a restore ceremony may be in progress)",
+		"generation", g, "highestHeld", current)
+	return g, false, nil
+}
+
+// newRestoreExecutor builds the authority restore executor when the custody
+// can move to a new generation and an authority log is configured; nil
+// otherwise (approved restore requests then stay Approved).
+func newRestoreExecutor(authority *fencing.Authority, log *fencing.ObjectLog, signer any, installID []byte,
+	hooks *restoreHooks) *fencing.RestoreExecutor {
+	custody, ok := signer.(fencing.RestoreCustody)
+	anchors, okA := signer.(anchorSource)
+	td, okT := signer.(trustDomainSource)
+	if !ok || !okA || !okT || log == nil || anchors.Anchor() == nil {
+		setupLog.Info("Approved authority restore requests are not carried out: the executor needs the custody signer and an " +
+			"external authority log")
+		return nil
+	}
+	return &fencing.RestoreExecutor{
+		Authority: authority, Surveyor: log, Custody: custody,
+		Issuers:          fencing.IssuerVerifier{Anchors: []*x509.Certificate{anchors.Anchor()}, TrustDomain: td.TrustDomain(), InstallID: installID},
+		HostEvidence:     hooks,
+		RetireEnrolments: hooks.RetireEnrolments,
+	}
+}
+
 // setupRecoveryRequests registers the fencing recovery request reconciler
 // (development builds with the fencing authority) when the recovery request
-// CRDs are served. Without them it logs and registers nothing: no request
-// can exist, so none is acted on.
+// CRDs are served, with the restore executor when there is one. Without
+// the CRDs it logs and registers nothing: no request can exist, so none is
+// acted on.
 func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte,
-	maxPending int) error {
+	maxPending int, executor *fencing.RestoreExecutor) error {
 	gk := schema.GroupKind{Group: infrav1alpha1.GroupVersion.Group, Kind: "FencingRecoveryRequest"}
 	if _, err := mgr.GetRESTMapper().RESTMapping(gk, infrav1alpha1.GroupVersion.Version); err != nil {
 		if meta.IsNoMatchError(err) {
@@ -234,6 +437,7 @@ func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority 
 		InstallID: installID,
 		Profile:   fencing.RecoveryProfileStandard,
 		Recorder:  mgr.GetEventRecorderFor("fencing-recovery-controller"),
+		Restore:   executor,
 
 		MaxPendingPerNamespace: maxPending,
 	}).SetupWithManager(mgr)

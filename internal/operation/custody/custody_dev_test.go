@@ -294,7 +294,7 @@ func TestSecretBackend_Refusals(t *testing.T) {
 // it.
 func TestServer_CertifySetsValidity(t *testing.T) {
 	f := newFixture(t, 1, 2)
-	path := serve(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now})
+	path := serveDeclared(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now}, 2)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	resp, err := NewClient(path).CertifyGrantKey(context.Background(), 2, pkixOf(t, key))
@@ -315,7 +315,7 @@ func TestServer_CertifySetsValidity(t *testing.T) {
 // does not know, such as notAfter, is refused.
 func TestServer_RefusesAValidityField(t *testing.T) {
 	f := newFixture(t, 1)
-	path := serve(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now})
+	path := serveDeclared(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now}, 1)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	body, err := json.Marshal(map[string]any{"generation": 1, "publicKey": pkixOf(t, key),
@@ -331,7 +331,7 @@ func TestServer_RefusesAValidityField(t *testing.T) {
 
 func TestServer_Refusals(t *testing.T) {
 	f := newFixture(t, 1)
-	path := serve(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now})
+	path := serveDeclared(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now}, 1)
 	c := NewClient(path)
 	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
@@ -340,7 +340,7 @@ func TestServer_Refusals(t *testing.T) {
 	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	_, err = c.CertifyGrantKey(context.Background(), 2, pkixOf(t, p256))
-	assert.ErrorContains(t, err, "404")
+	assert.ErrorContains(t, err, "409")
 	_, err = c.CertifyGrantKey(context.Background(), 1, []byte("not a key"))
 	assert.ErrorContains(t, err, "400")
 	_, err = c.Chain(context.Background(), 7)
@@ -361,7 +361,7 @@ func TestServer_IssuerMustCoverTheLeaf(t *testing.T) {
 
 func TestServer_RateLimit(t *testing.T) {
 	f := newFixture(t, 1)
-	path := serve(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now})
+	path := serveDeclared(t, ServerConfig{Backend: f.backend(t), Now: f.clock.now}, 1)
 	c := NewClient(path)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -400,7 +400,7 @@ func TestServer_LogCarriesNoKeyMaterial(t *testing.T) {
 		lines = append(lines, prefix+" "+args)
 		mu.Unlock()
 	}, funcr.Options{})
-	path := serve(t, ServerConfig{Backend: f.backend(t), Logger: log, Now: f.clock.now})
+	path := serveDeclared(t, ServerConfig{Backend: f.backend(t), Logger: log, Now: f.clock.now}, 1)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	pub := pkixOf(t, key)

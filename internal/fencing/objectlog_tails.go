@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Keys sort by incarnation, so a record written into an older incarnation
@@ -32,17 +33,62 @@ import (
 // incarnation anomaly: the log jams. A revocation found there is still
 // effective: the jam carries its enrolment ids, which the authority treats as
 // revoked.
+//
+// A later restore record may acknowledge such a range (and the objects a
+// jammed log holds after its last valid record): it names the range, and the
+// revocations found in it, as an acknowledged tail. A read then skips the
+// keys of an acknowledged range instead of jamming on them; anything outside
+// the range still jams, so a writer that keeps writing into the old
+// incarnation after the ceremony is caught again.
 
 // errOldIncarnationTail is the reason of a jam on a record after an old head.
 const errOldIncarnationTail = "a record in an older incarnation after the head a newer incarnation chained to"
 
+// tailAcks are acknowledged tails, from restore records or from a survey.
+type tailAcks []AcknowledgedTail
+
+// covers reports whether any of a covers pos.
+func (a tailAcks) covers(pos LogPosition) bool {
+	for _, t := range a {
+		if t.Covers(pos) {
+			return true
+		}
+	}
+	return false
+}
+
+// acksOf is the acknowledged tails of r when it is a restore record.
+func acksOf(r LogRecord) tailAcks {
+	if r.Kind == LogRecordCeremony && r.Restore != nil {
+		return r.Restore.AcknowledgedTails
+	}
+	return nil
+}
+
+// restoreBoundary is what a restore record at an incarnation's start names.
+type restoreBoundary struct {
+	// head is the old head it chained to (zero: the incarnation began
+	// with a genesis, or its first record expired).
+	head LogPosition
+	// acks are the tails it acknowledges.
+	acks tailAcks
+}
+
 // checkTails checks every incarnation boundary of a full listing: the
 // record before each restore record (sequence 1 of a later incarnation)
-// must be the old head it names.
-func (l *ObjectLog) checkTails(ctx context.Context, providerUID string, keys []keyVersions) error {
+// must be the old head it names, unless the keys between are acknowledged by
+// a restore record in the listing or by extra. It returns every
+// acknowledgement it found, with extra.
+func (l *ObjectLog) checkTails(ctx context.Context, providerUID string, keys []keyVersions, extra tailAcks) (tailAcks, error) {
+	acks := slices.Clone(extra)
 	if mutationOff(guardLogOldIncarnationTail) {
-		return nil
+		return acks, nil
 	}
+	type boundary struct {
+		at  int
+		old LogPosition
+	}
+	var bounds []boundary
 	for i := 1; i < len(keys); i++ {
 		kv := keys[i]
 		if kv.pos.Seq != 1 || keys[i-1].pos.Incarnation >= kv.pos.Incarnation {
@@ -50,32 +96,36 @@ func (l *ObjectLog) checkTails(ctx context.Context, providerUID string, keys []k
 		}
 		o, err := l.openVersion(ctx, providerUID, kv)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if o.rec.Kind != LogRecordCeremony || o.rec.Restore == nil {
 			continue // a genesis after older records is refused elsewhere
 		}
-		l.rememberRestore(providerUID, kv.pos.Incarnation, o.rec.Restore.OldHead)
-		old := o.rec.Restore.OldHead
+		l.rememberRestore(providerUID, kv.pos.Incarnation, restoreBoundary{head: o.rec.Restore.OldHead,
+			acks: cloneTails(o.rec.Restore.AcknowledgedTails)})
+		acks = append(acks, o.rec.Restore.AcknowledgedTails...)
+		bounds = append(bounds, boundary{at: i, old: o.rec.Restore.OldHead})
+	}
+	for _, b := range bounds {
 		var tail []keyVersions
-		for j := 0; j < i; j++ {
-			if p := keys[j].pos; p.Incarnation == old.Incarnation && p.Seq > old.Seq {
+		for j := 0; j < b.at; j++ {
+			if p := keys[j].pos; p.Incarnation == b.old.Incarnation && p.Seq > b.old.Seq && !acks.covers(p) {
 				tail = append(tail, keys[j])
 			}
 		}
 		if len(tail) > 0 {
-			return l.tailJam(ctx, providerUID, tail)
+			return nil, l.tailJam(ctx, providerUID, tail)
 		}
 	}
-	return nil
+	return acks, nil
 }
 
 // checkNewestBoundary checks the boundary of the newest incarnation in out
 // (a read from the newest checkpoint on) when its restore record is not in
 // out: it reads the restore record (once per Provider and incarnation) and
 // lists the old incarnation after the old head it names; any object there
-// jams the log.
-func (l *ObjectLog) checkNewestBoundary(ctx context.Context, providerUID, pp string, out []openedAt) error {
+// that neither the restore record nor extra acknowledges jams the log.
+func (l *ObjectLog) checkNewestBoundary(ctx context.Context, providerUID, pp string, out []openedAt, extra tailAcks) error {
 	if len(out) == 0 || mutationOff(guardLogOldIncarnationTail) {
 		return nil
 	}
@@ -88,10 +138,11 @@ func (l *ObjectLog) checkNewestBoundary(ctx context.Context, providerUID, pp str
 			return nil
 		}
 	}
-	old, ok, err := l.restoreHead(ctx, providerUID, g)
+	b, ok, err := l.restoreHead(ctx, providerUID, g)
 	if err != nil || !ok {
 		return err
 	}
+	old := b.head
 	prefix := fmt.Sprintf("%s%s%0*d/", pp, recordIncPrefix, recordNumWidth, old.Incarnation)
 	listing, err := l.cfg.Store.ListVersions(ctx, prefix, recordKey(l.cfg.Prefix, l.installHex, providerUID, old))
 	if err != nil {
@@ -104,49 +155,55 @@ func (l *ObjectLog) checkNewestBoundary(ctx context.Context, providerUID, pp str
 	if err != nil {
 		return err
 	}
+	acks := append(slices.Clone(extra), b.acks...)
+	keys = slices.DeleteFunc(keys, func(kv keyVersions) bool { return acks.covers(kv.pos) })
+	if len(keys) == 0 {
+		return nil
+	}
 	return l.tailJam(ctx, providerUID, keys)
 }
 
-// restoreHead returns the old head the restore record of incarnation g
-// names. ok is false when g begins with a genesis, and when its first
-// record has expired (a record before the newest checkpoint may: the
-// boundary is then checked only by full listings). The answer is kept.
-func (l *ObjectLog) restoreHead(ctx context.Context, providerUID string, g uint64) (LogPosition, bool, error) {
+// restoreHead returns what the restore record of incarnation g names. ok is
+// false when g begins with a genesis, and when its first record has expired
+// (a record before the newest checkpoint may: the boundary is then checked
+// only by full listings). The answer is kept.
+func (l *ObjectLog) restoreHead(ctx context.Context, providerUID string, g uint64) (restoreBoundary, bool, error) {
 	l.mu.Lock()
-	head, ok := l.restoreHeads[providerUID][g]
+	b, ok := l.restoreHeads[providerUID][g]
 	l.mu.Unlock()
 	if ok {
-		return head, !head.IsZero(), nil
+		return b, !b.head.IsZero(), nil
 	}
 	pos := LogPosition{Incarnation: g, Seq: 1}
 	blob, _, err := l.cfg.Store.Get(ctx, recordKey(l.cfg.Prefix, l.installHex, providerUID, pos), "")
 	if errors.Is(err, ErrLogObjectAbsent) {
-		l.rememberRestore(providerUID, g, LogPosition{})
-		return LogPosition{}, false, nil
+		l.rememberRestore(providerUID, g, restoreBoundary{})
+		return restoreBoundary{}, false, nil
 	}
 	if err != nil {
-		return LogPosition{}, false, err
+		return restoreBoundary{}, false, err
 	}
 	o, err := openRecord(blob, l.cfg.Anchors, l.cfg.TrustDomain, l.cfg.InstallID)
 	if err != nil || o.rec.Position != pos || o.rec.ProviderUID != providerUID {
-		return LogPosition{}, false, &LogJamError{Position: pos, Reason: "the first record of the newest incarnation does not verify"}
+		return restoreBoundary{}, false, &LogJamError{Position: pos, Reason: "the first record of the newest incarnation does not verify"}
 	}
 	if o.rec.Kind != LogRecordCeremony || o.rec.Restore == nil {
-		l.rememberRestore(providerUID, g, LogPosition{})
-		return LogPosition{}, false, nil
+		l.rememberRestore(providerUID, g, restoreBoundary{})
+		return restoreBoundary{}, false, nil
 	}
-	l.rememberRestore(providerUID, g, o.rec.Restore.OldHead)
-	return o.rec.Restore.OldHead, true, nil
+	b = restoreBoundary{head: o.rec.Restore.OldHead, acks: cloneTails(o.rec.Restore.AcknowledgedTails)}
+	l.rememberRestore(providerUID, g, b)
+	return b, true, nil
 }
 
-// rememberRestore keeps the old head incarnation g's restore record names.
-func (l *ObjectLog) rememberRestore(providerUID string, g uint64, head LogPosition) {
+// rememberRestore keeps what incarnation g's restore record names.
+func (l *ObjectLog) rememberRestore(providerUID string, g uint64, b restoreBoundary) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.restoreHeads[providerUID] == nil {
-		l.restoreHeads[providerUID] = map[uint64]LogPosition{}
+		l.restoreHeads[providerUID] = map[uint64]restoreBoundary{}
 	}
-	l.restoreHeads[providerUID][g] = head
+	l.restoreHeads[providerUID][g] = b
 }
 
 // tailJam is the jam on records found after an old head: it carries the

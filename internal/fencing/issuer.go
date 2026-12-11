@@ -66,6 +66,12 @@ const (
 	// IssuerSpecDigestAnnotation names, on an issuer ConfigMap, that
 	// request's spec digest.
 	IssuerSpecDigestAnnotation = "fencing.virtrigaud.io/spec-digest"
+	// IssuerConfigMapLabel marks an issuer ConfigMap (value
+	// IssuerConfigMapLabelValue, required on create by the admission
+	// policy), so the manager lists them by label as well as by name.
+	IssuerConfigMapLabel = "fencing.virtrigaud.io/issuer"
+	// IssuerConfigMapLabelValue is IssuerConfigMapLabel's value.
+	IssuerConfigMapLabelValue = "true"
 	// DefaultCeremonyGroup is the default group whose members may create
 	// issuer certificate ConfigMaps.
 	DefaultCeremonyGroup = "virtrigaud-ceremony"
@@ -102,6 +108,9 @@ type IssuerCertificate struct {
 	// certificate was verified on its own).
 	RequestUID string
 	SpecDigest string
+	// Created is when the issuer ConfigMap was created (zero when the
+	// certificate was verified on its own).
+	Created time.Time
 }
 
 // CertDigest is the SHA-256 digest (hex) of a certificate's DER encoding.
@@ -137,6 +146,24 @@ func VerifyIssuerCertificate(cert *x509.Certificate, anchors []*x509.Certificate
 // roles existed (an install's first generations, in the custody Secret).
 func VerifyIssuerChain(cert *x509.Certificate, anchors []*x509.Certificate, trustDomain string, installID []byte,
 	g uint64, now time.Time) (IssuerCertificate, error) {
+	ic, err := VerifyIssuerProfile(cert, anchors, trustDomain, installID, g)
+	if err != nil {
+		return IssuerCertificate{}, err
+	}
+	if (now.Before(cert.NotBefore) || now.After(cert.NotAfter)) && !mutationOff(guardIssuerCertValidity) {
+		return IssuerCertificate{}, fmt.Errorf("%w: not valid now", errIssuerCert)
+	}
+	return ic, nil
+}
+
+// VerifyIssuerProfile is VerifyIssuerChain without the validity period: the
+// anchor signature, the issuer profile, the name and the generation. It is
+// for an issuer of an earlier generation, whose certificate may have
+// expired while its generation's history stays valid (a certification of a
+// new generation must not fail because the install's first issuer expired a
+// year after the install).
+func VerifyIssuerProfile(cert *x509.Certificate, anchors []*x509.Certificate, trustDomain string, installID []byte,
+	g uint64) (IssuerCertificate, error) {
 	if cert == nil {
 		return IssuerCertificate{}, fmt.Errorf("%w: no certificate", errIssuerCert)
 	}
@@ -163,9 +190,6 @@ func VerifyIssuerChain(cert *x509.Certificate, anchors []*x509.Certificate, trus
 		name.TrustDomain != trustDomain) && !mutationOff(guardIssuerCertSAN) {
 		return IssuerCertificate{}, fmt.Errorf("%w: it does not name generation %d of this install's authority", errIssuerCert, g)
 	}
-	if (now.Before(cert.NotBefore) || now.After(cert.NotAfter)) && !mutationOff(guardIssuerCertValidity) {
-		return IssuerCertificate{}, fmt.Errorf("%w: not valid now", errIssuerCert)
-	}
 	return IssuerCertificate{Generation: g, Cert: cert, Digest: CertDigest(cert)}, nil
 }
 
@@ -191,7 +215,8 @@ func ParseIssuerCertPEM(data []byte) (*x509.Certificate, error) {
 func IssuerConfigMap(namespace string, g uint64, certPEM []byte, requestUID, specDigest string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: IssuerConfigMapName(g), Namespace: namespace,
-			Labels:      map[string]string{"app.kubernetes.io/component": "fencing-authority"},
+			Labels: map[string]string{"app.kubernetes.io/component": "fencing-authority",
+				IssuerConfigMapLabel: IssuerConfigMapLabelValue},
 			Annotations: map[string]string{IssuerRequestUIDAnnotation: requestUID, IssuerSpecDigestAnnotation: specDigest}},
 		Data: map[string]string{IssuerConfigMapKey: string(certPEM)},
 	}
@@ -230,20 +255,41 @@ func (v IssuerVerifier) ReadIssuerCertificate(ctx context.Context, r client.Read
 	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: IssuerConfigMapName(g)}, cm); err != nil {
 		return IssuerCertificate{}, fmt.Errorf("read issuer ConfigMap %s: %w", IssuerConfigMapName(g), err)
 	}
+	return v.verifyConfigMap(cm, g, &now)
+}
+
+// VerifyIssuerConfigMap verifies cm as generation g's issuer ConfigMap as
+// ReadIssuerCertificate does, at now; with now nil the certificate's
+// validity period is not checked (an earlier generation's issuer may have
+// expired).
+func (v IssuerVerifier) VerifyIssuerConfigMap(cm *corev1.ConfigMap, g uint64, now *time.Time) (IssuerCertificate, error) {
+	return v.verifyConfigMap(cm, g, now)
+}
+
+// verifyConfigMap is VerifyIssuerConfigMap.
+func (v IssuerVerifier) verifyConfigMap(cm *corev1.ConfigMap, g uint64, now *time.Time) (IssuerCertificate, error) {
 	cert, err := issuerCertOf(cm)
 	if err != nil {
 		return IssuerCertificate{}, err
 	}
 	uid, spec := cm.Annotations[IssuerRequestUIDAnnotation], cm.Annotations[IssuerSpecDigestAnnotation]
-	if _, derr := decodeDigest("spec digest", spec); (uid == "" || len(uid) > maxRequestUIDLen || derr != nil) &&
+	if _, derr := decodeDigest("spec digest", spec); (!validRequestUIDAnnotation(uid) || derr != nil) &&
 		!mutationOff(guardIssuerConfigMapBinding) {
 		return IssuerCertificate{}, fmt.Errorf("%w: ConfigMap %s names no request uid and spec digest", errIssuerCert, cm.Name)
 	}
-	ic, err := VerifyIssuerCertificate(cert, v.Anchors, v.TrustDomain, v.InstallID, g, now)
+	var ic IssuerCertificate
+	if now != nil {
+		ic, err = VerifyIssuerCertificate(cert, v.Anchors, v.TrustDomain, v.InstallID, g, *now)
+	} else if ic, err = VerifyIssuerProfile(cert, v.Anchors, v.TrustDomain, v.InstallID, g); err == nil {
+		roles := grantverify.IssuerRoles(cert)
+		if !slices.Contains(roles, grantverify.IssuerRoleGrantIssuer) || !slices.Contains(roles, grantverify.IssuerRoleEAL) {
+			err = fmt.Errorf("%w: it lacks the grant-issuer or record role", errIssuerCert)
+		}
+	}
 	if err != nil {
 		return IssuerCertificate{}, err
 	}
-	ic.RequestUID, ic.SpecDigest = uid, spec
+	ic.RequestUID, ic.SpecDigest, ic.Created = uid, spec, cm.CreationTimestamp.Time
 	return ic, nil
 }
 
@@ -368,6 +414,58 @@ func CheckProposedGeneration(g uint64, res IssuerRecordResult) error {
 	if g > res.MaxCertified+GenerationMargin+1 && !mutationOff(guardProposedWithinMargin) {
 		return fmt.Errorf("%w: %d lies more than %d above the highest certified generation %d", ErrProposedGeneration, g,
 			GenerationMargin+1, res.MaxCertified)
+	}
+	return nil
+}
+
+// RecomputedProposal is what the ceremony principal's tool read itself, to
+// compute the proposed generation independently of the request's status
+// (which the seal does not cover).
+type RecomputedProposal struct {
+	// MaxCertified is the highest certified generation (issuer ConfigMaps
+	// that verify and the logs' certifications).
+	MaxCertified uint64
+	// Logged is the highest generation (or tail incarnation) any version
+	// of any covered log's objects names.
+	Logged uint64
+	// Taken is the highest generation an issuer ConfigMap name takes.
+	Taken uint64
+	// HiddenRecord reports a covered jammed log with a valid record hidden
+	// after its last valid record (its own survey).
+	HiddenRecord bool
+	// ManagerUnverified reports that the manager did not verify every
+	// restored head current (a head the tool cannot judge, since it does
+	// not read the floor records).
+	ManagerUnverified bool
+}
+
+// CheckRecomputedProposal refuses a proposed generation g below the one the
+// tool computes: one above the highest of MaxCertified, Logged and Taken,
+// plus the margin when its own survey found a hidden record, or when the
+// manager did not verify every head current. The manager's verdict can only
+// add the margin, never remove it. A higher g is not refused here: the
+// manager also counts what the tool cannot read (the Lease, host-proved
+// positions, acknowledged counters), and it accepts the certification only
+// for the generation it proposes itself.
+func CheckRecomputedProposal(g uint64, in RecomputedProposal) error {
+	known := max(in.MaxCertified, in.Taken)
+	if !mutationOff(guardToolCountsLogs) {
+		known = max(known, in.Logged)
+	}
+	margin := in.ManagerUnverified
+	if !mutationOff(guardToolOwnSurveyMargin) {
+		margin = margin || in.HiddenRecord
+	}
+	want := known + 1
+	if margin {
+		want = known + GenerationMargin + 1
+	}
+	if g < want {
+		why := "no margin: every restored head current"
+		if margin {
+			why = "with the margin: a restored head not verified current"
+		}
+		return fmt.Errorf("%w: the request proposes %d, the tool computes at least %d (%s)", ErrProposedGeneration, g, want, why)
 	}
 	return nil
 }

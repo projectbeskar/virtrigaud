@@ -109,6 +109,14 @@ func historyOf(recs []LogRecord) RecoveryHistory {
 			if r.Certified != nil {
 				h.Certified[r.Certified.Generation] = r.Certified.CertificateDigest
 			}
+		case LogRecordCeremony:
+			if rs := r.Restore; rs != nil {
+				h.Consumed[rs.Request.RequestUID] = true
+				h.ConsumedSpec[rs.Request.RequestUID] = rs.Request.SpecDigest
+				if _, ok := h.Certified[r.Position.Incarnation]; !ok {
+					h.Certified[r.Position.Incarnation] = rs.IssuerCertDigest
+				}
+			}
 		case LogRecordRequestConsumed:
 			if r.Consumed != nil {
 				h.Consumed[r.Consumed.RequestUID] = true
@@ -133,6 +141,12 @@ func historyOf(recs []LogRecord) RecoveryHistory {
 func (a *Authority) RecoveryHistory(ctx context.Context, providerUID string) (RecoveryHistory, error) {
 	mu := a.lockProvider(providerUID)
 	defer mu.Unlock()
+	return a.recoveryHistoryLocked(ctx, providerUID)
+}
+
+// recoveryHistoryLocked is RecoveryHistory for a caller that holds
+// providerUID's evaluation lock.
+func (a *Authority) recoveryHistoryLocked(ctx context.Context, providerUID string) (RecoveryHistory, error) {
 	view, err := a.readHistory(ctx, providerUID)
 	if err != nil {
 		return RecoveryHistory{}, err
@@ -182,10 +196,18 @@ func (a *Authority) readHistory(ctx context.Context, providerUID string) (view, 
 // (held) still gets the record after the head: the floor record is then left
 // to the restore ceremony.
 func (a *Authority) ConsumeRequest(ctx context.Context, providerUID string, c ConsumedRequest) (LogRecord, error) {
+	mu := a.lockProvider(providerUID)
+	defer mu.Unlock()
+	return a.consumeRequestLocked(ctx, providerUID, c)
+}
+
+// consumeRequestLocked is ConsumeRequest for a caller that holds
+// providerUID's evaluation lock.
+func (a *Authority) consumeRequestLocked(ctx context.Context, providerUID string, c ConsumedRequest) (LogRecord, error) {
 	if err := checkConsumed(c); err != nil {
 		return LogRecord{}, fmt.Errorf("consume recovery request: %w", err)
 	}
-	return a.appendHistory(ctx, providerUID, func(h RecoveryHistory) (*LogRecord, error) {
+	return a.appendHistoryLocked(ctx, providerUID, func(h RecoveryHistory) (*LogRecord, error) {
 		if h.Consumed[c.RequestUID] && !mutationOff(guardConsumedOnce) {
 			return nil, fmt.Errorf("consume recovery request %s: %w", c.RequestUID, ErrRequestConsumed)
 		}
@@ -210,11 +232,20 @@ func (a *Authority) ConsumeRequest(ctx context.Context, providerUID string, c Co
 // fails closed as ConsumeRequest does and needs a current term.
 func (a *Authority) RecordRecoveryPolicy(ctx context.Context, providerUID string, observed RecoveryPolicy,
 	now time.Time) (RecoveryPolicy, error) {
+	mu := a.lockProvider(providerUID)
+	defer mu.Unlock()
+	return a.recordRecoveryPolicyLocked(ctx, providerUID, observed, now)
+}
+
+// recordRecoveryPolicyLocked is RecordRecoveryPolicy for a caller that holds
+// providerUID's evaluation lock.
+func (a *Authority) recordRecoveryPolicyLocked(ctx context.Context, providerUID string, observed RecoveryPolicy,
+	now time.Time) (RecoveryPolicy, error) {
 	if err := checkPolicy(observed); err != nil {
 		return RecoveryPolicy{}, fmt.Errorf("record recovery policy: %w", err)
 	}
 	var kept RecoveryPolicy
-	rec, err := a.appendHistory(ctx, providerUID, func(h RecoveryHistory) (*LogRecord, error) {
+	rec, err := a.appendHistoryLocked(ctx, providerUID, func(h RecoveryHistory) (*LogRecord, error) {
 		if h.Policy != nil && h.Policy.SameObjects(observed) && !mutationOff(guardPolicyContinuity) {
 			kept = *clonePolicy(h.Policy)
 			return nil, nil
@@ -250,13 +281,14 @@ func latest(ts ...time.Time) time.Time {
 	return out.UTC()
 }
 
-// appendHistory reads providerUID's recovery history (failing closed) and
-// appends the record build returns after the head, then raises the floor
-// record's applied position when the floor record was at that head. A nil
-// record appends nothing. A lost conditional create re-reads.
-func (a *Authority) appendHistory(ctx context.Context, providerUID string,
+// appendHistoryLocked reads providerUID's recovery history (failing closed)
+// and appends the record build returns after the head, then raises the floor
+// record's applied position when the floor record was at that head; the
+// caller holds providerUID's evaluation lock. A nil record appends nothing.
+// A lost conditional create re-reads.
+func (a *Authority) appendHistoryLocked(ctx context.Context, providerUID string,
 	build func(RecoveryHistory) (*LogRecord, error)) (LogRecord, error) {
-	return a.appendLogRecord(ctx, providerUID, true, func(_ view, h RecoveryHistory) (*LogRecord, *LogRecord, error) {
+	return a.appendLogRecordLocked(ctx, providerUID, true, func(_ view, h RecoveryHistory) (*LogRecord, *LogRecord, error) {
 		rec, err := build(h)
 		return rec, nil, err
 	})
@@ -267,17 +299,23 @@ func (a *Authority) appendHistory(ctx context.Context, providerUID string,
 // the log that makes the append unnecessary (returned as it is).
 type logBuild func(v view, h RecoveryHistory) (rec *LogRecord, existing *LogRecord, err error)
 
-// appendLogRecord is appendHistory with a build that sees the view and may
+// appendLogRecord is appendHistoryLocked, taking the evaluation lock, with a build that sees the view and may
 // name an existing record, and raiseApplied choosing whether the floor
 // record's applied position follows the append (false for a record whose
 // effect the caller applies first).
 func (a *Authority) appendLogRecord(ctx context.Context, providerUID string, raiseApplied bool, build logBuild) (LogRecord, error) {
+	mu := a.lockProvider(providerUID)
+	defer mu.Unlock()
+	return a.appendLogRecordLocked(ctx, providerUID, raiseApplied, build)
+}
+
+// appendLogRecordLocked is appendLogRecord for a caller that holds
+// providerUID's evaluation lock.
+func (a *Authority) appendLogRecordLocked(ctx context.Context, providerUID string, raiseApplied bool, build logBuild) (LogRecord, error) {
 	nonce, ok := a.cfg.Lock.Term()
 	if !ok {
 		return LogRecord{}, fmt.Errorf("%w: this manager holds no current term", ErrRecoveryHistoryUnavailable)
 	}
-	mu := a.lockProvider(providerUID)
-	defer mu.Unlock()
 	for attempt := 0; attempt < maxHistoryAttempts; attempt++ {
 		v, err := a.readHistory(ctx, providerUID)
 		if err != nil {
@@ -319,11 +357,20 @@ func (a *Authority) appendLogRecord(ctx context.Context, providerUID string, rai
 			return LogRecord{}, nil
 		}
 		rec.InstallID, rec.ProviderUID, rec.Position = a.installHex, providerUID, head.Position.Next()
-		rec.Generation, rec.TermNonce = a.generation, nonce
+		switch {
+		case rec.Generation == 0:
+			rec.Generation = a.gen()
+		case rec.Kind != LogRecordGenerationAdvance && rec.Kind != LogRecordCeremony:
+			// Only a generation advance or a restore record names its own
+			// generation; every other record is the authority's.
+			return LogRecord{}, fmt.Errorf("%w: a %s record names generation %d; only a generation advance or a restore "+
+				"record names its own", ErrRecoveryHistoryUnavailable, rec.Kind, rec.Generation)
+		}
+		rec.TermNonce = nonce
 		if _, ok := a.cfg.Lock.Term(); !ok {
 			return LogRecord{}, fmt.Errorf("%w: the term may have ended", ErrRecoveryHistoryUnavailable)
 		}
-		out, err := a.cfg.Log.Append(ctx, *rec)
+		out, err := a.logAppend(ctx, v.recs, *rec)
 		if errors.Is(err, ErrLogPositionTaken) {
 			continue
 		}

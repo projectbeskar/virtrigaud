@@ -100,6 +100,11 @@ type ServerConfig struct {
 	Logger logr.Logger
 	// Now is the sidecar's clock; nil means time.Now.
 	Now func() time.Time
+	// Reload, when set, loads the backend again (the Secret-minimum
+	// directory read anew, after the ceremony principal added a
+	// generation's issuer); the manager asks for it (PathReload). Nil: a
+	// reload is refused.
+	Reload func() (Backend, error)
 }
 
 // Server is the authority signer sidecar. It serves on a Unix socket only.
@@ -107,12 +112,21 @@ type Server struct {
 	cfg ServerConfig
 	now func() time.Time
 
+	// backendMu guards backend, which a reload replaces.
+	backendMu sync.RWMutex
+	backend   Backend
+
 	mu     sync.Mutex
 	tokens float64
 	last   time.Time
 	// recordTokens and recordLast are the record signatures' bucket.
 	recordTokens float64
 	recordLast   time.Time
+	// reloadTokens and reloadLast are the reloads' bucket.
+	reloadTokens float64
+	reloadLast   time.Time
+	// decl is what the manager declared.
+	decl declaration
 }
 
 // NewServer returns a sidecar server for cfg.
@@ -131,7 +145,60 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		now = time.Now
 	}
 	t := now()
-	return &Server{cfg: cfg, now: now, tokens: certifyBurst, last: t, recordTokens: recordBurst, recordLast: t}, nil
+	return &Server{cfg: cfg, now: now, backend: cfg.Backend, tokens: certifyBurst, last: t, recordTokens: recordBurst,
+		recordLast: t}, nil
+}
+
+// currentBackend is the backend in use.
+func (s *Server) currentBackend() Backend {
+	s.backendMu.RLock()
+	defer s.backendMu.RUnlock()
+	return s.backend
+}
+
+// reload loads the backend again and puts it in use when it names the same
+// anchor, trust domain and install and still holds every generation the
+// current one holds (a reload adds generations, never removes one).
+func (s *Server) reload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		refuse(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	if s.cfg.Reload == nil {
+		refuse(w, http.StatusNotFound, "this authority signer cannot reload its keys")
+		return
+	}
+	if !s.allowReload() {
+		refuse(w, http.StatusTooManyRequests, "rate limited")
+		return
+	}
+	next, err := s.cfg.Reload()
+	if err != nil {
+		s.cfg.Logger.Info("Reload refused: the keys do not load", "kind", "reload", "reason", err.Error())
+		refuse(w, http.StatusConflict, "the keys do not load")
+		return
+	}
+	s.backendMu.Lock()
+	defer s.backendMu.Unlock()
+	cur := s.backend
+	same := next.Anchor().Equal(cur.Anchor()) && next.TrustDomain() == cur.TrustDomain() &&
+		string(next.InstallID()) == string(cur.InstallID())
+	// Every generation held stays, with the very same issuer certificate:
+	// a reload adds generations, it never replaces one.
+	kept := true
+	for _, g := range cur.Generations() {
+		c, _, _ := cur.Issuer(g)
+		n, _, ok := next.Issuer(g)
+		kept = kept && ok && c != nil && n != nil && c.Equal(n)
+	}
+	if (!same || !kept) && !mutationOff(guardReloadSameAuthority) {
+		s.cfg.Logger.Info("Reload refused: the keys name another authority or lost a generation", "kind", "reload")
+		refuse(w, http.StatusConflict, "the reloaded keys name another authority or lack a generation the signer holds")
+		return
+	}
+	s.backend = next
+	s.cfg.Logger.Info("Keys reloaded", "kind", "reload", "generations", next.Generations())
+	reply(w, GenerationsResponse{TrustDomain: next.TrustDomain(), InstallID: next.InstallID(), Generations: next.Generations()})
 }
 
 // Handler returns the sidecar's HTTP handler.
@@ -141,6 +208,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(PathGenerations, s.generations)
 	mux.HandleFunc(PathChain, s.chain)
 	mux.HandleFunc(PathAuthorityRecords, s.signRecord)
+	mux.HandleFunc(PathReload, s.reload)
+	mux.HandleFunc(PathDeclare, s.declare)
 	return mux
 }
 
@@ -255,7 +324,16 @@ func (s *Server) certify(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "the public key is not an ECDSA P-256 key")
 		return
 	}
-	issuerCert, issuerKey, ok := s.cfg.Backend.Issuer(req.Generation)
+	if d := s.declared(); (!d.set || req.Generation != d.grants) && !mutationOff(guardCertifyDeclaredOnly) {
+		reason := "grant keys are certified only under the declared grant generation"
+		if !d.set {
+			reason = errNotDeclared
+		}
+		refuse(w, http.StatusConflict, reason)
+		return
+	}
+	backend := s.currentBackend()
+	issuerCert, issuerKey, ok := backend.Issuer(req.Generation)
 	if !ok {
 		refuse(w, http.StatusNotFound, "no certified issuer for that generation")
 		return
@@ -271,7 +349,7 @@ func (s *Server) certify(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusConflict, "the generation's issuer does not cover a new grant key's validity")
 		return
 	}
-	leafURI, err := grantverify.GrantLeafURI(s.cfg.Backend.TrustDomain(), s.cfg.Backend.InstallID(), req.Generation)
+	leafURI, err := grantverify.GrantLeafURI(backend.TrustDomain(), backend.InstallID(), req.Generation)
 	if err != nil {
 		refuse(w, http.StatusInternalServerError, "the grant key cannot be named")
 		return
@@ -333,20 +411,26 @@ func (s *Server) signRecord(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "the request is not a record signing request")
 		return
 	}
-	gens := s.cfg.Backend.Generations()
-	if (len(gens) == 0 || req.Generation != gens[len(gens)-1]) && !mutationOff(guardRecordCurrentGeneration) {
-		// A retired generation's issuer key signs no record: the log reads
-		// a record's generation as its incarnation's, and an older
-		// generation's record could otherwise rewrite history.
-		refuse(w, http.StatusForbidden, "records are signed only by the current generation's issuer")
+	backend := s.currentBackend()
+	if d := s.declared(); !recordAllowed(d, req.Generation, req.Input) && !mutationOff(guardRecordCurrentGeneration) {
+		// Records are signed only at the generation the manager declared
+		// (and the ceremony's own records at a declared next one): an
+		// older generation's issuer key signs no record, since a record
+		// of an older generation could otherwise rewrite history, and an
+		// issuer merely held (not declared) signs nothing.
+		reason := "records are signed only at the declared record generation"
+		if !d.set {
+			reason = errNotDeclared
+		}
+		refuse(w, http.StatusConflict, reason)
 		return
 	}
-	issuerCert, issuerKey, ok := s.cfg.Backend.Issuer(req.Generation)
+	issuerCert, issuerKey, ok := backend.Issuer(req.Generation)
 	if !ok {
 		refuse(w, http.StatusNotFound, "no certified issuer for that generation")
 		return
 	}
-	if err := operation.CheckAuthorityRecordInput(req.Input, s.cfg.Backend.InstallID(), req.Generation); err != nil &&
+	if err := operation.CheckAuthorityRecordInput(req.Input, backend.InstallID(), req.Generation); err != nil &&
 		!mutationOff(guardRecordInputShape) {
 		refuse(w, http.StatusBadRequest, "the input is not an authority log record of this install and generation")
 		return
@@ -381,8 +465,8 @@ func (s *Server) generations(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusMethodNotAllowed, "GET only")
 		return
 	}
-	reply(w, GenerationsResponse{TrustDomain: s.cfg.Backend.TrustDomain(), InstallID: s.cfg.Backend.InstallID(),
-		Generations: s.cfg.Backend.Generations()})
+	b := s.currentBackend()
+	reply(w, GenerationsResponse{TrustDomain: b.TrustDomain(), InstallID: b.InstallID(), Generations: b.Generations()})
 }
 
 // chain returns a generation's issuer and the anchor.
@@ -396,12 +480,13 @@ func (s *Server) chain(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "no generation")
 		return
 	}
-	cert, _, ok := s.cfg.Backend.Issuer(g)
+	b := s.currentBackend()
+	cert, _, ok := b.Issuer(g)
 	if !ok {
 		refuse(w, http.StatusNotFound, "no certified issuer for that generation")
 		return
 	}
-	reply(w, ChainResponse{Issuer: cert.Raw, Anchor: s.cfg.Backend.Anchor().Raw})
+	reply(w, ChainResponse{Issuer: cert.Raw, Anchor: b.Anchor().Raw})
 }
 
 // digest is a short public fingerprint of b for logs.

@@ -114,7 +114,7 @@ run_model() {
 # The manager's guards and the tests that cover them.
 MANAGER_PKG="./internal/controller"
 MANAGER_TAGS="virtrigaud_dev,virtrigaud_mutation"
-MANAGER_RUN='^(TestAgentIdentity_Retire.*|TestAuthorityCustodySecretAccess|TestMutationGuardsListed|TestFencingManager_.*|TestFencingProtocolModel|TestCloudHypervisorImage.*|TestHostStorage_.*|TestStorageReadyCondition)$'
+MANAGER_RUN='^(TestAgentIdentity_Retire.*|TestAgentIdentity_NoRetireBeforeCeremony|TestRetireRevokedEnrolments|TestPredatesCeremony|TestAuthorityCustodySecretAccess|TestMutationGuardsListed|TestFencingManager_.*|TestFencingProtocolModel|TestCloudHypervisorImage.*|TestHostStorage_.*|TestStorageReadyCondition)$'
 
 # run_manager_tests runs the manager's retirement tests.
 run_manager_tests() {
@@ -200,7 +200,7 @@ if [ -z "${operation_guards}" ]; then
 	echo "agent-mutation: no verifier or custody guards found" >&2
 	exit 1
 fi
-fencing_guards="$(guard_names mutationGuard internal/fencing/mutation_guard.go)"
+fencing_guards="$(guard_names mutationGuard internal/fencing/mutation_guard.go internal/fencing/mutation_guard_restore.go)"
 if [ -z "${fencing_guards}" ]; then
 	echo "agent-mutation: no fencing guards found" >&2
 	exit 1

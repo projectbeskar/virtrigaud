@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -114,11 +115,14 @@ func AuthorityPolicy(namespace, managerUsername, leaseName, ceremonyGroup string
 					Expression: "variables.kind != 'issuer' || request.operation != 'CREATE' || " +
 						"(has(object.metadata.annotations) && " +
 						celString(IssuerRequestUIDAnnotation) + " in object.metadata.annotations && " +
-						"size(object.metadata.annotations[" + celString(IssuerRequestUIDAnnotation) + "]) > 0 && " +
-						"size(object.metadata.annotations[" + celString(IssuerRequestUIDAnnotation) + "]) <= 128 && " +
+						"object.metadata.annotations[" + celString(IssuerRequestUIDAnnotation) + "].matches('" +
+						requestUIDAnnotationPattern + "') && " +
 						celString(IssuerSpecDigestAnnotation) + " in object.metadata.annotations && " +
-						"object.metadata.annotations[" + celString(IssuerSpecDigestAnnotation) + "].matches('^[0-9a-f]{64}$'))",
-					Message: "an authority issuer certificate must name the request uid and spec digest it was certified for",
+						"object.metadata.annotations[" + celString(IssuerSpecDigestAnnotation) + "].matches('^[0-9a-f]{64}$') && " +
+						"has(object.metadata.labels) && " + celString(IssuerConfigMapLabel) + " in object.metadata.labels && " +
+						"object.metadata.labels[" + celString(IssuerConfigMapLabel) + "] == " + celString(IssuerConfigMapLabelValue) + ")",
+					Message: "an authority issuer certificate must name the request uid and spec digest it was certified for, " +
+						"and carry the issuer label",
 				},
 				{
 					Expression: "variables.kind == '' || request.operation != 'DELETE' || variables.terminating",
@@ -237,14 +241,36 @@ func CheckPolicy(ctx context.Context, r client.Reader, namespace, managerUsernam
 	return nil
 }
 
-// maxCeremonyGroupLen bounds the ceremony group's name.
+// maxCeremonyGroupLen bounds the ceremony group's name, in characters
+// (Unicode code points), as the chart's check counts it.
 const maxCeremonyGroupLen = 256
 
-// ValidCeremonyGroup reports whether g can name the ceremony group: 1 to 256
-// printable characters, no quote or backslash (it is quoted into the
-// admission policy's CEL), not a system group.
+// requestUIDAnnotationPattern is what an issuer ConfigMap's request uid
+// annotation must match, in the admission policy and in the manager alike:
+// 1 to maxRequestUIDLen printable ASCII characters, so that the policy's
+// count (characters) and the manager's (bytes) are the same number.
+const requestUIDAnnotationPattern = "^[!-~]{1,128}$"
+
+// validRequestUIDAnnotation reports whether uid matches
+// requestUIDAnnotationPattern.
+func validRequestUIDAnnotation(uid string) bool {
+	if uid == "" || len(uid) > maxRequestUIDLen {
+		return false
+	}
+	for i := 0; i < len(uid); i++ {
+		if uid[i] < '!' || uid[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidCeremonyGroup reports whether g can name the ceremony group: valid
+// UTF-8 of 1 to 256 printable characters (code points, as the chart counts
+// them), no quote or backslash (it is quoted into the admission policy's
+// CEL), not a system group.
 func ValidCeremonyGroup(g string) bool {
-	if g == "" || len(g) > maxCeremonyGroupLen || strings.HasPrefix(g, SystemUserPrefix) {
+	if g == "" || !utf8.ValidString(g) || utf8.RuneCountInString(g) > maxCeremonyGroupLen || strings.HasPrefix(g, SystemUserPrefix) {
 		return false
 	}
 	for _, r := range g {

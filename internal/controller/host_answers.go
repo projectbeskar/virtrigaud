@@ -615,6 +615,11 @@ type HostAnswers struct {
 	// AttestRetryInterval is the least time between two attestation
 	// challenges of one host awaiting attestation (zero: 2 seconds).
 	AttestRetryInterval time.Duration
+	// Ceremonies, when set (development builds with the fencing
+	// authority), answers when the last restore ceremony moved a fencing
+	// Provider: an operation marker that last changed at or before it is
+	// never retired as unknown to its host.
+	Ceremonies FencingCeremonies
 
 	mu    sync.Mutex
 	hosts map[string]*hostAnswerState

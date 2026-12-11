@@ -115,7 +115,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg := custody.ServerConfig{Backend: backend, Logger: log, AllowAnyPeer: *anyPeer}
+	cfg := custody.ServerConfig{Backend: backend, Logger: log, AllowAnyPeer: *anyPeer,
+		Reload: func() (custody.Backend, error) { return custody.LoadSecretBackend(*keyDir, time.Now()) }}
 	if *peerUID < 0 && !*anyPeer {
 		return errors.New("--allowed-peer-uid (the manager's user) is required; --allow-any-peer opts out of the check")
 	}

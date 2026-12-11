@@ -155,6 +155,44 @@ type IncarnationRestore struct {
 	IssuerCertDigest string
 	// Request is the approved request (uid, spec digest, approver list).
 	Request ConsumedRequest
+	// AcknowledgedTails are the ranges of older incarnations' keys after a
+	// head that the ceremony acknowledges (a deposed writer's records after
+	// the head a newer incarnation chained to, or a jammed log's objects
+	// after its last valid record): reads no longer jam on them, and their
+	// valid revocations are carried forward. At most one per incarnation,
+	// ascending.
+	AcknowledgedTails []AcknowledgedTail
+}
+
+// AcknowledgedTail is a range of keys of one older incarnation of a
+// Provider's log, after a head, that a restore record acknowledges.
+type AcknowledgedTail struct {
+	// Incarnation is the incarnation the range lies in.
+	Incarnation uint64
+	// AfterSeq is the sequence number the range follows (0: the whole
+	// incarnation).
+	AfterSeq uint64
+	// LastSeq is the range's last sequence number, above AfterSeq.
+	LastSeq uint64
+	// RevokedEnrolments are the enrolment ids (hex) of the valid
+	// revocations found in the range, ascending.
+	RevokedEnrolments []string
+	// Seqs are exactly the sequence numbers acknowledged, ascending, the
+	// last LastSeq: a key that appears later in a gap is not covered.
+	Seqs []uint64
+}
+
+// Covers reports whether t covers pos: one of its sequence numbers in its
+// incarnation.
+func (t AcknowledgedTail) Covers(pos LogPosition) bool {
+	if pos.Incarnation != t.Incarnation || pos.Seq <= t.AfterSeq || pos.Seq > t.LastSeq {
+		return false
+	}
+	if mutationOff(guardTailAckExact) {
+		return true
+	}
+	_, found := slices.BinarySearch(t.Seqs, pos.Seq)
+	return found
 }
 
 // RecoveryPolicyObject is one admission or schema object of the recovery

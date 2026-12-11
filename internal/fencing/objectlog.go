@@ -121,8 +121,9 @@ type ObjectLog struct {
 	// them, false when those records had expired.
 	checkedCheckpoints map[string]bool
 	// restoreHeads are, by Provider uid and incarnation, the old heads the
-	// restore records that opened incarnations chained to.
-	restoreHeads map[string]map[uint64]LogPosition
+	// restore records that opened incarnations chained to, and the tails
+	// they acknowledge.
+	restoreHeads map[string]map[uint64]restoreBoundary
 	// requalify is the current back-off after a failed qualification.
 	requalify time.Duration
 }
@@ -159,7 +160,7 @@ func NewObjectLog(cfg ObjectLogConfig) (*ObjectLog, error) {
 		now = time.Now
 	}
 	return &ObjectLog{cfg: cfg, installHex: hex.EncodeToString(cfg.InstallID), now: now, cache: map[string]*providerCache{},
-		checkedCheckpoints: map[string]bool{}, restoreHeads: map[string]map[uint64]LogPosition{}}, nil
+		checkedCheckpoints: map[string]bool{}, restoreHeads: map[string]map[uint64]restoreBoundary{}}, nil
 }
 
 // probePrefix is where qualification probes are written.
@@ -397,14 +398,35 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 	if err != nil {
 		return nil, err
 	}
+	return l.readKeys(ctx, providerUID, pp, keys, startAfter == "", readOpts{})
+}
+
+// readOpts are a survey's provisional choices for readKeys; the zero value
+// is an ordinary read.
+type readOpts struct {
+	// acks are tails acknowledged provisionally.
+	acks tailAcks
+	// all is the full listing a checkpoint is verified against (nil: list
+	// again).
+	all []keyVersions
+	// survey keeps nothing learnt (no checkpoint verdict is remembered).
+	survey bool
+}
+
+// readKeys verifies keys (a listing from the start of the log when full)
+// backwards from the newest key to the newest checkpoint (or the genesis),
+// skipping keys an acknowledged tail covers.
+func (l *ObjectLog) readKeys(ctx context.Context, providerUID, pp string, keys []keyVersions, full bool, ro readOpts) ([]openedAt, error) {
 	if len(keys) == 0 {
-		if startAfter != "" {
+		if !full {
 			return nil, errCheckpointNotListed
 		}
 		return nil, nil
 	}
-	if startAfter == "" {
-		if err := l.checkTails(ctx, providerUID, keys); err != nil {
+	acks := ro.acks
+	if full {
+		var err error
+		if acks, err = l.checkTails(ctx, providerUID, keys, ro.acks); err != nil {
 			return nil, err
 		}
 	}
@@ -412,6 +434,9 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 	start := -1
 	for i := len(keys) - 1; i >= 0; i-- {
 		kv := keys[i]
+		if acks.covers(kv.pos) {
+			continue
+		}
 		if err := l.checkVersions(ctx, kv, keys[i:]); err != nil {
 			return nil, err
 		}
@@ -420,13 +445,14 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 			return nil, err
 		}
 		back = append(back, o)
+		acks = append(acks, acksOf(o.rec)...)
 		if o.rec.Kind == LogRecordCheckpoint || o.rec.Kind == LogRecordGenesis {
 			start = i
 			break
 		}
 	}
 	if start < 0 {
-		if startAfter != "" {
+		if !full {
 			return nil, errCheckpointNotListed
 		}
 		return nil, &LogJamError{Position: keys[0].pos, Reason: "the log's oldest record is neither a genesis nor a checkpoint"}
@@ -444,12 +470,13 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 	if err := checkChain(out); err != nil {
 		return nil, err
 	}
-	verified, err := l.checkCheckpoint(ctx, providerUID, pp, out[0])
+	ro.acks = acks
+	verified, err := l.checkCheckpoint(ctx, providerUID, pp, out[0], ro)
 	if err != nil {
 		return nil, err
 	}
 	out[0].rec.Unverified = out[0].rec.Kind == LogRecordCheckpoint && !verified
-	if err := l.checkNewestBoundary(ctx, providerUID, pp, out); err != nil {
+	if err := l.checkNewestBoundary(ctx, providerUID, pp, out, ro.acks); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -463,26 +490,33 @@ func (l *ObjectLog) readFrom(ctx context.Context, providerUID, pp, startAfter st
 // is a jam too. When the segment is no longer complete (its oldest records
 // expired), the content cannot be verified: verified is false, and the
 // authority trusts the checkpoint only as one it already applied. The
-// outcome is remembered by the checkpoint's digest.
-func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string, cp openedAt) (bool, error) {
+// outcome is remembered by the checkpoint's digest (not for a survey, whose
+// acknowledgements are provisional). Keys an acknowledged tail covers are
+// skipped.
+func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string, cp openedAt, ro readOpts) (bool, error) {
 	if cp.rec.Kind != LogRecordCheckpoint || cp.rec.Checkpoint == nil || mutationOff(guardLogCheckpointContent) {
 		return true, nil
 	}
-	l.mu.Lock()
-	verdict, done := l.checkedCheckpoints[cp.rec.Digest]
-	l.mu.Unlock()
-	if done {
-		return verdict, nil
+	if !ro.survey {
+		l.mu.Lock()
+		verdict, done := l.checkedCheckpoints[cp.rec.Digest]
+		l.mu.Unlock()
+		if done {
+			return verdict, nil
+		}
 	}
-	listing, err := l.cfg.Store.ListVersions(ctx, pp, "")
+	keys := ro.all
+	if keys == nil {
+		listing, err := l.cfg.Store.ListVersions(ctx, pp, "")
+		if err != nil {
+			return false, err
+		}
+		if keys, err = groupVersions(pp, listing); err != nil {
+			return false, err
+		}
+	}
+	acks, err := l.checkTails(ctx, providerUID, keys, ro.acks)
 	if err != nil {
-		return false, err
-	}
-	keys, err := groupVersions(pp, listing)
-	if err != nil {
-		return false, err
-	}
-	if err := l.checkTails(ctx, providerUID, keys); err != nil {
 		return false, err
 	}
 	idx := -1
@@ -496,6 +530,9 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 	want := cp.rec.Position
 	for i := idx - 1; i >= 0; i-- {
 		kv := keys[i]
+		if acks.covers(kv.pos) {
+			continue
+		}
 		// The record before want is the one at the previous sequence
 		// number, or, for the first record of an incarnation, the newest
 		// record of an older incarnation (the chain check below proves it
@@ -534,9 +571,11 @@ func (l *ObjectLog) checkCheckpoint(ctx context.Context, providerUID, pp string,
 			return false, &LogJamError{Position: cp.rec.Position, Reason: "a checkpoint that does not summarise the records before it"}
 		}
 	}
-	l.mu.Lock()
-	l.checkedCheckpoints[cp.rec.Digest] = complete
-	l.mu.Unlock()
+	if !ro.survey {
+		l.mu.Lock()
+		l.checkedCheckpoints[cp.rec.Digest] = complete
+		l.mu.Unlock()
+	}
 	return complete, nil
 }
 
@@ -699,9 +738,9 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 	switch {
 	case rec.InstallID != l.installHex:
 		return LogRecord{}, errors.New("authority log: the record names another install")
-	case rec.Generation != l.cfg.Signer.AuthorityGeneration():
+	case !signsAt(l.cfg.Signer, rec.Generation):
 		return LogRecord{}, fmt.Errorf("authority log: the record's generation %d is not the signer's %d", rec.Generation,
-			l.cfg.Signer.AuthorityGeneration())
+			recordGeneration(l.cfg.Signer))
 	case rec.Position.Incarnation == 0 || rec.Position.Seq == 0 || rec.ProviderUID == "":
 		return LogRecord{}, errors.New("authority log: the record has no position or Provider")
 	case rec.Generation < rec.Position.Incarnation:
@@ -772,6 +811,38 @@ func (l *ObjectLog) Append(ctx context.Context, rec LogRecord) (LogRecord, error
 	}
 	l.mu.Unlock()
 	return o.rec, nil
+}
+
+// recordGenerationSource is a record signer whose record generation can
+// differ from its grant generation (the custody signer, during a restore
+// ceremony).
+type recordGenerationSource interface {
+	// RecordGeneration is the generation whose issuer signs records.
+	RecordGeneration() uint64
+}
+
+// recordGeneration is the generation s signs records at.
+func recordGeneration(s operation.AuthorityRecordSigner) uint64 {
+	if r, ok := s.(recordGenerationSource); ok {
+		return r.RecordGeneration()
+	}
+	return s.AuthorityGeneration()
+}
+
+// preparedGenerationSource is a record signer that can also sign the
+// ceremony records of a prepared next generation (the custody signer during
+// a restore ceremony).
+type preparedGenerationSource interface {
+	// SignsRecordsAt reports whether it signs records at generation g.
+	SignsRecordsAt(g uint64) bool
+}
+
+// signsAt reports whether s signs records at generation g.
+func signsAt(s operation.AuthorityRecordSigner, g uint64) bool {
+	if p, ok := s.(preparedGenerationSource); ok {
+		return p.SignsRecordsAt(g)
+	}
+	return g == recordGeneration(s)
 }
 
 // digestAt is the digest of the record at before (the record an append

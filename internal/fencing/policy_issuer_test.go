@@ -18,6 +18,7 @@ package fencing
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -69,6 +70,10 @@ func TestAuthorityPolicy_IssuerConfigMaps(t *testing.T) {
 	unbound.Annotations = nil
 	_, err = ceremony.CoreV1().ConfigMaps(ns).Create(ctx, unbound, metav1.CreateOptions{})
 	requireDenied(t, err, "must name the request uid and spec digest")
+	unlabelled := issuer()
+	delete(unlabelled.Labels, IssuerConfigMapLabel)
+	_, err = ceremony.CoreV1().ConfigMaps(ns).Create(ctx, unlabelled, metav1.CreateOptions{})
+	requireDenied(t, err, "carry the issuer label")
 	sc := rest.CopyConfig(testEnv(t))
 	sc.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + ns + ":other",
 		Groups: []string{DefaultCeremonyGroup, "system:authenticated"}}
@@ -140,4 +145,29 @@ func TestValidCeremonyGroup(t *testing.T) {
 	require.Error(t, CheckCeremonyGroup(false, "other"))
 	require.NoError(t, CheckCeremonyGroup(true, "other"))
 	require.Error(t, CheckCeremonyGroup(true, "a'b"))
+}
+
+// The ceremony group and the issuer ConfigMap's request uid annotation are
+// counted the same way by the manager and by the chart and admission
+// policy: the group in characters (code points), the uid as printable ASCII,
+// where characters and bytes are the same number.
+func TestLengthChecksAgree(t *testing.T) {
+	assert.True(t, ValidCeremonyGroup(strings.Repeat("é", maxCeremonyGroupLen)), "256 characters of 512 bytes")
+	assert.False(t, ValidCeremonyGroup(strings.Repeat("é", maxCeremonyGroupLen+1)))
+	assert.False(t, ValidCeremonyGroup("bad\xffutf8"))
+	on := []string{"--set", "experimental.fencing.enabled=true", "--set", "experimental.fencing.developmentBuild=true"}
+	raw, err := renderChart(t, append(on, "--set", "experimental.fencing.ceremonyGroup="+strings.Repeat("é", maxCeremonyGroupLen))...)
+	require.NoError(t, err, raw)
+	_, err = renderChart(t, append(on, "--set", "experimental.fencing.ceremonyGroup="+strings.Repeat("é", maxCeremonyGroupLen+1))...)
+	require.Error(t, err)
+
+	assert.True(t, validRequestUIDAnnotation(strings.Repeat("u", maxRequestUIDLen)))
+	for _, uid := range []string{"", strings.Repeat("u", maxRequestUIDLen+1), "with space", "é", "tab\t"} {
+		assert.False(t, validRequestUIDAnnotation(uid), "%q", uid)
+	}
+	re := regexp.MustCompile(requestUIDAnnotationPattern)
+	for _, uid := range []string{"req-uid", strings.Repeat("u", 128), strings.Repeat("u", 129), "é", "a b", ""} {
+		assert.Equal(t, re.MatchString(uid), validRequestUIDAnnotation(uid), "%q", uid)
+	}
+	assert.Contains(t, raw, requestUIDAnnotationPattern, "the chart's policy uses the same pattern")
 }

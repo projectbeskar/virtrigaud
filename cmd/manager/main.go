@@ -656,7 +656,14 @@ func main() {
 			setupLog.Error(err, "unable to determine the fencing namespace")
 			os.Exit(1)
 		}
-		if fencingLock, err = newFencingLock(restConfig, ns, devOperationSigner.AuthorityGeneration()); err != nil {
+		gen, holdAll, err := startGeneration(context.Background(), restConfig, ns, devOperationSigner,
+			devOperationSigner.AuthorityGeneration())
+		if err != nil {
+			setupLog.Error(err, "unable to decide the authority generation to start at")
+			os.Exit(1)
+		}
+		devAuthorityHold = devAuthorityHold || holdAll
+		if fencingLock, err = newFencingLock(restConfig, ns, gen, holdAll); err != nil {
 			setupLog.Error(err, "unable to build the fencing election lock")
 			os.Exit(1)
 		}
@@ -754,6 +761,7 @@ func main() {
 	var providerFencing controller.ProviderFencing
 	var fencingAuthority controller.FencingAuthority
 	var fencingAuth *fencing.Authority
+	restore := &restoreHooks{}
 	if fencingLock != nil {
 		authorityLog, staticCreds, err := newAuthorityLog(context.Background(), authorityLogFlags, devOperationSigner)
 		if err != nil {
@@ -781,15 +789,17 @@ func main() {
 		// the term's epoch, and their operation grants are signed at grant
 		// version 3.
 		if hostAnswers != nil {
-			hostAnswers.Fencing, hostAnswers.VMs = authority, mgr.GetAPIReader()
+			hostAnswers.Fencing, hostAnswers.VMs, hostAnswers.Ceremonies = authority, mgr.GetAPIReader(), authority
 			if pins, ok := hostAnswers.Trust.(*controller.PinsHostTrust); ok {
 				pins.Fencing = authority
 			}
 		}
-		// Recovery requests are evaluated (never carried out yet) when their
-		// CRDs are installed (the chart's fencing values install them).
+		// Recovery requests are evaluated when their CRDs are installed (the
+		// chart's fencing values install them); approved authority
+		// restores are carried out by the restore executor.
+		executor := newRestoreExecutor(authority, authorityLog, devOperationSigner, devOperationSigner.InstallID(), restore)
 		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
-			devRecoveryMaxPending); err != nil {
+			devRecoveryMaxPending, executor); err != nil {
 			setupLog.Error(err, "unable to set up fencing recovery requests")
 			os.Exit(1)
 		}
@@ -1055,6 +1065,14 @@ func main() {
 			// the Host controller's effect (and re-applies it when it absorbs
 			// a revocation record) and reports queued ones as Events.
 			fencingAuth.SetRevocationHooks(hostEnrolmentR.RevocationEffect, hostEnrolmentR.RevocationQueued)
+			// A restore ceremony retires the enrolments the restored logs
+			// revoke through the same controller, and counts what the host
+			// ledgers acknowledge.
+			var evidence fencing.HostEvidence
+			if hostAnswers != nil && hostAnswers.Ledger != nil {
+				evidence = hostAnswers.Ledger
+			}
+			restore.bind(hostEnrolmentR.RetireRevokedEnrolments, evidence)
 		}
 		if err = hostEnrolmentR.SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "HostEnrolment")

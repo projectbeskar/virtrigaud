@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -54,6 +55,12 @@ type LeaseLockConfig struct {
 	// Generation is the install's authority generation, written into a
 	// Lease the lock creates.
 	Generation uint64
+	// OmitGeneration creates the Lease without the generation annotation.
+	// A manager that holds every fencing Provider because it could not tell
+	// the install's generation sets it, so that the next start cannot tell
+	// either and holds again, instead of taking the generation it ran at
+	// from the Lease.
+	OmitGeneration bool
 	// LeaseDuration is the election's lease duration (the term-local guard
 	// counts it from the last successful renew).
 	LeaseDuration time.Duration
@@ -71,6 +78,9 @@ type LeaseLockConfig struct {
 // the Lease.
 type LeaseLock struct {
 	cfg LeaseLockConfig
+	// gen is the generation a Lease the lock creates carries (cfg's, until
+	// a restore ceremony moves it).
+	gen atomic.Uint64
 
 	mu sync.Mutex
 	// lease is the Lease as last read or written.
@@ -109,7 +119,9 @@ func NewLeaseLock(cfg LeaseLockConfig) (*LeaseLock, error) {
 	if cfg.Name == "" {
 		cfg.Name = LeaderElectionID
 	}
-	return &LeaseLock{cfg: cfg, now: bootNow}, nil
+	l := &LeaseLock{cfg: cfg, now: bootNow}
+	l.gen.Store(cfg.Generation)
+	return l, nil
 }
 
 // NewTermNonce returns a fresh 128-bit term nonce, hex encoded.
@@ -148,12 +160,9 @@ func (l *LeaseLock) Create(ctx context.Context, ler resourcelock.LeaderElectionR
 	before, clockOK := l.now()
 	lease, err := l.cfg.Client.Leases(l.cfg.Namespace).Create(ctx, &coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      l.cfg.Name,
-			Namespace: l.cfg.Namespace,
-			Annotations: map[string]string{
-				TermNonceAnnotation:  nonce,
-				GenerationAnnotation: strconv.FormatUint(l.cfg.Generation, 10),
-			},
+			Name:        l.cfg.Name,
+			Namespace:   l.cfg.Namespace,
+			Annotations: l.createAnnotations(nonce),
 		},
 		Spec: resourcelock.LeaderElectionRecordToLeaseSpec(&ler),
 	}, metav1.CreateOptions{})
@@ -165,6 +174,16 @@ func (l *LeaseLock) Create(ctx context.Context, ler resourcelock.LeaderElectionR
 	l.store(lease)
 	l.recordWrite(ler.HolderIdentity, nonce, before, clockOK)
 	return nil
+}
+
+// createAnnotations are the annotations of a Lease the lock creates: the
+// term nonce, and the generation unless the config omits it.
+func (l *LeaseLock) createAnnotations(nonce string) map[string]string {
+	a := map[string]string{TermNonceAnnotation: nonce}
+	if !l.cfg.OmitGeneration {
+		a[GenerationAnnotation] = strconv.FormatUint(l.gen.Load(), 10)
+	}
+	return a
 }
 
 // Update writes ler as a JSON Patch: tests on the holder, the term nonce,
@@ -347,8 +366,31 @@ func (l *LeaseLock) Namespace() string { return l.cfg.Namespace }
 // Name is the Lease's name.
 func (l *LeaseLock) Name() string { return l.cfg.Name }
 
-// Generation is the install's authority generation the lock was built with.
-func (l *LeaseLock) Generation() uint64 { return l.cfg.Generation }
+// Generation is the install's authority generation: the one the lock was
+// built with, or the one a restore ceremony moved it to.
+func (l *LeaseLock) Generation() uint64 { return l.gen.Load() }
+
+// setGeneration moves the generation a Lease the lock creates carries to g
+// (never lower).
+func (l *LeaseLock) setGeneration(g uint64) {
+	for {
+		cur := l.gen.Load()
+		if g <= cur || l.gen.CompareAndSwap(cur, g) {
+			return
+		}
+	}
+}
+
+// endTerm forgets this process's term at once: the restore ceremony rotated
+// the term nonce on the Lease, so nothing may be written under the old one.
+// The next renew finds the Lease held by this identity under a nonce it does
+// not know and starts a new term (rotating the nonce again), as after a
+// lost response.
+func (l *LeaseLock) endTerm() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.termNonce, l.renewed = "", false
+}
 
 // RecordEvent records a leader-election event on the Lease.
 func (l *LeaseLock) RecordEvent(s string) {

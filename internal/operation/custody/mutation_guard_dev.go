@@ -64,9 +64,31 @@ const (
 	// guardRecordSignatureCheck: the manager refuses a record signature
 	// that does not verify under its own generation's issuer.
 	guardRecordSignatureCheck mutationGuard = "custody-record-signature-check"
-	// guardRecordCurrentGeneration: the sidecar signs records only with the
-	// current (highest certified) generation's issuer key.
+	// guardRecordCurrentGeneration: the sidecar signs records only at the
+	// generation the manager declared.
 	guardRecordCurrentGeneration mutationGuard = "custody-record-current-generation"
+	// guardRecordNextOnlyCeremony: at a declared next generation the
+	// sidecar signs only a restore ceremony's own records.
+	guardRecordNextOnlyCeremony mutationGuard = "custody-record-next-only-ceremony"
+	// guardDeclareMonotone: a declared record or grant generation never
+	// goes down within one sidecar process.
+	guardDeclareMonotone mutationGuard = "custody-declare-monotone"
+	// guardCertifyDeclaredOnly: grant keys are certified only under the
+	// declared grant generation.
+	guardCertifyDeclaredOnly mutationGuard = "custody-certify-declared-only"
+	// guardReloadRateLimit: reloads are rate limited.
+	guardReloadRateLimit mutationGuard = "custody-reload-rate-limit"
+	// guardReloadSameAuthority: a reload is refused when the keys name
+	// another anchor, trust domain or install, or lack a generation the
+	// sidecar held.
+	guardReloadSameAuthority mutationGuard = "custody-reload-same-authority"
+	// guardLoadIssuerChecked: the manager uses a generation's issuer only
+	// after checking that it verifies to its pinned anchor and names that
+	// generation of its authority.
+	guardLoadIssuerChecked mutationGuard = "custody-load-issuer-checked"
+	// guardGrantKeyDroppedFirst: moving to a new generation drops the old
+	// grant key before a new one is asked for.
+	guardGrantKeyDroppedFirst mutationGuard = "custody-grant-key-dropped-first"
 )
 
 // mutationGuards lists every custody mutation guard.
@@ -74,5 +96,7 @@ func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardUnknownRequestField, guardKeyCurve, guardPeerUID, guardIssuerUnderAnchor,
 		guardLeafKeyMatch, guardLeafChainCheck, guardRenewAtHalfLife, guardPreflightRefusal, guardRoundTimeout,
 		guardPeerUIDRequired, guardRecordInputShape, guardRecordSignatureCheck,
-		guardRecordCurrentGeneration}
+		guardRecordCurrentGeneration, guardRecordNextOnlyCeremony, guardDeclareMonotone, guardCertifyDeclaredOnly,
+		guardReloadRateLimit, guardReloadSameAuthority, guardLoadIssuerChecked,
+		guardGrantKeyDroppedFirst}
 }
