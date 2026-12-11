@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -370,6 +371,18 @@ func TestOperation_DeletedAnswer(t *testing.T) {
 	if resp, a := describe("vm-1", b, 2); !resp.GetExists() || a.GetPresence() != providerv1.VMPresence_VM_PRESENCE_PRESENT || resp.GetPowerState() != server.PowerOn {
 		t.Fatalf("present: %v %v", resp, a)
 	}
+	// The executor cannot describe the VM just now (its VMM's state is
+	// unknown): the power state is Unknown, never empty, which the manager
+	// would take for a mismatch and act on.
+	e.exec.mu.Lock()
+	e.exec.describeErr = errors.New("the VM scope is not verified")
+	e.exec.mu.Unlock()
+	if resp, _ := describe("vm-1", b, 4); !resp.GetExists() || resp.GetPowerState() != server.PowerUnknown {
+		t.Fatalf("describe failing: %v", resp)
+	}
+	e.exec.mu.Lock()
+	e.exec.describeErr = nil
+	e.exec.mu.Unlock()
 	del := e.newOp(kDelete, "vm-1", b, 1, deleteReq("vm-1"))
 	task, err = e.send(del)
 	if err != nil {

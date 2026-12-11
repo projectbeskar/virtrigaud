@@ -129,7 +129,7 @@ cat > /etc/virtrigaud/helper.json <<EOF
   "leaves": {"maxHelperLeaves": 20, "memoryMaxBytes": 2684354560, "pidsMax": 64},
   "slots": 16,
   "vmScope": {"stateMount": "/", "stateFSUUID": "$STATE_FSUUID"},
-  "vmLeaves": {"maxVMLeaves": 8, "memoryMaxBytes": 8589934592, "pidsMax": 512},
+  "vmLeaves": {"maxVMLeaves": 2, "memoryMaxBytes": 2147483648, "pidsMax": 512, "hostMemoryBytes": 4294967296},
   "kvmGID": $KVM_GID
 }
 EOF

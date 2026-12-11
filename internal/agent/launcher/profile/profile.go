@@ -379,6 +379,12 @@ type Profile struct {
 	// PR_SET_NO_NEW_PRIVS (1 only), PR_GET_NO_NEW_PRIVS and PR_GET_NAME.
 	// A stacked filter can only narrow what the launcher's allows.
 	StackedFilter string
+	// CoreScheduling, when set, lets the workload tag its own threads for
+	// core scheduling (so that no thread of another process shares a CPU
+	// core's SMT siblings with them): prctl PR_SCHED_CORE with
+	// PR_SCHED_CORE_CREATE or PR_SCHED_CORE_GET for the calling thread
+	// (pid 0) and PR_SCHED_CORE_SHARE_FROM, each in thread scope only.
+	CoreScheduling bool
 	// Probes are the golden table: calls with expected verdicts.
 	Probes []Probe
 }

@@ -2609,7 +2609,12 @@ other kind runs from the VM record.
 
 **State.** Describe reports a VM that exists while its record or its VMM
 does, and powered on while `vm.info` reports `Running` or `Paused`. A VMM
-whose API does not answer is unknown: nothing is decided from it.
+whose API does not answer is unknown: nothing is decided from it. The agent's
+`Describe` of an existing VM then reports the power state `Unknown`
+(likewise while the VM scope is not verified, so the fence cannot read the
+leaf), never an empty one: the manager acts on no power state it cannot
+classify, where an empty state read as a mismatch and powered the VM on.
+Guard: `describe-unknown-power`.
 
 **VM unix uids.** Each VM gets a uid of its own from the configured range
 (`vmUIDBase`, `vmUIDCount`), claimed exclusively on this host: the claim is a
@@ -4426,7 +4431,16 @@ stack beneath the launcher's and can only narrow it: the profile's
 `StackedFilter` lets it call `seccomp(SECCOMP_SET_MODE_FILTER)` with no
 flags (no listener, no thread sync) and `prctl` `PR_SET_NO_NEW_PRIVS` (1),
 `PR_GET_NO_NEW_PRIVS` and `PR_GET_NAME`; every other profile keeps `seccomp`
-denied and `prctl` limited to `PR_SET_NAME`. Its signal thread needs a socket
+denied and `prctl` limited to `PR_SET_NAME`. Its `CoreScheduling` lets the
+vCPU threads tag themselves for core scheduling, so that no thread of
+another process runs on a core's SMT siblings beside them: `prctl`
+`PR_SCHED_CORE` with `PR_SCHED_CORE_CREATE` or `PR_SCHED_CORE_GET` for the
+calling thread (pid 0) and `PR_SCHED_CORE_SHARE_FROM`, thread scope only
+(never `PR_SCHED_CORE_SHARE_TO`, another task's cookie or a group scope).
+Cloud Hypervisor v54.0 creates one cookie per VM by default
+(`core_scheduling` `Vm`), and a vCPU thread whose cookie call fails (other
+than on a kernel without core scheduling) returns before it runs: without
+these calls no vCPU ever runs. Its signal thread needs a socket
 pair, which the filter denies, so the VMM ignores `SIGTERM`: it is stopped
 through its API or by its leaf's kill.
 

@@ -7,7 +7,7 @@
 # served by a sandboxed python3 http.server bound to 127.0.0.1 (the agent's
 # image source allow-list names exactly that address). The VirtualMachine has
 # 1 vCPU, 1 GiB of memory, no network, and a cloud-init user data that writes
-# a marker line to the serial console.
+# a marker line to the serial console, then a tick line every second.
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
@@ -73,10 +73,20 @@ spec:
     cloudInit:
       inline: |
         #cloud-config
+        write_files:
+          - path: /usr/local/sbin/vrtg-serial-tick
+            permissions: "0755"
+            content: |
+              #!/bin/sh
+              # A line on the serial console every second: the run's agent
+              # restart happens while the guest writes.
+              i=0
+              while :; do i=\$((i+1)); echo "VRTG-CH-BOOT tick \$i" > /dev/ttyS0; sleep 1; done
         bootcmd:
           - [sh, -c, 'echo "VRTG-CH-BOOT bootcmd boot_id=\$(cat /proc/sys/kernel/random/boot_id)" > /dev/ttyS0']
         runcmd:
           - [sh, -c, 'echo "VRTG-CH-BOOT marker vm=$VM boot_id=\$(cat /proc/sys/kernel/random/boot_id)" > /dev/ttyS0']
+          - [sh, -c, 'nohup /usr/local/sbin/vrtg-serial-tick >/dev/null 2>&1 &']
         final_message: "VRTG-CH-BOOT cloud-init finished after \$UPTIME seconds"
 EOF
 log "VirtualMachine $PROVIDER_NS/$VM created"

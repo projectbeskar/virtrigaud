@@ -56,6 +56,8 @@ type testExec struct {
 	vms     map[string]bool
 	running map[string]bool
 	gate    chan struct{}
+	// describeErr, when set, fails every executor Describe.
+	describeErr error
 	// traceCalls counts the Traces calls.
 	traceCalls int
 }
@@ -201,6 +203,9 @@ func (o *opsProxy) ListOwnerVMs(ctx context.Context, providerUID, namespace, nam
 func (o *opsProxy) Describe(_ context.Context, uid string) (executor.VMState, bool, error) {
 	o.exec.mu.Lock()
 	defer o.exec.mu.Unlock()
+	if o.exec.describeErr != nil {
+		return executor.VMState{}, true, o.exec.describeErr
+	}
 	return executor.VMState{Exists: o.exec.vms[uid], Running: o.exec.running[uid]}, true, nil
 }
 

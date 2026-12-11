@@ -40,6 +40,10 @@ const (
 	PowerOn = "On"
 	// PowerOff is the power state of a VM that is not running.
 	PowerOff = "Off"
+	// PowerUnknown is the power state of a VM the executor could not
+	// describe just now (its VMM's state is unknown, never assumed off):
+	// the manager acts on no power state it cannot classify.
+	PowerUnknown = "Unknown"
 )
 
 // Limits of the read requests.
@@ -261,7 +265,13 @@ func (p *providerService) Describe(ctx context.Context, req *providerv1.Describe
 	default:
 		return resp, nil
 	}
-	if st, ok, err := s.opts.Operations.Describe(ctx, uid); err == nil && ok && st.Exists {
+	st, ok, err := s.opts.Operations.Describe(ctx, uid)
+	switch {
+	case err != nil && !guard.Off(guard.DescribeUnknownPower):
+		// An empty power state reads as a mismatch to the manager, which
+		// would power the VM on (or off) on a guess.
+		resp.PowerState = PowerUnknown
+	case err == nil && ok && st.Exists:
 		resp.PowerState = PowerOff
 		if st.Running {
 			resp.PowerState = PowerOn

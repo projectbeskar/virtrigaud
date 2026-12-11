@@ -1563,6 +1563,8 @@ const (
 	VMMScanEscapeUnambiguous Name = "vmm-scan-escape-unambiguous"
 	// MountIdentityPinned: the mount identity is read through the descriptor whose device was checked against the mount table, on a mount of a file system root.
 	MountIdentityPinned Name = "mount-identity-pinned"
+	// DescribeUnknownPower: a Describe of a VM whose executor state cannot be read just now reports its power state Unknown, never empty (which the manager would act on).
+	DescribeUnknownPower Name = "describe-unknown-power"
 	// SpawnGateVerifiedFirst: the helper opens a launcher's gate only once the launcher, held at the gate, is verified to be in its leaf (its /proc cgroup is the leaf's) and alone there.
 	SpawnGateVerifiedFirst Name = "spawn-gate-verified-first"
 	// SpawnRefusedKilled: a launcher refused before or after its admission is killed (through its pidfd, then its leaf) and never left running.
@@ -1862,7 +1864,7 @@ func All() []Name {
 		VMMScopeGeneration, VMMLeafKindVM, VMMLeafCountCap, VMMLeafLimits, VMMKillWait, VMMScanMatchRule, ScopeJournalMinReader,
 		WatcherTwoSignalMissing, FenceScopeVerified, FenceAgentReread, RunnerRequiresFence, ScopeMountOrderReported, MountIdentityExt4Only,
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
-		VMMScanEscapeUnambiguous, MountIdentityPinned, SpawnGateVerifiedFirst, SpawnRefusedKilled, ScopeMountRootPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
+		VMMScanEscapeUnambiguous, MountIdentityPinned, DescribeUnknownPower, SpawnGateVerifiedFirst, SpawnRefusedKilled, ScopeMountRootPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,

@@ -115,7 +115,7 @@ func Policy(p *Profile) ([]Entry, error) {
 		case "clone":
 			add(Entry{Syscall: r.Syscall, AnyOf: []Match{{{Arg: 0, Mask: CloneThreadOnly, Value: CloneThread, Low32: true}}}, Else: Errno(EPERM)})
 		case "prctl":
-			add(Entry{Syscall: r.Syscall, AnyOf: append([]Match{{{Arg: 0, Value: PRSetName}}}, stackedPrctl(p)...), Else: Errno(EPERM)})
+			add(Entry{Syscall: r.Syscall, AnyOf: append(append([]Match{{{Arg: 0, Value: PRSetName}}}, stackedPrctl(p)...), coreSchedPrctl(p)...), Else: Errno(EPERM)})
 		case "open", "openat":
 			add(Entry{Syscall: r.Syscall, AnyOf: []Match{noCreate(flagsArg[r.Syscall])}, Else: Errno(EPERM)})
 		case "write":
@@ -164,6 +164,22 @@ func Policy(p *Profile) ([]Entry, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].NR < out[j].NR })
 	return out, nil
+}
+
+// coreSchedPrctl are the prctl alternatives of a profile with
+// CoreScheduling (none otherwise): a cookie created for, or read from, the
+// calling thread only (pid 0), or shared from another thread, each in
+// thread scope; never a cookie pushed to another task (SHARE_TO) or a
+// thread group or process group scope.
+func coreSchedPrctl(p *Profile) []Match {
+	if !p.CoreScheduling {
+		return nil
+	}
+	return []Match{
+		{{Arg: 0, Value: PRSchedCore}, {Arg: 1, Value: PRSchedCoreCreate}, {Arg: 2, Value: 0}, {Arg: 3, Value: PRSchedCoreScopeThread}},
+		{{Arg: 0, Value: PRSchedCore}, {Arg: 1, Value: PRSchedCoreGet}, {Arg: 2, Value: 0}, {Arg: 3, Value: PRSchedCoreScopeThread}},
+		{{Arg: 0, Value: PRSchedCore}, {Arg: 1, Value: PRSchedCoreShareFrom}, {Arg: 3, Value: PRSchedCoreScopeThread}},
+	}
 }
 
 // stackedPrctl are the prctl alternatives of a profile with StackedFilter
