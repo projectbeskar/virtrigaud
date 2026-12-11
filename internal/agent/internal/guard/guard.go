@@ -1553,9 +1553,13 @@ const (
 	VMMScanEscapeUnambiguous Name = "vmm-scan-escape-unambiguous"
 	// MountIdentityPinned: the mount identity is read through the descriptor whose device was checked against the mount table, on a mount of a file system root.
 	MountIdentityPinned Name = "mount-identity-pinned"
+	// SpawnGateVerifiedFirst: the helper opens a launcher's gate only once the launcher, held at the gate, is verified to be in its leaf (its /proc cgroup is the leaf's) and alone there.
+	SpawnGateVerifiedFirst Name = "spawn-gate-verified-first"
+	// SpawnRefusedKilled: a launcher refused before or after its admission is killed (through its pidfd, then its leaf) and never left running.
+	SpawnRefusedKilled Name = "spawn-refused-killed"
 	// ScopeMountRootPinned: the scope role's path descriptor of a mount point must be the root of the mount the table names (statx mount root and mount id), and a readable descriptor it proves the UUID through must be the same inode.
 	ScopeMountRootPinned Name = "scope-mount-root-pinned"
-	// HelperSpawnLeafAtomic: a spawn checks its leaf is unpopulated and starts into it under the leaf's lock, then refuses (and kills) unless the leaf holds only the new process.
+	// HelperSpawnLeafAtomic: a helper spawn holds the leaf's lock (and the start gate KILL_HELPERS takes exclusively) from the check that its leaf is unpopulated through the admission of the launcher into it, so nothing of the launcher runs outside the leaf and no kill interleaves with the start.
 	HelperSpawnLeafAtomic Name = "helper-spawn-leaf-atomic"
 	// SlotACLRequired: every pool file a spawn passes carries exactly one named-user access entry, for the reserved slot uid.
 	SlotACLRequired Name = "slot-acl-required"
@@ -1848,7 +1852,7 @@ func All() []Name {
 		VMMScopeGeneration, VMMLeafKindVM, VMMLeafCountCap, VMMLeafLimits, VMMKillWait, VMMScanMatchRule, ScopeJournalMinReader,
 		WatcherTwoSignalMissing, FenceScopeVerified, FenceAgentReread, RunnerRequiresFence, ScopeMountOrderReported, MountIdentityExt4Only,
 		HelperEncodeFallback, VMMScanEncodedSize, ScopeCreateBackoff, ScopeMovePinned, ScopeKillNoDescendants,
-		VMMScanEscapeUnambiguous, MountIdentityPinned, ScopeMountRootPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
+		VMMScanEscapeUnambiguous, MountIdentityPinned, SpawnGateVerifiedFirst, SpawnRefusedKilled, ScopeMountRootPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,

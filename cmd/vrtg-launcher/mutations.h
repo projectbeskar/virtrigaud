@@ -32,6 +32,9 @@
 #error "the shipped launcher build never carries the test build or a mutation"
 #endif
 
+#if defined(VRTG_MUT_GATE_LATE) && !defined(VRTG_MUTATION)
+#error "VRTG_MUT_GATE_LATE outside a mutation build"
+#endif
 #if defined(VRTG_MUT_STEP0_CREDS) && !defined(VRTG_MUTATION)
 #error "VRTG_MUT_STEP0_CREDS outside a mutation build"
 #endif

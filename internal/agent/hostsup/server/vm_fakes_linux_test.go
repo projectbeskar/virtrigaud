@@ -65,6 +65,11 @@ type fakeCgroupTree struct {
 	// onKill, when set, runs for every pid a cgroup.kill ended (under the
 	// tree's lock: it must not take it).
 	onKill func(pid int)
+	// onPlace, when set, runs for every pid a cgroup.procs write moved
+	// (under the tree's lock: it must not take it).
+	onPlace func(dir string, pid int)
+	// procsWriteErr, when set, fails every cgroup.procs write.
+	procsWriteErr error
 }
 
 func newFakeCgroupTree(t *testing.T) *fakeCgroupTree {
@@ -279,7 +284,13 @@ func (d *fakeDir) Write(file, data string) error {
 		if err != nil {
 			return err
 		}
+		if d.k.procsWriteErr != nil {
+			return d.k.procsWriteErr
+		}
 		d.k.placeLocked(d.path, pid)
+		if f := d.k.onPlace; f != nil {
+			f(d.path, pid)
+		}
 	case layout.FileKill:
 		var ended []int
 		if f := d.k.onKill; f != nil {

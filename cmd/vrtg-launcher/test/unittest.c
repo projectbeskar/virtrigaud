@@ -80,6 +80,11 @@ static void test_incoming(void)
 	static const int ok[] = {0, 1, 2, 3, 4, 5, 6};
 	layout(ok, 7, NULL, 0);
 	EXPECT(check_incoming(fixture, 256, &count) == 0 && count == 7, "a contiguous layout passes");
+	static const int nogate[] = {0, 1, 2, 3, 4};
+	layout(nogate, 5, NULL, 0);
+	EXPECT(check_incoming(fixture, 256, &count) == EBADF, "a missing gate fd is refused");
+	layout(ok, 7, NULL, 0);
+	EXPECT(check_incoming(fixture, 256, &count) == 0 && count == 7, "a contiguous layout passes");
 	static const int gap[] = {0, 1, 2, 3, 4, 5, 6, 9};
 	layout(gap, 8, NULL, 0);
 	EXPECT(check_incoming(fixture, 256, &count) == EBADF, "an fd above a gap is refused");

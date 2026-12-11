@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 14:00] - The launcher starts held at a gate and is admitted only once it is in its leaf (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `internal/agent/hostsup/server/proc_linux.go`, `internal/agent/hostsup/server/spawn_linux.go`, `internal/agent/hostsup/server/vm_linux.go`: The `vmm` helper starts the launcher with a plain clone in its own cgroup (no `CLONE_INTO_CGROUP`): the helper unit's `RestrictNamespaces=yes` makes systemd answer `ENOSYS` to every `clone3`, so every SPAWN of a VMM or a helper workload failed (`fork/exec ...: function not implemented`). The launcher gets a gate (fd 5, the read end of a pipe); the helper moves it into its leaf (`cgroup.procs`), verifies it there (its `/proc/<pid>/cgroup` is the leaf's, read while the unreaped child is pinned by its pidfd, and the leaf holds only it) and only then writes the gate's byte. A launcher that cannot be moved, shows another cgroup or shares its leaf is killed and reaped, its gate never opened. A VMM start stays in flight for the scan until the admission is done. The guarantee is now that nothing of the launcher runs outside its leaf.
+- `cmd/vrtg-launcher/launcher.c`: The launcher's first action is to read one byte from its gate; on end of file or any error it exits 126 having done nothing (no report record). The incoming layout gains the gate at fd 5; the profile's descriptors start at fd 6, and the gate is closed before the workload runs.
+- `internal/agent/hostsup/layout/layout.go`: The `vmm` role may write a leaf's `cgroup.procs` (to move the launcher it started).
+- `packaging/systemd/vrtg-helper-vmm.service`: `clone3` leaves the role's system call allow list (the unit answers `ENOSYS` to it anyway).
+- `internal/agent/storage/helper/helpertest/`, `internal/agent/launcher/ktest/`: The test stand-ins give the launcher its gate.
+- `docs/per-host-agent-development.md`: The gate in the SPAWN steps.
+
+### Added
+- `internal/agent/internal/guard/guard.go`: Mutation guards `spawn-gate-verified-first` and `spawn-refused-killed`; `hack/launcher.sh` gains the launcher mutation `gate-late` (`VRTG_MUT_GATE_LATE`).
+
+### Why
+The first nested run of a real Cloud Hypervisor VM stopped at the VMM spawn: the helper unit's namespace restriction refuses `clone3`, which a start straight into a leaf needs, and the restriction stays.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 13:00] - Fixes from the first nested Cloud Hypervisor run: host capacity, cgroup modes and the vmm role's pool check (development builds only)
 **Author:** @wrkode (William Rizzo)
 

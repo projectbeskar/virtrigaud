@@ -288,6 +288,7 @@ cmd_test() {
 # off step 16 (which otherwise refuses first) to show that the selftest
 # program sees the leaked descriptors itself.
 MUTATIONS=(
+	"gate-late|VRTG_MUT_GATE_LATE|^TestGateIsTheFirstAction"
 	"step0-fds|VRTG_MUT_STEP0_FDS|"
 	"step0-creds|VRTG_MUT_STEP0_CREDS|"
 	"step2-range|VRTG_MUT_STEP2_RANGE|"

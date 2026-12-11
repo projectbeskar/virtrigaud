@@ -16,14 +16,23 @@
 
 /*
  * vrtg-launcher (development builds only): the per-host agent's workload
- * launcher. A host helper starts it as root, in a fresh leaf cgroup, with a
- * fixed fd layout; it drops to the profile's uid with no capability, no new
- * privileges, Landlock and a seccomp filter, and executes the verified
- * workload. It is static, single-threaded and takes no input beyond argv
- * and the inherited descriptors; every profile is compiled in.
+ * launcher. A host helper starts it as root with a fixed fd layout; it drops
+ * to the profile's uid with no capability, no new privileges, Landlock and
+ * a seccomp filter, and executes the verified workload. It is static,
+ * single-threaded and takes no input beyond argv and the inherited
+ * descriptors; every profile is compiled in.
+ *
+ * The gate: the helper starts the launcher in its own cgroup (a start into
+ * the leaf, clone3 with CLONE_INTO_CGROUP, is refused by the helper unit's
+ * namespace restriction), moves it into the leaf, verifies it is there, and
+ * only then writes one byte to the gate (fd 5, the read end of a pipe). The
+ * launcher's first action, before anything else, is to read that byte; on
+ * end of file or any error it exits 126 at once, having done nothing. So
+ * nothing of the launcher runs outside the leaf.
  *
  * Incoming fds: 0 /dev/null, 1 stdout, 2 stderr, 3 the report pipe (write
- * end), 4 the launcher's own image, 5 .. 4+n the profile's n descriptors.
+ * end), 4 the launcher's own image, 5 the gate (read end), 6 .. 5+n the
+ * profile's n descriptors.
  * Outgoing (what the workload gets): 0, 1, 2, 3 .. 2+n the profile's
  * descriptors, then 3+n .. 2+n+a the profile's a assets, files the launcher
  * opened from compiled paths and verified itself.
@@ -33,8 +42,8 @@
  * --sgid is the one supplementary group of a profile whose group source is
  * the kvm group; it is required for such a profile and refused otherwise.
  *
- * Steps, in this order; a failing step writes an error record {step, errno}
- * to the report pipe and exits 127:
+ * Steps, in this order, after the gate; a failing step writes an error
+ * record {step, errno} to the report pipe and exits 127:
  *   0 self-check (argv shape, credentials, the incoming fd layout)
  *   1 profile lookup        2 typed parameters and the workload's argv
  *   3 workload open and verify (path walk, owner, mode 0711, SHA-256),
@@ -63,7 +72,9 @@
 #define MAX_SLOTS 16
 #define ARGV_BUF 4096
 #define FD_SCAN_CAP (1 << 20)
-#define INCOMING_FIXED 5 /* 0, 1, 2, report, image */
+#define INCOMING_FIXED 6 /* 0, 1, 2, report, image, gate */
+#define GATE_FD 5
+#define GATE_EXIT 126 /* the gate closed without its byte: nothing ran */
 
 #if defined(VRTG_LAUNCHER_TEST_BUILD)
 #ifndef VRTG_TEST_WORKLOAD_DIR
@@ -255,7 +266,7 @@ typedef long (*fd_probe_fn)(int fd); /* F_GETFD flags, or < 0 when closed */
 static long probe_fd(int fd) { return sc2(SYS_fcntl, fd, F_GETFD); }
 
 /* check_incoming: fds 0 .. count-1 are open (0, 1 and 2 not close-on-exec),
- * nothing above is open up to bound, and count >= 5. */
+ * nothing above is open up to bound, and count >= INCOMING_FIXED. */
 static int check_incoming(fd_probe_fn probe, int bound, int *count)
 {
 	int n = 0;
@@ -645,10 +656,10 @@ static int renumber(int wfd, int *R, int *W)
 	if (*R != VRTG_GEN_REPORT_FD || *W != VRTG_GEN_WORKLOAD_FD)
 		return EBADF;
 	report_fd = *R;
-	if (sc1(SYS_close, 3) < 0 || sc1(SYS_close, 4) < 0 || sc1(SYS_close, wfd) < 0)
+	if (sc1(SYS_close, 3) < 0 || sc1(SYS_close, 4) < 0 || sc1(SYS_close, GATE_FD) < 0 || sc1(SYS_close, wfd) < 0)
 		return EBADF;
 	for (int k = 0; k < P->nfds; k++)
-		if (sc3(SYS_dup3, 5 + k, 3 + k, 0) != 3 + k)
+		if (sc3(SYS_dup3, INCOMING_FIXED + k, 3 + k, 0) != 3 + k)
 			return EBADF;
 	/* The assets follow, not close-on-exec; each was opened above every
 	 * target (the lowest free numbers after the incoming fds and the
@@ -738,6 +749,21 @@ static int landlock(int W, uint32_t *enforced)
 
 /* ---- main ---- */
 
+/* gate_wait: the first action. Block until the helper writes one byte to
+ * the gate, which it does only once the launcher is in its leaf; on end of
+ * file or any error, exit at once, having done nothing (no record either:
+ * nothing of the launcher may run outside the leaf). */
+static void gate_wait(void)
+{
+	char b;
+	long n;
+	do
+		n = sc3(SYS_read, GATE_FD, &b, 1);
+	while (n == -EINTR);
+	if (n != 1)
+		sc1(SYS_exit_group, GATE_EXIT);
+}
+
 int main(int argc, char **argv)
 {
 	struct args a;
@@ -746,6 +772,9 @@ int main(int argc, char **argv)
 	int err, count = 0, wfd = -1, R, W, bound;
 	uint32_t applied = 0, ll_abi = 0;
 
+#ifndef VRTG_MUT_GATE_LATE
+	gate_wait();
+#endif
 	/* 0: argv shape, credentials, incoming layout (the count is matched
 	 * against the profile once it is known, below). */
 	if ((err = parse_argv(argc, argv, &a)) != 0)
@@ -762,6 +791,9 @@ int main(int argc, char **argv)
 	bound = fd_bound();
 	if ((err = check_incoming(probe_fd, bound, &count)) != 0)
 		fail(S_SELF, err);
+#ifdef VRTG_MUT_GATE_LATE
+	gate_wait();
+#endif
 
 	/* 1: profile lookup. */
 	uint64_t ver;
@@ -773,19 +805,20 @@ int main(int argc, char **argv)
 	if (P == NULL)
 		fail(S_PROFILE, ENOENT);
 
-	/* 0, completed: exactly 5+n fds, of the declared kinds. */
+	/* 0, completed: exactly 6+n fds, of the declared kinds. */
 #ifndef VRTG_MUT_STEP0_FDS
 	if (count != INCOMING_FIXED + P->nfds)
 		fail(S_SELF, EBADF);
 	{
-		static const struct vrtg_fd report_pipe = {VRTG_FD_PIPE, O_WRONLY, 0}, image = {VRTG_FD_REGULAR, O_RDONLY, 0};
-		if (check_fd_kind(3, &report_pipe) != 0 || check_fd_kind(4, &image) != 0)
+		static const struct vrtg_fd report_pipe = {VRTG_FD_PIPE, O_WRONLY, 0}, image = {VRTG_FD_REGULAR, O_RDONLY, 0},
+					    gate = {VRTG_FD_PIPE, O_RDONLY, 0};
+		if (check_fd_kind(3, &report_pipe) != 0 || check_fd_kind(4, &image) != 0 || check_fd_kind(GATE_FD, &gate) != 0)
 			fail(S_SELF, EBADF);
 	}
 	for (int k = 0; k < P->nfds; k++) {
-		if ((err = check_fd_kind(5 + k, &P->fds[k])) != 0)
+		if ((err = check_fd_kind(INCOMING_FIXED + k, &P->fds[k])) != 0)
 			fail(S_SELF, err);
-		if (P->fds[k].kind == VRTG_FD_SOCKET && (err = check_listener(5 + k)) != 0)
+		if (P->fds[k].kind == VRTG_FD_SOCKET && (err = check_listener(INCOMING_FIXED + k)) != 0)
 			fail(S_SELF, err);
 	}
 #endif

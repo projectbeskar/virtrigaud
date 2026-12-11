@@ -50,7 +50,12 @@ type child interface {
 	Reap() (*pb.WaitResult, error)
 	// Kill sends SIGKILL through the pidfd.
 	Kill() error
-	// Release frees the child's handles (after Reap).
+	// Admit writes the gate's byte, which lets the launcher run, and closes
+	// the gate. It is called only once the child is verified to be in its
+	// leaf; a child never admitted reads end of file and exits, having
+	// done nothing.
+	Admit() error
+	// Release frees the child's handles (after Reap), the gate included.
 	Release()
 }
 
@@ -60,31 +65,47 @@ type startSpec struct {
 	path string
 	// argv is the launcher's argument vector.
 	argv []string
-	// files are the child's descriptors 0, 1, 2, ...
+	// files are the child's descriptors 0 .. gateFD-1 and, after the gate
+	// the starter adds at gateFD, the profile's.
 	files []*os.File
-	// cgroupFD is the leaf the child is born in.
-	cgroupFD int
 }
+
+// gateFD is the launcher's gate descriptor: the read end of a pipe whose
+// one byte the helper writes once the launcher is in its leaf.
+const gateFD = 5
 
 // starter starts a launcher.
 type starter func(*startSpec) (child, error)
 
-// processStarter starts launchers as real processes. noCgroup, in tests
-// only, starts them without a leaf (an unprivileged test cannot write one).
-type processStarter struct {
-	noCgroup bool
-}
+// processStarter starts launchers as real processes.
+type processStarter struct{}
 
-// start starts s's launcher: no environment, "/" as its directory, born in
-// the leaf (CLONE_INTO_CGROUP, so it never runs outside it), with a pidfd.
+// start starts s's launcher: no environment, "/" as its directory, with a
+// pidfd and the gate at gateFD. It is started with a plain clone in the
+// helper's own cgroup: a start into the leaf (clone3 with
+// CLONE_INTO_CGROUP) is refused by the unit's namespace restriction, which
+// answers ENOSYS to every clone3. The launcher blocks on the gate as its
+// first action, so nothing of it runs until the caller moved it into its
+// leaf, verified it there and admitted it.
 func (ps processStarter) start(s *startSpec) (child, error) {
-	pidfd := -1
-	sys := &syscall.SysProcAttr{UseCgroupFD: !ps.noCgroup, CgroupFD: s.cgroupFD, PidFD: &pidfd}
-	p, err := os.StartProcess(s.path, s.argv, &os.ProcAttr{Dir: "/", Env: []string{}, Files: s.files, Sys: sys})
+	if len(s.files) < gateFD {
+		return nil, fmt.Errorf("start the launcher: %d descriptors before the gate, want %d", len(s.files), gateFD)
+	}
+	gr, gw, err := os.Pipe()
 	if err != nil {
+		return nil, fmt.Errorf("start the launcher: the gate: %w", err)
+	}
+	files := append(append(append(make([]*os.File, 0, len(s.files)+1), s.files[:gateFD]...), gr), s.files[gateFD:]...)
+	pidfd := -1
+	sys := &syscall.SysProcAttr{PidFD: &pidfd}
+	p, err := os.StartProcess(s.path, s.argv, &os.ProcAttr{Dir: "/", Env: []string{}, Files: files, Sys: sys})
+	_ = gr.Close()
+	if err != nil {
+		_ = gw.Close()
 		return nil, fmt.Errorf("start the launcher: %w", err)
 	}
 	if pidfd < 0 {
+		_ = gw.Close()
 		_ = p.Kill()
 		_, _ = p.Wait()
 		return nil, errors.New("start the launcher: no pidfd")
@@ -92,18 +113,36 @@ func (ps processStarter) start(s *startSpec) (child, error) {
 	// A non-blocking pidfd is registered with the runtime's poller, which
 	// reports it readable once the process exits.
 	if err := unix.SetNonblock(pidfd, true); err != nil {
+		_ = gw.Close()
 		_ = unix.PidfdSendSignal(pidfd, unix.SIGKILL, nil, 0)
 		_ = unix.Close(pidfd)
 		_, _ = p.Wait()
 		return nil, fmt.Errorf("start the launcher: pidfd: %w", err)
 	}
-	return &procChild{p: p, pidfd: os.NewFile(uintptr(pidfd), "pidfd")}, nil
+	return &procChild{p: p, pidfd: os.NewFile(uintptr(pidfd), "pidfd"), gate: gw}, nil
 }
 
 // procChild is a real child process.
 type procChild struct {
 	p     *os.Process
 	pidfd *os.File
+	// gate is the write end of the launcher's gate, nil once admitted or
+	// released.
+	gate *os.File
+}
+
+// Admit implements child.
+func (c *procChild) Admit() error {
+	if c.gate == nil {
+		return errors.New("the gate is closed")
+	}
+	_, err := c.gate.Write([]byte{1})
+	cerr := c.gate.Close()
+	c.gate = nil
+	if err != nil {
+		return fmt.Errorf("open the gate: %w", err)
+	}
+	return cerr
 }
 
 func (c *procChild) PID() int { return c.p.Pid }
@@ -175,6 +214,10 @@ func (c *procChild) Kill() error {
 }
 
 func (c *procChild) Release() {
+	if c.gate != nil {
+		_ = c.gate.Close()
+		c.gate = nil
+	}
 	_ = c.pidfd.Close()
 	_ = c.p.Release()
 }

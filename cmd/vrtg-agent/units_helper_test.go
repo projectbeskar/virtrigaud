@@ -91,7 +91,7 @@ func TestHelperUnitProperties(t *testing.T) {
 	}
 	allow := map[string][]string{
 		"scope": {"@system-service"},
-		"vmm": {"@system-service", "clone3 setgroups setresuid setresgid capset prctl close_range execveat seccomp " +
+		"vmm": {"@system-service", "setgroups setresuid setresgid capset prctl close_range execveat seccomp " +
 			"landlock_create_ruleset landlock_add_rule landlock_restrict_self"},
 		"fs": {"@system-service", "quotactl quotactl_fd"},
 	}
@@ -123,7 +123,9 @@ func TestHelperUnitProperties(t *testing.T) {
 			}
 		}
 		// The allow list, then the deny list last: a later allow line
-		// would add a denied call back.
+		// would add a denied call back. The vmm role's list has no clone3:
+		// RestrictNamespaces=yes answers ENOSYS to it whatever the list
+		// says, and the launcher starts with a plain clone, held at its gate.
 		if filters := u["Service"]["SystemCallFilter"]; !slices.Equal(filters, append(slices.Clone(allow[r]), helperDenyList)) {
 			t.Errorf("%s: SystemCallFilter = %q", name, filters)
 		}

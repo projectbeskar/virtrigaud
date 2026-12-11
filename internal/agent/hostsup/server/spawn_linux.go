@@ -62,9 +62,11 @@ import (
 //     writes on the agent's descriptors).
 //  5. The launcher, verified against the pinned digest.
 //  6. Under the leaf's lock: the leaf exists (created now if not) and is
-//     unpopulated; the launcher is started into it (CLONE_INTO_CGROUP);
-//     the leaf then holds the new process and nothing else, or the process
-//     and the leaf are killed and the answer is LEAF_BUSY.
+//     unpopulated; the launcher is started in the helper's own cgroup, held
+//     at its gate (its first action), moved into the leaf and verified
+//     there (its /proc cgroup is the leaf's, the leaf holds only it), and
+//     only then admitted (the gate's byte); otherwise it never ran, it is
+//     killed and the answer is SPAWN_FAILED, READINESS_FAILED or LEAF_BUSY.
 //  7. The launcher's report until its pipe's end: one ready record for this
 //     profile, slot and descriptor count, from a shipped (not test) build,
 //     naming the profile's compiled filter.
@@ -351,8 +353,8 @@ func (v *vmmBackend) spawnClaimed(ctx context.Context, gen uint64, name string, 
 		}
 		return nil
 	}
-	c, leaf, lo := v.startInLeaf(ctx, gen, pb.LeafKind_LEAF_KIND_HELPER, name, limits, check, func(cgroupFD int) (child, error) {
-		return v.o.start(&startSpec{path: launcherExecPath, argv: argv, files: files, cgroupFD: cgroupFD})
+	c, leaf, lo := v.startInLeaf(ctx, gen, pb.LeafKind_LEAF_KIND_HELPER, name, limits, check, func() (child, error) {
+		return v.o.start(&startSpec{path: launcherExecPath, argv: argv, files: files})
 	})
 	closeFiles()
 	if c == nil {
@@ -445,13 +447,16 @@ func (v *vmmBackend) childFiles(launcher *os.File, fds []int) (files []*os.File,
 
 // startInLeaf starts a child in a leaf under the leaf's lock: a helper leaf
 // is created (or re-limited), a VM leaf must exist (CREATE_LEAF made it and
-// set its limits); either must be unpopulated, and after the start it must
-// hold only the new process. It returns the child (nil when nothing
-// started) and the open leaf (to kill it later; the caller closes it), with
-// the outcome: OK, or the refusal (a child that started but was refused is
-// returned too, for the caller to kill and reap).
+// set its limits); either must be unpopulated. The child starts held at its
+// gate in the helper's own cgroup; it is moved into the leaf, verified there
+// (its /proc cgroup is the leaf's, and the leaf holds only it) and only then
+// admitted (admit), so nothing of the launcher runs outside the leaf. It
+// returns the child (nil when nothing started) and the open leaf (to kill
+// it later; the caller closes it), with the outcome: OK, or the refusal (a
+// child that started but was refused is returned too, never admitted, for
+// the caller to kill and reap).
 func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, kind pb.LeafKind, name string, limits *pb.LeafLimits, check func() *leafOutcome,
-	start func(cgroupFD int) (child, error)) (child, cgroupfs.Dir, leafOutcome) {
+	start func() (child, error)) (child, cgroupfs.Dir, leafOutcome) {
 	vm := kindOf(kind) == layout.KindVM
 	atomic := !guard.Off(guard.HelperSpawnLeafAtomic)
 	switch {
@@ -514,22 +519,49 @@ func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, kind pb.LeafKi
 			return nil, nil, *o
 		}
 	}
-	c, err := start(leaf.Fd())
+	c, err := start()
 	if err != nil {
 		return nil, nil, leafFail(pb.Status_SPAWN_FAILED, role.ReasonExec, err)
 	}
 	keep = true
-	if !atomic && !vm {
-		return c, leaf, leafOutcome{status: pb.Status_OK}
-	}
-	procs, err = cgroupfs.ReadProcs(leaf)
-	if err != nil {
-		return c, leaf, leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
-	}
-	if len(procs) != 1 || procs[0] != c.PID() {
-		return c, leaf, leafFail(pb.Status_LEAF_BUSY, role.ReasonLeafPopulated, fmt.Errorf("the leaf holds %v, not only the new process %d", procs, c.PID()))
+	if o := v.admit(c, leaf, layout.ScopeCgroupPath+"/"+parentName+"/"+name); o != nil {
+		return c, leaf, *o
 	}
 	return c, leaf, leafOutcome{status: pb.Status_OK}
+}
+
+// admit moves the child, held at its gate, into the leaf, verifies that it
+// is there and alone, and only then opens its gate. The child is pinned (a
+// child this helper has not reaped, with a pidfd), so its pid names it
+// throughout. Any failure leaves the gate shut (the caller kills and reaps
+// the child, which never ran).
+func (v *vmmBackend) admit(c child, leaf cgroupfs.Dir, cgroup string) *leafOutcome {
+	pid := c.PID()
+	if err := leaf.Write(layout.FileProcs, strconv.Itoa(pid)); err != nil {
+		o := leafFail(pb.Status_SPAWN_FAILED, role.ReasonExec, fmt.Errorf("move the launcher into its leaf: %w", err))
+		return &o
+	}
+	if !guard.Off(guard.SpawnGateVerifiedFirst) {
+		p, err := readProc(v.o.Proc, pid)
+		if err != nil || p.cgroup != cgroup {
+			o := leafFail(pb.Status_READINESS_FAILED, role.ReasonReadiness, fmt.Errorf("the launcher is in %q, not its leaf %q (%v)", p.cgroup, cgroup, err))
+			return &o
+		}
+		procs, err := cgroupfs.ReadProcs(leaf)
+		if err != nil {
+			o := leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
+			return &o
+		}
+		if len(procs) != 1 || procs[0] != pid {
+			o := leafFail(pb.Status_LEAF_BUSY, role.ReasonLeafPopulated, fmt.Errorf("the leaf holds %v, not only the new process %d", procs, pid))
+			return &o
+		}
+	}
+	if err := c.Admit(); err != nil {
+		o := leafFail(pb.Status_SPAWN_FAILED, role.ReasonExec, err)
+		return &o
+	}
+	return nil
 }
 
 // killChild kills a refused child and its leaf. The pidfd kill is a first
@@ -539,6 +571,12 @@ func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, kind pb.LeafKi
 // to the file) and kills whatever runs in the leaf, so it is what makes the
 // kill certain.
 func (v *vmmBackend) killChild(ctx context.Context, c child, leaf cgroupfs.Dir) {
+	if guard.Off(guard.SpawnRefusedKilled) {
+		return
+	}
+	// A child refused before its admission is still the helper's uid (it
+	// waits at its gate as root): its pidfd kill succeeds, and it may not be
+	// in the leaf yet, so the leaf's kill alone would not reach it.
 	_ = c.Kill()
 	if leaf != nil {
 		// The request's deadline may be what refused the child: the kill

@@ -89,7 +89,8 @@ func QemuImg(dir string) string { return filepath.Join(dir, "w", "qemu-img") }
 // LauncherSpawn is a stand-in for the vmm helper's SPAWN that runs the
 // launcher's unprivileged test build, as the developer's own uid, with the
 // helper's incoming layout (0 /dev/null, 1 and 2 the given pipes, 3 the
-// report pipe, 4 the launcher image, then the profile descriptors), on the
+// report pipe, 4 the launcher image, 5 the gate, opened at once: this
+// stand-in has no leaf to move it into, then the profile descriptors), on the
 // test-only copy of the requested qemu-img profile (the same filter and
 // Landlock rules; see profile.QemuImgTestSuffix). The returned channel
 // carries the exit status (128+signal for a signal).
@@ -142,7 +143,14 @@ func LauncherSpawn(t *testing.T, dir string) func(r client.SpawnRequest) (chan i
 		cmd.Env = []string{}
 		childOut, childErr := dup(r.Stdout), dup(r.Stderr)
 		cmd.Stdout, cmd.Stderr = childOut, childErr
-		cmd.ExtraFiles = []*os.File{rw, img}
+		gr, gw, err := os.Pipe()
+		if err != nil {
+			_ = img.Close()
+			_ = rr.Close()
+			_ = rw.Close()
+			return nil, err
+		}
+		cmd.ExtraFiles = []*os.File{rw, img, gr}
 		for _, fd := range r.Files {
 			cmd.ExtraFiles = append(cmd.ExtraFiles, dup(fd))
 		}
@@ -154,6 +162,10 @@ func LauncherSpawn(t *testing.T, dir string) func(r client.SpawnRequest) (chan i
 		for _, f := range append(cmd.ExtraFiles, childOut, childErr) {
 			_ = f.Close()
 		}
+		if err == nil {
+			_, err = gw.Write([]byte{1})
+		}
+		_ = gw.Close()
 		if err != nil {
 			_ = rr.Close()
 			return nil, err

@@ -3732,12 +3732,28 @@ expires), and every `SPAWN` of it is refused.
    build pins (`LAUNCHER_UNVERIFIED`, `launcher_digest`). The child executes
    that same descriptor.
 6. Under the leaf's lock: the leaf is created (or re-limited) and must hold
-   no process (`LEAF_BUSY`); the launcher starts in it
-   (`CLONE_INTO_CGROUP`, no environment, `/` as its directory) with
-   `/dev/null`, the pipes, the report pipe, itself and the profile's
-   descriptors, as `--profile --version --uid --gid --p-<slot>=` (uid and
-   gid the slot's); the leaf must then hold only the new process, or the
-   process and the leaf are killed and the answer is `LEAF_BUSY`.
+   no process (`LEAF_BUSY`); the launcher starts (no environment, `/` as
+   its directory) with `/dev/null`, the pipes, the report pipe, itself, the
+   gate and the profile's descriptors, as `--profile --version --uid --gid
+   --p-<slot>=` (uid and gid the slot's). **The gate.** The launcher starts
+   with a plain clone in the helper's own cgroup: the unit's
+   `RestrictNamespaces=yes` makes systemd answer `ENOSYS` to every `clone3`
+   (it cannot inspect `clone3`'s flags), so a start straight into the leaf
+   (`CLONE_INTO_CGROUP`) is not available. The launcher's first action,
+   before anything else, is to read one byte from its gate (fd 5, the read
+   end of a pipe); on end of file it exits 126 having done nothing. The
+   helper moves the process into the leaf (`cgroup.procs`, which the `vmm`
+   role may now write), verifies it there (its `/proc/<pid>/cgroup` is the
+   leaf's, read while the unreaped child is pinned by its pidfd, and the
+   leaf holds only that pid), and only then writes the gate's byte. A move
+   that fails is `SPAWN_FAILED` (`exec`), another cgroup in `/proc` is
+   `READINESS_FAILED`, another process in the leaf `LEAF_BUSY`; the launcher
+   is then killed (through its pidfd: it still runs as root at its gate)
+   and reaped, its gate never opened. So nothing of the launcher runs
+   outside its leaf; it is no longer born there. For a VMM the start in
+   flight stays listed by `SCAN_VMM` (pid 0) until the admission is done.
+   Guards: `spawn-gate-verified-first`, `spawn-refused-killed`, and in the
+   launcher the mutation `gate-late`.
 7. The launcher's report, until its pipe's end (at most 10 s): exactly one
    ready record, for this profile, slot and descriptor count, from a
    shipped (not test) build, naming the profile's compiled filter and,
