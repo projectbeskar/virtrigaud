@@ -30,6 +30,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/cgroupfs"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
@@ -122,6 +123,10 @@ func (t *vmTable) ended(r *vmmRecord) {
 // memory or pids asks for the maximum, zero CPU weight leaves the kernel's.
 func (v *vmmBackend) vmLimits(l *pb.LeafLimits) (mem uint64, pids uint32, weight uint32, out *leafOutcome) {
 	max := v.cfg.VMLeaves
+	if max == nil {
+		// Only with the VM leaf guard switched off: no maximum at all.
+		max = &config.VMLeaves{}
+	}
 	mem, pids, weight = l.GetMemoryMax(), l.GetPidsMax(), l.GetCpuWeight()
 	if mem == 0 {
 		mem = max.MemoryMaxBytes
@@ -155,12 +160,17 @@ func (v *vmmBackend) createVMLeaf(gen uint64, req *pb.CreateLeaf) leafOutcome {
 	if bad != nil {
 		return *bad
 	}
+	defer v.leafLocks.lock(vmLockKey(name))()
+	return v.createVMLeafLocked(gen, parentName, name, mem, pids, weight)
+}
+
+// createVMLeafLocked creates (or re-limits) a VM leaf under its VM's lock.
+func (v *vmmBackend) createVMLeafLocked(gen uint64, parentName, name string, mem uint64, pids, weight uint32) leafOutcome {
 	sd, bad := v.openScope(gen)
 	if bad != nil {
 		return *bad
 	}
 	defer func() { _ = sd.Close() }()
-	defer v.leafLocks.lock(vmLockKey(name))()
 	target := parentName + "/" + name
 	parent, err := sd.Open(parentName)
 	if err != nil {
@@ -186,7 +196,7 @@ func (v *vmmBackend) createVMLeaf(gen uint64, req *pb.CreateLeaf) leafOutcome {
 		if lerr != nil {
 			return leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, lerr)
 		}
-		if uint32(len(kids)) >= v.cfg.VMLeaves.MaxVMLeaves && !guard.Off(guard.VMMLeafCountCap) { // #nosec G115 -- a bounded directory listing
+		if len(kids) >= v.cfg.VMLeafCapacity() && !guard.Off(guard.VMMLeafCountCap) {
 			return leafOutcome{status: pb.Status_OUT_OF_RANGE, reason: role.ReasonLeafCount, target: target}
 		}
 		if err := parent.Mkdir(name); err != nil && !errors.Is(err, fs.ErrExist) {

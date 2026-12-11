@@ -468,8 +468,9 @@ func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, kind pb.LeafKi
 	parentName := layout.HelpersDir
 	if vm {
 		parentName = layout.VMsDir
-		if guard.Off(guard.VMMVMLeafExists) {
-			_ = v.createLeaf(gen, &pb.CreateLeaf{Kind: kind, Name: name})
+		if guard.Off(guard.VMMVMLeafExists) && v.cfg.VMLeaves != nil {
+			// Under the VM's lock, which this start holds.
+			_ = v.createVMLeafLocked(gen, layout.VMsDir, name, v.cfg.VMLeaves.MemoryMaxBytes, v.cfg.VMLeaves.PidsMax, 0)
 		}
 	} else if o := v.createLeaf(gen, &pb.CreateLeaf{Kind: pb.LeafKind_LEAF_KIND_HELPER, Name: name, Limits: limits}); o.status != pb.Status_OK {
 		return nil, nil, o

@@ -67,7 +67,7 @@ func chListener(t *testing.T) *os.File {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { f.Close(); l.Close() })
+	t.Cleanup(func() { _ = f.Close(); _ = l.Close() })
 	return f
 }
 
