@@ -575,7 +575,11 @@ func (p *pool) invokeChecked(ctx context.Context, e *hostEntry, method string, r
 			return cs, errHelloStale
 		}
 	}
-	err = guard(cctx, e.breaker, func(cctx context.Context) (bool, error) {
+	counts := countsTowardHostBreaker
+	if method == providerv1.Provider_ListVMs_FullMethodName && !mutationOff(guardOwnerListRefusalNotCounted) {
+		counts = countsListingTowardHostBreaker
+	}
+	err = guardCounting(cctx, e.breaker, counts, func(cctx context.Context) (bool, error) {
 		if !connected || !awaitConnection(cctx, cc, p.opts.ConnectTimeout) {
 			return false, errNotConnected
 		}

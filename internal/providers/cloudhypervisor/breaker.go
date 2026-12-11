@@ -82,12 +82,33 @@ func countsTowardHostBreaker(err error, answered, callerDone bool) bool {
 	return status.Code(err) == codes.Unavailable && !contracts.HasPartAReason(err)
 }
 
+// countsListingTowardHostBreaker is countsTowardHostBreaker for an
+// owner-filtered ListVMs: an agent that answered never counts, whatever it
+// answered. Its refusals of a listing (a store that is quarantined, not
+// ready or cannot be read, an enrolment of another Provider) say that the
+// agent works and cannot vouch for its records: the listing fails as a whole
+// (see ownerlist.go), and the host stays routable for the calls that clear
+// the cause, an attestation among them. Only an unanswered call counts.
+func countsListingTowardHostBreaker(err error, answered, callerDone bool) bool {
+	if answered {
+		return false
+	}
+	return countsTowardHostBreaker(err, answered, callerDone)
+}
+
 // guard runs call through b. call returns whether the agent answered and
 // the call's error; callerDone reports whether the caller had given up. guard
 // returns errBreakerOpen when b refused the call, and the call's own error
 // otherwise; only a counted failure is recorded as one. The expiry of the
 // Provider's own deadline in ctx counts; the caller's does not.
 func guard(ctx context.Context, b *resilience.CircuitBreaker, call func(context.Context) (answered bool, err error), callerDone func() bool) error {
+	return guardCounting(ctx, b, countsTowardHostBreaker, call, callerDone)
+}
+
+// guardCounting is guard with counts deciding which failures count toward
+// b.
+func guardCounting(ctx context.Context, b *resilience.CircuitBreaker, counts func(err error, answered, callerDone bool) bool,
+	call func(context.Context) (answered bool, err error), callerDone func() bool) error {
 	ran := false
 	var callErr error
 	_ = b.Call(ctx, func(ctx context.Context) error {
@@ -99,7 +120,7 @@ func guard(ctx context.Context, b *resilience.CircuitBreaker, call func(context.
 			// that sent nothing close it.
 			return callErr
 		}
-		if countsTowardHostBreaker(callErr, answered, callerDone()) {
+		if counts(callErr, answered, callerDone()) {
 			return callErr
 		}
 		return nil
