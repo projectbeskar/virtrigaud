@@ -26,6 +26,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -229,9 +230,8 @@ func claimOutcome(err error, target string) leafOutcome {
 	return leafOutcome{status: pb.Status_INTERNAL, reason: role.ReasonInternal, err: err, target: target}
 }
 
-// claimIn binds (or checks) name's claimed uid; vms is the open vms/
-// directory. It returns the binding (0 when uid is 0 and none exists).
-func (v *vmmBackend) claimIn(vms cgroupfs.Dir, name string, uid uint32, target string) (uint32, *leafOutcome) {
+// claimIn binds (or checks) name's claimed uid. It returns the binding (0 when uid is 0 and none exists).
+func (v *vmmBackend) claimIn(name string, uid uint32, target string) (uint32, *leafOutcome) {
 	if uid == 0 {
 		cur, _, err := v.vmUIDs.lookup(name)
 		if err != nil {
@@ -244,7 +244,7 @@ func (v *vmmBackend) claimIn(vms cgroupfs.Dir, name string, uid uint32, target s
 		o := leafOutcome{status: pb.Status_OUT_OF_RANGE, reason: role.ReasonRange, err: fmt.Errorf("uid %d is not a VM uid", uid), target: target}
 		return 0, &o
 	}
-	inUse, err := v.vmUIDsInUse(vms, name)
+	inUse, err := v.vmUIDsRunning(name)
 	if err != nil {
 		o := leafOutcome{status: pb.Status_SCOPE_UNKNOWN, reason: role.ReasonUnreadable, err: err, target: target}
 		return 0, &o
@@ -270,7 +270,7 @@ func (v *vmmBackend) claimForSpawn(gen uint64, name string, uid uint32) *leafOut
 		return &o
 	}
 	defer func() { _ = vms.Close() }()
-	_, o := v.claimIn(vms, name, uid, target)
+	_, o := v.claimIn(name, uid, target)
 	return o
 }
 
@@ -288,7 +288,7 @@ func (v *vmmBackend) createVMLeafLocked(gen uint64, parentName, name string, cla
 		return leafFail(pb.Status_SCOPE_UNKNOWN, role.ReasonUnreadable, err)
 	}
 	defer func() { _ = parent.Close() }()
-	uid, bo := v.claimIn(parent, name, claimed, target)
+	uid, bo := v.claimIn(name, claimed, target)
 	if bo != nil {
 		return *bo
 	}
@@ -340,42 +340,40 @@ func (v *vmmBackend) createVMLeafLocked(gen uint64, parentName, name string, cla
 	return leafOutcome{status: pb.Status_OK, reason: role.ReasonNone, leaf: info, target: target}
 }
 
-// vmUIDsInUse lists the VM-range uids of the processes in the VM leaves
-// other than skip.
-func (v *vmmBackend) vmUIDsInUse(vms cgroupfs.Dir, skip string) (map[uint32]bool, error) {
-	out := map[uint32]bool{}
-	kids, err := vms.Children()
+// vmUIDsRunning lists the VM-range uids that any process on the host runs
+// as (each of its real, effective, saved and file-system uids), but the
+// processes of the VM leaf skip itself. A walk that cannot complete (past
+// the scan's time bound, an unreadable process) is an error: a claim is
+// then refused, never decided on a partial view.
+func (v *vmmBackend) vmUIDsRunning(skip string) (map[uint32]bool, error) {
+	ents, err := os.ReadDir(v.o.Proc)
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range kids {
-		if k == skip {
+	own := layout.ScopeCgroupPath + "/" + layout.VMsDir + "/" + skip
+	deadline := v.o.Now().Add(v.o.ScanBudget)
+	out := map[uint32]bool{}
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
 			continue
 		}
-		leaf, err := vms.Open(k)
+		if !v.o.Now().Before(deadline) {
+			return nil, errors.New("the process walk ran out of time")
+		}
+		p, err := readProc(v.o.Proc, pid)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		pids, err := cgroupfs.ReadProcs(leaf)
-		_ = leaf.Close()
-		if err != nil {
-			return nil, err
+		if p.kernel || p.cgroup == own || strings.HasPrefix(p.cgroup, own+"/") {
+			continue
 		}
-		for _, pid := range pids {
-			p, err := readProc(v.o.Proc, pid)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			for _, id := range p.uids {
-				if inRange(id, v.cfg.VMUIDs) {
-					out[id] = true
-				}
+		for _, id := range p.uids {
+			if inRange(id, v.cfg.VMUIDs) {
+				out[id] = true
 			}
 		}
 	}

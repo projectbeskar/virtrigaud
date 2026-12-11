@@ -333,8 +333,8 @@ func TestVMUIDRecordStrict(t *testing.T) {
 		"bound twice":       fmt.Sprintf(`{"version":1,"bindings":{"vm-a":%d,"vm-b":%d},"released":{},"clock":0}`, base, base),
 		"bad name":          fmt.Sprintf(`{"version":1,"bindings":{"VM/A":%d},"released":{},"clock":0}`, base),
 		"unknown field":     `{"version":1,"bindings":{},"released":{},"clock":0,"extra":1}`,
-		"released ahead":    fmt.Sprintf(`{"version":1,"bindings":{},"released":{"%d":5},"clock":1}`, base),
-		"version":           `{"version":2,"bindings":{},"released":{},"clock":0}`,
+		"version":           `{"version":3,"bindings":{}}`,
+		"v2 release order":  fmt.Sprintf(`{"version":2,"bindings":{},"released":{"%d":1},"clock":1}`, base),
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, state := newVMHarness(t, nil, nil)
@@ -1237,4 +1237,40 @@ func TestVMHostChecks(t *testing.T) {
 				pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe)
 		})
 	}
+}
+
+// TestVMUIDRecordV1: a first-version record is read (its release order
+// ignored) and rewritten in the current format at the next change.
+func TestVMUIDRecordV1(t *testing.T) {
+	h, state := newVMHarness(t, nil, nil)
+	a := h.vmUID("vm-a")
+	rec := fmt.Sprintf(`{"version":1,"bindings":{"vm-a":%d},"released":{"%d":3},"clock":3}`, a, a+1)
+	writeFile(t, filepath.Join(state, vmUIDFile), rec)
+	h.b = newVMMBackend(h.b.o, h.cfg)
+	if got, ok, err := h.b.vmUIDs.lookup("vm-a"); err != nil || !ok || got != a {
+		t.Fatalf("vm-a %d %v %v", got, ok, err)
+	}
+	h.mustCreateVM("vm-b")
+	raw, err := os.ReadFile(filepath.Join(state, vmUIDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "released") || !strings.Contains(string(raw), `"version":2`) {
+		t.Fatalf("rewritten record %s", raw)
+	}
+}
+
+// TestVMUIDClaimRefusedWhileRunning: a uid that any process on the host
+// runs as, outside the VM's own leaf, is never bound.
+func TestVMUIDClaimRefusedWhileRunning(t *testing.T) {
+	h, _ := newVMHarness(t, nil, nil)
+	uid := h.vmUID("vm-a")
+	st := &procState{uid: fmt.Sprint(uid), gid: "1", caps: map[string]string{}, cgroup: "/user.slice/user-1000.slice",
+		startTime: 9, limits: map[string][2]string{}}
+	h.l.writeProc(64000, st)
+	expectLeaf(t, "claim", h.createVM("vm-a", uid, nil), pb.Status_TARGET_MISMATCH, role.ReasonTarget)
+	if err := os.RemoveAll(filepath.Join(h.l.proc, "64000")); err != nil {
+		t.Fatal(err)
+	}
+	expectLeaf(t, "claim after it exited", h.createVM("vm-a", uid, nil), pb.Status_OK, "")
 }

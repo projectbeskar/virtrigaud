@@ -27,7 +27,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -40,8 +39,8 @@ import (
 // VM uids. The agent claims a VM's uid (its per-host uid claim, named in
 // CREATE_LEAF or SPAWN kind VM); the helper binds it to the VM leaf: only a
 // uid of the configured VM range, bound to no other VM leaf and run by no
-// process of another VM leaf, and a leaf already bound only to the same
-// uid. Its VMM runs as that uid and the agent makes the VM's disk and seed
+// process on the host (any of a process's uids, outside the VM's own leaf),
+// and a leaf already bound only to the same uid. Its VMM runs as that uid and the agent makes the VM's disk and seed
 // files reachable to it alone. A binding is written durably to the vmm
 // role's state directory before the verb answers, and it lasts until
 // REMOVE_LEAF finds the leaf gone, so neither a helper restart nor a reboot
@@ -50,7 +49,9 @@ import (
 // when it is malformed (an unknown field, a name outside the VM leaf
 // grammar, a uid outside the range, a uid bound twice): every VM verb then
 // fails until an operator repairs it, rather than risk a uid bound to two
-// VMs.
+// VMs. A released uid is not quarantined: the agent removes the VM's files
+// (and so every access entry naming the uid) before it removes the leaf,
+// and only then may another VM claim the uid.
 
 // DefaultStateDir is the vmm role's state directory (its unit's
 // StateDirectory=, root-owned, mode 0700).
@@ -59,8 +60,13 @@ const DefaultStateDir = "/var/lib/virtrigaud-helper-vmm"
 // vmUIDFile is the VM uid record's name in the state directory.
 const vmUIDFile = "vm-uids.json"
 
-// vmUIDRecordVersion is the record's format.
-const vmUIDRecordVersion = 1
+// vmUIDRecordVersion is the record's format; vmUIDRecordV1 is the first
+// one, read (its release order, never used, is ignored) and rewritten as the
+// current one.
+const (
+	vmUIDRecordVersion = 2
+	vmUIDRecordV1      = 1
+)
 
 // maxVMUIDRecord bounds the record read.
 const maxVMUIDRecord = 4 << 20
@@ -71,11 +77,9 @@ type vmUIDRecord struct {
 	Version int `json:"version"`
 	// Bindings maps each VM leaf name to its uid.
 	Bindings map[string]uint32 `json:"bindings"`
-	// Released orders the released uids by their release (decimal uid to
-	// a sequence number).
-	Released map[string]uint64 `json:"released"`
-	// Clock is the last release's sequence number.
-	Clock uint64 `json:"clock"`
+	// Released and Clock, version 1 only, are read and ignored.
+	Released map[string]uint64 `json:"released,omitempty"`
+	Clock    uint64            `json:"clock,omitempty"`
 }
 
 // The refusals of a claim.
@@ -87,7 +91,7 @@ var (
 	// errVMUIDOther: the leaf is bound to another uid.
 	errVMUIDOther = errors.New("the VM leaf is bound to another uid")
 	// errVMUIDTaken: the uid is bound to, or run in, another VM leaf.
-	errVMUIDTaken = errors.New("the uid is bound to or runs in another VM leaf")
+	errVMUIDTaken = errors.New("the uid is bound to another VM leaf or a process runs as it")
 )
 
 // vmUIDTable binds VM leaf names to VM uids, durably.
@@ -102,8 +106,6 @@ type vmUIDTable struct {
 	loaded   bool
 	loadErr  error
 	bindings map[string]uint32
-	released map[uint32]uint64
-	clock    uint64
 }
 
 // newVMUIDTable returns the table of the record in dir; it is read at its
@@ -118,7 +120,7 @@ func (t *vmUIDTable) loadLocked() error {
 		return t.loadErr
 	}
 	t.loaded = true
-	t.bindings, t.released = map[string]uint32{}, map[uint32]uint64{}
+	t.bindings = map[string]uint32{}
 	b, err := readNoFollow(t.path, maxVMUIDRecord)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -128,7 +130,7 @@ func (t *vmUIDTable) loadLocked() error {
 	}
 	if err != nil {
 		t.loadErr = fmt.Errorf("the VM uid record %s: %w", t.path, err)
-		t.bindings, t.released = map[string]uint32{}, map[uint32]uint64{}
+		t.bindings = map[string]uint32{}
 	}
 	return t.loadErr
 }
@@ -144,7 +146,10 @@ func (t *vmUIDTable) parse(b []byte) error {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("trailing data")
 	}
-	if rec.Version != vmUIDRecordVersion {
+	switch {
+	case rec.Version == vmUIDRecordVersion && (rec.Released != nil || rec.Clock != 0):
+		return errors.New("a version 2 record with a release order")
+	case rec.Version != vmUIDRecordVersion && rec.Version != vmUIDRecordV1:
 		return fmt.Errorf("version %d", rec.Version)
 	}
 	strict := !guard.Off(guard.VMMVMUIDRecordStrict)
@@ -162,27 +167,12 @@ func (t *vmUIDTable) parse(b []byte) error {
 		owner[uid] = name
 		t.bindings[name] = uid
 	}
-	for s, seq := range rec.Released {
-		uid, err := strconv.ParseUint(s, 10, 32)
-		if err != nil || strconv.FormatUint(uid, 10) != s {
-			return fmt.Errorf("released uid %q", s)
-		}
-		if !inRange(uint32(uid), t.r) || seq > rec.Clock {
-			return fmt.Errorf("released uid %d (sequence %d of %d)", uid, seq, rec.Clock)
-		}
-		t.released[uint32(uid)] = seq
-	}
-	t.clock = rec.Clock
 	return nil
 }
 
 // encodeLocked renders the record.
 func (t *vmUIDTable) encodeLocked() ([]byte, error) {
-	rec := vmUIDRecord{Version: vmUIDRecordVersion, Bindings: t.bindings, Released: map[string]uint64{}, Clock: t.clock}
-	for uid, seq := range t.released {
-		rec.Released[strconv.FormatUint(uint64(uid), 10)] = seq
-	}
-	b, err := json.Marshal(&rec)
+	b, err := json.Marshal(&vmUIDRecord{Version: vmUIDRecordVersion, Bindings: t.bindings})
 	if err != nil {
 		return nil, err
 	}
@@ -257,21 +247,12 @@ func (t *vmUIDTable) release(name string) error {
 		return nil
 	}
 	delete(t.bindings, name)
-	t.clock++
-	prevSeq, hadSeq := t.released[uid]
-	t.released[uid] = t.clock
 	b, err := t.encodeLocked()
 	if err == nil {
 		err = t.write(t.path, b)
 	}
 	if err != nil {
 		t.bindings[name] = uid
-		t.clock--
-		if hadSeq {
-			t.released[uid] = prevSeq
-		} else {
-			delete(t.released, uid)
-		}
 		return fmt.Errorf("write the VM uid record: %w", err)
 	}
 	return nil
