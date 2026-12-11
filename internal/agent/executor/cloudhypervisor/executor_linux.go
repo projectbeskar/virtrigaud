@@ -1001,6 +1001,14 @@ func (e *Executor) reboot(ctx context.Context, op executor.Operation) error {
 	if !st.running() {
 		return e.ensureBooted(ctx, op)
 	}
+	// A running VM whose boot is unconfirmed (a kept handle) is confirmed
+	// first, or the reboot fails: a reboot never reports success for a VMM
+	// that never proved it locked the verified files.
+	if e.hasHeld(op.VMUID) && !guard.Off(guard.CHRebootConfirmsHeld) {
+		if err := e.ensureBooted(ctx, op); err != nil {
+			return err
+		}
+	}
 	c, err := e.client(op.VMUID)
 	if err != nil {
 		return err

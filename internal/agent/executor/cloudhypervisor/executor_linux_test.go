@@ -806,6 +806,24 @@ func TestUnconfirmedRebootNeverDone(t *testing.T) {
 	}
 }
 
+// A reboot of a running VM whose boot is unconfirmed (its handle kept)
+// confirms first and fails with it: it never reboots that VMM and reports
+// success, and the binding stays locked.
+func TestRebootOfUnconfirmedRunningVM(t *testing.T) {
+	x := newHx(t)
+	x.vmm.knobs(func(f *fakeVMM) { f.noLock, f.killNoop = true, true })
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateOutcomeUnknown, x.run(vm, b, kCreate, payload(t, smallClass)).State)
+	p := x.vmm.proc(vm)
+	require.NotNil(t, p)
+	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kReboot}
+	assert.Error(t, x.exec.Run(context.Background(), op, executor.Step{Name: ch.StepReboot}))
+	assert.Zero(t, p.reboots, "the unconfirmed VMM was not rebooted")
+	_, open, released, _ := x.stor.handles()
+	assert.Equal(t, 1, open, "the binding stays locked")
+	assert.Zero(t, released)
+}
+
 // The kill of a failed VMM runs even when the step's context has ended.
 func TestKillRunsAfterDeadline(t *testing.T) {
 	x := newHx(t)

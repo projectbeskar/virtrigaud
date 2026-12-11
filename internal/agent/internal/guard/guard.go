@@ -1482,6 +1482,8 @@ const (
 	CHAPIPeerChecked Name = "ch-api-peer-checked"
 	// CHFirmwareRootOwned: the cloudhypervisor executor refuses a firmware that is not a regular file owned by root and unwritable by group and others.
 	CHFirmwareRootOwned Name = "ch-firmware-root-owned"
+	// CHRebootConfirmsHeld: a reboot of a running VM whose boot handle is kept confirms the VMM's locks first, or fails; it never reboots an unconfirmed VMM and reports success.
+	CHRebootConfirmsHeld Name = "ch-reboot-confirms-held"
 )
 
 // All lists every guard, in a fixed order.
@@ -1675,7 +1677,7 @@ func All() []Name {
 		VMMScanEscapeUnambiguous, MountIdentityPinned, HelperSpawnLeafAtomic, SlotACLRequired, HelperWaitKeepsStatus,
 		RunnerACLRemovedBeforePublish,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
-		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned,
+		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,
 		StorageGrowQuotaFirst, StorageVMUIDNotAgent, PoolRegulatedPrjquotaStart, RunnerMountOrderGate,
