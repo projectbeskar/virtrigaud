@@ -80,6 +80,10 @@ const (
 	// made and bound by the agent: the workload creates no socket and
 	// binds no path).
 	FDSocket FDKind = 3
+	// FDDirectory is a directory opened read-only (never O_PATH); a Landlock
+	// rule keyed on it covers the files beneath it (a VM's binding
+	// directory, whose disks the VMM opens by path).
+	FDDirectory FDKind = 4
 )
 
 // Access is the access mode a profile file descriptor must have been opened

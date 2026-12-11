@@ -102,6 +102,11 @@ func validate(p *Profile) error {
 			if fd.Access != AccessReadWrite || fd.Landlock != 0 {
 				return fmt.Errorf("fd %d: a socket is read-write and takes no Landlock rule", FirstProfileFD+i)
 			}
+		case FDDirectory:
+			if fd.Access != AccessRead || fd.Landlock&^dirRights != 0 {
+				return fmt.Errorf("fd %d: a directory is read-only and its rule grants file reads and writes only", FirstProfileFD+i)
+			}
+			continue
 		default:
 			return fmt.Errorf("fd %d: unknown kind", FirstProfileFD+i)
 		}
@@ -174,6 +179,11 @@ func validate(p *Profile) error {
 
 // suffixRE is an argv suffix (a unit).
 var suffixRE = regexp.MustCompile(`^[A-Za-z]{1,4}$`)
+
+// dirRights are the Landlock rights a rule keyed on a directory descriptor
+// may grant beneath it: reading and writing existing files, never creating,
+// removing, truncating or executing one, nor listing the directory.
+const dirRights = RightReadFile | RightWriteFile
 
 // assetRights are the Landlock rights an asset rule may grant: read only.
 const assetRights = RightReadFile

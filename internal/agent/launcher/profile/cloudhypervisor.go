@@ -19,43 +19,42 @@ package profile
 // The cloud-hypervisor profile runs the VMM of one VM: the static Cloud
 // Hypervisor v54.0 release binary, as the VM's own uid, with the kvm group
 // as its only supplementary group, no capability and no new privileges, in
-// the VM's leaf. It has no network device.
+// the VM's leaf. The VM is configured through the VMM's HTTP API (vm.create
+// then vm.boot), never on its command line, which carries only the API
+// socket:
+//
+//	cloud-hypervisor --api-socket fd=3
 //
 // Descriptors, as the workload sees them:
 //
 //	0  /dev/null
-//	1  the serial console's output: a write-only pipe the agent reads
-//	   (--serial tty writes the guest's serial port to standard output)
-//	2  the VMM's log: a write-only pipe the agent reads
+//	1  the serial console's output: a write-only regular file or pipe of
+//	   the agent's (the VM's serial port in Tty mode writes to standard
+//	   output)
+//	2  the VMM's log: a write-only regular file or pipe of the agent's
 //	3  the API socket: a listening AF_UNIX stream socket the agent made and
-//	   bound in its own directory (--api-socket fd=3); the VMM accepts on
-//	   it and never creates, binds or removes a socket path
-//	4  the root disk: a raw image, O_RDWR (Landlock read and write, no
-//	   truncate)
-//	5  the NoCloud seed: a raw image, O_RDONLY (Landlock read)
-//	6  the firmware (an asset): opened by the launcher from its compiled
+//	   bound in its own directory; the VMM accepts on it and never creates,
+//	   binds or removes a socket path, so the agent's own uid reaches it
+//	   through the socket's own permissions, not the VMM's
+//	4  the VM's binding directory, opened read-only: the root disk, the
+//	   data disks and the seed lie in it and the VMM opens them by the paths
+//	   vm.create names (Landlock read and write of existing files beneath
+//	   it; the files' access ACL entries for the VM uid decide which may be
+//	   written)
+//	5  the firmware (an asset): opened by the launcher from its compiled
 //	   path and checked against the pinned digest, never supplied by the
-//	   agent (Landlock read)
+//	   agent; vm.create names that same path, and Landlock lets the VMM read
+//	   that file (the rule is keyed on the verified file) and no other
 //
-// The VMM reopens 4, 5 and 6 through /proc/self/fd/N (the magic link
-// resolves to the same file; the VM uid's single access ACL entry on the
-// disk and the seed, and the firmware's mode 0644, satisfy the reopen's
-// permission check), opens /dev/kvm read-write and /dev/urandom read-only
-// (the entropy device) by path: those are its only Landlock path rules.
+// The VMM also opens /dev/kvm read-write and /dev/urandom read-only (the
+// entropy device) by path: those are its only Landlock path rules. The two
+// typed parameters (the vCPU count and the memory size in MiB, which the
+// agent repeats in vm.create) size the VMM's limits only.
 //
-// Argv (the slots are the vCPU count and the memory size in MiB):
-//
-//	cloud-hypervisor --api-socket fd=3 --cpus boot=<vcpus>
-//	  --memory size=<memory-mib>M --firmware /proc/self/fd/6
-//	  --disk path=/proc/self/fd/4,image_type=raw,<no io_uring, no aio>
-//	         path=/proc/self/fd/5,readonly=on,image_type=raw,<...>
-//	  --rng src=/dev/urandom --serial tty --console off --seccomp true
-//
-// image_type=raw is given explicitly (v54 refuses a disk without it); the
-// block devices use synchronous I/O, so the filter denies io_uring and
-// asynchronous I/O and the VMM never probes them. The VMM's own seccomp
-// filters stay on (--seccomp true): they stack beneath the launcher's and
-// can only narrow it, per thread.
+// The block devices use synchronous I/O: the filter denies io_uring and
+// asynchronous I/O, whose probes fail and fall back. The VMM's own seccomp
+// filters stay on (its default): they stack beneath the launcher's and can
+// only narrow it, per thread.
 
 // CloudHypervisorVersion is the Cloud Hypervisor release the profile runs.
 const CloudHypervisorVersion = "54.0"
@@ -122,12 +121,10 @@ const (
 const (
 	// CloudHypervisorAPIFD is the API socket.
 	CloudHypervisorAPIFD = 3
-	// CloudHypervisorRootDiskFD is the root disk.
-	CloudHypervisorRootDiskFD = 4
-	// CloudHypervisorSeedFD is the seed.
-	CloudHypervisorSeedFD = 5
+	// CloudHypervisorBindingDirFD is the VM's binding directory.
+	CloudHypervisorBindingDirFD = 4
 	// CloudHypervisorFirmwareFD is the firmware asset.
-	CloudHypervisorFirmwareFD = 6
+	CloudHypervisorFirmwareFD = 5
 )
 
 // Values the cloud-hypervisor allow-list names.
@@ -451,33 +448,15 @@ func cloudHypervisorRlimits() []Rlimit {
 	}
 }
 
-// The disk options: raw, synchronous (no io_uring or asynchronous I/O probe).
-const (
-	chRootDiskArg = "path=/proc/self/fd/4,image_type=raw,_disable_io_uring=on,_disable_aio=on"
-	chSeedArg     = "path=/proc/self/fd/5,readonly=on,image_type=raw,_disable_io_uring=on,_disable_aio=on"
-)
-
-// cloudHypervisorArgv is the VMM's argv template.
+// cloudHypervisorArgv is the VMM's argv template: the API socket only.
 func cloudHypervisorArgv() []Arg {
-	return []Arg{
-		{Literal: "cloud-hypervisor"},
-		{Literal: "--api-socket"}, {Literal: "fd=3"},
-		{Literal: "--cpus"}, {Literal: "boot=", Slot: "vcpus"},
-		{Literal: "--memory"}, {Literal: "size=", Slot: "memory-mib", Suffix: "M"},
-		{Literal: "--firmware"}, {Literal: "/proc/self/fd/6"},
-		{Literal: "--disk"}, {Literal: chRootDiskArg}, {Literal: chSeedArg},
-		{Literal: "--rng"}, {Literal: "src=/dev/urandom"},
-		{Literal: "--serial"}, {Literal: "tty"},
-		{Literal: "--console"}, {Literal: "off"},
-		{Literal: "--seccomp"}, {Literal: "true"},
-	}
+	return []Arg{{Literal: "cloud-hypervisor"}, {Literal: "--api-socket"}, {Literal: "fd=3"}}
 }
 
 // The profile's descriptors.
 var (
-	chAPISocketFD = FD{Kind: FDSocket, Access: AccessReadWrite}
-	chRootDiskFD  = FD{Kind: FDRegular, Access: AccessReadWrite, Landlock: RightReadFile | RightWriteFile}
-	chSeedFD      = FD{Kind: FDRegular, Access: AccessRead, Landlock: RightReadFile}
+	chAPISocketFD  = FD{Kind: FDSocket, Access: AccessReadWrite}
+	chBindingDirFD = FD{Kind: FDDirectory, Access: AccessRead, Landlock: RightReadFile | RightWriteFile}
 )
 
 // cloudHypervisorProfile builds the profile.
@@ -487,7 +466,7 @@ func cloudHypervisorProfile() Profile {
 		Workload:  Workload{Path: CloudHypervisorPath, BuildDigest: CloudHypervisorBuildDigest},
 		UIDSource: UIDVM,
 		Group:     GroupKVM,
-		FDs:       []FD{chAPISocketFD, chRootDiskFD, chSeedFD},
+		FDs:       []FD{chAPISocketFD, chBindingDirFD},
 		Assets: []Asset{{Name: "firmware", Path: CloudHypervisorFirmwarePath, BuildDigest: CloudHypervisorFirmwareBuildDigest,
 			Landlock: RightReadFile}},
 		Slots: []Slot{

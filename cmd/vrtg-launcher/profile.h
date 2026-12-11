@@ -28,6 +28,7 @@
 #define VRTG_FD_REGULAR 1
 #define VRTG_FD_PIPE 2
 #define VRTG_FD_SOCKET 3 /* a listening AF_UNIX stream socket */
+#define VRTG_FD_DIR 4    /* a directory, read-only: a Landlock rule beneath it */
 
 #define VRTG_GROUP_NONE 0
 #define VRTG_GROUP_KVM 1 /* the helper's --sgid: the group of /dev/kvm */

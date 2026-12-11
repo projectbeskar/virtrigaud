@@ -66,8 +66,7 @@ func TestCloudHypervisorProfileShape(t *testing.T) {
 	}
 	wantFDs := []FD{
 		{Kind: FDSocket, Access: AccessReadWrite},
-		{Kind: FDRegular, Access: AccessReadWrite, Landlock: RightReadFile | RightWriteFile},
-		{Kind: FDRegular, Access: AccessRead, Landlock: RightReadFile},
+		{Kind: FDDirectory, Access: AccessRead, Landlock: RightReadFile | RightWriteFile},
 	}
 	if !reflect.DeepEqual(p.FDs, wantFDs) {
 		t.Fatalf("fds %+v", p.FDs)
@@ -81,10 +80,9 @@ func TestCloudHypervisorProfileShape(t *testing.T) {
 		t.Fatalf("Landlock paths %+v", p.Landlock.Paths)
 	}
 	got := strings.Join(renderArgv(p, map[string]string{"vcpus": "2", "memory-mib": "2048"}), " ")
-	want := "cloud-hypervisor --api-socket fd=3 --cpus boot=2 --memory size=2048M --firmware /proc/self/fd/6 " +
-		"--disk path=/proc/self/fd/4,image_type=raw,_disable_io_uring=on,_disable_aio=on " +
-		"path=/proc/self/fd/5,readonly=on,image_type=raw,_disable_io_uring=on,_disable_aio=on " +
-		"--rng src=/dev/urandom --serial tty --console off --seccomp true"
+	// The VM is configured through the API: the command line names the
+	// API socket descriptor and nothing else.
+	want := "cloud-hypervisor --api-socket fd=3"
 	if got != want {
 		t.Fatalf("argv\n got %s\nwant %s", got, want)
 	}
@@ -251,6 +249,11 @@ func TestValidateCloudHypervisorRefusals(t *testing.T) {
 		{"literal group", func(p *Profile) { p.Groups = []uint32{36} }, "literal"},
 		{"socket with Landlock", func(p *Profile) { p.FDs[0].Landlock = RightReadFile }, "socket"},
 		{"read-only socket", func(p *Profile) { p.FDs[0].Access = AccessRead }, "socket"},
+		{"writable directory", func(p *Profile) { p.FDs[1].Access = AccessReadWrite }, "directory"},
+		{"directory rule that creates", func(p *Profile) { p.FDs[1].Landlock |= 1 << 8 }, "directory"},
+		{"directory rule that truncates", func(p *Profile) { p.FDs[1].Landlock |= RightTruncate }, "directory"},
+		{"directory rule that executes", func(p *Profile) { p.FDs[1].Landlock |= RightExecute }, "directory"},
+		{"directory rule that lists", func(p *Profile) { p.FDs[1].Landlock |= RightReadDir }, "directory"},
 		{"unknown fd kind", func(p *Profile) { p.FDs[0].Kind = 9 }, "unknown kind"},
 		{"asset without digest", func(p *Profile) { p.Assets[0].BuildDigest = "" }, "digest"},
 		{"asset with both digests", func(p *Profile) { p.Assets[0].Digests = []string{strings.Repeat("00", 32)} }, "digest"},
@@ -311,5 +314,38 @@ func TestKVMIoctlsMatchKernelEncoding(t *testing.T) {
 		if r, ok := refused[v]; ok {
 			t.Errorf("%s is the refused %s", name, r)
 		}
+	}
+}
+
+// TestCloudHypervisorNoWritableLocation: Landlock is required and its rules
+// grant writing only to existing files beneath the binding directory and to
+// /dev/kvm; nothing anywhere may be created, removed, renamed, linked or
+// truncated (no /tmp, no /dev/shm), the firmware and /dev/urandom are read
+// only, and nothing but the workload may be executed.
+func TestCloudHypervisorNoWritableLocation(t *testing.T) {
+	p := chProfile(t, "cloud-hypervisor")
+	if !p.Landlock.Required {
+		t.Fatal("Landlock is optional")
+	}
+	const creating = Rights(1<<4 | 1<<5 | 1<<6 | 1<<7 | 1<<8 | 1<<9 | 1<<10 | 1<<11 | 1<<12 | 1<<13) // REMOVE_* .. REFER
+	check := func(what string, r Rights, mayWrite bool) {
+		if r&creating != 0 || r&RightTruncate != 0 || r&RightExecute != 0 || r&RightReadDir != 0 {
+			t.Errorf("%s: rights %#x create, remove, truncate, execute or list", what, r)
+		}
+		if r&RightWriteFile != 0 && !mayWrite {
+			t.Errorf("%s: rights %#x write", what, r)
+		}
+	}
+	for i, fd := range p.FDs {
+		check("fd "+strconv.Itoa(FirstProfileFD+i), fd.Landlock, fd.Kind == FDDirectory)
+	}
+	for _, a := range p.Assets {
+		check("asset "+a.Name, a.Landlock, false)
+	}
+	for _, r := range p.Landlock.Paths {
+		check(r.Path, r.Rights, r.Path == "/dev/kvm")
+	}
+	if len(p.Landlock.Paths) != 2 {
+		t.Fatalf("path rules %+v", p.Landlock.Paths)
 	}
 }

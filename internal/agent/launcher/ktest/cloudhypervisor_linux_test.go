@@ -71,10 +71,15 @@ func chListener(t *testing.T) *os.File {
 	return f
 }
 
-// chFDs are the profile's descriptors: the API listener, the root disk
-// (read-write) and the seed (read-only).
+// chFDs are the profile's descriptors: the API listener and the VM's
+// binding directory (read-only).
 func chFDs(t *testing.T) []*os.File {
-	return []*os.File{chListener(t), tempFile(t, os.O_RDWR), tempFile(t, os.O_RDONLY)}
+	d, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return []*os.File{chListener(t), d}
 }
 
 // chArgs are valid launcher arguments of the test copy; sgid "" leaves
@@ -103,7 +108,7 @@ func chReady(t *testing.T) {
 
 // TestCloudHypervisorProfileReachesExec: with its descriptors, firmware,
 // parameters and kvm group the profile passes every launcher step up to the
-// exec: a ready record naming the profile, its three descriptors and one
+// exec: a ready record naming the profile, its two descriptors and one
 // asset, the supplementary group, the six limits and the enforced Landlock
 // ABI, then the exec's ENOEXEC.
 func TestCloudHypervisorProfileReachesExec(t *testing.T) {
@@ -117,7 +122,7 @@ func TestCloudHypervisorProfileReachesExec(t *testing.T) {
 	rec := r.records[0]
 	wantRlimits := uint32(1<<profile.RlimitFSIZE | 1<<profile.RlimitCORE | 1<<profile.RlimitNPROC | 1<<profile.RlimitNOFILE |
 		1<<profile.RlimitMEMLOCK | 1<<profile.RlimitAS)
-	if rec.Kind != report.KindReady || rec.ProfileVersion != 1 || rec.NFDs != 3 || rec.NAssets != 1 || rec.NGroups != 1 ||
+	if rec.Kind != report.KindReady || rec.ProfileVersion != 1 || rec.NFDs != 2 || rec.NAssets != 1 || rec.NGroups != 1 ||
 		strconv.FormatUint(uint64(rec.SGID), 10) != sgid || rec.RlimitsApplied != wantRlimits || rec.LandlockABI == 0 {
 		t.Fatalf("ready record %+v", rec)
 	}
@@ -160,6 +165,11 @@ func TestCloudHypervisorProfileRefusals(t *testing.T) {
 		t.Cleanup(func() { a.Close(); b.Close() })
 		fds := chFDs(t)
 		fds[0] = a
+		refused(t, launch(t, spec{args: chArgs(otherGID()), fds: fds}), 0, syscall.EBADF)
+	})
+	t.Run("regular file as the binding directory", func(t *testing.T) {
+		fds := chFDs(t)
+		fds[1] = tempFile(t, os.O_RDONLY)
 		refused(t, launch(t, spec{args: chArgs(otherGID()), fds: fds}), 0, syscall.EBADF)
 	})
 	t.Run("tampered firmware", func(t *testing.T) {

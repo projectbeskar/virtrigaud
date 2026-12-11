@@ -308,7 +308,8 @@ static int check_fd_kind(int fd, const struct vrtg_fd *want)
 	if (fl < 0 || sc2(SYS_fstat, fd, &st) < 0)
 		return EBADF;
 	if ((want->kind == VRTG_FD_REGULAR && !S_ISREG(st.st_mode)) ||
-	    (want->kind == VRTG_FD_PIPE && !S_ISFIFO(st.st_mode)))
+	    (want->kind == VRTG_FD_PIPE && !S_ISFIFO(st.st_mode)) ||
+	    (want->kind == VRTG_FD_DIR && !S_ISDIR(st.st_mode)))
 		return EBADF;
 #ifndef VRTG_MUT_STEP0_SOCKET
 	if (want->kind == VRTG_FD_SOCKET && !S_ISSOCK(st.st_mode))
