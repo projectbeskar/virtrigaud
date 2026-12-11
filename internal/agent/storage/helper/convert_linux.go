@@ -322,7 +322,7 @@ func (c *Converter) Kill(ctx context.Context, op [16]byte) error {
 	if err := c.r.fence.KillHelpers(ctx, op[:]); err != nil {
 		return fmt.Errorf("kill the operation's helper leaf: %w", err)
 	}
-	gen, err := c.r.fence.Generation()
+	gen, err := c.r.fence.Generation(ctx)
 	if err != nil {
 		return fmt.Errorf("remove the operation's helper leaf: %w", err)
 	}

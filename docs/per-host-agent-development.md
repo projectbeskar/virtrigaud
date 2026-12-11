@@ -894,6 +894,11 @@ method, `op_id`, enrolment, VM, kind, attempt and the caller's identity.
 Request bytes, cloud-init user data and grant bytes are never written to the
 store, the anchor log, the logs, an error or an answer.
 
+Each step the executor runs is logged when it starts and when the executor
+returns (`operation step`: `op`, `vm`, `kind`, `step`, `index`, `phase`
+`start` or `end`, and `failed`). The line is a trace for operators and test
+harnesses only: it is not stored and decides nothing.
+
 **Runners and step deadlines.** One runner per operation drives its steps
 through the store's step journal: the intent is durable before the effect, a
 once-only step's witness file before its effect, and the terminal state, its
@@ -3931,14 +3936,30 @@ the `scope` role's `SCOPE_STATUS`:
 | present, inode X | the same scope X, this boot | verified (replaced when X is a new generation of this boot) | a generation the journal lacks is recorded; an incomplete layout is repaired through `ENSURE_SCOPE` |
 | absent (the slice readable) | unit missing | missing | `ENSURE_SCOPE`, retried after 5 s doubling to 60 s |
 | present / absent | unit missing / scope present | conflict | nothing; logged |
+| present, inode X (the scope last confirmed, this boot) | unreadable, timed out, busy, or no answer | verified, held | nothing; logged once when it starts and once when the scope is read back again |
 | unreadable, or any other answer | | unreadable | nothing |
+
+**A slow read-back is held, not unverified.** `SCOPE_STATUS` asks systemd
+over its private D-Bus socket, and a busy systemd (a host whose units and
+mounts churn, as under a Kubernetes node agent) can answer its first call
+on a new connection after the role's 4-second deadline. Such a pass keeps
+the scope the helper last confirmed (`State.Held`), but only while the
+directory is present with that confirmation's inode, in the same boot, and
+the confirmation is at most `ReadbackGrace` old (default 30 s, at most a
+minute). A missing or conflicting answer, a refusal that is not transient,
+another inode or another boot is decided at once, and a missing or
+conflicting verdict also ends what a later slow read-back could hold.
 
 The real fence (`vmmfence.Scope`) answers only while the watcher has
 verified the scope within two passes, and only for the directory of that
 generation: a VM is absent when its leaf is absent under a readable `vms/`
 or unpopulated; a kill is the `vmm` role's, after which the agent reads the
 leaf again itself; the scope is quiet (for pool adoption) only while both
-`vms/` and `helpers/` are unpopulated. Any error is unknown, never absent. A helper workload
+`vms/` and `helpers/` are unpopulated. A scope that is not verified when
+the fence is asked is waited for, up to 10 seconds (two passes) and within
+the caller's deadline, so an operation step that coincides with a slow pass
+goes on once the scope is verified again rather than ending unknown. Any
+error, or a scope still unverified after the wait, is unknown, never absent. A helper workload
 runner (`internal/agent/storage/helper`) can be built only next to the real
 fence (`helper.New` takes `*vmmfence.Scope`): the default fence's helper kill
 succeeds without doing anything, which is true only while no runner exists.

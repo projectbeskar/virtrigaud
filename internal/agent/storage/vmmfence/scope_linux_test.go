@@ -23,7 +23,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -114,7 +116,7 @@ func newFence(t *testing.T) *fenceHarness {
 		t.Fatal(err)
 	}
 	h := &fenceHarness{scope: scope, src: &source{gen: st.Ino, ok: true}, vmm: &fakeVMM{scope: scope}}
-	f, err := NewScope(ScopeOptions{VMM: h.vmm, Source: h.src,
+	f, err := NewScope(ScopeOptions{VMM: h.vmm, Source: h.src, Wait: -1,
 		OpenScope: func() (cgroupfs.Dir, error) { return cgroupfs.Open(scope, cgroupfs.Options{Statfs: fakeCgroup2}) }})
 	if err != nil {
 		t.Fatal(err)
@@ -260,15 +262,86 @@ func TestZeroScopeUnknown(t *testing.T) {
 // verified; unverified, or a Scope not built by NewScope, is unknown.
 func TestScopeGeneration(t *testing.T) {
 	h := newFence(t)
-	if gen, err := h.f.Generation(); err != nil || gen != h.src.gen {
+	if gen, err := h.f.Generation(context.Background()); err != nil || gen != h.src.gen {
 		t.Fatalf("verified: %d, %v", gen, err)
 	}
 	h.src.ok = false
-	if _, err := h.f.Generation(); !errors.Is(err, ErrUnknown) {
+	if _, err := h.f.Generation(context.Background()); !errors.Is(err, ErrUnknown) {
 		t.Errorf("unverified: %v", err)
 	}
 	var z Scope
-	if _, err := z.Generation(); !errors.Is(err, ErrUnknown) {
+	if _, err := z.Generation(context.Background()); !errors.Is(err, ErrUnknown) {
 		t.Errorf("zero Scope: %v", err)
+	}
+}
+
+// laterSource reports the scope verified from its n-th read on.
+type laterSource struct {
+	gen   uint64
+	n     int64
+	reads atomic.Int64
+}
+
+func (s *laterSource) VerifiedScope() (uint64, bool) {
+	if s.reads.Add(1) >= s.n {
+		return s.gen, true
+	}
+	return 0, false
+}
+
+// TestScopeWaitsForVerified: a scope that is not verified when the fence is
+// asked (a watcher pass slow for a moment) is waited for, and the step
+// goes on once it is verified again; never verified, the answer is unknown
+// after the wait, or as soon as the caller's context ends. The wait never
+// answers for a scope the source did not report verified.
+func TestScopeWaitsForVerified(t *testing.T) {
+	h := newFence(t)
+	open := func() (cgroupfs.Dir, error) { return cgroupfs.Open(h.scope, cgroupfs.Options{Statfs: fakeCgroup2}) }
+	build := func(src ScopeSource, wait time.Duration) *Scope {
+		t.Helper()
+		f, err := NewScope(ScopeOptions{VMM: h.vmm, Source: src, OpenScope: open, Wait: wait, Poll: time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	ctx := context.Background()
+
+	later := &laterSource{gen: h.src.gen, n: 5}
+	f := build(later, 5*time.Second)
+	if absent, err := f.Absent(ctx, "vm-1"); err != nil || !absent {
+		t.Fatalf("absent after the wait: %v, %v", absent, err)
+	}
+	if later.reads.Load() < 5 {
+		t.Errorf("answered after %d reads", later.reads.Load())
+	}
+	later = &laterSource{gen: h.src.gen, n: 5}
+	if gen, err := build(later, 5*time.Second).Generation(ctx); err != nil || gen != h.src.gen {
+		t.Errorf("generation after the wait: %d, %v", gen, err)
+	}
+	later = &laterSource{gen: h.src.gen, n: 5}
+	if err := build(later, 5*time.Second).KillAndWait(ctx, "vm-1"); err != nil {
+		t.Errorf("kill after the wait: %v", err)
+	}
+
+	never := &source{gen: h.src.gen}
+	start := time.Now()
+	if _, err := build(never, 50*time.Millisecond).Absent(ctx, "vm-1"); !errors.Is(err, ErrUnknown) {
+		t.Errorf("never verified: %v", err)
+	}
+	if d := time.Since(start); d < 50*time.Millisecond {
+		t.Errorf("answered unknown after %v, before the wait ended", d)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	start = time.Now()
+	if _, err := build(never, time.Hour).Generation(cctx); !errors.Is(err, ErrUnknown) {
+		t.Errorf("context ended: %v", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("the wait outlived the context: %v", d)
+	}
+	if _, err := build(never, -1).Generation(ctx); !errors.Is(err, ErrUnknown) {
+		t.Errorf("no wait: %v", err)
 	}
 }

@@ -119,7 +119,7 @@ type fakeCHFence struct {
 	killed  []string
 }
 
-func (f *fakeCHFence) Generation() (uint64, error) { return chTestGen, f.genErr }
+func (f *fakeCHFence) Generation(context.Context) (uint64, error) { return chTestGen, f.genErr }
 func (f *fakeCHFence) Absent(context.Context, string) (bool, error) {
 	return f.absent, f.absErr
 }
