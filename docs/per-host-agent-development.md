@@ -3849,7 +3849,8 @@ contract, verb by verb, is the GoDoc of `internal/agent/hostsup`.
 **VM uids.** The agent claims each VM's uid (its per-host uid claim) and
 names it in `CREATE_LEAF` of the VM leaf (`vms/<vm>`, `[0-9a-z-]{1,128}`) or
 in the first `SPAWN`. The helper binds it to the leaf only when it lies in
-`vmUIDs`, is bound to no other VM leaf and is run by no process of another
+`vmUIDs` (and is never root, the agent's, the signer's, the anchor's or a
+slot uid, whatever the configuration says), is bound to no other VM leaf and is run by no process of another
 VM leaf; a leaf already bound accepts only the same uid (`OUT_OF_RANGE`
 outside the range, `TARGET_MISMATCH` otherwise). The VMM runs as that uid
 (also its primary group), and the VM's binding directory and files grant it
@@ -3950,7 +3951,9 @@ agent's `AF_UNIX` stream socket, already bound in its own directory and
 listening; the VMM serves it as is, and the filter denies `bind` and leaves
 `listen` unlisted, so no second `listen()` can reset the socket's peer
 credentials; the VMM never creates, binds or removes a socket path and
-needs no access to its directory), 4 the VM's binding directory
+needs no access to its directory; the helper clears `O_NONBLOCK` on the
+received descriptor, which shares its open file description with the
+agent's copy), 4 the VM's binding directory
 (read-only), and 5 the firmware, which the launcher opens itself (an asset,
 below).
 

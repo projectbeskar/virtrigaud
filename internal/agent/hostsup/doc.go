@@ -54,7 +54,9 @@ limitations under the License.
 //
 //  3. The binding: the helper binds <uid> to the leaf (at CREATE_LEAF with a
 //     vm_uid, else at the first SPAWN), written durably before it answers,
-//     only when <uid> is inside the configured VM uid range, bound to no
+//     only when <uid> is inside the configured VM uid range (and never root,
+//     the agent's, the signer's, the anchor's or a slot uid, whatever the
+//     configuration says), bound to no
 //     other VM leaf and run by no process of another VM leaf; a leaf already
 //     bound accepts only the same uid (TARGET_MISMATCH otherwise). The
 //     binding lasts until REMOVE_LEAF finds the leaf gone.
@@ -77,6 +79,10 @@ limitations under the License.
 //     and leaves listen unlisted, so a second listen() that would reset the
 //     socket's peer credentials cannot happen. The VMM needs no access to
 //     the socket's directory; the agent connects through its own permissions.
+//     The helper clears O_NONBLOCK on the received descriptor (a Go
+//     listener's file is non-blocking; the flag belongs to the open file
+//     description the agent shares, so the agent must not accept on its
+//     copy afterwards).
 //
 //  6. SPAWN (vmm role, the only verb that carries descriptors; client.Spawn
 //     with SpawnRequest.VM and SpawnRequest.VMUID):
