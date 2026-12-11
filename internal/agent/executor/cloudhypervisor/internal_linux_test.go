@@ -21,10 +21,13 @@ package cloudhypervisor
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -130,13 +133,12 @@ func TestSerialNoFollow(t *testing.T) {
 
 // self is this process's identity: the peer of a socket it listens on.
 func self() *Peer {
-	return &Peer{PID: int32(os.Getpid()), UID: uint32(os.Geteuid())} // #nosec G115 -- a pid and an euid fit
+	return &Peer{UID: uint32(os.Geteuid())} // #nosec G115 -- an euid fits
 }
 
-// Every connection's peer credentials must be the expected listener's: a
-// socket listened on by another process (here: another expected pid or
-// uid) is refused before any request is sent, and a client without an
-// expected peer is refused.
+// Every connection's peer credentials must be the expected listener's uid:
+// a socket listened on under another uid is refused before any request is
+// sent, and a client without an expected peer is refused.
 func TestClientPeerCredentials(t *testing.T) {
 	var calls int
 	sock := serve(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -145,21 +147,69 @@ func TestClientPeerCredentials(t *testing.T) {
 	})
 	_, err := NewClient(sock, ClientOptions{})
 	assert.ErrorIs(t, err, ErrPeer)
-	for name, p := range map[string]*Peer{
-		"other pid": {PID: self().PID + 1, UID: self().UID},
-		"other uid": {PID: self().PID, UID: self().UID + 1},
-	} {
-		c, err := NewClient(sock, ClientOptions{Peer: p})
-		require.NoError(t, err)
-		_, err = c.Ping(context.Background())
-		assert.ErrorIs(t, err, ErrPeer, name)
-	}
+	c, err := NewClient(sock, ClientOptions{Peer: &Peer{UID: self().UID + 1}})
+	require.NoError(t, err)
+	_, err = c.Ping(context.Background())
+	assert.ErrorIs(t, err, ErrPeer)
 	assert.Zero(t, calls, "no request reached a refused peer")
-	c, err := NewClient(sock, ClientOptions{Peer: self()})
+	c, err = NewClient(sock, ClientOptions{Peer: self()})
 	require.NoError(t, err)
 	_, err = c.Ping(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, 1, calls)
+}
+
+// helperSockEnv names the socket TestHelperAPIListener listens on when it
+// runs as a child process.
+const helperSockEnv = "VIRTRIGAUD_CH_TEST_LISTENER_SOCK"
+
+// TestHelperAPIListener is not a test: run as a child process (with
+// helperSockEnv set), it listens on the socket and answers vmm.ping with
+// its own pid until its standard input closes.
+func TestHelperAPIListener(t *testing.T) {
+	sock := os.Getenv(helperSockEnv)
+	if sock == "" {
+		t.Skip("only as a child process")
+	}
+	ln, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { // #nosec G112 -- a test server on a unix socket
+		_, _ = w.Write([]byte(`{"version":"v","pid":` + strconv.Itoa(os.Getpid()) + `}`))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	_ = srv.Close()
+}
+
+// After an agent restart, the VMM serves a socket another (earlier) agent
+// process listened on: the peer's pid is not this process's, and the
+// connection is still accepted, for the peer's uid is the agent's.
+func TestClientPeerAfterRestart(t *testing.T) {
+	d, err := os.MkdirTemp("", "chp")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	sock := filepath.Join(d, APISocketName)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperAPIListener$") // #nosec G204 -- this test binary
+	cmd.Env = append(os.Environ(), helperSockEnv+"="+sock)
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Wait() })
+
+	c, err := NewClient(sock, ClientOptions{Peer: self()})
+	require.NoError(t, err)
+	var p Ping
+	require.Eventually(t, func() bool {
+		p, err = c.Ping(context.Background())
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond, "ping: %v", err)
+	assert.NotEqual(t, int64(os.Getpid()), p.PID, "the listener is another process")
+	assert.Equal(t, int64(cmd.Process.Pid), p.PID)
+
+	other, err := NewClient(sock, ClientOptions{Peer: &Peer{UID: self().UID + 1}})
+	require.NoError(t, err)
+	_, err = other.Ping(context.Background())
+	assert.ErrorIs(t, err, ErrPeer, "another uid is still refused")
 }
 
 // The agent's API socket directories are private: a symbolic link, a

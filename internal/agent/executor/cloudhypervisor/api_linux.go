@@ -189,14 +189,17 @@ type ClientOptions struct {
 	// unix stream socket they are those of the process that called
 	// listen(): the executor binds and listens on each VMM's socket
 	// itself and passes the listening descriptor to the VMM, so the peer
-	// it expects is the agent's own process. A socket anyone else listens
-	// on, put at the path, is refused.
+	// it expects is the agent's uid. The pid is never compared: it is the
+	// agent process that listened, which an agent restart replaces while
+	// the VMM keeps serving the socket. A socket listened on under any
+	// other uid (a VMM's, which is never the agent's), put at the path, is
+	// refused.
 	Peer *Peer
 }
 
 // Peer is the expected peer credentials of an API connection.
 type Peer struct {
-	PID int32
+	// UID is the uid of the process that listened on the socket.
 	UID uint32
 }
 
@@ -224,8 +227,8 @@ func checkPeer(c net.Conn, want *Peer) error {
 	if serr != nil {
 		return fmt.Errorf("%w: %w", ErrPeer, serr)
 	}
-	if (cred.Pid != want.PID || cred.Uid != want.UID) && !guard.Off(guard.CHAPIPeerChecked) {
-		return fmt.Errorf("%w: pid %d uid %d", ErrPeer, cred.Pid, cred.Uid)
+	if cred.Uid != want.UID && !guard.Off(guard.CHAPIPeerChecked) {
+		return fmt.Errorf("%w: uid %d", ErrPeer, cred.Uid)
 	}
 	return nil
 }

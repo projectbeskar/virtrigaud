@@ -2402,13 +2402,14 @@ refuses every step without one.
 listens on `api/api.sock` (mode 0600) itself, and hands the listening
 descriptor to the VMM (`cloud-hypervisor --api-socket fd=N`); the VM uid
 needs no access to the directory. The agent connects to the socket it
-created, by path, and refuses every connection whose peer credentials
-(`SO_PEERCRED`) are not its own process: for a unix stream socket they are
-those of the process that called `listen()`, so a socket put at the path by
-anyone else is refused before a request is sent. The VMM must serve the
-inherited descriptor without calling `listen()` on it again. The identity
-of the VMM process itself comes from its leaf (`Find`), not from the
-socket.
+created, by path, and refuses every connection whose peer uid
+(`SO_PEERCRED`) is not the agent's: for a unix stream socket the
+credentials are those of the process that called `listen()`, so a socket
+put at the path under any other uid is refused before a request is sent.
+The pid is not compared: it is that of the agent process that listened,
+which an agent restart replaces while the VMM keeps serving the socket. The
+identity of the VMM process itself comes from its leaf (`Find`), not from
+the socket.
 
 **Configuration over the API.** The VMM is started with its API socket
 only. The agent sends the whole VM configuration with `vm.create`: vCPUs

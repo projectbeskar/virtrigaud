@@ -411,7 +411,7 @@ func (e *Executor) client(vm string) (*Client, error) {
 		return nil, err
 	}
 	o := e.o.Client
-	o.Peer = &Peer{PID: int32(os.Getpid()), UID: uint32(os.Geteuid())} // #nosec G115 -- a pid and an euid fit
+	o.Peer = &Peer{UID: uint32(os.Geteuid())} // #nosec G115 -- an euid fits
 	return NewClient(socket, o)
 }
 
