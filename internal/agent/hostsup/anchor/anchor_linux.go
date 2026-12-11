@@ -257,9 +257,22 @@ func (h *execHandle) Alive() bool {
 	default:
 	}
 	if h.pidfd >= 0 {
-		return unix.PidfdSendSignal(h.pidfd, 0, nil, 0) == nil
+		return probeAlive(h.pidfd)
 	}
 	return true
+}
+
+// pidfdSendSignal is unix.PidfdSendSignal (tests replace it).
+var pidfdSendSignal = unix.PidfdSendSignal
+
+// probeAlive reports whether the process of pidfd still runs: signal 0 is
+// delivered, or refused with EPERM. The scope helper runs as root with no
+// effective capability, so it may not signal the anchor, which runs under
+// the anchor's uid: the kernel answers EPERM for a process that exists (a
+// process that is gone answers ESRCH).
+func probeAlive(pidfd int) bool {
+	err := pidfdSendSignal(pidfd, 0, nil, 0)
+	return err == nil || errors.Is(err, unix.EPERM)
 }
 
 func (h *execHandle) Anchor() error {

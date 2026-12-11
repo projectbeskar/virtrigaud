@@ -145,7 +145,14 @@ type PidRef interface {
 // pidfdRef is a PidRef over a pidfd.
 type pidfdRef struct{ fd int }
 
-func (r pidfdRef) Alive() bool  { return unix.PidfdSendSignal(r.fd, 0, nil, 0) == nil }
+// Alive implements PidRef: signal 0 is delivered, or refused with EPERM. The
+// scope helper runs as root with no effective capability, so it may not
+// signal the anchor, which runs under the anchor's uid: the kernel answers
+// EPERM for a process that exists (a process that is gone answers ESRCH).
+func (r pidfdRef) Alive() bool {
+	err := unix.PidfdSendSignal(r.fd, 0, nil, 0)
+	return err == nil || errors.Is(err, unix.EPERM)
+}
 func (r pidfdRef) Close() error { return unix.Close(r.fd) }
 
 // openPidRef pins pid with a pidfd.
