@@ -71,9 +71,21 @@ cd "$LAB/repo/test/agent-lab/enrolment"
 cd ../ch-boot
 ./host-runtime.sh h1 9461
 ../enrolment/enrol-online.sh h1 9461
+./components.sh h1
 ./register-pool.sh h1
 ./workload.sh /path/to/noble.raw ch-boot
+./evidence.sh vmm ch-boot      # and serial, status, clean
 ```
+
+`components.sh` makes the host schedulable: the manager keeps a host out of
+placement until every component is declared, compatible and allow-listed.
+It delivers Cloud Hypervisor, the helper and the launcher as directory
+system extensions (each with a versioned extension-release file), writes
+their manifests and the agent's, pins an allow-list of their file digests in
+the manager's flags, and restarts the helpers, the manager and the agent.
+Note that the inventory reads Cloud Hypervisor at `/usr/bin/cloud-hypervisor`
+while the launcher runs the copy at its compiled runtime path: the
+extension carries the same pinned binary at both.
 
 `workload.sh` serves the image on `127.0.0.1` from a sandboxed
 `python3 http.server` (nothing is downloaded), and creates the VMClass (1 vCPU,
@@ -82,6 +94,17 @@ cloud-init user data that writes `VRTG-CH-BOOT` marker lines to the serial
 console).
 
 ## Known limits (this version)
+
+The second run reached the VMM spawn and stopped there:
+
+- **The vmm helper cannot start a workload under its packaged unit.** The
+  helper starts the launcher directly into its leaf with `clone3`
+  (`CLONE_INTO_CGROUP`), and the unit allows `clone3` by name, but it also
+  sets `RestrictNamespaces=yes`, under which systemd answers `ENOSYS` to
+  every `clone3` (it cannot inspect `clone3`'s flags). Every SPAWN fails
+  with `fork/exec ...: function not implemented`. The unit keeps the
+  setting; the spawn path needs another way to start a process in its leaf.
+
 
 The first run stopped before the guest booted, on three findings:
 
