@@ -680,3 +680,22 @@ func TestScanReportsVMMsInLeaves(t *testing.T) {
 		t.Fatalf("entries %+v", res.GetEntries())
 	}
 }
+
+// TestVMMUnitStateAndKVM: the vmm unit gives the helper its state
+// directory (the VM uid record) and binds /dev/kvm into its private /dev.
+func TestVMMUnitStateAndKVM(t *testing.T) {
+	b, err := os.ReadFile("../../../../packaging/systemd/vrtg-helper-vmm.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := string(b)
+	for _, want := range []string{"\nStateDirectory=" + filepath.Base(DefaultStateDir) + "\n", "\nStateDirectoryMode=0700\n",
+		"\nBindReadOnlyPaths=/run/systemd/notify -/dev/kvm\n", "\nPrivateDevices=yes\n"} {
+		if !strings.Contains(u, want) {
+			t.Errorf("the vmm unit lacks %q", strings.TrimSpace(want))
+		}
+	}
+	if filepath.Dir(DefaultStateDir) != "/var/lib" {
+		t.Errorf("the state directory %s is not under /var/lib", DefaultStateDir)
+	}
+}

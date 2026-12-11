@@ -12,6 +12,10 @@
 # SELinux the cut-off is defence in depth only, since this root process may
 # still reach such a process's /run through /proc.
 #
+# It starts the VMMs of VMs in their VM leaves, as their VM uids, through
+# the same launcher (cloud-hypervisor profile); a VMM lives in the VM scope,
+# not in this unit, and outlives a restart of this helper, which adopts it.
+#
 # It starts workloads only through the launcher whose digest its build
 # pins. When its own binary or the launcher changes on disk after it
 # verified them, it drains its running workloads and exits with status 3;
@@ -73,7 +77,17 @@ ProcSubset=all
 # back. Socket activation passes the listening socket as a descriptor, so
 # the helper needs no path under /run.
 TemporaryFileSystem=/run:ro
-BindReadOnlyPaths=/run/systemd/notify
+# /dev/kvm is bound (read-only: a device node opens read-write all the same)
+# into the private /dev, where a VMM the launcher starts opens it as its VM
+# uid with the kvm group; "-": absent on a host without KVM, where every VMM
+# fails its start. The helper itself never opens it, and its unit's device
+# policy does not cover the VM scope the VMM runs in.
+BindReadOnlyPaths=/run/systemd/notify -/dev/kvm
+# The VM uid record: which uid each VM leaf is bound to, kept across helper
+# restarts and reboots so that no uid that still owns a VM's files is bound
+# to another VM.
+StateDirectory=virtrigaud-helper-vmm
+StateDirectoryMode=0700
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
