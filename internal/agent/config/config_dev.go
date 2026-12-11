@@ -56,6 +56,12 @@ func newExecutor(c *Config, dir string) (Executor, error) {
 			return nil, err
 		}
 		return newFakeStorage(sc, filepath.Join(c.StateDir, FakeStorageExecutorDirName))
+	case ExecutorCloudHypervisor:
+		sc, err := c.LoadStorageConfig()
+		if err != nil {
+			return nil, err
+		}
+		return newCloudHypervisor(sc, filepath.Join(c.StateDir, CloudHypervisorExecutorDirName))
 	}
 	return nil, fmt.Errorf("--%s=%q is not an executor", FlagExecutor, c.Executor)
 }

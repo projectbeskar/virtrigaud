@@ -72,6 +72,9 @@ func TestHelperFlagDev(t *testing.T) {
 	if err := parse(t, "--dev-host-helper=storage", "--executor=fakestorage", "--dev-storage-config=/etc/virtrigaud/storage.json").Validate(); err != nil {
 		t.Errorf("--dev-host-helper=storage --executor=fakestorage: %v", err)
 	}
+	if err := parse(t, "--dev-host-helper=storage", "--executor=cloudhypervisor", "--dev-storage-config=/etc/virtrigaud/storage.json").Validate(); err != nil {
+		t.Errorf("--dev-host-helper=storage --executor=cloudhypervisor: %v", err)
+	}
 	if err := parse(t, "--dev-host-helper=on").Validate(); err == nil {
 		t.Error("--dev-host-helper=on accepted")
 	}

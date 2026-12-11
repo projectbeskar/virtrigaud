@@ -61,10 +61,10 @@ VM. Neither build links Kubernetes or the VirtRigaud API packages.
 | `--signer-socket` | `/run/virtrigaud-signer/signer.sock` | The signer's Unix socket: clean absolute path. The agent signs only through it. |
 | `--signer-user` | `virtrigaud-signer` | The signer's user, a name or a uid. The agent talks to no other peer on the socket. |
 | `--signer-key-file` | `/var/lib/virtrigaud-signer/host.key` | The host key file the signer reads. The agent never opens it; it checks that it cannot read it (see [Host checks](#host-checks)). |
-| `--executor` | `none` | `none`, or `fake` in a development build. |
+| `--executor` | `none` | `none`, or in a development build `fake`, `fakestorage` (fake VMs on real local storage) or `cloudhypervisor` (real Cloud Hypervisor VMs on real local storage, Linux only; needs `--dev-storage-config` and `--dev-host-helper=storage`, see [Cloud Hypervisor executor](#cloud-hypervisor-executor-development-builds)). |
 | `--dev-trust-dir` | (empty: `/usr/share/virtrigaud/trust`) | Development builds only: another trust configuration directory. The start-up checks still apply to it. |
 | `--dev-enrolment-file` | (empty) | Development builds only: the development enrolment file. |
-| `--dev-host-helper` | (empty: off) | Development builds only: `off`; `identify`: at start, identify the three privileged host helpers and refuse to start unless each one authenticates and matches; or `storage` (needs `--executor=fakestorage`): identify them, then run the VM scope watcher and set the local storage's per-binding project quotas and security labels through them (see [Host helpers](#host-helpers-development-builds) and [Per-binding project quotas and labels](#per-binding-project-quotas-and-labels-development-builds)). A release build refuses the flag with any value. |
+| `--dev-host-helper` | (empty: off) | Development builds only: `off`; `identify`: at start, identify the three privileged host helpers and refuse to start unless each one authenticates and matches; or `storage` (needs `--executor=fakestorage` or `cloudhypervisor`): identify them, then run the VM scope watcher and set the local storage's per-binding project quotas and security labels through them (see [Host helpers](#host-helpers-development-builds) and [Per-binding project quotas and labels](#per-binding-project-quotas-and-labels-development-builds)). A release build refuses the flag with any value. |
 
 `shutdown-vms` also takes `--timeout` (default `5m`).
 
@@ -2313,7 +2313,7 @@ size (else the image's) and the disks from the Create request; the manager
 fills the image from the VMImage's `spec.source.http` (see
 [Cloud Hypervisor: `source.http`](image-preparation.md#cloud-hypervisor-sourcehttp)); meta-data defaults to the
 instance id. A store that holds a storage record is refused to every
-executor other than `fakestorage`. With the development fence a fake VM has
+executor other than `fakestorage` and `cloudhypervisor`. With the development fence a fake VM has
 no process: the evidence is "absent" and the kill does nothing.
 
 **Mutation guards.** Every single check above has a guard named `storage-*`
@@ -2335,9 +2335,11 @@ goes through a named durability point and that no `flock` is used.
 
 - Growing a data disk, and the Cloud Hypervisor call that makes an online
   grow (`RecordOnlineGrow` is its storage half).
-- The real no-VMM fence (VM scope, per-VM leaf, privileged kill, helper
-  leaves) as the bindings' fence (the fakestorage executor's fake VMs keep
-  the development fence) and the VM uid allocator. Per-binding project
+- A cluster-wide VM uid allocator: the `cloudhypervisor` executor claims
+  uids per host (below), and the fakestorage executor's fake VMs keep a
+  hash of the VM UID. The `cloudhypervisor` executor's bindings use the
+  real no-VMM fence (VM scope, per-VM leaf, privileged kill); the
+  fakestorage executor keeps the development fence. Per-binding project
   quotas and SELinux labels are set through the host helper with
   `--dev-host-helper=storage`
   ([below](#per-binding-project-quotas-and-labels-development-builds)).
@@ -2345,6 +2347,184 @@ goes through a named durability point and that no `flock` is used.
   compensation mechanism that would call it.
 - Reporting storage readiness to the manager, metrics, the exhaustive crash
   model and the testbed and hardware evidence runs.
+
+### Cloud Hypervisor executor (development builds)
+
+`--executor=cloudhypervisor` runs real Cloud Hypervisor VMs on the agent's
+local storage: one host, no networking, development builds on Linux only
+(package `internal/agent/executor/cloudhypervisor`). It needs
+`--dev-storage-config` with a `cloudHypervisor` section and
+`--dev-host-helper=storage`: the VMMs start through the host helpers, and
+the bindings' fence is the real one over the VM scope (never the
+development fence).
+
+```json
+{
+  "cloudHypervisor": {
+    "firmware": "/usr/share/cloud-hypervisor/CLOUDHV.fd",
+    "runtimeDir": "/run/virtrigaud-agent/ch",
+    "maxVCPUs": 16,
+    "maxMemoryMiB": 65536,
+    "serialMaxBytes": 1048576
+  }
+}
+```
+
+`firmware` is required: a clean absolute path to a regular file owned by
+root and not writable by group or others (the executor refuses to start
+otherwise). `runtimeDir` must be a private directory of the agent (mode
+0700, not a symbolic link; created when missing). Every directory above the
+runtime directory and above the firmware, both as written and with symbolic
+links resolved, must be owned by root or the agent and not writable by group
+or others: a path below a shared temporary directory is refused. The agent's
+own uid must not be inside the VM uid range. The other members are
+optional and show their defaults. The section sits beside the other members
+of the storage configuration file.
+
+**The VMM interface.** The executor never starts or signals a process
+itself. It calls a narrow interface, which the agent wires to the host
+helpers' VM leaves and VM spawns:
+
+```go
+type VMM interface {
+	EnsureLeaf(ctx context.Context, vmUID string, memoryMiB uint64) error
+	Spawn(ctx context.Context, s VMSpawn) (Process, error) // refuses a populated leaf
+	Find(ctx context.Context, vmUID string) (p Process, found bool, err error)
+	Kill(ctx context.Context, vmUID string) error // returns once the leaf is empty
+}
+```
+
+`VMSpawn` carries the VM UID (the leaf name), the VM's unix uid, its vCPUs
+and memory, the API listener, the firmware, the root disk, the data disks,
+the seed and the serial output file. An implementation must keep two
+promises: the VMM never calls `listen()` again on the inherited API
+descriptor (nor binds another socket at its path), and the uid it runs the
+VMM under is never the agent's uid. No VMM implementation is wired
+in this build yet: the agent refuses to start the executor
+(`StorageConfigInvalid`) rather than run it without one, and the executor
+refuses every step without one.
+
+**The API socket is the agent's.** The agent creates
+`<runtimeDir>/<vm-uid>/` and its `api/` directory (owned by the agent, mode
+0700, checked to be private directories, never symbolic links), binds and
+listens on `api/api.sock` (mode 0600) itself, and hands the listening
+descriptor to the VMM (`cloud-hypervisor --api-socket fd=N`); the VM uid
+needs no access to the directory. The agent connects to the socket it
+created, by path, and refuses every connection whose peer uid
+(`SO_PEERCRED`) is not the agent's: for a unix stream socket the
+credentials are those of the process that called `listen()`, so a socket
+put at the path under any other uid is refused before a request is sent.
+The pid is not compared: it is that of the agent process that listened,
+which an agent restart replaces while the VMM keeps serving the socket. The
+identity of the VMM process itself comes from its leaf (`Find`), not from
+the socket.
+
+**Configuration over the API.** The VMM is started with its API socket
+only. The agent sends the whole VM configuration with `vm.create`: vCPUs
+(boot and maximum equal), memory, the firmware payload, the root disk (raw,
+read-write), the data disks, the NoCloud seed (raw, read-only), serial
+output to the VMM's standard output (`Tty`), no console and no network
+device. The API client dials only the socket derived from the VM UID under
+the runtime directory (`<runtimeDir>/<vm-uid>/api/api.sock`, at most 107
+bytes), keeps no connection, follows no redirect, bounds every call by a
+timeout (5 s, 30 s for `vm.create` and `vm.boot`) and refuses a response
+above 256 KiB.
+
+**Plans.**
+
+| Kind | Steps |
+|------|-------|
+| Create | `prepare-storage`, `launch` (Once), `boot`, `wait-running` |
+| Delete | `stop`, `kill` (Irreversible), `storage-delete` (Irreversible), `forget` |
+| Power on | `boot`, `wait-running` |
+| Power off | `power-off` |
+| Reboot | `reboot`, `wait-running` |
+| Graceful shutdown | `shutdown` |
+
+- `prepare-storage` claims the VM's unix uid and prepares the binding.
+- `launch` writes the VM record, verifies the binding for a boot (the
+  storage API's `Boot`), spawns the VMM, waits for `vmm.ping` and sends
+  `vm.create`. It refuses, having done nothing, while a VMM of the VM is
+  found. A failure after the spawn kills the VMM; once the leaf is seen
+  empty, the step reports that it did nothing.
+- `boot` sends `vm.boot`, waits until the VMM holds a lock on every
+  verified file (`ConfirmLocked`), then releases the binding lock.
+  Cloud Hypervisor opens the disks at `vm.boot`, not at `vm.create`, and the
+  boot handle lives in memory: after an agent restart between `launch` and
+  `boot`, the step kills the never-booted VMM, sees its leaf empty, and
+  launches it again under a fresh verification. Two VMMs of one VM never
+  exist at once. A VMM found booted is done; a VMM that is gone is launched
+  again (this is also power on).
+- `wait-running` waits, up to one minute, until `vm.info` reports `Running`.
+- `stop` presses the power button and waits up to one minute; a guest that
+  does not stop is left to `kill`. `shutdown` does the same and fails when
+  the guest does not stop: a graceful shutdown never forces.
+- `power-off` sends `vmm.shutdown`, waits up to 10 s, then kills the leaf.
+- `kill` kills the leaf and checks it is empty; its goal is the leaf's
+  absence.
+- `forget` removes the VM record, the uid claim and the runtime directory,
+  and refuses while a VMM is found.
+
+Reconfigure is not supported yet. A Create needs its request bytes; every
+other kind runs from the VM record.
+
+**State.** Describe reports a VM that exists while its record or its VMM
+does, and powered on while `vm.info` reports `Running` or `Paused`. A VMM
+whose API does not answer is unknown: nothing is decided from it.
+
+**VM unix uids.** Each VM gets a uid of its own from the configured range
+(`vmUIDBase`, `vmUIDCount`), claimed exclusively on this host: the claim is a
+file named by the uid, linked into place, so two VMs never hold the same
+uid. `forget` releases it.
+
+**Serial output.** The VMM writes the guest's serial output to
+`<runtimeDir>/<vm-uid>/serial.log` (mode 0600, owned by the agent, opened
+without following a symbolic link). Once a second, every byte older than
+the newest `serialMaxBytes` is deallocated, so the space the file holds
+stays bounded whatever the guest writes. The tail is available to the agent
+for debugging and evidence; it is never put into a Kubernetes status.
+
+**Files.** The VM records and uid claims live in
+`<state-dir>/cloudhypervisor-executor/`; the store's executor check refuses
+a switch between this executor and any other.
+
+**Mutation guards.** `ch-vmm-required`, `ch-socket-path-checked`,
+`ch-response-bounded`, `ch-launch-refuses-live`,
+`ch-relaunch-kill-confirmed`, `ch-serial-bounded`,
+`ch-uid-claim-exclusive`, `ch-held-boot-unknown`, `ch-api-peer-checked`,
+`ch-firmware-root-owned`, `ch-reboot-confirms-held` and
+`ch-path-parents-private`, each with a test that fails when it is switched
+off.
+
+**Unconfirmed boots.** While a boot handle of a VM is kept (its lock
+confirmation did not finish, or a failed VMM could not be confirmed gone),
+the inspection of a boot, reboot or wait-running step is unknown, never
+done, even though the VMM runs, and a reboot of that running VM confirms it
+first or fails: the operation ends `OutcomeUnknown` and the
+binding stays locked. The kill that cleans up a failed launch or boot runs
+even after the step's deadline, bounded by 10 s.
+
+**Known limits.**
+
+- A VM found running after an agent restart is taken as booted: there is no
+  durable record that a boot was still waiting for its lock confirmation
+  (closing that needs re-probing the VMM's locks, or a kill and relaunch).
+- The serial output file is shared with the VMM on the runtime file system
+  (tmpfs); its bound is enforced by the agent's periodic trim, not by the
+  file system (an agent-drained pipe or a size-limited file system would
+  close that).
+- A host shutdown does not stop guests gracefully yet: the shutdown command
+  has no VMM implementation attached.
+- uid claims whose VM record is gone are not collected.
+- A boot handle kept by a failed launch is held in memory until a kill of
+  the VM confirms it gone; nothing collects it otherwise.
+- One VM record that cannot be read fails the scans of every VM (Describe of
+  others is unaffected, but the trace scan and the stop of all VMs are).
+
+**Not implemented yet.** The VMM implementation over the host helpers (the
+VM leaf, the long-lived VM spawn with its launcher profile, adoption after a
+helper restart); Reconfigure and online grow; networking; a cluster-wide uid
+allocator.
 
 ### Per-binding project quotas and labels (development builds)
 

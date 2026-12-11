@@ -81,7 +81,34 @@ type StorageConfig struct {
 	// AdminSocket is the pool administration socket; empty is the pool
 	// layer's default.
 	AdminSocket string `json:"adminSocket,omitempty"`
+	// CloudHypervisor configures the cloudhypervisor executor; required by
+	// it, ignored by the fakestorage executor.
+	CloudHypervisor *CloudHypervisorConfig `json:"cloudHypervisor,omitempty"`
 }
+
+// CloudHypervisorConfig is the development configuration of the
+// cloudhypervisor executor.
+type CloudHypervisorConfig struct {
+	// Firmware is the firmware file every VM boots (a clean absolute
+	// path).
+	Firmware string `json:"firmware"`
+	// RuntimeDir holds each VM's runtime directory (API socket directory,
+	// serial output); empty is DefaultCloudHypervisorRuntimeDir.
+	RuntimeDir string `json:"runtimeDir,omitempty"`
+	// MaxVCPUs and MaxMemoryMiB bound a VM's size; zero is the executor's
+	// default.
+	MaxVCPUs     uint32 `json:"maxVCPUs,omitempty"`
+	MaxMemoryMiB uint64 `json:"maxMemoryMiB,omitempty"`
+	// SerialMaxBytes bounds a VM's serial output; zero is 1 MiB.
+	SerialMaxBytes int64 `json:"serialMaxBytes,omitempty"`
+}
+
+// DefaultCloudHypervisorRuntimeDir is the default runtime directory of the
+// cloudhypervisor executor, under the agent's runtime directory.
+const DefaultCloudHypervisorRuntimeDir = "/run/virtrigaud-agent/ch"
+
+// maxSerialMaxBytes bounds the configurable serial output bound (64 MiB).
+const maxSerialMaxBytes = 64 << 20
 
 // maxStoragePools bounds the configured pools: the pools a signed host
 // answer can carry (hostidentity.MaxStoragePools).
@@ -150,6 +177,17 @@ func ParseStorageConfig(data []byte) (*StorageConfig, error) {
 		return nil, errors.New("storage configuration: the admin socket must be a clean absolute path")
 	case sc.MaxVirtualBytes != 0 && (sc.MaxVirtualBytes < MinVirtualBytes || sc.MaxVirtualBytes > MaxVirtualBytesLimit):
 		return nil, fmt.Errorf("storage configuration: maxVirtualBytes %d is outside [%d, %d]", sc.MaxVirtualBytes, MinVirtualBytes, MaxVirtualBytesLimit)
+	}
+	if chc := sc.CloudHypervisor; chc != nil {
+		clean := func(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p && p != "/" }
+		switch {
+		case !clean(chc.Firmware):
+			return nil, errors.New("storage configuration: cloudHypervisor.firmware must be a clean absolute path")
+		case chc.RuntimeDir != "" && !clean(chc.RuntimeDir):
+			return nil, errors.New("storage configuration: cloudHypervisor.runtimeDir must be a clean absolute path")
+		case chc.SerialMaxBytes < 0 || chc.SerialMaxBytes > maxSerialMaxBytes:
+			return nil, fmt.Errorf("storage configuration: cloudHypervisor.serialMaxBytes must be between 0 and %d", maxSerialMaxBytes)
+		}
 	}
 	return &sc, nil
 }
