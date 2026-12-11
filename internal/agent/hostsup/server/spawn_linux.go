@@ -532,7 +532,12 @@ func (v *vmmBackend) startInLeaf(ctx context.Context, gen uint64, kind pb.LeafKi
 	return c, leaf, leafOutcome{status: pb.Status_OK}
 }
 
-// killChild kills a refused child and its leaf.
+// killChild kills a refused child and its leaf. The pidfd kill is a first
+// attempt only: once the launcher dropped to the workload's uid (a slot uid,
+// or a VM uid for a VMM), the helper, which holds no CAP_KILL, may not signal
+// it (EPERM). The leaf's cgroup.kill needs no capability (only write access
+// to the file) and kills whatever runs in the leaf, so it is what makes the
+// kill certain.
 func (v *vmmBackend) killChild(ctx context.Context, c child, leaf cgroupfs.Dir) {
 	_ = c.Kill()
 	if leaf != nil {
@@ -545,8 +550,7 @@ func (v *vmmBackend) killChild(ctx context.Context, c child, leaf cgroupfs.Dir) 
 }
 
 // killMargin bounds the wait for a refused child's leaf to empty: the
-// child was killed through its pidfd first, so the leaf empties at once
-// unless the child had already started others.
+// leaf's cgroup.kill ends every process in it at once.
 const killMargin = 2 * time.Second
 
 // reap reaps c in the background and records its exit in w. The goroutine
