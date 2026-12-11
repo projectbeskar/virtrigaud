@@ -35,7 +35,7 @@ func totalMemMiB() int64 {
 	if unit == 0 {
 		unit = 1
 	}
-	mib := uint64(si.Totalram) * unit >> 20
+	mib := si.Totalram * unit >> 20
 	if mib > math.MaxInt64 {
 		return math.MaxInt64
 	}
