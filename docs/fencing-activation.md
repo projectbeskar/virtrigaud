@@ -379,8 +379,9 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   (grant version 3 has no such field), and the retire-if-unknown rules that depend on a
   recorded receipt treat the attempt as having none.
 - Asking `GetHostInfo` for the host's fencing state (only the challenge asks for it).
-- Administrative grants, and the clock-floor reset ceremony with its probation, time
-  proofs and pinned time sources. A host whose floor is ahead of its wall clock refuses
+- The clock-floor reset ceremony with its probation, time proofs and pinned time
+  sources. (Administrative grants, a quarantine and a jump approval, are sent for
+  approved [host actions](fencing-recovery-requests.md#host-actions).) A host whose floor is ahead of its wall clock refuses
   every grant until the wall clock catches up or the host is enrolled again.
 - An initial clock floor carried in the enrolment record: a new enrolment's floor is
   set by its first corroborated attestation, which is not budget-bounded, so a host and

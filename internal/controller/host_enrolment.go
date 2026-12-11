@@ -159,12 +159,13 @@ const maxPredecessorEnrolmentIDs = 8
 const baseMintEpochCounter = hostidentity.FirstStartEpoch
 
 // rekeyWindow is how long a re-key window stays open after the time named in
-// the Host's re-key request annotation.
-const rekeyWindow = time.Hour
+// the Host's re-key request annotation (shared with the host action
+// executor, which requests windows for approved re-enrolments).
+const rekeyWindow = fencing.RekeyWindow
 
 // rekeyRequestSkew is how far in the future a re-key request time may be
-// (clock skew between the requester and the manager).
-const rekeyRequestSkew = 5 * time.Minute
+// (clock skew between the requester and the manager; shared as above).
+const rekeyRequestSkew = fencing.RekeyRequestSkew
 
 // maxPreviousKeyPins bounds the key pins of replaced enrolments and renewed
 // keys kept per Host (oldest dropped first); a re-key or renewal to one of

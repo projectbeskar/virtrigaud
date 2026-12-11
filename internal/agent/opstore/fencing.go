@@ -227,6 +227,9 @@ type FencingState struct {
 	// AppliedCeremonyDigest is the digest of the last ceremony record an
 	// attestation or activation applied (nil when none).
 	AppliedCeremonyDigest []byte
+	// JumpApproval is the epoch a held jump approval lets one activation
+	// raise the activated epoch to beyond the jump bound (nil when none).
+	JumpApproval *Epoch
 }
 
 // fencingStateOf converts a stored record.
@@ -245,6 +248,10 @@ func fencingStateOf(m *pb.FencingState) FencingState {
 	}
 	if p := m.GetEalPosition(); p != nil {
 		st.EALPosition = &EALPosition{Generation: p.GetGeneration(), Seq: p.GetSeq()}
+	}
+	if a := m.GetJumpApproval(); a != nil {
+		e := epochOf(a.GetEpoch())
+		st.JumpApproval = &e
 	}
 	return st
 }
@@ -466,8 +473,9 @@ func (g AuthorityGrant) validate() error {
 // f, in the order of the version 3 rules: the minimum generation and its
 // jump, the authority log position, then the epoch (below the activated one
 // STALE_EPOCH; equal, nothing to raise; above it by more than
-// ActivationJumpBound JUMP_TOO_LARGE). raise reports whether g raises the
-// activated epoch. Nothing is changed.
+// ActivationJumpBound JUMP_TOO_LARGE, unless a verified ceremony record or
+// a held jump approval for exactly that epoch allows it). raise reports
+// whether g raises the activated epoch. Nothing is changed.
 func activationVerdict(f *pb.FencingState, g AuthorityGrant) (raise bool, err error) {
 	if err := checkGenerationWith(f, g.Generation, g.Ceremony); err != nil {
 		return false, err
@@ -492,7 +500,7 @@ func activationVerdict(f *pb.FencingState, g AuthorityGrant) (raise bool, err er
 		return false, nil
 	}
 	if g.Epoch.Counter > hw.Counter && g.Epoch.Counter-hw.Counter > ActivationJumpBound && !guard.Off(guard.ActivateJumpBound) &&
-		!ceremonyEpochAllowed(g) {
+		!ceremonyEpochAllowed(g) && !jumpApproved(f, g.Epoch) {
 		return false, fencingRefused(ReasonJumpTooLarge)
 	}
 	return true, nil
@@ -522,13 +530,23 @@ func ceremonyEpochAllowed(g AuthorityGrant) bool {
 // generation within an incarnation, so the incarnation a position lies in is
 // the highest incarnation the record names (its old head's, or an
 // acknowledged tail's) at or below the position's generation. Without a
-// restore record, at or above the record's generation, or below every
-// incarnation the record names, it cannot be judged: true. Otherwise the
+// restore record, or at or above the record's generation, it is not judged
+// by the record: true. Otherwise the
 // position must lie at or before the old head, by sequence and generation,
 // in the old head's incarnation; or at or before an acknowledged tail's
 // head, or on exactly one of its keys within the generations it names, in
 // that tail's incarnation. A position past them names a record the ceremony
 // did not find: the host keeps its evidence and refuses (EAL_BEHIND).
+//
+// A position below every incarnation the record names lies in an
+// incarnation an earlier ceremony closed while the host was away: this
+// record cannot tell whether that ceremony found the record the position
+// names, so the host refuses (EAL_BEHIND) and must be re-enrolled. A tail's
+// after-sequence rule (positions at or before after_seq) applies only when
+// the record at after_seq was read (after_generation set) or the tail lies
+// below the old head's incarnation: a tail of a newer incarnation than the
+// old head's follows no head the ceremony found, so only its exact keys
+// count.
 func ceremonyCoversPosition(c *grantverify.CeremonyRecord, pos EALPosition) bool {
 	if c == nil || c.Kind != grantverify.CeremonyRestore || pos.Generation >= c.Generation {
 		return true
@@ -556,7 +574,7 @@ func ceremonyCoversPosition(c *grantverify.CeremonyRecord, pos EALPosition) bool
 		tail = nil
 	}
 	if inc == 0 {
-		return true
+		return guard.Off(guard.CeremonyPositionUnjudged)
 	}
 	if inc == c.OldHeadIncarnation && pos.Seq <= c.OldHeadSeq && pos.Generation <= c.OldHeadGeneration {
 		return true
@@ -564,7 +582,8 @@ func ceremonyCoversPosition(c *grantverify.CeremonyRecord, pos EALPosition) bool
 	if tail == nil {
 		return inc != c.OldHeadIncarnation
 	}
-	if pos.Seq <= tail.AfterSeq && (tail.AfterGeneration == 0 || pos.Generation <= tail.AfterGeneration) {
+	afterKnown := tail.AfterGeneration != 0 || tail.Generation < c.OldHeadIncarnation || guard.Off(guard.CeremonyTailAfterSeq)
+	if afterKnown && pos.Seq <= tail.AfterSeq && (tail.AfterGeneration == 0 || pos.Generation <= tail.AfterGeneration) {
 		return true
 	}
 	return tail.Acknowledges(pos.Seq) && pos.Generation <= max(tail.AfterGeneration, tail.MaxGeneration)
@@ -591,13 +610,16 @@ func checkCeremonyReplay(f *pb.FencingState, c *grantverify.CeremonyRecord) erro
 
 // applyActivation returns the fencing state after the accepted authority
 // grant g (raise from activationVerdict), and whether anything changed: the
-// activated epoch and its grant when g raises it, the minimum generation,
+// activated epoch and its grant when g raises it (a jump approval at or
+// below the new epoch is cleared: used, or never usable), the minimum
+// generation,
 // and the authority log position and its grant when g's is higher.
 func applyActivation(f *pb.FencingState, g AuthorityGrant, raise bool) (*pb.FencingState, bool) {
 	next := cloneFencing(f)
 	changed := false
 	if raise {
 		next.Hw, next.HwGrant = pbEpoch(g.Epoch), bytes.Clone(g.Grant)
+		clearUsedJumpApproval(next, g.Epoch)
 		changed = true
 	}
 	if g.Generation > next.GetMinGeneration() {

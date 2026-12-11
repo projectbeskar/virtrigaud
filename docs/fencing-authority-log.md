@@ -187,13 +187,23 @@ first; a record naming fewer than two distinct people, or one person twice, does
 verify) and `recovery_policy` (the recovery request policy's objects by uid and
 generation, and when it took force). The building blocks of the restore ceremony add
 `generation_advance`, `issuer_certified` and the restore record (kind `ceremony`) that
-opens an incarnation; nothing in a controller writes them yet. It reads any other
-defined kind as history it cannot absorb.
+opens an incarnation. The host actions of approved recovery requests add `host_action`
+(one host's part of a quarantine, fence, jump approval or re-enrolment: the action, the
+host and the enrolment it held, the request's uid and spec digest, and only the fields
+the action uses: the store for a quarantine and a jump approval, the target counter for
+a jump approval, the fence's counter floor for a fence), written after the
+request's `request_consumed` and before anything is done for the host. A fence also
+has one Provider-level `host_action` record, with no host and no enrolment, written
+before its forced acquisition and naming its counter floor; every request ends with a
+Provider-level finished record naming its outcome. A re-enrolment's per-host record
+names the exact re-key request value. It reads any
+other defined kind as history it cannot absorb.
 
 **Strict parsing:** every kind-specific field only on its kind: a counter only on a
 reservation, a request uid, spec digest or approver list only on a consumed request
-or a restore record, and each payload (checkpoint, recovery policy, generation
-advance, issuer certification, restore) on its own kind and required there.
+or a restore record (a request uid and spec digest, never an approver list, on a host
+action record), and each payload (checkpoint, recovery policy, generation advance,
+issuer certification, restore, host action) on its own kind and required there.
 
 **Verification on every read:** the `SignedBlob` has no unknown field and the record
 body type; the signer certificate is a path-length-0 CA naming this install's
@@ -267,10 +277,18 @@ A checkpoint record summarises the log up to the record before it: that record's
 position and digest, the highest counter reserved in this and every older
 incarnation, the highest authority generation, every revoked enrolment id (16 bytes
 each, ascending), whether the Provider was retired, the uid of every consumed recovery
-request (ascending), the newest recovery policy, and every issuer certification (one
-per generation, ascending). A consumed request therefore stays
-consumed, and the policy in force stays known, after the records before the checkpoint
-expire. The manager writes one
+request (ascending), the newest recovery policy, every issuer certification (one
+per generation, ascending), and, for host actions, the counter floor of every fence and
+the first per-host `host_action` record of each host of every request not finished
+(ascending by request, then host), and every finished request with its outcome. A
+finished request's fence floor and per-host records are dropped: what is carried is
+derived from the log alone, never from a clock. The finished requests themselves are
+kept for good, as consumed request uids are (one uid and one outcome per host action
+request): dropping them would need an age derived from the log, which checkpoints do
+not carry yet. A consumed request therefore stays
+consumed, the policy in force stays known, a fence is never acquired twice, and a host
+is only ever acted on as its first record says, after the records before the
+checkpoint expire. The manager writes one
 once 1,024 records follow the newest checkpoint (or the genesis), or once a record is
 stored at least 24 hours after it (both times on the store's clock, so a skewed
 manager clock moves nothing). A checkpoint is written like any record: the log first,

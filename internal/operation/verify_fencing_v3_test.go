@@ -230,13 +230,13 @@ func TestFencingV3_RequestShapes(t *testing.T) {
 		"activate":  &providerv1.ActivateRequest{TargetHostId: testHostID, AnswerNonce: nonce},
 		"time":      &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME},
 		"time sync": &providerv1.TimeSyncRequest{TargetHostId: testHostID, AnswerNonce: nonce},
+		"admin":     &providerv1.AdminRequest{TargetHostId: testHostID, AnswerNonce: nonce},
 	} {
 		require.NoError(t, grantverify.CheckStrictRequestAt(m, grantverify.FencingGrantVersion), name)
 		assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(m, LedgerGrantVersion)), name)
 	}
 	for name, m := range map[string]proto.Message{
 		"reset": &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET},
-		"admin": &providerv1.AdminRequest{},
 	} {
 		assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(m, grantverify.FencingGrantVersion)), name)
 	}

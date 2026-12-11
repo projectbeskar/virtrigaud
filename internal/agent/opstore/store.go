@@ -64,6 +64,9 @@ const (
 	// predecessor is retired) and the discard-in-progress marker names the
 	// rest.
 	PointMidDiscard journal.Point = "mid-discard"
+	// PointBeforeAdminQuarantine: an approved quarantine's request is
+	// journalled; the store is not quarantined yet.
+	PointBeforeAdminQuarantine journal.Point = "before-admin-quarantine"
 )
 
 // DefaultMaxStoreBytes is the default store size above which new operations

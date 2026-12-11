@@ -85,6 +85,10 @@ const (
 	// LogRecordCeremony is an approved ceremony; the only ceremony this
 	// package reads or writes opens a new incarnation after a restore.
 	LogRecordCeremony LogRecordKind = "ceremony"
+	// LogRecordHostAction records one host's part of an approved host
+	// action request (quarantine, fence, jump approval, re-enrolment),
+	// before the manager acts on the host.
+	LogRecordHostAction LogRecordKind = "host_action"
 )
 
 // Generation advance causes and restore actions: the generation-advancing
@@ -287,6 +291,25 @@ type LogCheckpoint struct {
 	// CertifiedIssuers are the issuer certifications recorded in this and
 	// every older incarnation, one per generation, ascending.
 	CertifiedIssuers []IssuerCertification
+	// FenceFloors are the counter floors of every fence recorded in this and
+	// every older incarnation and not finished, one per request, ascending
+	// by request uid.
+	FenceFloors []FenceFloor
+	// HostActions are the first per-host host action record of each host of
+	// every request recorded and not finished, ascending by (request, host).
+	HostActions []HostActionSummary
+	// FinishedHostActions are the host action requests recorded as
+	// finished, ascending by request uid.
+	FinishedHostActions []FinishedHostAction
+}
+
+// FenceFloor is a fence a checkpoint carries forward: its request and its
+// counter floor.
+type FenceFloor struct {
+	// RequestUID is the fence's approved request.
+	RequestUID string
+	// Counter is the fence's counter floor.
+	Counter uint64
 }
 
 // LogRecord is one authority log record, as far as acquisition reads it.
@@ -310,7 +333,7 @@ type LogRecord struct {
 	// record by.
 	Digest string
 	// HostID and EnrolmentID (hex, 16 bytes) name the host enrolment of a
-	// host-scoped record (revoke_host).
+	// host-scoped record (revoke_host, host_action).
 	HostID      string
 	EnrolmentID string
 	// Checkpoint is the content of a checkpoint record.
@@ -326,6 +349,8 @@ type LogRecord struct {
 	// Restore is the content of a ceremony record that opens an
 	// incarnation.
 	Restore *IncarnationRestore
+	// HostAction is the content of a host_action record.
+	HostAction *HostActionRecord
 	// Unverified marks a checkpoint whose content could not be verified
 	// against the records before it (they expired): it may be trusted only
 	// as one this authority already applied.

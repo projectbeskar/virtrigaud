@@ -78,14 +78,16 @@ var authorityRoutes = withFencingRoutes(map[string]route{
 })
 
 // withFencingRoutes adds to routes the host authority methods of host-scoped
-// fencing this (development-only) Provider routes: Activate and TimeSync, to
-// the addressed host's agent, which serves them only for an enrolment in
-// fencing mode. Admin is not routed.
+// fencing this (development-only) Provider routes: Activate, TimeSync and
+// Admin, to the addressed host's agent, which serves them only for an
+// enrolment in fencing mode.
 func withFencingRoutes(routes map[string]route) map[string]route {
 	routes[providerv1.HostAuthority_Activate_FullMethodName] = route{method: providerv1.HostAuthority_Activate_FullMethodName,
 		authority: true, newRequest: func() proto.Message { return &providerv1.ActivateRequest{} }}
 	routes[providerv1.HostAuthority_TimeSync_FullMethodName] = route{method: providerv1.HostAuthority_TimeSync_FullMethodName,
 		authority: true, newRequest: func() proto.Message { return &providerv1.TimeSyncRequest{} }}
+	routes[providerv1.HostAuthority_Admin_FullMethodName] = route{method: providerv1.HostAuthority_Admin_FullMethodName,
+		authority: true, newRequest: func() proto.Message { return &providerv1.AdminRequest{} }}
 	return routes
 }
 

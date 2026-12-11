@@ -231,7 +231,7 @@ func (x *RestoreExecutor) otherHealthy(w *restoreWorld, p ProviderRef) string {
 	case head.Position == f.applied.Next() && head.InstallID == x.Authority.installHex &&
 		(head.Kind == LogRecordReserve || head.Kind == LogRecordCheckpoint || head.Kind == LogRecordRequestConsumed ||
 			head.Kind == LogRecordRecoveryPolicy || head.Kind == LogRecordIssuerCertified || head.Kind == LogRecordGenerationAdvance ||
-			head.Kind == LogRecordRevokeHost):
+			head.Kind == LogRecordRevokeHost || head.Kind == LogRecordHostAction):
 		return ""
 	}
 	return fmt.Sprintf("its log head %d/%d is not at its floor record's applied position %d/%d", head.Position.Incarnation,

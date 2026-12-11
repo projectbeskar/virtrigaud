@@ -1030,10 +1030,15 @@ present, even empty, wherever it is not implemented.
   in fencing mode accepts a `ChallengeRequest` with a `fencing_version` or the `TIME`
   purpose, an `ActivateRequest` (an `after_op_id` of 0 or 16 bytes) and a
   `TimeSyncRequest`, as well as an `authority_record` on an `AttestRequest` or
-  `ActivateRequest` (judged with the grant), and still refuses a `RESET` challenge and
-  `AdminRequest`. A development build's minter issues version 3 `OPERATION` (with the
+  `ActivateRequest` (judged with the grant), and an `AdminRequest`, and still refuses a
+  `RESET` challenge. A version 3 `ADMIN` grant names the action `quarantine` or
+  `jump_approval` and a precondition with exactly a 16-byte `store_id`; a jump approval
+  names and carries a host action record (`EAL_RECORD_KIND_HOST_ACTION`) bound to the
+  grant (rule `admin_record`; see
+  [Administrative grants](per-host-agent-development.md#administrative-grants)). A
+  development build's minter issues version 3 `OPERATION` (with the
   session), `ATTEST` (with the authority half, and the digest of a carried ceremony
-  record), `ACTIVATE`, `TIME_SYNC`, `LEDGER_MARK` and
+  record), `ACTIVATE`, `TIME_SYNC`, `ADMIN`, `LEDGER_MARK` and
   `RETIRE_IF_UNKNOWN` grants, each checked against
   these rules before it is signed; a release build's minter issues none
   ([Fencing activation](fencing-activation.md)).
@@ -1046,11 +1051,14 @@ present, even empty, wherever it is not implemented.
   development build), the answer must be signed with a fencing-mode certificate and its
   fencing fields are checked against the rules the agent signs them under
   ([Fencing activation](fencing-activation.md#answers-of-a-host-in-fencing-mode)). `provider.v1.EALRecord` is outside the closed set of
-  answer body types. The closed set of ledger quarantine reasons gains `hw_regressed`.
+  answer body types. The closed set of ledger quarantine reasons gains `hw_regressed`
+  and `admin_quarantine`, and the fencing outcome reasons gain `PRECONDITION_FAILED`. An
+  answer to an `ADMIN` grant is accepted only from a host in fencing mode and carries no
+  activation fields.
 - **Agent** (development builds): a host whose certificate carries a fencing-mode
   enrolment record (`mode/fencing` and `fencefloor/<n>`, see
   [the enrolment record](host-agent-enrolment.md#host-scoped-fencing-records-development-builds))
-  implements host-scoped fencing: it serves `Activate` and `TimeSync` and issues `TIME`
+  implements host-scoped fencing: it serves `Activate`, `TimeSync` and `Admin` and issues `TIME`
   challenges (see
   [Clock floor of a host in fencing mode](per-host-agent-development.md#clock-floor-of-a-host-in-fencing-mode)),
   runs the authority half of an
@@ -1067,18 +1075,20 @@ present, even empty, wherever it is not implemented.
   answers a `GetHostInfo` with a `fencing_version` exactly as one without it, refuses a
   `Challenge` with a `fencing_version` or a `TIME` or `RESET` purpose and an `Attest`
   with an `authority_record` (`InvalidArgument`), and answers `Activate`, `Admin` and
-  `TimeSync` `Unimplemented`. Every host answers `Admin` `Unimplemented`.
+  `TimeSync` `Unimplemented`.
 - **Cloud Hypervisor Provider** (development builds): forwards a `fencing_version` and
-  an `authority_record` byte for byte on the methods it routes, routes `Activate` and
-  `TimeSync` to the addressed agent, and does not route `Admin`: it answers it
-  `Unimplemented` itself, without the `HOST_AUTHORITY_UNSUPPORTED` reason, and no agent
-  receives it through it. No other bundled provider registers `HostAuthority`.
+  an `authority_record` byte for byte on the methods it routes, and routes `Activate`,
+  `TimeSync` and `Admin` to the addressed agent. No other bundled provider registers
+  `HostAuthority`.
 - **Manager**: a release build never draws a fencing-mode enrolment record, never
   sends a `fencing_version`, never calls the reserved methods, and never mints a grant
   at version 3 or with field 35 or 36. A development build with the fencing authority
   does all of these for hosts in fencing mode ([Fencing activation](fencing-activation.md)),
-  including attestations that carry a ceremony record after a restore, but never calls
-  `Admin`.
+  including attestations that carry a ceremony record after a restore, and calls
+  `Admin` only for an approved and consumed
+  [host action](fencing-recovery-requests.md#host-actions) (a quarantine, or a jump
+  approval carrying its host action record), after the host's record is in the
+  authority log.
 
 `grant_version` 3 is the version reserved for fencing. The field sets each grant kind
 will use at it are documented on `GrantBody` in `provider.proto`: `ACTIVATE` (1–8, 26,

@@ -205,3 +205,56 @@ type HostAuthorityCaller interface {
 	// RetireIfUnknown delivers a retire-if-unknown grant.
 	RetireIfUnknown(ctx context.Context, o RetireOrder) (AuthorityRead, error)
 }
+
+// Administrative actions an AdminOrder names (grant version 3, host-scoped
+// fencing, development builds).
+const (
+	// AdminActionQuarantine quarantines the host's operation store named by
+	// AdminOrder.StoreID.
+	AdminActionQuarantine = "quarantine"
+	// AdminActionJumpApproval lets the host activate once at the order's
+	// epoch beyond its activation jump bound; the order carries the host
+	// action record that authorises it.
+	AdminActionJumpApproval = "jump_approval"
+)
+
+// AdminOrder is what an administrative grant names (host-scoped fencing,
+// development builds): one host's part of an approved recovery request.
+type AdminOrder struct {
+	// HostID, ProviderUID and EnrolmentID name the host and its active
+	// enrolment; TargetNamespace is the Provider's namespace.
+	HostID          string
+	ProviderUID     string
+	TargetNamespace string
+	EnrolmentID     []byte
+	// Epoch is the manager term's epoch for the Provider. For a jump
+	// approval it is the epoch the host may activate at, whose counter is
+	// the record's target counter.
+	Epoch OperationEpoch
+	// EALSeq is the sequence number of the external authority log head the
+	// manager verified while preparing the grant (the host action record's
+	// own sequence number once it is written).
+	EALSeq uint64
+	// Action is AdminActionQuarantine or AdminActionJumpApproval.
+	Action string
+	// RequestUID and SpecDigest name the approved recovery request (the
+	// digest as 32 bytes).
+	RequestUID string
+	SpecDigest []byte
+	// StoreID is the host's operation store the action requires (the
+	// grant's precondition).
+	StoreID []byte
+	// AuthorityRecord, when set, is the exact stored SignedBlob of the host
+	// action record that authorises the action (a jump approval): the
+	// grant names its body's digest and the request carries it.
+	AuthorityRecord []byte
+}
+
+// HostAdministrator is an optional capability of a Provider client: the
+// administrative call of host-scoped fencing (development builds). A
+// release build, or a client with no signer, refuses and sends nothing.
+type HostAdministrator interface {
+	// Admin delivers an administrative grant minted over exactly what o
+	// names, with a fresh single-use nonce.
+	Admin(ctx context.Context, o AdminOrder) (AuthorityRead, error)
+}

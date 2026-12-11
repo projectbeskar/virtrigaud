@@ -82,4 +82,8 @@ func TestFencingV3_ReleaseMinterRefuses(t *testing.T) {
 	_, err = MintRetireGrant(ctx, pki, RetireMintRequest{Identity: testIdentity(kind), IntentDigest: bytesOf(1, DigestLen),
 		AttestationID: bytesOf(0xA1, 16), IssuedAt: testEpoch, GrantVersion: grantverify.FencingGrantVersion})
 	assert.ErrorContains(t, err, "not yet implemented")
+	_, err = MintAdminGrant(ctx, pki, AdminMintRequest{ProviderUID: testProviderUID, TargetNamespace: "tenant-a", HostID: testHostID,
+		EnrolmentID: testEnrolment, Epoch: ep, EALSeq: 5, Action: grantverify.AdminActionQuarantine, RequestUID: "req",
+		SpecDigest: bytesOf(1, 32), StoreID: bytesOf(2, 16), IssuedAt: testEpoch})
+	assert.ErrorContains(t, err, "not yet implemented")
 }

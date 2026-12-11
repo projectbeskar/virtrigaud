@@ -810,8 +810,21 @@ func main() {
 				os.Exit(1)
 			}
 		}
+		// Approved host actions (quarantine, fence, jump approval,
+		// re-enrolment) are carried out by the host action executor; the
+		// host attestation driver hands it every verified answer.
+		hostActions := newHostActionExecutor(mgr.GetClient(), authority, authorityLog)
+		if hostActions != nil && hostEnrolment != nil {
+			reader, cfg := mgr.GetAPIReader(), hostEnrolment
+			hostActions.RekeyTaken = func(ctx context.Context, namespace, name, value string) (bool, error) {
+				return controller.HostRekeyTaken(ctx, reader, cfg, namespace, name, value)
+			}
+		}
+		if hostActions != nil && hostAnswers != nil {
+			hostAnswers.HostActions = hostActions
+		}
 		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
-			devRecoveryMaxPending, executor); err != nil {
+			devRecoveryMaxPending, executor, hostActions); err != nil {
 			setupLog.Error(err, "unable to set up fencing recovery requests")
 			os.Exit(1)
 		}

@@ -88,6 +88,10 @@ func (a *authProxy) Inherited(ctx context.Context, after []byte) ([]opstore.Inhe
 	return a.store().Inherited(ctx, after)
 }
 
+func (a *authProxy) Admin(ctx context.Context, r opstore.AdminRequest) (opstore.AdminResult, error) {
+	return a.store().Admin(ctx, r)
+}
+
 func (a *authProxy) TimeSync(ctx context.Context, r opstore.TimeSyncRequest) (opstore.TimeSyncResult, error) {
 	return a.store().TimeSync(ctx, r)
 }

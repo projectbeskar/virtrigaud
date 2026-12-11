@@ -981,8 +981,8 @@ message AuthorityAnswer {
   // At version 3 the closed set of outcome_reason gains the upper-case values
   // STALE_EPOCH, STALE_ISSUED, EPOCH_NOT_ACTIVATED, JUMP_TOO_LARGE,
   // EAL_BEHIND, CLOCK_PROBATION, CLOCK_UNCORROBORATED, REQUEST_CONSUMED,
-  // REQUEST_JOURNAL_FULL and HW_REGRESSED, alongside the lower-case values of
-  // versions 2 and below. Additive.
+  // REQUEST_JOURNAL_FULL, HW_REGRESSED and PRECONDITION_FAILED, alongside the
+  // lower-case values of versions 2 and below. Additive.
 
   // hw is the epoch the host has activated for the Provider after the
   // grant.

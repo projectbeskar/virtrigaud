@@ -149,3 +149,23 @@ func TestAuthority_OpenIncarnationPastJam(t *testing.T) {
 	_, err = b.openIncarnation(ctx, uid2, f.restore(t, 2, head2), openOptions{survey: &s2})
 	require.ErrorIs(t, err, ErrLogGenerationConflict)
 }
+
+// A delete marker in an incarnation newer than the head's, past its first
+// keys, is a tail that follows sequence 0 of that incarnation: no record
+// the survey read precedes it, so a host position at that incarnation
+// before the marker's key names a record nobody found and the restore
+// record must not cover it (guard fencing-suffix-tail-after-zero).
+func TestSurvey_NewerIncarnationTailFollowsZero(t *testing.T) {
+	ctx := context.Background()
+	f := newLogFixture(t)
+	uid := newUID()
+	f.appendRec(t, uid, LogRecordGenesis, pos(1), 0)
+	f.appendRec(t, uid, LogRecordReserve, pos(2), 7)
+	f.srv.PutDeleteMarker(f.key(uid, at(2, 3)))
+	s, err := f.log.Survey(ctx, uid)
+	require.NoError(t, err)
+	require.NotNil(t, s.Jam)
+	assert.Equal(t, pos(2), s.Head().Position)
+	assert.Equal(t, []AcknowledgedTail{{Incarnation: 2, AfterSeq: 0, LastSeq: 3, Seqs: []uint64{3}}}, s.Tails,
+		"a newer incarnation's tail follows no record the survey read")
+}

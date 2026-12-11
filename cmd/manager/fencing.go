@@ -423,13 +423,24 @@ func newGenerationDriver(c client.Client, authority *fencing.Authority, log *fen
 	return d
 }
 
+// newHostActionExecutor builds the host action executor when an authority
+// log is configured (nil otherwise: approved host actions then stay
+// Approved until they expire).
+func newHostActionExecutor(c client.Client, authority *fencing.Authority, log *fencing.ObjectLog) *fencing.HostActionExecutor {
+	if authority == nil || log == nil {
+		setupLog.Info("Approved host actions are not carried out: the executor needs an external authority log")
+		return nil
+	}
+	return &fencing.HostActionExecutor{Authority: authority, Records: log, Client: c}
+}
+
 // setupRecoveryRequests registers the fencing recovery request reconciler
 // (development builds with the fencing authority) when the recovery request
 // CRDs are served, with the restore executor when there is one. Without
 // the CRDs it logs and registers nothing: no request can exist, so none is
 // acted on.
 func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte,
-	maxPending int, executor *fencing.RestoreExecutor) error {
+	maxPending int, executor *fencing.RestoreExecutor, hostActions *fencing.HostActionExecutor) error {
 	gk := schema.GroupKind{Group: infrav1alpha1.GroupVersion.Group, Kind: "FencingRecoveryRequest"}
 	if _, err := mgr.GetRESTMapper().RESTMapping(gk, infrav1alpha1.GroupVersion.Version); err != nil {
 		if meta.IsNoMatchError(err) {
@@ -451,6 +462,8 @@ func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority 
 		Profile:   fencing.RecoveryProfileStandard,
 		Recorder:  mgr.GetEventRecorderFor("fencing-recovery-controller"),
 		Restore:   executor,
+
+		HostActions: hostActions,
 
 		MaxPendingPerNamespace: maxPending,
 	}).SetupWithManager(mgr)

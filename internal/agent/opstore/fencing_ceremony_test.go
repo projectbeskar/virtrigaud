@@ -212,12 +212,23 @@ func TestFencingCeremony_MinGenerationNeverLowered(t *testing.T) {
 // within the tail's generations; a position past the old head, in a gap of a
 // tail, or at a generation above the record's knowledge refuses the record
 // (EAL_BEHIND), keeping the host's evidence. A position below every
-// incarnation the record names cannot be judged.
+// incarnation the record names (the host missed an earlier ceremony)
+// refuses too; a tail of an incarnation above the old head's whose
+// after-sequence names no record read covers its exact keys only.
 func TestFencingCeremony_HostPosition(t *testing.T) {
 	const g = 7
 	floor := uint64(g) << 40
 	tail := grantverify.CeremonyTail{Generation: 3, AfterSeq: 10, LastSeq: 13, Seqs: []uint64{11, 13}, AfterGeneration: 5,
 		MaxGeneration: 5}
+	// older lies below the old head's incarnation with an after-sequence
+	// whose record was not read; newer lies in an incarnation above the old
+	// head's (a deposed writer's keys after the head), as the manager
+	// records it (after_seq 0); newerRead is newer with an after-sequence a
+	// record names (its generation known).
+	older := grantverify.CeremonyTail{Generation: 2, AfterSeq: 4, LastSeq: 6, Seqs: []uint64{6}}
+	newer := grantverify.CeremonyTail{Generation: 5, AfterSeq: 4, LastSeq: 6, Seqs: []uint64{5, 6}, MaxGeneration: 5}
+	newerRead := newer
+	newerRead.AfterGeneration = 5
 	for name, tc := range map[string]struct {
 		gen, seq uint64
 		tails    []grantverify.CeremonyTail
@@ -231,7 +242,12 @@ func TestFencingCeremony_HostPosition(t *testing.T) {
 		"past the tail":                      {gen: 5, seq: 14, tails: []grantverify.CeremonyTail{tail}, refused: true},
 		"an acknowledged key, a later gen":   {gen: 6, seq: 13, tails: []grantverify.CeremonyTail{tail}, refused: true},
 		"before the old head, a later gen":   {gen: 6, seq: 10, refused: true},
-		"an older incarnation than the head": {gen: 2, seq: 50},
+		"an older incarnation than the head": {gen: 2, seq: 50, refused: true},
+		"below every named incarnation":      {gen: 1, seq: 3, tails: []grantverify.CeremonyTail{older}, refused: true},
+		"before an older tail's after-seq":   {gen: 2, seq: 4, tails: []grantverify.CeremonyTail{older}},
+		"a newer tail, before its first key": {gen: 5, seq: 3, tails: []grantverify.CeremonyTail{newer}, refused: true},
+		"a newer tail, on its key":           {gen: 5, seq: 6, tails: []grantverify.CeremonyTail{newer}},
+		"a newer tail, read after-seq":       {gen: 5, seq: 3, tails: []grantverify.CeremonyTail{newerRead}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, c := fencingHarness(t)

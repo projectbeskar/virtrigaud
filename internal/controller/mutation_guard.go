@@ -192,6 +192,28 @@ const (
 	// supporting ceremony records is reported as such, not as a silent
 	// failure.
 	guardGenerationAgentUnsupported mutationGuard = "generation-agent-unsupported"
+	// guardHostActionActivatedScoped: the epoch a host action sees as the
+	// host's activated one is the one the host activated under the
+	// answer's enrolment, never one of an earlier enrolment.
+	guardHostActionActivatedScoped mutationGuard = "host-action-activated-scoped"
+	// guardHostActionJudgeAction: an administrative answer counts as the
+	// effect only for its own action (QUARANTINED for a quarantine, APPLIED
+	// for a jump approval).
+	guardHostActionJudgeAction mutationGuard = "host-action-judge-action"
+	// guardHostActionFencingOnly: host actions are driven only for hosts in
+	// fencing mode.
+	guardHostActionFencingOnly mutationGuard = "host-action-fencing-only"
+	// guardHostActionQuarantineConsumed: a quarantine the host refuses as a
+	// request it journalled already counts as executed, not as a final
+	// failure.
+	guardHostActionQuarantineConsumed mutationGuard = "host-action-quarantine-consumed"
+	// guardHostActionAgentUnsupported: an agent that does not serve
+	// administrative grants is reported as such, and retried.
+	guardHostActionAgentUnsupported mutationGuard = "host-action-agent-unsupported"
+	// guardHostActionJumpUsed: a jump approval the host refuses as a
+	// request it journalled counts as applied only once the host activated
+	// at or above its target.
+	guardHostActionJumpUsed mutationGuard = "host-action-jump-used"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -207,6 +229,7 @@ func mutationGuards() []mutationGuard {
 		guardCHImageNoQuery, guardCHImageURLShape, guardCHNoImportedDisk, guardStorageDefaultPoolReady,
 		guardStorageStaleKeepsFalse, guardStorageWireSignalStale, guardStorageDowngradeStale, guardRetireAfterCeremony,
 		guardCeremonyRetiresEnrolments, guardGenerationRecordAttached, guardGenerationObserved, guardGenerationAttestFirst,
-		guardGenerationAgentUnsupported,
+		guardGenerationAgentUnsupported, guardHostActionActivatedScoped, guardHostActionJudgeAction, guardHostActionFencingOnly,
+		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported, guardHostActionJumpUsed,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
 }

@@ -97,7 +97,7 @@ var AuthorityReasons = []string{"grant_invalid", AuthorityReasonStaleAttestation
 // in fencing mode (development builds); they equal the set such an agent
 // signs.
 var FencingAuthorityReasons = []string{"STALE_EPOCH", "STALE_ISSUED", "EPOCH_NOT_ACTIVATED", "JUMP_TOO_LARGE", "EAL_BEHIND",
-	"HW_REGRESSED", AuthorityReasonClockUncorroborated, "REQUEST_CONSUMED", "REQUEST_JOURNAL_FULL"}
+	"HW_REGRESSED", AuthorityReasonClockUncorroborated, "REQUEST_CONSUMED", "REQUEST_JOURNAL_FULL", "PRECONDITION_FAILED"}
 
 // AuthorityReasonClockUncorroborated is the fencing reason of an attestation
 // that would leave the host's clock floor uncorroborated, or of a time
@@ -273,7 +273,8 @@ func checkAuthorityAnswer(a *providerv1.AuthorityAnswer, exp AnswerExpectation, 
 	kind := providerv1.GrantKind(a.GetGrantKind())
 	fencing := fencingRecord(rec)
 	knownKind := slices.Contains(authorityGrantKinds, kind) ||
-		(fencing && (kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE || kind == providerv1.GrantKind_GRANT_KIND_TIME_SYNC))
+		(fencing && (kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE || kind == providerv1.GrantKind_GRANT_KIND_TIME_SYNC ||
+			kind == providerv1.GrantKind_GRANT_KIND_ADMIN))
 	knownReason := slices.Contains(AuthorityReasons, a.GetOutcomeReason()) ||
 		((fencing || mutationOff(guardAnswerFencingReasons)) && slices.Contains(FencingAuthorityReasons, a.GetOutcomeReason()))
 	switch {

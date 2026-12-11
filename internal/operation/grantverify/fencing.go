@@ -42,8 +42,10 @@ func authorityVersion(version uint32) bool {
 // fencing_version and name the TIME purpose, ActivateRequest and
 // TimeSyncRequest are requests this host serves (an after_op_id, when set,
 // is one op_id), and an AttestRequest or ActivateRequest may carry a
-// ceremony record (authority_record, verified with its grant); a RESET
-// challenge and any AdminRequest are still refused. At every other version it is CheckStrictRequest. The error is a
+// ceremony record (authority_record, verified with its grant), and an
+// AdminRequest is served (its authority_record, a jump approval's host
+// action record, is verified with its grant); a RESET challenge is still
+// refused. At every other version it is CheckStrictRequest. The error is a
 // *Refusal.
 func CheckStrictRequestAt(m proto.Message, version uint32) error {
 	if version != FencingGrantVersion || !FencingCompiled {
@@ -76,7 +78,7 @@ func checkRequestShape(m proto.Message, version uint32) *Refusal {
 // AttestRequest or an ActivateRequest is a ceremony record, verified with the
 // grant (VerifyAuthority); this shape check does not refuse it.
 func checkFencingRequest(m proto.Message) *Refusal {
-	const notYet = "; administrative grants and clock-floor resets are not yet implemented"
+	const notYet = "; clock-floor resets are not yet implemented"
 	switch r := m.(type) {
 	case *providerv1.ChallengeRequest:
 		if r.GetPurpose() == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET && !mutationOff(guardResetChallengeRefused) {
@@ -86,8 +88,6 @@ func checkFencingRequest(m proto.Message) *Refusal {
 		if n := len(r.GetAfterOpId()); n != 0 && n != MaxInheritedCursorLen {
 			return mismatch(RuleMalformedField, "after_op_id is %d bytes, not 0 or %d", n, MaxInheritedCursorLen)
 		}
-	case *providerv1.AdminRequest:
-		return mismatch(RuleFencingReserved, "%s is reserved"+notYet, m.ProtoReflect().Descriptor().Name())
 	}
 	return nil
 }

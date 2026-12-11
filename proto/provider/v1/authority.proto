@@ -151,8 +151,10 @@ message ActivateRequest {
   bytes after_op_id = 5;
 }
 
-// AdminRequest delivers an administrative grant to a host. Reserved for
-// host-scoped fencing; not yet implemented.
+// AdminRequest delivers an administrative grant to a host enrolled in
+// fencing mode (grant_version 3): an approved quarantine of the host's store,
+// or a jump approval, which carries its host action record in
+// authority_record.
 message AdminRequest {
   // target_host_id is the host the call is for.
   string target_host_id = 1;
@@ -162,8 +164,8 @@ message AdminRequest {
   // grant is a GRANT_KIND_ADMIN grant.
   OperationGrant grant = 3;
   // authority_record is a SignedBlob of the EALRecord that the grant's
-  // ceremony_record_digest names, for an action that executes a ceremony;
-  // unset otherwise.
+  // ceremony_record_digest names, for an action that carries an authority
+  // log record (a jump approval's host action record); unset otherwise.
   SignedBlob authority_record = 4;
 }
 
@@ -234,6 +236,10 @@ enum EALRecordKind {
   // EAL_RECORD_KIND_ISSUER_CERTIFIED: an authority issuer generation was
   // certified by the installation's trust anchor.
   EAL_RECORD_KIND_ISSUER_CERTIFIED = 15;
+  // EAL_RECORD_KIND_HOST_ACTION: an approved recovery request's action on one
+  // host (quarantine, fence, jump approval or re-enrolment), written before
+  // the action takes effect.
+  EAL_RECORD_KIND_HOST_ACTION = 16;
 }
 
 // EALApproval is one approval of the request a record executes. It names
@@ -386,6 +392,57 @@ message EALCheckpoint {
   // EAL_RECORD_KIND_ISSUER_CERTIFIED record in this and every older
   // incarnation, one per generation, in ascending generation order.
   repeated IssuerCertified certified_issuers = 9;
+  // fence_floors are the counter floors of every fence the log records (a
+  // Provider-level EAL_RECORD_KIND_HOST_ACTION record of action "fence") in
+  // this and every older incarnation, one per request, in ascending
+  // request_uid order, so that a fence is never acquired twice after the
+  // records before the checkpoint expire. Additive.
+  repeated EALFenceFloor fence_floors = 10;
+  // host_actions are the per-host EAL_RECORD_KIND_HOST_ACTION records (the
+  // first of each host and request) of every request this and every older
+  // incarnation records and does not record as finished, in ascending
+  // (request_uid, host_id) order, so that a restarted manager acts on each
+  // host only as its first record says. Additive.
+  repeated EALHostActionSummary host_actions = 11;
+  // finished_host_actions are the requests whose host actions this and every
+  // older incarnation records as finished, in ascending request_uid order. A
+  // finished request's fence floor and per-host records are not carried.
+  // Additive.
+  repeated EALFinishedHostAction finished_host_actions = 12;
+}
+
+// EALHostActionSummary is a per-host host action record a checkpoint
+// carries forward.
+message EALHostActionSummary {
+  // position is where the record sits.
+  EALPosition position = 1;
+  // host_id is the record's host.
+  string host_id = 2;
+  // enrolment_id is the record's 16-byte enrolment.
+  bytes enrolment_id = 3;
+  // request_uid and spec_digest name the request.
+  string request_uid = 4;
+  bytes spec_digest = 5;
+  // host_action is the record's payload.
+  HostAction host_action = 6;
+}
+
+// EALFinishedHostAction is a finished host action request a checkpoint
+// carries forward.
+message EALFinishedHostAction {
+  // request_uid is the request's metadata.uid.
+  string request_uid = 1;
+  // completed is set when the action took effect on every host.
+  bool completed = 2;
+}
+
+// EALFenceFloor is one fence a checkpoint carries forward.
+message EALFenceFloor {
+  // request_uid is the metadata.uid of the fence's approved request.
+  string request_uid = 1;
+  // counter is the fence's counter floor: every epoch acquired at or above
+  // it was acquired after the fence was recorded.
+  uint64 counter = 2;
 }
 
 // RecoveryPolicyObject is one admission or schema object of the recovery
@@ -476,5 +533,40 @@ message EALRecord {
     AuthorityRestore authority_restore = 23;
     // issuer_certified is the payload of an issuer certification record.
     IssuerCertified issuer_certified = 24;
+    // host_action is the payload of a host action record.
+    HostAction host_action = 25;
   }
+}
+
+// HostAction is the payload of an EAL_RECORD_KIND_HOST_ACTION record: one
+// host's part of an approved recovery request, written before the manager
+// acts on the host. The record's host_id and enrolment_id name the host and
+// the enrolment the action is for; request_uid and spec_digest name the
+// request. A fence also has one Provider-level record, with no host_id and
+// no enrolment_id, written before its forced acquisition: its counter is
+// the fence's counter floor.
+message HostAction {
+  // action is the request's action, from a closed set of lower-case words
+  // joined by underscores: "quarantine", "fence", "jump_approval" or
+  // "reenrol".
+  string action = 1;
+  // store_id is the random 16-byte identifier of the host's operation store
+  // the action requires (quarantine and jump approval); empty otherwise.
+  bytes store_id = 2;
+  // target_counter is, for a jump approval, the one epoch counter the host
+  // may activate at beyond its jump bound; 0 otherwise.
+  uint64 target_counter = 3;
+  // counter is, for a fence, its counter floor: the forced acquisition, and
+  // every epoch the hosts must activate, is at or above it; 0 otherwise.
+  uint64 counter = 4;
+  // finished marks a Provider-level record (no host_id, no enrolment_id)
+  // that ends the request: nothing more is done for it. Additive.
+  bool finished = 5;
+  // completed is set on a finished record when the action took effect on
+  // every host. Additive.
+  bool completed = 6;
+  // rekey_request is, for a re-enrolment, the exact re-key request
+  // annotation value (an RFC 3339 time) the manager sets on the Host; empty
+  // otherwise. Additive.
+  string rekey_request = 7;
 }

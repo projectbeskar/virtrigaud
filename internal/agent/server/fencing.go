@@ -248,6 +248,105 @@ func (s *Server) timeSync(ctx context.Context, req *providerv1.TimeSyncRequest) 
 	return providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, ""
 }
 
+// administration is what the agent decided on one administrative grant.
+type administration struct {
+	outcome providerv1.AuthorityOutcome
+	reason  string
+	res     opstore.AdminResult
+}
+
+// Admin applies an administrative grant (host-scoped fencing, development
+// builds, a host in fencing mode; Unimplemented otherwise), in this order:
+//
+//  1. the request rules (strict path at grant version 3, this host, a
+//     16-byte answer_nonce);
+//  2. the grant verifies at grant version 3 as an administrative grant for
+//     this host, Provider, installation and the certificate's enrolment, at
+//     the clock floor, with the host action record a jump approval carries
+//     (else REFUSED grant_invalid);
+//  3. a quarantined store is QUARANTINED, unchanged;
+//  4. the store applies it under its lock (opstore.Store.Admin): another
+//     store PRECONDITION_FAILED, a generation below the minimum
+//     grant_invalid, JUMP_TOO_LARGE, STALE_EPOCH, REQUEST_CONSUMED or
+//     REQUEST_JOURNAL_FULL refused; a quarantine quarantines the store
+//     durably and is answered QUARANTINED (the host's state reason is
+//     admin_quarantine); a jump approval
+//     is durable and answered APPLIED, or ALREADY_APPLIED when the same
+//     approval is held already.
+//
+// The answer carries no fencing state; the host's state after the grant
+// (its jump approval, or its quarantine) is in its next host or challenge
+// answer.
+func (a *authorityService) Admin(ctx context.Context, req *providerv1.AdminRequest) (*providerv1.AuthorityResponse, error) {
+	s := a.s
+	if !s.fencingMode() {
+		return nil, status.Error(codes.Unimplemented, "this host is not enrolled in fencing mode")
+	}
+	if err := s.checkAuthorityRequest(req, req.GetTargetHostId(), req.GetAnswerNonce()); err != nil {
+		return nil, err
+	}
+	s.attestMu.Lock()
+	defer s.attestMu.Unlock()
+	d := s.admin(ctx, req)
+	digest := decodedGrantDigest(req.GetGrant())
+	blob := s.signAnswer(ctx, req.GetAnswerNonce(), 0, func(h answer.Host) (proto.Message, error) {
+		view, err := s.opts.Agent.HostView(ctx, 0)
+		if err != nil {
+			return nil, err
+		}
+		h.View = view
+		return answer.AuthorityAnswer(answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_ADMIN, GrantDigest: digest,
+			Outcome: d.outcome, Reason: d.reason})
+	})
+	s.opts.Log.Info("administrative grant", "outcome", d.outcome.String(), "reason", d.reason)
+	return &providerv1.AuthorityResponse{HostAnswer: blob}, nil
+}
+
+// admin decides on one administrative grant (Admin steps 2 to 4).
+func (s *Server) admin(ctx context.Context, req *providerv1.AdminRequest) administration {
+	refused := func(reason string) administration {
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, reason: reason}
+	}
+	quarantined := administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED}
+	v, err := s.verifier()
+	if err != nil {
+		return refused(answer.ReasonGrantInvalid)
+	}
+	clock, _ := s.grantClock()
+	got, err := v.VerifyAuthority(providerv1.HostAuthority_Admin_FullMethodName, req, clock)
+	if err != nil || got.Admin == nil {
+		if r, ok := grantverify.AsRefusal(err); ok {
+			s.opts.Log.Info("administrative grant refused", "rule", string(r.Rule))
+		}
+		return refused(answer.ReasonGrantInvalid)
+	}
+	if state, _ := s.opts.Agent.TrustState(); state == providerv1.AgentState_AGENT_STATE_QUARANTINED {
+		return quarantined
+	}
+	b := got.Body
+	res, err := s.opts.Authority.Admin(ctx, opstore.AdminRequest{EnrolmentID: bytes.Clone(b.GetEnrolmentId()), Epoch: epochOf(b.GetEpoch()),
+		Generation: b.GetAuthorityGeneration(), Action: got.Admin.Action, RequestUID: got.Admin.RequestUID,
+		StoreID: bytes.Clone(got.Admin.StoreID)})
+	if o, reason, ok := fencingOutcome(err); ok {
+		return administration{outcome: o, reason: reason}
+	}
+	switch {
+	case errors.Is(err, journal.ErrLost):
+		return quarantined
+	case errors.Is(err, opstore.ErrEnrolmentNotActive), errors.Is(err, opstore.ErrNotFencing):
+		return refused(answer.ReasonEnrolmentNotActive)
+	case err != nil:
+		s.logNoAnswer(err, "the administrative grant could not be decided")
+		return refused(answer.ReasonStoreBusy)
+	case res.Quarantined != "":
+		s.opts.Log.Error(nil, "an approved recovery request quarantined the store", "request", got.Admin.RequestUID)
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, res: res}
+	case res.Outcome == opstore.AdminAlreadyApplied:
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED, res: res}
+	}
+	return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, res: res}
+}
+
 // activation is what the agent decided on one activation grant.
 type activation struct {
 	outcome providerv1.AuthorityOutcome

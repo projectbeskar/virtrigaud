@@ -400,6 +400,9 @@ type Authority interface {
 	// (opstore.Store.TimeSync; host-scoped fencing, development builds
 	// only).
 	TimeSync(ctx context.Context, r opstore.TimeSyncRequest) (opstore.TimeSyncResult, error)
+	// Admin applies a verified administrative grant (opstore.Store.Admin;
+	// host-scoped fencing, development builds only).
+	Admin(ctx context.Context, r opstore.AdminRequest) (opstore.AdminResult, error)
 }
 
 // Renewals is the host's certificate renewal, as the server serves it.

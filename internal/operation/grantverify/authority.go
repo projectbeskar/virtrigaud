@@ -54,6 +54,10 @@ type VerifiedAuthority struct {
 	// names none): only an attestation or activation grant at
 	// FencingGrantVersion names one.
 	Ceremony *CeremonyRecord
+	// Admin is what a verified administrative grant asks of the host (nil
+	// for every other kind): only a verifier at FencingGrantVersion accepts
+	// one.
+	Admin *AdminGrant
 }
 
 // authorityKinds maps each HostAuthority method that carries a grant to the
@@ -66,12 +70,14 @@ var authorityKinds = map[string]providerv1.GrantKind{
 	// synchronisation.
 	providerv1.HostAuthority_Activate_FullMethodName: providerv1.GrantKind_GRANT_KIND_ACTIVATE,
 	providerv1.HostAuthority_TimeSync_FullMethodName: providerv1.GrantKind_GRANT_KIND_TIME_SYNC,
+	providerv1.HostAuthority_Admin_FullMethodName:    providerv1.GrantKind_GRANT_KIND_ADMIN,
 }
 
 // fencingOnlyKind reports whether kind is a grant kind only a verifier at
 // FencingGrantVersion accepts.
 func fencingOnlyKind(kind providerv1.GrantKind) bool {
-	return kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE || kind == providerv1.GrantKind_GRANT_KIND_TIME_SYNC
+	return kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE || kind == providerv1.GrantKind_GRANT_KIND_TIME_SYNC ||
+		kind == providerv1.GrantKind_GRANT_KIND_ADMIN
 }
 
 // GrantDigest is SHA-256(be32(len(body)) || body || signature) over g: the
@@ -141,7 +147,8 @@ func CheckNoFencingRequest(m proto.Message) *Refusal {
 
 // VerifyAuthority checks one host authority call that arrived on fullMethod
 // with request req (an AttestRequest, LedgerMarkRequest or
-// RetireIfUnknownRequest; at FencingGrantVersion also an ActivateRequest)
+// RetireIfUnknownRequest; at FencingGrantVersion also an ActivateRequest,
+// TimeSyncRequest or AdminRequest)
 // and returns the decoded grant. Otherwise the error is a *Refusal and
 // nothing may be applied.
 //
@@ -162,12 +169,13 @@ func CheckNoFencingRequest(m proto.Message) *Refusal {
 //     GRANT_MISMATCH);
 //  5. the kind's field rules at that version (CheckAttestBodyAt,
 //     CheckLedgerMarkBodyAt, CheckRetireBodyAt, CheckActivateBody,
-//     CheckTimeSyncBody);
+//     CheckTimeSyncBody, CheckAdminBody);
 //  6. authority_generation, validity, and the installation, Provider, host
 //     and enrolment are the verifier's;
 //  7. at FencingGrantVersion, a ceremony record the request carries is the
 //     one the grant names and verifies (checkCeremony; else GRANT_MISMATCH or
-//     GRANT_UNAUTHENTICATED).
+//     GRANT_UNAUTHENTICATED); for an administrative grant, the host action
+//     record a jump approval carries instead (checkAdminRecord).
 //
 // The host-scoped fencing rules that depend on host state (the epoch against
 // the activated one, the minimum authority generation and its jump, the
@@ -245,6 +253,10 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 		if refusal := CheckTimeSyncBody(body); refusal != nil {
 			return nil, refusal
 		}
+	case providerv1.GrantKind_GRANT_KIND_ADMIN:
+		if refusal := CheckAdminBody(body); refusal != nil {
+			return nil, refusal
+		}
 	default:
 		return nil, mismatch(RuleGrantKind, "grant_kind %s is not implemented", want)
 	}
@@ -271,6 +283,14 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 		issuer, err := x509.ParseCertificate(grant.GetSignerCertChain()[1])
 		if err != nil {
 			return nil, unauthenticated(RuleChain, "the issuer certificate does not parse")
+		}
+		if admin, ok := req.(*providerv1.AdminRequest); ok {
+			a, refusal := checkAdminRecord(admin, body, issuer)
+			if refusal != nil {
+				return nil, refusal
+			}
+			out.Admin = a
+			return out, nil
 		}
 		c, refusal := checkCeremony(req, body, issuer)
 		if refusal != nil {
@@ -303,6 +323,10 @@ func authorityGrantOf(fullMethod string, req proto.Message) (*providerv1.Operati
 		}
 	case *providerv1.TimeSyncRequest:
 		if fullMethod == providerv1.HostAuthority_TimeSync_FullMethodName {
+			return r.GetGrant(), nil
+		}
+	case *providerv1.AdminRequest:
+		if fullMethod == providerv1.HostAuthority_Admin_FullMethodName {
 			return r.GetGrant(), nil
 		}
 	}

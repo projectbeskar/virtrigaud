@@ -424,7 +424,8 @@ and a client may not send keepalive pings more often than every 15 seconds
 | `provider.v1.Provider/GetHostInfo` | `HostInfo` with `id` (the Host name) and `health` (`READY` once the agent is ready). With `answer_nonce`, a signed `HostAnswer` in `host_answer`; with `inventory_version` of at least 1 as well, that answer carries the host inventory (see [Host inventory](#host-inventory)); with `renewal_version` of at least 1, a development build puts its pending renewal request in it (see [Certificate renewal](#certificate-renewal)). `host_id` naming another host, a nonce that is not 16 bytes, or `continuity_seq`, `inventory_version` or `renewal_version` without a nonce: `InvalidArgument`. |
 | `provider.v1.HostAuthority/Challenge`, `Attest`, `LedgerMark`, `RetireIfUnknown` | Development builds: attestation against the manager's host ledger, ledger marks and the retirement of operations the store never received (see [Host ledger attestation](#host-ledger-attestation)). Release builds: every method `Unimplemented`. |
 | `provider.v1.HostAuthority/Activate` | Development builds, for a host enrolled in fencing mode: applies an activation grant (see [Host-scoped fencing](#host-scoped-fencing-development-builds)). A host in identity mode, and every release build: `Unimplemented`. |
-| `provider.v1.HostAuthority/Admin`, `TimeSync` | Reserved for host-scoped fencing, not implemented: `Unimplemented` in every build (see [Host-scoped fencing (reserved)](operation-grants-wire-shape.md#host-scoped-fencing-reserved)). |
+| `provider.v1.HostAuthority/TimeSync` | Development builds, for a host enrolled in fencing mode: applies a time synchronisation grant (see [Clock floor of a host in fencing mode](#clock-floor-of-a-host-in-fencing-mode)). A host in identity mode, and every release build: `Unimplemented`. |
+| `provider.v1.HostAuthority/Admin` | Development builds, for a host enrolled in fencing mode: applies an administrative grant, an approved quarantine or jump approval (see [Administrative grants](#administrative-grants)). A host in identity mode, and every release build: `Unimplemented`. |
 | `agent.v1.AgentService/Hello` | A signed `HostAnswer`. The nonce (16 bytes) and `caller_api_version` (at least 1) are required. |
 | `agent.v1.AgentService/AgentStatus` | A signed `HostAnswer`. The nonce is required. A freeze confirmation it carries is applied first, and the outcome for each confirmed id is returned in `freeze_results` (see [Freeze confirmation](#freeze-confirmation)). |
 | `agent.v1.AgentService/InstallRenewedCertificate` | Development builds: stages a renewed certificate (`activate` false) or puts the staged one in use (`activate` true), and answers with a signed `HostAnswer` (see [Certificate renewal](#certificate-renewal)). The nonce and a certificate are required. Release builds: `Unimplemented`. |
@@ -554,6 +555,7 @@ The agent keeps, durably in its store and for the enrolment, the fencing state:
 | authority log position | The highest position (generation, sequence) of the manager's external authority log the host has accepted, with the exact manager-signed grant that set it. The grant is the evidence: a position without it would be a bare claim. |
 | consumed requests | A bounded journal (1024) of approved requests executed under the enrolment; a full journal refuses every further one. An applied ceremony record journals its request here. |
 | applied ceremony | The SHA-256 digest of the body of the last ceremony record an attestation or activation applied. |
+| jump approval | The one epoch an approved jump approval lets an activation raise the activated epoch to beyond 2^20 (see [Administrative grants](#administrative-grants)); unset when none is held. |
 
 A host in fencing mode verifies grants at grant version 3 only, and applies, under the
 store lock every activation takes:
@@ -755,7 +757,12 @@ then changes the rules, and nothing else does:
   tail's head, or on exactly one of the tail's keys, at a generation no higher than the
   tail names (`after_generation`, `max_generation`). Anything else means the ceremony did
   not see a record the host saw: the host refuses (`EAL_BEHIND`) and keeps its evidence.
-  A position below every incarnation the record names cannot be judged and is accepted.
+  A position below every incarnation the record names lies in an incarnation an earlier
+  ceremony closed while the host was away: the record cannot judge it, so the host
+  refuses (`EAL_BEHIND`) and must be enrolled again. A tail's after-sequence rule (a
+  position at or before the sequence it follows) applies only when that record was read
+  (`after_generation` set) or the tail lies below the old head's incarnation; a tail of a
+  newer incarnation than the old head's covers exactly its keys.
   A restore record without `old_head_generation` is refused;
 - the record's request must not be in the consumed request journal under another record
   (`REQUEST_CONSUMED`: a replay). The record last applied may come again from a retried
@@ -767,11 +774,68 @@ then changes the rules, and nothing else does:
 The manager sends records only on attestations
 ([Attestation at the new generation](fencing-recovery-requests.md#attestation-at-the-new-generation)).
 
-Not implemented yet: administrative grants, and the clock-floor reset with its
-probation. The manager side (attestation
+### Administrative grants
+
+A host in fencing mode serves `HostAuthority/Admin`: an `ADMIN` grant at grant version 3
+carrying one host's part of an approved recovery request. Two actions exist:
+
+- **`quarantine`**: the host quarantines its operation store;
+- **`jump_approval`**: the host may activate once at the grant's epoch even when that
+  epoch is more than 2^20 above its activated one.
+
+The grant verifier checks, beyond the common fields (an epoch holder that is not all
+zero): `target_namespace` (1 to 63 bytes), `request_uid` (1 to 253 bytes), `action` (one
+of the two), `spec_digest` (32 bytes), `single_use_nonce` (16 bytes), `precondition`
+naming exactly a 16-byte `store_id` (no other precondition field), and `eal_seq` of at
+least 1. No operation field, `reset_floor`, ledger field, `attestation_id`,
+`issued_floor` or `ledger_hw_acked` may be set. A quarantine names no
+`ceremony_record_digest` and carries no `authority_record`. A jump approval must name one
+and carry the record it names: a host action record (`EAL_RECORD_KIND_HOST_ACTION`,
+action `jump_approval`) signed like a ceremony record by the very issuer in the grant's
+chain, holding the authority log role, for the grant's installation, Provider and
+authority generation, naming the grant's host, enrolment, request and spec digest, the
+precondition's store, and the grant's epoch counter as its target counter. A grant that
+fails any of these is `grant_invalid`.
+
+Under the store lock, in order, and with nothing changed on a refusal:
+
+1. the precondition's store must be this store (`PRECONDITION_FAILED` otherwise);
+2. the authority generation must pass the minimum and its jump (`grant_invalid`,
+   `JUMP_TOO_LARGE`);
+3. the epoch must not be below the activated one (`STALE_EPOCH`: a deposed manager term
+   cannot act); a jump approval at or below it is refused `STALE_EPOCH` too, since it
+   could never be used;
+4. the request must not be in the consumed request journal (`REQUEST_CONSUMED`), unless
+   it is the very jump approval the host already holds, which is answered
+   `ALREADY_APPLIED`, or a quarantine, which is applied again (an agent that stopped
+   after journalling the request and before quarantining the store quarantines it when
+   the grant comes again); a request that needs a new entry in a full journal is
+   refused `REQUEST_JOURNAL_FULL`.
+
+No attestation session is needed: a quarantine must reach a host the manager cannot
+attest. The effects:
+
+- **quarantine**: the request is journalled (when the store can commit) and the store is
+  quarantined with the reason `admin_quarantine`, recorded durably like every other
+  quarantine (the quarantine file, the anchor log and the store), so it survives a
+  restart. The answer is `QUARANTINED`; from then on the store refuses every commit and
+  the host reports the reason in its state. Leaving the quarantine is a re-enrolment.
+- **jump approval**: the approval (the epoch and the request) and the journalled request
+  are committed before the answer, which is `APPLIED`. An activation (or a version 3
+  attestation) at exactly that epoch then passes the 2^20 bound; any other epoch, a
+  different counter or holder, stays refused. The activation that raises the activated
+  epoch to the approval's epoch, or past it, clears it. A newer approval replaces an
+  older unused one.
+
+The answer to an administrative grant carries no fencing state; the host's next host or
+challenge answer that asks for it shows the approval or the quarantine. The single-use
+nonce is fresh for each grant the manager mints; the consumed request journal is what
+makes each approved request apply once per enrolment.
+
+Not implemented yet: the clock-floor reset with its probation. The manager side (attestation
 with the authority half, activation, inherited operations, time synchronisation,
-version 3 grants) and the Cloud Hypervisor Provider's routing of `Activate` and
-`TimeSync` are described in [Fencing activation](fencing-activation.md).
+version 3 grants) and the Cloud Hypervisor Provider's routing of `Activate`,
+`TimeSync` and `Admin` are described in [Fencing activation](fencing-activation.md).
 
 ## Operations
 
