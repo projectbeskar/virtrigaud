@@ -78,6 +78,9 @@ func TestConfigVMLeaves(t *testing.T) {
 		},
 		"kvm group in the VM range":   func(m map[string]any) { m["vmLeaves"], m["kvmGID"] = leaves, vmBase+5 },
 		"kvm group in the slot range": func(m map[string]any) { m["vmLeaves"], m["kvmGID"] = leaves, int(c.SlotUIDs.Base) },
+		"kvm group the agent's":       func(m map[string]any) { m["vmLeaves"], m["kvmGID"] = leaves, int(c.Agent.UID) },
+		"kvm group the signer's":      func(m map[string]any) { m["vmLeaves"], m["kvmGID"] = leaves, int(c.SignerUID) },
+		"kvm group the anchor's":      func(m map[string]any) { m["vmLeaves"], m["kvmGID"] = leaves, int(c.AnchorUID) },
 		"unknown key": func(m map[string]any) {
 			m["vmLeaves"], m["kvmGID"] = map[string]any{"maxVMLeaves": 1, "memoryMaxBytes": 1, "pidsMax": 1, "x": 1}, 992
 		},

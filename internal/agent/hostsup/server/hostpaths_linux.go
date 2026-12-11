@@ -103,6 +103,12 @@ func RoleHostPaths(r role.Role) []HostPath {
 			// /dev/shm.
 			HostPath{Path: sweepTmp, Write: true},
 			HostPath{Path: sweepShm, Write: true},
+			// VM leaves: the uid record, and the host checks at start (the
+			// KVM device's owner, the local accounts).
+			HostPath{Path: DefaultStateDir, Write: true},
+			HostPath{Path: DefaultKVMDevice},
+			HostPath{Path: DefaultPasswdPath},
+			HostPath{Path: DefaultGroupPath},
 		)
 	}
 	return common

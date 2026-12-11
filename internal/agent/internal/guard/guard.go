@@ -1629,6 +1629,10 @@ const (
 	ScopeVMsMemoryBudget Name = "scope-vms-memory-budget"
 	// VMMScanVMMBudgetApart: the VMMs in their leaves have a scan bound of their own; a full VMM list never stops the walk for escapes.
 	VMMScanVMMBudgetApart Name = "vmm-scan-vmm-budget-apart"
+	// VMMVMKVMDevice: VM verbs run only where /dev/kvm is the KVM device owned by the configured kvm group with group read and write.
+	VMMVMKVMDevice Name = "vmm-vm-kvm-device"
+	// VMMVMHostAccounts: VM verbs run only where no local account's uid or group's gid falls in the VM uid range and the kvm group is no service user's group.
+	VMMVMHostAccounts Name = "vmm-vm-host-accounts"
 )
 
 // All lists every guard, in a fixed order.
@@ -1826,7 +1830,7 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

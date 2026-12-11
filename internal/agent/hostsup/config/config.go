@@ -381,6 +381,9 @@ func (c *Config) validateVMLeaves() error {
 		return invalid("vmLeaves needs kvmGID (the group of /dev/kvm, never 0)")
 	case inRange(c.KVMGID, c.VMUIDs) || inRange(c.KVMGID, c.SlotUIDs):
 		return invalid("kvmGID %d falls in a slot or VM id range", c.KVMGID)
+	case c.KVMGID == c.Agent.UID || c.KVMGID == c.SignerUID || c.KVMGID == c.AnchorUID:
+		// Their system users' groups have their uids' numbers.
+		return invalid("kvmGID %d is the agent's, the signer's or the anchor's group", c.KVMGID)
 	}
 	return nil
 }

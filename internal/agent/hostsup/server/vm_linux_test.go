@@ -66,6 +66,7 @@ func newVMHarness(t *testing.T, mod func(*config.Config), omod func(*VMMOptions)
 		}
 	}, func(o *VMMOptions) {
 		o.StateDir = state
+		fakeVMHost(t, o)
 		if omod != nil {
 			omod(o)
 		}
@@ -980,7 +981,11 @@ func TestVMUIDNeverPrivilegedOrAgent(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			// A range from 0 that covers every identity (never valid on disk).
-			h, _ := newVMHarness(t, func(c *config.Config) { c.VMUIDs = config.Range{Base: 0, Count: 1<<32 - 1} }, nil)
+			h, _ := newVMHarness(t, func(c *config.Config) { c.VMUIDs = config.Range{Base: 0, Count: 1<<32 - 1} }, func(o *VMMOptions) {
+				// No local account to collide with the all-covering range.
+				writeFile(t, o.PasswdPath, "")
+				writeFile(t, o.GroupPath, "")
+			})
 			uid := pick(h.cfg)
 			if uid != 0 {
 				expectLeaf(t, "claim", h.createVM("vm-a", uid, nil), pb.Status_OUT_OF_RANGE, role.ReasonRange)
@@ -1159,5 +1164,77 @@ func TestScanVMMBudgetApart(t *testing.T) {
 	}
 	if res.GetOverflow() || res.GetUnknown() || len(res.GetEntries()) != 1 || res.GetEntries()[0].GetPid() != 99999 {
 		t.Fatalf("entries %+v overflow %v unknown %v", res.GetEntries(), res.GetOverflow(), res.GetUnknown())
+	}
+}
+
+// fakeVMHost points the VM host checks at a KVM device of the tests' kvm
+// group and account files with the agent's users only.
+func fakeVMHost(t *testing.T, o *VMMOptions) {
+	t.Helper()
+	o.statKVM = func(_ string, st *unix.Stat_t) error {
+		*st = unix.Stat_t{Mode: unix.S_IFCHR | 0o660, Rdev: unix.Mkdev(kvmMajor, kvmMinor), Gid: testKVMGID}
+		return nil
+	}
+	dir := t.TempDir()
+	o.PasswdPath, o.GroupPath = filepath.Join(dir, "passwd"), filepath.Join(dir, "group")
+	writeFile(t, o.PasswdPath, "root:x:0:0:root:/root:/bin/sh\nvirtrigaud-agent:x:564:564::/var/lib/virtrigaud-agent:/usr/sbin/nologin\n")
+	writeFile(t, o.GroupPath, "root:x:0:\nkvm:x:992:\nvirtrigaud-agent:x:564:\n")
+}
+
+func writeFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestVMHostChecks: VM verbs are refused on a host whose KVM device is not
+// the configured kvm group's, is not the KVM device, or whose local
+// accounts fall in the VM uid range or give the kvm group to a service user.
+func TestVMHostChecks(t *testing.T) {
+	cases := map[string]func(h *spawnHarness, o *VMMOptions){
+		"another group": func(h *spawnHarness, o *VMMOptions) {
+			o.statKVM = func(_ string, st *unix.Stat_t) error {
+				*st = unix.Stat_t{Mode: unix.S_IFCHR | 0o660, Rdev: unix.Mkdev(kvmMajor, kvmMinor), Gid: testKVMGID + 1}
+				return nil
+			}
+		},
+		"no group access": func(h *spawnHarness, o *VMMOptions) {
+			o.statKVM = func(_ string, st *unix.Stat_t) error {
+				*st = unix.Stat_t{Mode: unix.S_IFCHR | 0o600, Rdev: unix.Mkdev(kvmMajor, kvmMinor), Gid: testKVMGID}
+				return nil
+			}
+		},
+		"not the KVM device": func(h *spawnHarness, o *VMMOptions) {
+			o.statKVM = func(_ string, st *unix.Stat_t) error {
+				*st = unix.Stat_t{Mode: unix.S_IFCHR | 0o660, Rdev: unix.Mkdev(1, 3), Gid: testKVMGID}
+				return nil
+			}
+		},
+		"no KVM device": func(h *spawnHarness, o *VMMOptions) {
+			o.statKVM = func(string, *unix.Stat_t) error { return unix.ENOENT }
+		},
+		"a user in the VM range": func(h *spawnHarness, o *VMMOptions) {
+			writeFile(t, o.PasswdPath, fmt.Sprintf("someone:x:%d:100::/:/bin/sh\n", h.cfg.VMUIDs.Base+7))
+		},
+		"a group in the VM range": func(h *spawnHarness, o *VMMOptions) {
+			writeFile(t, o.GroupPath, fmt.Sprintf("someones:x:%d:\n", h.cfg.VMUIDs.Base+7))
+		},
+		"the kvm group a service user's": func(h *spawnHarness, o *VMMOptions) {
+			writeFile(t, o.PasswdPath, fmt.Sprintf("virtrigaud-signer:x:%d:%d::/:/sbin/nologin\n", h.cfg.SignerUID, testKVMGID))
+		},
+	}
+	for name, mod := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, _ := newVMHarness(t, nil, nil)
+			o := h.b.o
+			mod(h, &o)
+			h.b = newVMMBackend(o, h.cfg)
+			h.b.self = h.self
+			expectLeaf(t, "create", h.createVM("vm-a", h.vmUID("vm-a"), nil), pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe)
+			fds := h.vmFDs()
+			expectSpawn(t, "spawn", h.b.spawn(context.Background(), h.gen, nil, vmReq("vm-a", h.vmUID("vm-a"), len(fds)), fds),
+				pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe)
+		})
 	}
 }

@@ -3227,7 +3227,8 @@ VM leaves are off unless the file enables them with both `vmLeaves`
 one VM leaf; `hostMemoryBytes`, the memory budget of every VM together,
 which `memoryMaxBytes` × `maxVMLeaves` may not exceed and which the `scope`
 role writes as the `memory.max` of `vms/`) and `kvmGID`, the group that owns `/dev/kvm` on the host (`stat
--c %g /dev/kvm`), which may not fall in the slot or VM uid range. The sample
+-c %g /dev/kvm`), which may not fall in the slot or VM uid range nor be the
+agent's, the signer's or the anchor's group. The sample
 enables neither: the kvm group differs per host. With VM leaves enabled the
 `scope` role gives `vms/` (and the scope's own bound) room for exactly
 `maxVMLeaves` leaves, repairing an existing scope to it at the next
@@ -4175,6 +4176,15 @@ without a uid leaves the binding as it is and answers it (`vm_uid`, 0 for
 none). A record that names a leaf outside the grammar, a uid outside the
 range or a uid twice is refused whole: every VM verb then answers `INTERNAL`
 until an operator repairs it.
+
+**Host checks.** At its start the `vmm` helper refuses every VM verb
+(`UNSUPPORTED_HOST`, `probe`) unless `/dev/kvm` is the KVM character device
+(10:232) owned by `kvmGID` with group read and write, no local user (by
+uid, `/etc/passwd`) or group (by gid, `/etc/group`) falls in `vmUIDs` (a VM
+uid is also its VMM's primary group), and `kvmGID` is not the agent's, the
+signer's or the anchor's group. Only the local account files are read:
+accounts a directory service adds are not seen, so keep `vmUIDs` out of
+every range such a service hands out.
 
 **Leaves.** A VM leaf's `memory.max` and `pids.max` are the request's (the
 configured VM maxima by default, `OUT_OF_RANGE` above them), its

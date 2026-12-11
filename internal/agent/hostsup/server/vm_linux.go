@@ -191,6 +191,9 @@ func (v *vmmBackend) createVMLeaf(gen uint64, req *pb.CreateLeaf) leafOutcome {
 	if !v.vmsEnabled() {
 		return leafFail(pb.Status_NOT_YET, role.ReasonLeafKindVM, errors.New("VM leaves are not configured on this host"))
 	}
+	if v.vmHostErr != nil {
+		return leafFail(pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe, v.vmHostErr)
+	}
 	parentName, name, bad := leafArgs(req.GetKind(), req.GetName())
 	if bad != nil {
 		return *bad
@@ -391,6 +394,9 @@ func (v *vmmBackend) releaseVMUID(name, target string) leafOutcome {
 func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds []int) spawnOutcome {
 	if !v.vmsEnabled() {
 		return spawnFail(pb.Status_NOT_YET, role.ReasonLeafKindVM, errors.New("VM leaves are not configured on this host"))
+	}
+	if v.vmHostErr != nil {
+		return spawnFail(pb.Status_UNSUPPORTED_HOST, role.ReasonUnsupportedProbe, v.vmHostErr)
 	}
 	_, name, bad := leafArgs(pb.LeafKind_LEAF_KIND_VM, sp.GetLeaf())
 	if bad != nil {
