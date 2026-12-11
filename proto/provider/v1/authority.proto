@@ -151,8 +151,10 @@ message ActivateRequest {
   bytes after_op_id = 5;
 }
 
-// AdminRequest delivers an administrative grant to a host. Reserved for
-// host-scoped fencing; not yet implemented.
+// AdminRequest delivers an administrative grant to a host enrolled in
+// fencing mode (grant_version 3): an approved quarantine of the host's store,
+// or a jump approval, which carries its host action record in
+// authority_record.
 message AdminRequest {
   // target_host_id is the host the call is for.
   string target_host_id = 1;
@@ -162,8 +164,8 @@ message AdminRequest {
   // grant is a GRANT_KIND_ADMIN grant.
   OperationGrant grant = 3;
   // authority_record is a SignedBlob of the EALRecord that the grant's
-  // ceremony_record_digest names, for an action that executes a ceremony;
-  // unset otherwise.
+  // ceremony_record_digest names, for an action that carries an authority
+  // log record (a jump approval's host action record); unset otherwise.
   SignedBlob authority_record = 4;
 }
 
@@ -234,6 +236,10 @@ enum EALRecordKind {
   // EAL_RECORD_KIND_ISSUER_CERTIFIED: an authority issuer generation was
   // certified by the installation's trust anchor.
   EAL_RECORD_KIND_ISSUER_CERTIFIED = 15;
+  // EAL_RECORD_KIND_HOST_ACTION: an approved recovery request's action on one
+  // host (quarantine, fence, jump approval or re-enrolment), written before
+  // the action takes effect.
+  EAL_RECORD_KIND_HOST_ACTION = 16;
 }
 
 // EALApproval is one approval of the request a record executes. It names
@@ -476,5 +482,28 @@ message EALRecord {
     AuthorityRestore authority_restore = 23;
     // issuer_certified is the payload of an issuer certification record.
     IssuerCertified issuer_certified = 24;
+    // host_action is the payload of a host action record.
+    HostAction host_action = 25;
   }
+}
+
+// HostAction is the payload of an EAL_RECORD_KIND_HOST_ACTION record: one
+// host's part of an approved recovery request, written before the manager
+// acts on the host. The record's host_id and enrolment_id name the host and
+// the enrolment the action is for; request_uid, spec_digest and approvals
+// name the request.
+message HostAction {
+  // action is the request's action, from a closed set of lower-case words
+  // joined by underscores: "quarantine", "fence", "jump_approval" or
+  // "reenrol".
+  string action = 1;
+  // store_id is the random 16-byte identifier of the host's operation store
+  // the action requires (quarantine and jump approval); empty otherwise.
+  bytes store_id = 2;
+  // target_counter is, for a jump approval, the one epoch counter the host
+  // may activate at beyond its jump bound; 0 otherwise.
+  uint64 target_counter = 3;
+  // counter is, for a fence, the epoch counter of the forced acquisition
+  // the host is re-activated at; 0 otherwise.
+  uint64 counter = 4;
 }

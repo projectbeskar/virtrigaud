@@ -5988,7 +5988,11 @@ type GrantBody struct {
 	// executes.
 	RequestUid string `protobuf:"bytes,21,opt,name=request_uid,json=requestUid,proto3" json:"request_uid,omitempty"`
 	// action is the administrative action: lower-case words joined by
-	// underscores, from a closed set.
+	// underscores, from a closed set. At grant_version 3 the set is
+	// "quarantine" (the host quarantines the store precondition.store_id
+	// names) and "jump_approval" (the host may activate once at the target
+	// counter of the host action record ceremony_record_digest names, beyond
+	// its jump bound); both require precondition.store_id.
 	Action string `protobuf:"bytes,22,opt,name=action,proto3" json:"action,omitempty"`
 	// spec_digest is the digest of the approved request's spec.
 	SpecDigest []byte `protobuf:"bytes,23,opt,name=spec_digest,json=specDigest,proto3" json:"spec_digest,omitempty"`
