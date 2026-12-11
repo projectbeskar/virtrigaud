@@ -52,8 +52,9 @@
 #
 # The clustered Provider for per-host agents
 # (internal/providers/cloudhypervisor/mutation_guard.go, development builds
-# only: its lease gate) has guards of its own too; each must make a lease
-# gate test fail.
+# only: its lease gate and its owner-filtered ListVMs fan-out) has guards of
+# its own too; each must make a lease gate or owner-filtered listing test
+# fail.
 #
 # MUTATION_GUARDS, when set, limits a run to the guards it names
 # (space-separated, agent or manager); the default is every guard.
@@ -152,9 +153,10 @@ run_hostidentity_tests() {
 
 # The Provider's guards and the tests that cover them.
 PROVIDER_PKG="./internal/providers/cloudhypervisor"
-PROVIDER_RUN='^(TestLeaseGate.*|TestFencingRoutes.*)$'
+PROVIDER_RUN='^(TestLeaseGate.*|TestFencingRoutes.*|TestOwnerList.*)$'
 
-# run_provider_tests runs the Provider's lease gate tests (a development build).
+# run_provider_tests runs the Provider's lease gate and owner-filtered listing
+# tests (a development build).
 run_provider_tests() {
 	go test -count=1 -tags "${DEV_TAGS}" -run "${PROVIDER_RUN}" "${PROVIDER_PKG}"
 }

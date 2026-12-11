@@ -133,6 +133,9 @@ type Provider struct {
 	// secret follows the inventory Secret through the API (NewFromSecret);
 	// nil when the inventory comes from a file or from New.
 	secret *secretFollower
+	// ownerListSlots holds one token for each owner-filtered listing that
+	// runs (at most ownerListConcurrency).
+	ownerListSlots chan struct{}
 }
 
 var (
@@ -167,7 +170,7 @@ func New(opts Options, inv hostsecret.Inventory) (*Provider, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	p := &Provider{opts: opts, log: opts.Logger}
+	p := &Provider{opts: opts, log: opts.Logger, ownerListSlots: make(chan struct{}, ownerListConcurrency)}
 	p.pool = newPool(&p.opts, p.log)
 	if err := p.pool.reconcile(inv); err != nil {
 		return nil, fmt.Errorf("cloudhypervisor: %w", err)
