@@ -25,6 +25,11 @@ limitations under the License.
 //     ext4 derives from its UUID: the two 64-bit little-endian halves of the
 //     UUID XORed, low 32 bits first;
 //  4. anything else is refused.
+//
+// Step 3 proves a 64-bit fold of the UUID, not the full 128-bit UUID: a
+// file system whose UUID has the same fold passes. It relies on an attacker
+// not having mount privilege (to mount such a file system at the
+// configured path).
 package fsident
 
 import (

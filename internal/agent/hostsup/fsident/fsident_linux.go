@@ -48,7 +48,11 @@ func HostOps() Ops {
 
 // PathOps are the real kernel reads that work on a path descriptor
 // (O_PATH): fstatfs only, since an ioctl needs a readable descriptor. Only
-// ext4's UUID-derived f_fsid can prove an identity through them.
+// ext4's UUID-derived f_fsid can prove an identity through them, and only
+// as far as a 64-bit fold of the UUID (ext4 XORs its two halves), not the
+// full UUID: a file system with the same fold would pass. Mounting one at
+// the configured path needs mount privilege, which the proof assumes an
+// attacker does not have.
 func PathOps() Ops {
 	return Ops{Statfs: statfs}
 }
