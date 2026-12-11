@@ -95,9 +95,15 @@ func (c *Client) Attest(ctx context.Context, o contracts.AttestOrder) (contracts
 		cp := ledgerPosition(*o.Checkpoint)
 		req.Checkpoint = &cp
 	}
+	var record *providerv1.SignedBlob
 	if f := o.Fencing; f != nil {
 		req.Fencing = &operation.AttestFencing{EALSeq: f.EALSeq, IssuedFloor: f.IssuedFloor,
-			HWAcked: operation.Epoch{Counter: f.HWAcked.Counter, Holder: f.HWAcked.Holder}}
+			HWAcked: operation.Epoch{Counter: f.HWAcked.Counter, Holder: f.HWAcked.Holder}, CeremonyRecord: f.CeremonyRecord}
+		if len(f.CeremonyRecord) > 0 {
+			if record, _, err = operation.CeremonyRecordOf(f.CeremonyRecord); err != nil {
+				return contracts.AuthorityRead{}, fmt.Errorf("attest: %w", err)
+			}
+		}
 	}
 	grant, err := operation.MintAttestGrant(ctx, c.opSigner, req)
 	if err != nil {
@@ -106,7 +112,8 @@ func (c *Client) Attest(ctx context.Context, o contracts.AttestOrder) (contracts
 	read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce}, GrantDigest: grantverify.GrantDigest(grant)}
 	ctx, cancel := context.WithTimeout(ctx, authorityCallTimeout)
 	defer cancel()
-	resp, err := ha.Attest(ctx, &providerv1.AttestRequest{TargetHostId: o.HostID, AnswerNonce: nonce, Grant: grant})
+	resp, err := ha.Attest(ctx, &providerv1.AttestRequest{TargetHostId: o.HostID, AnswerNonce: nonce, Grant: grant,
+		AuthorityRecord: record})
 	if err != nil {
 		read.Answer = answerFromStatus(err)
 		return read, c.mapGRPCError("attest", err)

@@ -18,10 +18,12 @@ package operation
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -90,6 +92,28 @@ type AttestFencing struct {
 	// holder that is all zero for the epoch a host initialises at
 	// enrolment.
 	HWAcked Epoch
+	// CeremonyRecord, when set, is the exact stored SignedBlob of the
+	// authority log record of a restore ceremony (a restore record or a
+	// generation advance) that lets the host accept the grant's generation
+	// or epoch jump: the grant names its body's SHA-256 digest
+	// (ceremony_record_digest) and the request carries it.
+	CeremonyRecord []byte
+}
+
+// CeremonyRecordOf decodes blob, a stored authority log record, as the
+// SignedBlob an attestation request carries beside its grant, and returns it
+// with the SHA-256 digest of its body (what the grant's
+// ceremony_record_digest names).
+func CeremonyRecordOf(blob []byte) (*providerv1.SignedBlob, []byte, error) {
+	sb := &providerv1.SignedBlob{}
+	if err := proto.Unmarshal(blob, sb); err != nil || len(sb.ProtoReflect().GetUnknown()) != 0 {
+		return nil, nil, errors.New("the ceremony record is not a signed record")
+	}
+	if sb.GetBodyType() != BodyTypeEALRecord || len(sb.GetBody()) == 0 || len(sb.GetBody()) > MaxAuthorityRecordBytes {
+		return nil, nil, errors.New("the ceremony record is not an authority log record within the size cap")
+	}
+	d := sha256.Sum256(sb.GetBody())
+	return sb, d[:], nil
 }
 
 // authorityGrantVersion is the grant_version of an authority grant minted at
@@ -172,6 +196,13 @@ func MintAttestGrant(ctx context.Context, s Signer, r AttestMintRequest) (*provi
 	}
 	if f := r.Fencing; f != nil {
 		body.EalSeq, body.IssuedFloor, body.LedgerHwAcked = f.EALSeq, f.IssuedFloor, f.HWAcked.toProto()
+		if len(f.CeremonyRecord) > 0 {
+			_, digest, err := CeremonyRecordOf(f.CeremonyRecord)
+			if err != nil {
+				return nil, fmt.Errorf("mint attestation grant: %w", err)
+			}
+			body.CeremonyRecordDigest = digest
+		}
 	}
 	if refusal := grantverify.CheckAttestBodyAt(body, version); refusal != nil {
 		return nil, fmt.Errorf("mint attestation grant: %w", refusal)

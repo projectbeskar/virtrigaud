@@ -78,6 +78,11 @@ type AttestFencingOrder struct {
 	// HWAcked is the activated epoch the host ledger acknowledges for the
 	// grant's enrolment.
 	HWAcked OperationEpoch
+	// CeremonyRecord, when set, is the exact stored SignedBlob of the
+	// authority log record of a restore ceremony that lets the host accept
+	// the grant's generation or epoch jump: the grant names it and the
+	// request carries it.
+	CeremonyRecord []byte
 }
 
 // ActivateOrder is what an activation grant names (host-scoped fencing,

@@ -148,7 +148,8 @@ func TestFencingV3_Attest(t *testing.T) {
 		"no issued_floor":      {func(b *providerv1.GrantBody) { b.IssuedFloor = 0 }, RuleCounterZero},
 		"no ledger_hw_acked":   {func(b *providerv1.GrantBody) { b.LedgerHwAcked = nil }, RuleMalformedField},
 		"hw_acked counter 0":   {func(b *providerv1.GrantBody) { b.LedgerHwAcked.Counter = 0 }, RuleCounterZero},
-		"ceremony digest":      {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, RuleFencingReserved},
+		"ceremony digest":      {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, grantverify.RuleCeremonyRecord},
+		"short digest":         {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 8) }, RuleMalformedField},
 		"reset floor":          {func(b *providerv1.GrantBody) { b.ResetFloor = timestamppb.New(testEpoch) }, RuleFieldNotForKind},
 		"session":              {func(b *providerv1.GrantBody) { b.AttestationId = bytesOf(1, 16) }, RuleFieldNotForKind},
 		"version 2 on v3 host": {func(b *providerv1.GrantBody) { b.GrantVersion = LedgerGrantVersion }, RuleGrantVersion},
@@ -157,13 +158,13 @@ func TestFencingV3_Attest(t *testing.T) {
 		_, err := v.VerifyAuthority(attest, attestCall(t, pki, func(b *providerv1.GrantBody) { attestV3(b); c.edit(b) }), nil)
 		assert.Equal(t, c.rule, ruleOf(t, err), name)
 	}
-	// A record carried beside the grant is refused: ceremonies are not
-	// implemented.
+	// A record carried beside a grant that names none is refused with the
+	// grant; the request shape alone passes.
 	req := attestCall(t, pki, attestV3)
 	req.AuthorityRecord = &providerv1.SignedBlob{}
 	_, err = v.VerifyAuthority(attest, req, nil)
-	assert.Equal(t, RuleFencingReserved, ruleOf(t, err))
-	assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(req, grantverify.FencingGrantVersion)))
+	assert.Equal(t, grantverify.RuleCeremonyRecord, ruleOf(t, err))
+	require.NoError(t, grantverify.CheckStrictRequestAt(req, grantverify.FencingGrantVersion))
 }
 
 func TestFencingV3_Activate(t *testing.T) {
@@ -183,7 +184,7 @@ func TestFencingV3_Activate(t *testing.T) {
 		"nonce":           {func(b *providerv1.GrantBody) { b.SingleUseNonce = bytesOf(1, 16) }, RuleFieldNotForKind},
 		"issued_floor":    {func(b *providerv1.GrantBody) { b.IssuedFloor = 1 }, RuleFieldNotForKind},
 		"ledger":          {func(b *providerv1.GrantBody) { b.Ledger = &providerv1.LedgerPosition{} }, RuleFieldNotForKind},
-		"ceremony digest": {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, RuleFencingReserved},
+		"ceremony digest": {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, grantverify.RuleCeremonyRecord},
 		"operation field": {func(b *providerv1.GrantBody) { b.VmUid = "x" }, RuleFieldNotForKind},
 		"attest kind":     {func(b *providerv1.GrantBody) { b.GrantKind = providerv1.GrantKind_GRANT_KIND_ATTEST }, RuleGrantKind},
 		"version 2":       {func(b *providerv1.GrantBody) { b.GrantVersion = LedgerGrantVersion }, RuleGrantVersion},
@@ -196,7 +197,7 @@ func TestFencingV3_Activate(t *testing.T) {
 	req := activateCall(t, pki, nil)
 	req.AuthorityRecord = &providerv1.SignedBlob{}
 	_, err = v.VerifyAuthority(activate, req, nil)
-	assert.Equal(t, RuleFencingReserved, ruleOf(t, err), "authority record")
+	assert.Equal(t, grantverify.RuleCeremonyRecord, ruleOf(t, err), "a record the grant does not name")
 	req = activateCall(t, pki, nil)
 	req.AfterOpId = bytesOf(1, 8)
 	_, err = v.VerifyAuthority(activate, req, nil)
@@ -280,7 +281,7 @@ func TestFencingV3_TimeSync(t *testing.T) {
 		"issued_floor":    {func(b *providerv1.GrantBody) { b.IssuedFloor = 1 }, RuleFieldNotForKind},
 		"ledger":          {func(b *providerv1.GrantBody) { b.Ledger = &providerv1.LedgerPosition{} }, RuleFieldNotForKind},
 		"reset floor":     {func(b *providerv1.GrantBody) { b.ResetFloor = timestamppb.New(testEpoch) }, RuleFieldNotForKind},
-		"ceremony digest": {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, RuleFencingReserved},
+		"ceremony digest": {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, RuleFieldNotForKind},
 		"operation field": {func(b *providerv1.GrantBody) { b.VmUid = "x" }, RuleFieldNotForKind},
 		"zero holder":     {func(b *providerv1.GrantBody) { b.Epoch.Holder = make([]byte, IDLen) }, RuleMalformedField},
 		"activate kind":   {func(b *providerv1.GrantBody) { b.GrantKind = providerv1.GrantKind_GRANT_KIND_ACTIVATE }, RuleGrantKind},
