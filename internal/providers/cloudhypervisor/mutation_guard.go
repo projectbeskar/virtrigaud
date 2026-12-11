@@ -31,9 +31,22 @@ const (
 	// grant version 3 with the armed fencing epoch; identity-mode grants
 	// are relayed.
 	guardLeaseGateFencingOnly mutationGuard = "lease-gate-fencing-grants-only"
+	// guardOwnerListUnreachableReported: an owner-filtered listing names
+	// every host it could not list in unreachable_host_ids; none is
+	// silently left out.
+	guardOwnerListUnreachableReported mutationGuard = "owner-list-unreachable-reported"
+	// guardOwnerListAllHostsFilter: an owner-filtered listing in which any
+	// host's agent did not apply the filter is answered without
+	// owner_filter_applied.
+	guardOwnerListAllHostsFilter mutationGuard = "owner-list-all-hosts-filter"
+	// guardOwnerListHostStamped: every VM of an owner-filtered listing is
+	// tagged with the host the Provider asked, not the host its answer
+	// names.
+	guardOwnerListHostStamped mutationGuard = "owner-list-host-stamped"
 )
 
 // mutationGuards lists every Provider mutation guard.
 func mutationGuards() []mutationGuard {
-	return []mutationGuard{guardLeaseGateFencingOnly}
+	return []mutationGuard{guardLeaseGateFencingOnly, guardOwnerListUnreachableReported, guardOwnerListAllHostsFilter,
+		guardOwnerListHostStamped}
 }

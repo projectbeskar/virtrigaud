@@ -71,3 +71,8 @@ func (o *operations) Describe(ctx context.Context, vmUID string) (executor.VMSta
 	st, err := d.Describe(ctx, vmUID)
 	return st, err == nil, err
 }
+
+// ListOwnerVMs implements server.Operations.
+func (o *operations) ListOwnerVMs(ctx context.Context, providerUID, namespace, name string) (opstore.OwnerListing, error) {
+	return o.store.ListOwnerVMs(ctx, providerUID, namespace, name)
+}

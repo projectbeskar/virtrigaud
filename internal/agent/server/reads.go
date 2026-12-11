@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 	sdktasks "github.com/projectbeskar/virtrigaud/sdk/provider/tasks"
@@ -264,6 +265,87 @@ func (p *providerService) Describe(ctx context.Context, req *providerv1.Describe
 		if st.Running {
 			resp.PowerState = PowerOn
 		}
+	}
+	return resp, nil
+}
+
+// The VMInfo.provider_raw keys and value of an owner-filtered listing. They
+// equal the provider contract's (VMInfoOwnerUIDKey, VMInfoOwnerStampStateKey
+// and OwnerStampUnreadable); a test of the clustered Provider checks that.
+// The agent does not import the contract package.
+const (
+	// RawOwnerUID is the key of the VM's owner UID.
+	RawOwnerUID = "owner_uid"
+	// RawOwnerStampState is the key that marks a VM whose owner cannot be
+	// told.
+	RawOwnerStampState = "owner_stamp_state"
+	// OwnerStampUnreadable is RawOwnerStampState's value for a VM record
+	// that names no owner.
+	OwnerStampUnreadable = "unreadable"
+)
+
+// checkListVMs applies the request rules of ListVMs: this agent lists only
+// with an owner filter, both fields set and of the shape Kubernetes admits.
+func checkListVMs(req *providerv1.ListVMsRequest) error {
+	ns, name := req.GetOwnerNamespace(), req.GetOwnerName()
+	switch {
+	case ns == "" && name == "":
+		return status.Error(codes.Unimplemented, "this agent lists VMs only with an owner filter")
+	case ns == "" || name == "":
+		return status.Error(codes.InvalidArgument, "owner_namespace and owner_name are set together")
+	case !opstore.ValidOwnerName(ns, name):
+		return status.Error(codes.InvalidArgument, "owner_namespace or owner_name is not a name Kubernetes admits")
+	}
+	return nil
+}
+
+// ListVMs answers the owner-filtered listing (ListVMsRequest.owner_namespace
+// and owner_name) for this host from the operation store, read-only: the VM
+// placement records of that VirtualMachine under the Provider the host
+// certificate names, and every record that names no owner, reported with
+// owner_stamp_state "unreadable" (whose VM it is cannot be told, so the
+// manager must hold rather than create a second one). The answer is marked
+// owner_filter_applied and carries at most opstore.MaxOwnerListVMs VMs. It is
+// refused, so that the Provider reports the host unknown rather than empty,
+// while the store is quarantined, cannot be read, or its active enrolment is
+// not of that Provider. An unfiltered listing is Unimplemented.
+func (p *providerService) ListVMs(ctx context.Context, req *providerv1.ListVMsRequest) (*providerv1.ListVMsResponse, error) {
+	s := p.s
+	if err := checkListVMs(req); err != nil {
+		return nil, err
+	}
+	if s.opts.Operations == nil {
+		return nil, status.Error(codes.Unavailable, "this agent executes no operations; it holds no VM records to list")
+	}
+	if state, reason := s.opts.Agent.TrustState(); state == providerv1.AgentState_AGENT_STATE_QUARANTINED &&
+		!guard.Off(guard.OwnerListRefusesQuarantined) {
+		return nil, refusal(codes.FailedPrecondition, opstore.ReasonQuarantined, "the host's operation store is quarantined ("+reason+")")
+	}
+	c := s.opts.Credentials.Load()
+	providerUID := c.Identity.Record.ProviderUID
+	l, err := s.opts.Operations.ListOwnerVMs(ctx, providerUID, req.GetOwnerNamespace(), req.GetOwnerName())
+	if err != nil {
+		s.logNoAnswer(err, "the operation store cannot be read")
+		return nil, status.Error(codes.Unavailable, "the host's operation store cannot be read")
+	}
+	if (l.Enrolment == nil || l.Enrolment.ProviderUID != providerUID) && !guard.Off(guard.OwnerListEnrolmentProvider) {
+		return nil, refusalWith(codes.Unavailable, opstore.ReasonUnattested,
+			"the host's store is not enrolled with the Provider its certificate names: "+CauseEnrolmentMismatch,
+			map[string]string{MetadataCause: CauseEnrolmentMismatch})
+	}
+	if l.Truncated {
+		s.opts.Log.Info("owner-filtered listing truncated: more VM records are candidates than one answer carries",
+			"limit", opstore.MaxOwnerListVMs)
+	}
+	hostID := c.Identity.HostID()
+	resp := &providerv1.ListVMsResponse{OwnerFilterApplied: true, Vms: make([]*providerv1.VMInfo, 0, len(l.VMs))}
+	for _, vm := range l.VMs {
+		info := &providerv1.VMInfo{Id: vm.VMUID, Name: vm.OwnerName, HostId: hostID, OwnerNamespace: vm.OwnerNamespace,
+			OwnerName: vm.OwnerName, ProviderRaw: map[string]string{RawOwnerUID: vm.VMUID}}
+		if vm.Unreadable {
+			info.ProviderRaw[RawOwnerStampState] = OwnerStampUnreadable
+		}
+		resp.Vms = append(resp.Vms, info)
 	}
 	return resp, nil
 }

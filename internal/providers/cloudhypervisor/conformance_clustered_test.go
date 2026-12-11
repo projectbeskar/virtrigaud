@@ -171,3 +171,50 @@ func TestRealAgentVersionSkew(t *testing.T) {
 		})
 	}
 }
+
+// TestOwnerListRealAgents: with real agent processes, the owner-filtered
+// ListVMs reports the VM each agent recorded for the VirtualMachine asked
+// for, on its host, and nothing of another VirtualMachine; a host whose
+// agent cannot be reached is reported unreachable, not empty.
+func TestOwnerListRealAgents(t *testing.T) {
+	tg, err := agenttarget.New(t, agenttarget.Config{Hosts: []string{"host-a", "host-b"}})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_, err = tg.SeedVM(ctx, clustered.SeedSpec{Host: "host-a", Name: clustered.OwnerA.Name, Owner: clustered.OwnerA})
+	require.NoError(t, err)
+	_, err = tg.SeedVM(ctx, clustered.SeedSpec{Host: "host-b", Name: clustered.OwnerB.Name, Owner: clustered.OwnerB})
+	require.NoError(t, err)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := tg.NewGRPCServer()
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(srv.Stop)
+	cc, err := grpc.NewClient(l.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cc.Close() })
+	client := providerv1.NewProviderClient(cc)
+	filter := &providerv1.ListVMsRequest{OwnerNamespace: clustered.OwnerA.Namespace, OwnerName: clustered.OwnerA.Name}
+
+	caps, err := client.GetCapabilities(ctx, &providerv1.GetCapabilitiesRequest{})
+	require.NoError(t, err)
+	require.True(t, caps.GetSupportsListOwnerFilter())
+	resp, err := client.ListVMs(ctx, filter)
+	require.NoError(t, err)
+	assert.True(t, resp.GetOwnerFilterApplied())
+	assert.Empty(t, resp.GetUnreachableHostIds())
+	require.Len(t, resp.GetVms(), 1, "only OwnerA's VM: %v", resp.GetVms())
+	vm := resp.GetVms()[0]
+	assert.Equal(t, "host-a", vm.GetHostId())
+	assert.Equal(t, clustered.OwnerA.UID, vm.GetProviderRaw()[contracts.VMInfoOwnerUIDKey])
+	assert.Equal(t, clustered.OwnerA.Namespace, vm.GetOwnerNamespace())
+	assert.Equal(t, clustered.OwnerA.Name, vm.GetOwnerName())
+	assert.NotContains(t, vm.GetProviderRaw(), contracts.VMInfoOwnerStampStateKey)
+
+	require.NoError(t, tg.SetHostReachable("host-a", false))
+	resp, err = client.ListVMs(ctx, filter)
+	require.NoError(t, err)
+	assert.True(t, resp.GetOwnerFilterApplied())
+	assert.Equal(t, []string{"host-a"}, resp.GetUnreachableHostIds(), "the unreachable host is unknown, never empty")
+	assert.Empty(t, resp.GetVms())
+}

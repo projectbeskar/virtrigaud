@@ -193,6 +193,11 @@ func (o *opsProxy) Start(ref opstore.OpRef, payload []byte) {
 	_ = p.Start(ref, payload)
 }
 
+func (o *opsProxy) ListOwnerVMs(ctx context.Context, providerUID, namespace, name string) (opstore.OwnerListing, error) {
+	s, _ := o.get()
+	return s.ListOwnerVMs(ctx, providerUID, namespace, name)
+}
+
 func (o *opsProxy) Describe(_ context.Context, uid string) (executor.VMState, bool, error) {
 	o.exec.mu.Lock()
 	defer o.exec.mu.Unlock()

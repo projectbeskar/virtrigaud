@@ -378,6 +378,7 @@ func (s *Store) admitLocked(ctx context.Context, r Request) (Decision, *auditBuf
 		if r.Kind == providerv1.OperationKind_OPERATION_KIND_CREATE && vm.GetLifecycle() != pb.VMLifecycle_VM_LIFECYCLE_PRESENT {
 			vm.Lifecycle = pb.VMLifecycle_VM_LIFECYCLE_CREATING
 		}
+		recordOwner(vm, r)
 		if err := put(tx, bucketVMs, []byte(r.VMUID), vm); err != nil {
 			return err
 		}

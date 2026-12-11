@@ -435,7 +435,8 @@ func TestInventoryEntriesRefused(t *testing.T) {
 	assert.Equal(t, []string{"host-a", "host-ssh"}, prov.pool.unroutable)
 }
 
-// TestCapabilities: identity supported and required; nothing else claimed.
+// TestCapabilities: identity supported and required, the owner-filtered
+// ListVMs served; nothing else claimed.
 func TestCapabilities(t *testing.T) {
 	p := newPKI(t)
 	client := providerv1.NewProviderClient(served(t, newProvider(t, p, Options{})))
@@ -444,6 +445,7 @@ func TestCapabilities(t *testing.T) {
 	assert.True(t, caps.GetSupportsOperationIdentity())
 	assert.True(t, caps.GetRequiresOperationIdentity())
 	assert.True(t, caps.GetSupportsClustering())
+	assert.True(t, caps.GetSupportsListOwnerFilter())
 	assert.False(t, caps.GetSupportsSnapshots())
 	_, err = client.SnapshotCreate(ctx(t), &providerv1.SnapshotCreateRequest{})
 	assert.Equal(t, codes.Unimplemented, status.Code(err))

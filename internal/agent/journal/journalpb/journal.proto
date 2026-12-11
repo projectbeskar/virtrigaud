@@ -299,6 +299,17 @@ message VMRecord {
   bytes busy_enrolment_id = 4;
   // lifecycle is the VM's existence state.
   VMLifecycle lifecycle = 5;
+  // provider_uid, owner_namespace and owner_name are the Provider and the
+  // namespace and name of the VirtualMachine the placement was created for,
+  // recorded when its Create is accepted (the Provider from the verified
+  // grant, the namespace and name from the verified request's owner). They
+  // are identity fields: the owner-filtered ListVMs answers from them, and
+  // a record that lacks them (written before they existed, or for a request
+  // whose owner namespace or name is not one Kubernetes admits) is reported
+  // as a candidate whose owner cannot be read. Never changed once set.
+  string provider_uid = 6;
+  string owner_namespace = 7;
+  string owner_name = 8;
 }
 
 // VMTombstone records that a Delete of a VM placement completed. It is
