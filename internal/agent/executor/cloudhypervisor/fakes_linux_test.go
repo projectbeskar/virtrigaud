@@ -127,7 +127,9 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 	}
 	// A dead VMM's socket file stays (the agent removes a stale one
 	// before a spawn), as it does when cloud-hypervisor is killed.
-	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
 	p.srv = &http.Server{Handler: f.handler(p)} // #nosec G112 -- a test server on a unix socket
 	go func() { _ = p.srv.Serve(ln) }()
 	f.procs[s.VMUID] = p
