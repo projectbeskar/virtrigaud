@@ -742,11 +742,18 @@ then changes the rules, and nothing else does:
   took the margin (not verified current), and by 16 otherwise;
 - only a restore record lets the activated epoch jump beyond 2^20, and only to just
   above its counter floor, at most 2^20 above it. A generation advance moves no epoch;
-- the host's own log position, when it lies in an older incarnation than g past the
-  restore record's old head, must be one of the keys an acknowledged tail of that
-  incarnation lists. A position in a gap between them, or past an old head that has no
-  tail, means the ceremony did not see a record the host saw: the host refuses
-  (`EAL_BEHIND`) and keeps its evidence;
+- the host's own log position must be consistent with the restore record. A position
+  names the authority generation of the grant that set it, and the sequence number in
+  the incarnation that was then the newest. A generation advance moves the generation
+  past the incarnation, so the position is placed in the highest incarnation the record
+  names (its old head's, or an acknowledged tail's) at or below its generation. There it
+  must lie at or before the old head, both by sequence and by the old head record's
+  authority generation (`old_head_generation`). Otherwise it must lie at or before a
+  tail's head, or on exactly one of the tail's keys, at a generation no higher than the
+  tail names (`after_generation`, `max_generation`). Anything else means the ceremony did
+  not see a record the host saw: the host refuses (`EAL_BEHIND`) and keeps its evidence.
+  A position below every incarnation the record names cannot be judged and is accepted.
+  A restore record without `old_head_generation` is refused;
 - the record's request must not be in the consumed request journal under another record
   (`REQUEST_CONSUMED`: a replay). The record last applied may come again from a retried
   attestation and changes nothing. A request that needs a new entry in a full journal

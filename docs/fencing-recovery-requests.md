@@ -472,11 +472,23 @@ Provider at g:
 - **Hosts that are down or excluded.** A host that is down when the ceremony completes,
   or that the request excludes, stays pending with no deadline. It is attested whenever
   it next answers, with no new request and no new generation.
-- **Restarts.** What is pending is durable: it is the Host conditions the ceremony set.
-  A manager that restarts, or a new leader, reads them again and continues the task. It
-  finds each Provider's ceremony record in the log again: the restore record at
-  sequence 1 of incarnation g, or the generation advance to g, searched back from the
-  head. Only the leader attests hosts.
+- **Restarts.** The ceremony records in each Provider's floor record, an authority
+  object only the manager writes, where that Provider's ceremony record sits. A manager
+  that restarts, or a new leader, does not trust the Host conditions: anyone allowed to
+  write Host status could change them. If a floor record names a ceremony at the
+  current generation, every host of every fencing Provider is pending again until its
+  own signed answer shows that generation. A host already at it completes through its
+  next challenge, with no attestation. The excluded hosts come from the request the
+  ceremony records name. The record is read at the position the floor record names,
+  however many records followed it. Only the leader attests hosts.
+- **Agents that do not support ceremony records.** An agent built before this change
+  refuses a request that carries a ceremony record. The host then stays pending: its
+  condition's reason is `AgentUpgradeNeeded`, and its step in `status.hosts` is `failed`
+  with that reason. **Upgrade every agent before you run a restore.** An upgraded agent
+  completes at its next attempt.
+- **A record past retention.** If a host comes back after its Provider's ceremony
+  record expired from the authority log, the record can no longer be read and the
+  attempt fails. Enrol the host again: a new enrolment starts at the current generation.
 
 What the host checks before it accepts g with the record is described under
 [Host-scoped fencing at the agent](per-host-agent-development.md#host-scoped-fencing-development-builds).

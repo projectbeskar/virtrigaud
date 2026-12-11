@@ -1073,9 +1073,12 @@ present, even empty, wherever it is not implemented.
   `TimeSync` to the addressed agent, and does not route `Admin`: it answers it
   `Unimplemented` itself, without the `HOST_AUTHORITY_UNSUPPORTED` reason, and no agent
   receives it through it. No other bundled provider registers `HostAuthority`.
-- **Manager**: never draws a fencing-mode enrolment record, never sends a
-  `fencing_version`, never calls the reserved methods, and never mints a grant at
-  version 3 or with field 35 or 36.
+- **Manager**: a release build never draws a fencing-mode enrolment record, never
+  sends a `fencing_version`, never calls the reserved methods, and never mints a grant
+  at version 3 or with field 35 or 36. A development build with the fencing authority
+  does all of these for hosts in fencing mode ([Fencing activation](fencing-activation.md)),
+  including attestations that carry a ceremony record after a restore, but never calls
+  `Admin`.
 
 `grant_version` 3 is the version reserved for fencing. The field sets each grant kind
 will use at it are documented on `GrantBody` in `provider.proto`: `ACTIVATE` (1–8, 26,
@@ -1147,7 +1150,7 @@ New methods and messages, in [`authority.proto`](../proto/provider/v1/authority.
 | `EALApproval` | One approval of the request a record executes, naming the approver only by digest (fields 1–3). |
 | `GenerationAdvance` | The payload of a generation advance (fields 1–5): the new generation, the cause, the cause request's uid, whether every restored head was verified current, and the SHA-256 digest of the new generation issuer's DER certificate (5, additive). The record is signed at the generation it announces. |
 | `IssuerCertified` | The payload of an issuer certification record (`EALRecord.payload` field 24, and `EALCheckpoint` field 9; fields 1–4): the certified generation, the SHA-256 digest of its issuer's DER certificate, and the uid (3) and spec digest (4) of the approved request the certification was made for. See [fencing-authority-issuer.md](fencing-authority-issuer.md). |
-| `AuthorityRestore` | The payload of the ceremony record that opens a new log incarnation at sequence 1 (`EALRecord.payload` field 23; fields 1–6): the action, the new counter floor, the old head the record chains to, whether it was verified current, the excluded hosts (ascending) and the new issuer's certificate digest, which must be the digest of the record's own signer certificate; the record's `request_uid`, `spec_digest` and `approvals` name the approved request. |
+| `AuthorityRestore` | The payload of the ceremony record that opens a new log incarnation at sequence 1 (`EALRecord.payload` field 23; fields 1–6): the action, the new counter floor, the old head the record chains to, whether it was verified current, the excluded hosts (ascending) and the new issuer's certificate digest, which must be the digest of the record's own signer certificate; the record's `request_uid`, `spec_digest` and `approvals` name the approved request. Field 7 lists the acknowledged tails (`EALAcknowledgedTail`: the incarnation, the head the range follows, its last and exact keys, the revocations found there, and, at fields 6 and 7, the authority generation of the head it follows and the highest generation its records name); field 8, `old_head_generation`, is the authority generation the old head record was signed under, against which hosts judge their own log positions. |
 | `EALCheckpoint` | The payload of a checkpoint (fields 1–9): the head it summarises, the highest counter and generation, the revoked enrolments, the retired flag, the uids of every consumed recovery request (7, ascending), the newest recovery policy (8) and every issuer certification (9, ascending by generation). Fields 7 to 9 are additive; a checkpoint written without them summarises a log that held none of those kinds. |
 | `RecoveryPolicy` | The payload of a recovery policy record (`EALRecord.payload` field 22, and `EALCheckpoint` field 8): the policy's objects (1) and when it took force (`effective_since`, 2). See [fencing-recovery-requests.md](fencing-recovery-requests.md#the-recovery-policy-and-its-continuity). |
 | `RecoveryPolicyObject` | One object of a recovery policy (fields 1–4): `role`, `name`, `uid`, `generation`. |
