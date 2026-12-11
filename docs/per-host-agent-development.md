@@ -1203,15 +1203,38 @@ it answers `ENOSYS`; a resolve set the walk cannot enforce, such as
 symbolic link is `ELOOP`, anything but a directory `ENOTDIR`, and a mount id
 other than the start directory's is `EXDEV`. The final component is opened
 with the caller's flags plus `O_NOFOLLOW`, so `O_CREAT|O_EXCL` behaves as
-with `openat2`, and its mount id is checked after the open. Every error and
-sentinel is the one the `openat2` path returns, and every descriptor opened
-on the way is closed on every path. The walk is not a degraded mode: the unit
+with `openat2`, and its mount id is checked after the open. `openat2` with
+`RESOLVE_BENEATH` ends with a check that the result is still beneath the
+start directory, which a step-by-step walk does not get for free: a directory
+the walk has opened could be renamed out of the start directory (on the same
+mount) while the rest of the path is still being resolved. So the walk makes
+the same check itself. From the directory the final component is opened in it
+climbs with `openat(fd, "..", O_PATH|O_DIRECTORY|O_NOFOLLOW)`, comparing
+device and inode with the start directory's at every step; it stops with
+success at the start directory and refuses (`EXDEV`, `ErrEscape` for a pool)
+at a directory that is its own parent, or after as many ascents as the path
+has components plus four. A create runs the check before the entry is made
+and again after it; if the second check fails, the walk unlinks the entry it
+just created (through the same directory descriptor, exclusive creates only)
+and refuses. The check is a snapshot taken after the walk, as `openat2`'s is:
+a rename that completes after it returns is not seen by either resolver, and
+the descriptor handed back is of an inode that was beneath the start
+directory when the check ran. A type that `statx` cannot report for a strict
+`O_PATH` final component is refused, never taken as "not a symbolic link".
+Every descriptor opened on the way is closed on every path. The errors are
+the errnos and sentinels the `openat2` path returns, with these known
+differences: an `O_CREAT` over a directory that is a mount point is `EISDIR`
+from the walk where `openat2` answers `EXDEV`; and `openat2`'s `EINVAL` for
+`O_PATH` combined with flags other than `O_DIRECTORY`, `O_NOFOLLOW` and
+`O_CLOEXEC` is not reproduced (the walk opens the descriptor as asked). The
+walk also reports `ErrNoOpenat2` (with `ENOSYS`) where it cannot work at all:
+a filtered or type-less `statx`, or no mount ids. The walk is not a degraded mode: the unit
 keeps `RestrictSUIDSGID=yes` and no setting is relaxed. Any other error from
 `openat2` (`EPERM`, `EINVAL`, `E2BIG`, and so on) is returned as it is and
 never selects the walk. A kernel that reports no mount ids from `statx`
 (before Linux 5.8) cannot enforce the mount rule, so with `openat2` filtered
 the pool is refused with `ErrNoOpenat2` rather than walked without it. The
-`fsx` tests run twice, once per resolver.
+`fsx` tests, and those of the binding, pool and cache packages, run twice, once per resolver.
 
 **Layout.** Registration creates, on the pool's root (mode `0711`, owned by
 the agent's user):
