@@ -146,6 +146,10 @@ const (
 	// host of every fencing Provider after a ceremony, whatever the Host
 	// conditions say.
 	guardGenAttestPendingFromCeremony mutationGuard = "fencing-gen-attest-pending-from-ceremony"
+	// guardSiteRestoreRecorded: a site_restore request's records name the
+	// site_restore action (so hosts enter restored mode), never
+	// authority_restore.
+	guardSiteRestoreRecorded mutationGuard = "fencing-site-restore-recorded"
 	// guardSuffixTailAfterZero: an acknowledged tail of an incarnation newer
 	// than the surveyed head's follows sequence 0, never the sequence before
 	// its first key.
@@ -164,5 +168,5 @@ func restoreMutationGuards() []mutationGuard {
 		guardToolOwnSurveyMargin, guardExecResumeNeedsLogEvidence, guardExecApprovalBeforeCutoff, guardGenAttestRateLimited,
 		guardGenAttestBackoff, guardGenAttestDoneAtGeneration, guardGenAttestExcludedStep, guardGenAttestBegun,
 		guardCeremonyRecordAtGeneration, guardRestoreOldHeadGeneration,
-		guardCeremonyRecordPositionKept, guardGenAttestPendingFromCeremony, guardSuffixTailAfterZero}
+		guardCeremonyRecordPositionKept, guardGenAttestPendingFromCeremony, guardSuffixTailAfterZero, guardSiteRestoreRecorded}
 }

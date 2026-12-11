@@ -312,9 +312,10 @@ spec:
             x-kubernetes-validations:
             - message: spec is immutable
               rule: self == oldSelf
-            - message: parameters.authorityRestore is only for authority_restore
+            - message: parameters.authorityRestore is only for authority_restore and
+                site_restore
               rule: '!has(self.parameters) || !has(self.parameters.authorityRestore)
-                || self.action == ''authority_restore'''
+                || self.action in [''authority_restore'', ''site_restore'']'
             - message: parameters.wkeyRotate is only for wkey_rotate
               rule: '!has(self.parameters) || !has(self.parameters.wkeyRotate) ||
                 self.action == ''wkey_rotate'''
