@@ -37,6 +37,9 @@ var _ contracts.HostActivator = (*Client)(nil)
 // grants.
 var _ contracts.HostTimeSyncer = (*Client)(nil)
 
+// Compile-time assertion that the client delivers administrative grants.
+var _ contracts.HostAdministrator = (*Client)(nil)
+
 // authorityCallTimeout bounds one host authority call.
 const authorityCallTimeout = 30 * time.Second
 
@@ -210,6 +213,46 @@ func (c *Client) Activate(ctx context.Context, o contracts.ActivateOrder) (contr
 	if err != nil {
 		read.Answer = answerFromStatus(err)
 		return read, c.mapGRPCError("activate", err)
+	}
+	read.Answer = answerFromField(resp.GetHostAnswer())
+	return read, nil
+}
+
+// Admin implements contracts.HostAdministrator: it mints an administrative
+// grant over exactly what o names, with a fresh single-use nonce, and
+// delivers it with the host action record o carries (a jump approval). The
+// grant names the record's body digest.
+func (c *Client) Admin(ctx context.Context, o contracts.AdminOrder) (contracts.AuthorityRead, error) {
+	ha, err := c.authorityClient("admin")
+	if err != nil {
+		return contracts.AuthorityRead{}, err
+	}
+	nonce, err := drawAnswerNonce()
+	if err != nil {
+		return contracts.AuthorityRead{}, err
+	}
+	var record *providerv1.SignedBlob
+	var digest []byte
+	if len(o.AuthorityRecord) > 0 {
+		if record, digest, err = operation.CeremonyRecordOf(o.AuthorityRecord); err != nil {
+			return contracts.AuthorityRead{}, fmt.Errorf("admin: %w", err)
+		}
+	}
+	grant, err := operation.MintAdminGrant(ctx, c.opSigner, operation.AdminMintRequest{ProviderUID: o.ProviderUID,
+		TargetNamespace: o.TargetNamespace, HostID: o.HostID, EnrolmentID: o.EnrolmentID,
+		Epoch: operation.Epoch{Counter: o.Epoch.Counter, Holder: o.Epoch.Holder}, EALSeq: o.EALSeq, Action: o.Action,
+		RequestUID: o.RequestUID, SpecDigest: o.SpecDigest, StoreID: o.StoreID, RecordDigest: digest, IssuedAt: time.Now()})
+	if err != nil {
+		return contracts.AuthorityRead{}, fmt.Errorf("admin: %w", err)
+	}
+	read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce}, GrantDigest: grantverify.GrantDigest(grant)}
+	ctx, cancel := context.WithTimeout(ctx, authorityCallTimeout)
+	defer cancel()
+	resp, err := ha.Admin(ctx, &providerv1.AdminRequest{TargetHostId: o.HostID, AnswerNonce: nonce, Grant: grant,
+		AuthorityRecord: record})
+	if err != nil {
+		read.Answer = answerFromStatus(err)
+		return read, c.mapGRPCError("admin", err)
 	}
 	read.Answer = answerFromField(resp.GetHostAnswer())
 	return read, nil

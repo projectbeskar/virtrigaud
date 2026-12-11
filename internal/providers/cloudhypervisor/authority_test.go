@@ -51,6 +51,7 @@ func authorityMethods(host string) map[string]proto.Message {
 		// Routed by a development build (host-scoped fencing).
 		providerv1.HostAuthority_Activate_FullMethodName: &providerv1.ActivateRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
 		providerv1.HostAuthority_TimeSync_FullMethodName: &providerv1.TimeSyncRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
+		providerv1.HostAuthority_Admin_FullMethodName:    &providerv1.AdminRequest{TargetHostId: host, AnswerNonce: nonce, Grant: grant},
 	}
 }
 
@@ -96,9 +97,9 @@ func nonCanonical(t *testing.T, m proto.Message) []byte {
 }
 
 // TestHostAuthority_ServiceDescRaw: every method of the host authority
-// service but the three reserved for host-scoped fencing is routed and reads
-// its request as raw bytes; the reserved ones keep the generated handler
-// (Unimplemented, fencing_reserved_test.go); Register serves both services.
+// service is routed and reads its request as raw bytes (a method reserved
+// for host-scoped fencing and not routed would keep the generated handler,
+// fencing_reserved_test.go); Register serves both services.
 func TestHostAuthority_ServiceDescRaw(t *testing.T) {
 	d := AuthorityServiceDesc()
 	assert.Equal(t, providerv1.HostAuthority_ServiceDesc.ServiceName, d.ServiceName)

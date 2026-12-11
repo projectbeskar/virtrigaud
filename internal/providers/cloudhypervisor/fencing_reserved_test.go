@@ -31,17 +31,15 @@ import (
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
-// Host-scoped fencing is reserved and not implemented. The Provider relays
-// the fencing fields of the requests it routes byte for byte, as it relays
-// every field (the agent judges them), and
-// does not route the reserved Admin method.
+// The Provider relays the fencing fields of the requests it routes byte for
+// byte, as it relays every field (the agent judges them). It routes every
+// host authority method of host-scoped fencing (Activate, TimeSync and
+// Admin).
 
 // reservedFencingMethods are the host authority methods reserved for
-// host-scoped fencing that the Provider does not route (it routes Activate
-// and TimeSync).
-var reservedFencingMethods = map[string]bool{
-	providerv1.HostAuthority_Admin_FullMethodName: true,
-}
+// host-scoped fencing that the Provider does not route: none since Admin is
+// routed.
+var reservedFencingMethods = map[string]bool{}
 
 // TestFencingReserved_FieldsForwardedUnchanged: a GetHostInfo with a
 // fencing_version, a challenge with a fencing_version and an attestation
@@ -78,23 +76,22 @@ func TestFencingReserved_FieldsForwardedUnchanged(t *testing.T) {
 	}
 }
 
-// TestFencingReserved_MethodsNotRouted: Admin is answered Unimplemented by
-// the Provider itself (not the agent's HOST_AUTHORITY_UNSUPPORTED, which
-// names an agent too old), and no agent receives it.
-func TestFencingReserved_MethodsNotRouted(t *testing.T) {
+// TestFencingReserved_AdminRouted: an administrative request with its
+// authority record reaches the addressed agent byte for byte.
+func TestFencingReserved_AdminRouted(t *testing.T) {
 	p := newPKI(t)
 	a := newAuthorityAgent(t, p, "host-a")
-	ha := providerv1.NewHostAuthorityClient(served(t, newProvider(t, p, Options{}, a)))
+	cc := served(t, newProvider(t, p, Options{}, a))
 	nonce := make([]byte, nonceLen)
 	grant := &providerv1.OperationGrant{Body: []byte("opaque"), Signature: []byte("sig"), SignerCertChain: [][]byte{[]byte("leaf")}}
-
-	_, err := ha.Admin(ctx(t), &providerv1.AdminRequest{TargetHostId: "host-a", AnswerNonce: nonce, Grant: grant})
-	assertReservedUnimplemented(t, err, "Admin")
-	assert.Empty(t, a.received(), "no reserved method reaches an agent")
-	for m := range reservedFencingMethods {
-		_, routed := authorityRoutes[m]
-		assert.False(t, routed, "%s is routed", m)
-	}
+	record := &providerv1.SignedBlob{Body: []byte{1}, Signature: []byte{2}, SignerCertificate: []byte{3}, BodyType: "provider.v1.EALRecord"}
+	raw := mustMarshal(t, &providerv1.AdminRequest{TargetHostId: "host-a", AnswerNonce: nonce, Grant: grant, AuthorityRecord: record})
+	_, err := invokeRaw(t, cc, providerv1.HostAuthority_Admin_FullMethodName, raw)
+	require.NoError(t, err)
+	got := a.received()
+	require.Len(t, got, 1)
+	assert.Equal(t, raw, got[0].raw, "forwarded byte for byte")
+	assert.Equal(t, providerv1.HostAuthority_Admin_FullMethodName, got[0].method)
 }
 
 func assertReservedUnimplemented(t *testing.T, err error, method string) {

@@ -91,4 +91,6 @@ func TestHostAuthority_NoSigner(t *testing.T) {
 	require.Error(t, err)
 	_, err = cli.LedgerMark(ctx, contracts.LedgerMarkOrder{HostID: "h"})
 	require.Error(t, err)
+	_, err = cli.Admin(ctx, contracts.AdminOrder{HostID: "h", Action: contracts.AdminActionQuarantine})
+	require.Error(t, err)
 }
