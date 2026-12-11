@@ -151,6 +151,25 @@ func TestVirtualMachineValidator_UpgradeSafety(t *testing.T) {
 	}
 }
 
+// TestVirtualMachineValidator_PowerStateOnlyUpdate: an update that changes
+// only spec.powerState on a VM whose stored spec.rebootRequestedAt is in the
+// future (beyond the skew) is admitted, with and without a disk-size limit.
+func TestVirtualMachineValidator_PowerStateOnlyUpdate(t *testing.T) {
+	ctx := context.Background()
+	future := ptrTime(rebootTestNow.Add(24 * time.Hour))
+	for name, v := range webhookTestValidators() {
+		t.Run(name, func(t *testing.T) {
+			old := vmWith(10, future)
+			old.Spec.PowerState = PowerStateOn
+			next := old.DeepCopy()
+			next.Spec.PowerState = PowerStateOff
+			if _, err := v.ValidateUpdate(ctx, old, next); err != nil {
+				t.Fatalf("powerState-only update refused: %v", err)
+			}
+		})
+	}
+}
+
 // TestVirtualMachineValidator_WrongType: a non-VirtualMachine object is an
 // error, not a panic.
 func TestVirtualMachineValidator_WrongType(t *testing.T) {
