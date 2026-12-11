@@ -48,6 +48,23 @@ Approved restore requests had no executor, so a held Provider stayed held for go
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-11 09:00] - Go 1.26.12 and golang.org/x/net v0.64.0 (GO-2026-7052)
+**Author:** @wrkode (William Rizzo)
+
+### Security
+- `go.mod`, `proto/go.mod`, `sdk/go.mod`, `test/proxmox-grpc-test/go.mod`: Go 1.26.11 → 1.26.12 and `golang.org/x/net` v0.62.0 → v0.64.0, which fix GO-2026-7052 (excessive CPU use when an HTTP/2 response forwards many trailers, in both the standard library's bundled HTTP/2 and `x/net/http2`, reported by govulncheck as reachable). `go mod tidy` also moves `golang.org/x/{crypto,sync,sys,term,text,tools}` to the versions `x/net` v0.64.0 requires. CI reads the Go version from `go.mod`.
+- `Makefile` (`BUILDER_IMAGE`), `build/Dockerfile.manager`, `cmd/provider-{libvirt,mock,proxmox,vsphere}/Dockerfile`, `hack/bench/spike1b/Dockerfile.fakeprovider`: builder images `golang:1.26.12` / `golang:1.26.12-bookworm`, in lockstep with `go.mod`.
+- `docs/go-modules.md`: the current `go` directive.
+
+### Why
+govulncheck (the blocking Supply Chain Vulnerability Scan) started failing every PR and `main` on GO-2026-7052; the fix needs both the new toolchain and the new `x/net`.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-11 20:00] - Fencing authority log incarnations, generation advances and issuer certification (development builds only)
 **Author:** @wrkode (William Rizzo)
 
