@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 19:00] - Agent storage resolves paths under the packaged unit's seccomp filter (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/storage/fsx/walk_linux.go`: The packaged unit sets `RestrictSUIDSGID=yes`. systemd implements that with a seccomp filter that cannot read the mode inside `openat2`'s argument struct, so it answers `ENOSYS` to every `openat2`, and because `fsx` resolved every path with `openat2` and had no fallback, the storage layer refused to start on every real host. When, and only when, `openat2` answers `ENOSYS`, `fsx` now resolves the path with an equivalent walk from the same directory descriptor: absolute paths, `..`, empty components and NUL bytes are refused before any system call; each intermediate component is opened with `openat` (`O_PATH`, `O_DIRECTORY`, `O_NOFOLLOW`) and checked with `statx` (a symbolic link is `ELOOP`, a mount id other than the start directory's is `EXDEV`); the final component is opened with the caller's flags plus `O_NOFOLLOW`, so `O_CREAT|O_EXCL` acts as with `openat2`. The errors and sentinels are the ones the `openat2` path returns, and every descriptor opened on the way is closed on every path. The answer is remembered per root; any other `openat2` error (`EPERM`, `EINVAL`, `E2BIG`, ...) is returned as it is and never selects the walk. The same walk resolves the strict root path (`RESOLVE_NO_SYMLINKS` from `/`). A kernel that reports no mount ids from `statx` cannot enforce the mount rule, so with `openat2` filtered the pool is refused with `ErrNoOpenat2` instead of walked without it. The unit keeps `RestrictSUIDSGID=yes`; no hardening is relaxed.
+- `internal/agent/storage/fsx/root_linux.go`: A relative path with an empty component (`a//b`, `a/`) is now refused with `ErrEscape` on both resolvers, so the two cannot differ on it.
+- `internal/agent/storage/fsx/*_test.go`: The whole package's tests run twice, once with `openat2` and once with the walk. New tests cover the two resolvers giving identical results and errors, a symbolic link at every depth, a directory swapped for a symbolic link while the walk runs, `..` and absolute paths, mount crossings (with an injected mount id), descriptor leaks, `O_CREAT|O_EXCL`, and `ENOSYS` as the only trigger.
+- `internal/agent/internal/guard/guard.go`: Sixteen mutation guards for the lexical refusals and the walk's refusals, each killed by the mutation run.
+- `docs/per-host-agent-development.md`: Describes the path resolution and the walk.
+
+### Why
+The packaged agent unit could not start its storage layer: its own hardening made every `openat2` answer `ENOSYS`, and the storage primitives refused to run without it. Keeping the hardening and giving the primitives an equivalent resolver for exactly that case fixes the unit without weakening it.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 18:30] - The scope helper reads an anchor it may not signal as alive (development builds only)
 **Author:** @wrkode (William Rizzo)
 

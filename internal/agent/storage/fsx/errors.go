@@ -27,11 +27,12 @@ import (
 // errors.Is.
 var (
 	// ErrUnsupported means the platform or the kernel lacks something the
-	// package requires. There is never a fallback.
+	// package requires.
 	ErrUnsupported = errors.New("fsx: unsupported")
-	// ErrNoOpenat2 means the openat2 system call is unavailable (ENOSYS,
-	// typically a seccomp filter). Path resolution is refused; there is no
-	// fallback walk. It wraps ErrUnsupported.
+	// ErrNoOpenat2 means paths cannot be resolved at all: openat2 is
+	// unavailable (ENOSYS, typically a seccomp filter) and the equivalent
+	// component walk cannot run either, because statx does not report mount
+	// ids (or is filtered too). It wraps ErrUnsupported.
 	ErrNoOpenat2 = fmt.Errorf("%w: openat2 is not available", ErrUnsupported)
 	// ErrEscape means a relative path was refused: absolute, containing a
 	// dot-dot component, or (from the kernel) a symlink, magic link, mount
