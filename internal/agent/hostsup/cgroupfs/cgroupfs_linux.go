@@ -56,7 +56,9 @@ const (
 	// DefaultPollEvery is the longest a wait goes without re-reading
 	// cgroup.events, even when no change notification arrives.
 	DefaultPollEvery = 100 * time.Millisecond
-	// dirMode is the mode of a created cgroup directory.
+	// dirMode is the mode of a created cgroup directory, whatever the
+	// creator's umask: the agent, which is not root, reads the
+	// cgroup.events of the VM scope's leaves itself (the real fence).
 	dirMode = 0o755
 )
 
@@ -186,6 +188,11 @@ func (d *fdDir) Mkdir(name string) error {
 	}
 	if err := unix.Mkdirat(d.fd, name, dirMode); err != nil {
 		return fmt.Errorf("create cgroup %s/%s: %w", d.path, name, err)
+	}
+	// The helpers run with UMask=0077, which would leave the directory
+	// 0700 and its cgroup.events unreadable to the agent.
+	if err := unix.Fchmodat(d.fd, name, dirMode, 0); err != nil {
+		return fmt.Errorf("set the mode of cgroup %s/%s: %w", d.path, name, err)
 	}
 	return nil
 }

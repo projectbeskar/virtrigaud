@@ -121,6 +121,30 @@ func TestWriteAllowList(t *testing.T) {
 	}
 }
 
+// TestMkdirModeIgnoresUmask: a created cgroup directory is 0755 even under
+// the helpers' UMask=0077, so the agent can read its cgroup.events.
+func TestMkdirModeIgnoresUmask(t *testing.T) {
+	root := t.TempDir()
+	d, err := Open(root, Options{Statfs: fakeCgroup2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	old := unix.Umask(0o077)
+	err = d.Mkdir("leaf")
+	unix.Umask(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(root, "leaf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o755 {
+		t.Errorf("a created cgroup is %v, want 0755", fi.Mode().Perm())
+	}
+}
+
 // TestDirOperations: mkdir, children, inode, rmdir, procs.
 func TestDirOperations(t *testing.T) {
 	root := t.TempDir()
