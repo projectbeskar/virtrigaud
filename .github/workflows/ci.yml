@@ -60,6 +60,13 @@ jobs:
       - name: Run go vet (proto module)
         run: cd proto && go vet ./...
 
+      # The wire-shape pins in proto/rpc/ (field numbers, enum values) are
+      # tests of a separate module, which `make test` and the root
+      # `go test ./...` never reach; without this step they went stale
+      # unnoticed as authority.proto grew.
+      - name: Run tests (proto module)
+        run: cd proto && go test ./...
+
       - name: Run tests
         run: |
           # Use the Makefile target which properly sets up ENVTEST environment
