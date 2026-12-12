@@ -798,15 +798,22 @@ enrolment; `request_uid`, `spec_digest` and `approvals` name the approved reques
 requester first, at least two distinct identity digests); the payload carries the
 host's RESET challenge nonce (16 bytes), the precondition floor (the host's floor as it
 reported it with that challenge), the reset floor (below it), the generation floor
-(g - 1), the custody time sources and the SHA-256 digest of g's issuer certificate (the
+(g - 1), the custody time sources (their names, and the SHA-256 digest of each one's
+public key, in the same order) and the SHA-256 digest of g's issuer certificate (the
 record's signer). The record's digest is the SHA-256 digest of its `SignedBlob` body.
 
 **The manager's steps for one host** (step 6 above), in one run, so that the challenge
 is as fresh as it can be when the grant arrives (a challenge is valid for 300 seconds):
 
 1. the host is asked for a challenge of purpose `RESET` with its fencing state; its
-   signed answer gives the challenge nonce, the clock floor, the activated epoch and the
-   host's wall clock;
+   signed answer, verified like every host answer (signature, host, enrolment, answer
+   nonce), gives the challenge nonce, the clock floor, the activated epoch, the host's
+   wall clock and the digest of the last ceremony record the host applied. When the
+   request already has a reset record in the batch and that digest is one of them, for
+   that host enrolment, the host applied it and only its answer was lost: the request is
+   reset, nothing more is sent, and the close names it. No grant is minted again for
+   it: the custody's policy measures the record's precondition floor, which the host no
+   longer has, and would refuse it for good;
 2. the authenticated time is read from every time source;
 3. the host's floor must lie at least 10 minutes (twice the host's corroboration bound)
    ahead of the authenticated time; the reset record is appended with the challenge
@@ -833,7 +840,8 @@ epoch since (`STALE_EPOCH`) is recorded again with a new challenge, at most 4 re
 request. A refusal the host would repeat (`grant_invalid`, `PRECONDITION_FAILED`,
 `REQUEST_CONSUMED`, `REQUEST_JOURNAL_FULL`, `JUMP_TOO_LARGE`, a quarantined store, or the
 custody's policy) leaves the request out, and so does a host that gives no verified
-answer in 5 runs in a row.
+answer in 5 runs in a row. A host that reports another applied ceremony digest than its
+request's records is not taken as reset.
 
 **The host's checks.** The agent serves the reset only for an enrolment in fencing mode,
 and applies a RESET grant only when all of these hold (nothing changes otherwise):
@@ -850,7 +858,7 @@ and applies a RESET grant only when all of these hold (nothing changes otherwise
   `clock_floor_reset` record of the host's installation, Provider and enrolment at g and
   sequence `eal_seq`, naming the grant's request, spec digest, challenge nonce and both
   floors, at least two distinct approvers, a generation floor of g - 1, distinct custody
-  time sources and its signer's certificate digest;
+  time sources with one distinct key digest each, and its signer's certificate digest;
 - an ordinary grant whose chain carries a pinned reset issuer's key is refused: a reset
   issuer signs RESET grants only;
 - the host's effective floor lies more than 5 minutes ahead of its wall clock (else
@@ -863,14 +871,17 @@ and applies a RESET grant only when all of these hold (nothing changes otherwise
   generation and g at most 16 above it (which also puts the record after every log
   position the host accepted); the request was not executed under the enrolment
   (`REQUEST_CONSUMED`); and the custody time sources leave at least one other current
-  time pin (else probation could never end).
+  time pin (else probation could never end): a pin whose name is not a custody source
+  and whose key's digest is not one of the record's key digests. The same key pinned
+  under another name is the same source.
 
 The reset is committed in one transaction with the reset clock floor (the uptime earned
 since the last tick is credited to the catch-up budget first; the alarms stay): the
 minimum generation becomes g, the request joins the consumed request journal, the
 record's digest is the applied ceremony, a reset entry (generation, sequence, request,
 digest, floor before and after, wall clock) is journalled, and the host enters **clock
-probation**, naming the custody time sources. A record the enrolment applied before is
+probation**, naming the custody time sources and their key digests. A record the
+enrolment applied before is
 answered `ALREADY_APPLIED` without any other check.
 
 **Clock probation.** While in probation the host refuses every grant but an attestation,
@@ -880,7 +891,8 @@ state reports `clock_probation`. Probation ends only inside a time synchronisati
 carries a **time proof** (`TimeSyncRequest.time_proofs`, at most 4): an Ed25519 signature
 by a time source over the time challenge's nonce, a midpoint and a radius, from a source
 the host pins by name and key (its **time pins**), within its cryptoperiod, that is not
-one of the custody time sources, whose midpoint agrees with the host's wall clock and
+one of the custody time sources by name, nor pinned with a key whose digest the probation
+names (a custody source under another name), whose midpoint agrees with the host's wall clock and
 with its floor after the catch-up within 5 minutes plus its radius. A grant alone never
 ends it. The manager's time synchronisation of a host whose fencing state reports
 probation attaches a proof from every configured time proof source.
@@ -900,7 +912,10 @@ sources), `--dev-fencing-time-proof-source name=key-file` (repeatable; never a r
 source) and `--dev-fencing-reset-single-time-source` (accepts one reset time source, for
 development and test installs only: that source alone then sets every reset floor).
 Without a reset issuer file no reset executor runs and approved resets stay `Approved`
-until they expire.
+until they expire. The manager refuses to start when one key is configured under two
+names, among the reset time sources or between a reset time source and a proof source
+(one key file named twice, or two files holding the same key): one source under two
+names is not two independent sources.
 
 **Stand-ins and limits.**
 
@@ -1074,8 +1089,14 @@ Against envtest's API server (`internal/fencing`):
   consumed request whose batch never opened by its `notAfter`, and the refusals before
   consumption (a host of another Provider or none, nothing to reset, a floor below the
   observed one, time sources that disagree or are imprecise, an unreachable host, a held
-  Provider, a restore in progress, an unauthorised requester, an expired request); the
-  custody sidecar signs a batch's reset records and close at a prepared generation and
+  Provider, a restore in progress, an unauthorised requester, an expired request); a
+  host that applied its reset but whose answer was lost, retried once the custody's
+  policy would refuse the grant, ends reset and named in the close, while one that
+  reports another applied ceremony digest does not; reset records carry one key digest
+  per custody source, and the manager refuses one time source key under two names; the
+  agent refuses a reset whose only pin independent by name has a custody source's key,
+  and a proof from such a pin does not end probation (`internal/agent/opstore`,
+  `internal/agent/server`, `internal/operation`); the custody sidecar signs a batch's reset records and close at a prepared generation and
   nothing else, and the custody signer neither moves to nor signs at a generation the
   grant gate refuses (`internal/operation/custody`);
 - mutation guards (`internal/fencing/mutation_guard.go`,

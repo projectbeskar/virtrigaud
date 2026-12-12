@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-17 11:00] - Clock-floor reset fixes: a reset whose answer was lost ends applied, and probation independence is judged by key (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/fencing/clockreset_batch.go`, `internal/fencing/clockreset_executor.go`, `internal/controller/host_clock_reset.go`: A host that applied its reset but whose answer was lost no longer ends `Failed`. Before minting the RESET grant again, the executor compares the applied ceremony digest in the host's verified RESET challenge answer with the request's reset records in the batch, for that host enrolment; a match is applied, no grant is minted again, and the batch close names the request. Before, the retry met the reset custody's policy, which measures the record's original precondition floor, and was refused for good, so the close left out a host whose floor had been reset. Another digest is not taken as applied.
+- `internal/agent/opstore/clockreset.go`, `internal/agent/opstore/fencing.go`, `internal/operation/grantverify/reset.go`, `internal/agent/server/clockreset.go`: Clock probation independence is judged by key as well as by name. A RESET grant's record must carry one distinct key digest per custody source; the host refuses a reset whose only pin independent by name has a custody source's key, keeps the key digests in its probation, and a time proof from a pin with one of those keys, under any name, does not end probation.
+- `internal/fencing/resetflags.go`, `internal/fencing/clockreset_executor.go`, `internal/fencing/timesource.go`: The manager refuses one time source key under two names: one key file named twice (`ResetFlags.Check`), the same public key in two files across the reset and proof sources (`ResetFlags.LoadTimeSources`), and reset time sources with the same key (the executor's check). `ResetTimeSource` gains `KeyDigest`.
+
+### Added
+- `proto/provider/v1/authority.proto`, `proto/rpc/provider/v1/authority.pb.go`, `internal/agent/journal/journalpb/journal.proto`, `internal/agent/journal/journalpb/journal.pb.go`, `internal/fencing/logrecord_batch.go`, `internal/fencing/batch.go`: Additive `ClockFloorReset.custody_source_key_digests` (the SHA-256 digests of the custody sources' public keys, in the order of `custody_source`), written in every reset record the manager appends, and the internal journal's `ClockProbation.source_key_digests`. A reset record read from an older log without them still decodes; a host refuses its grant.
+- Mutation guards `fencing-reset-applied-digest`, `fencing-reset-source-keys`, `fencing-reset-record-keys`, `fencing-reset-flags-keys`, `verify-reset-record-key-digests`, `reset-independent-time-pin-key` and `probation-ends-on-proof-key`, each killed by a test.
+
+### Changed
+- `docs/fencing-recovery-requests.md`: The lost-answer path, the key digests in the reset record, independence by key at the host and the manager's refusal of one key under two names.
+
+### Why
+A reset the host applied could be recorded as failed, an audit contradiction, and the host's independence rule could be passed by pinning a custody source's key under another name.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-16 12:00] - The clock-floor reset at the hosts: reset pins, applying the RESET grant, clock probation and time proofs (development builds only)
 **Author:** @wrkode (William Rizzo)
 
