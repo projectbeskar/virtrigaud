@@ -86,6 +86,7 @@ type fakeVMM struct {
 	infoStatus   int  // vm.info answers this status
 	infoHuge     bool // vm.info answers an oversized body
 	failCreate   bool // vm.create answers 500
+	failSpawn    bool // the spawn fails with no process started (the helper died during it)
 	noLock       bool // vm.boot takes no disk lock
 	lastSpawn    ch.VMSpawn
 	lastSocket   string
@@ -111,6 +112,9 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.attempts++
+	if f.failSpawn {
+		return ch.Process{}, errors.New("fake: the helper connection closed during SPAWN")
+	}
 	if _, ok := f.leaves[s.VMUID]; !ok {
 		return ch.Process{}, errors.New("fake: no leaf")
 	}
@@ -228,6 +232,14 @@ func (f *fakeVMM) Remove(_ context.Context, vm string) error {
 	delete(f.leaves, vm)
 	f.removes++
 	return nil
+}
+
+// hasLeaf reports whether vm's leaf exists.
+func (f *fakeVMM) hasLeaf(vm string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.leaves[vm]
+	return ok
 }
 
 func (f *fakeVMM) removeCount() int {
@@ -447,6 +459,9 @@ type fakeStorage struct {
 	released int
 	aborted  int
 	live     []*fakeHandle
+	// notPerformed makes a prepare with a request fail definitely, nothing
+	// of the binding made (a pool not ready, no space, an image failure).
+	notPerformed bool
 }
 
 // crash drops every open handle, as the death of the agent's process does
@@ -489,6 +504,9 @@ func (s *fakeStorage) PrepareBinding(_ context.Context, ref binding.StepRef, spe
 			return nil
 		}
 		return errors.New("fake storage: no request")
+	}
+	if s.notPerformed {
+		return fmt.Errorf("fake storage: no space: %w", executor.ErrNotPerformed)
 	}
 	if err := os.MkdirAll(s.vmDir(spec.VMUID), 0o700); err != nil {
 		return err

@@ -600,19 +600,39 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 	}
 	var spec *binding.BindingSpec
 	var serr error
+	claimed := false
+	b := hex.EncodeToString(op.BindingID)
 	if op.Payload != nil {
 		if _, _, err := e.shape(op); err != nil {
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 		}
-		uid, err := e.rec.claim(op.VMUID, hex.EncodeToString(op.BindingID))
+		_, _, had, err := e.rec.claimOf(op.VMUID)
 		if err != nil {
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 		}
+		uid, err := e.rec.claim(op.VMUID, b)
+		if err != nil {
+			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+		}
+		claimed = !had
 		spec, serr = fakestorage.BindingSpec(op, e.o.Pool, uid)
 	}
 	err = s.PrepareBinding(ctx, ref, spec)
 	if serr != nil && binding.ReasonOf(err) == binding.ReasonNoRequest {
-		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, serr)
+		err = fmt.Errorf("%w: %w", executor.ErrNotPerformed, serr)
+	}
+	if errors.Is(err, executor.ErrNotPerformed) && (claimed || guard.Off(guard.CHPrepareReleasesOwnClaim)) {
+		// Nothing of the binding remains, and the uid was claimed by this
+		// run: release it, or the clean failure that follows (which
+		// forgets the placement, and after which the manager sends no
+		// Delete) would leave it claimed for ever. A claim that was
+		// already there is never released here: it may be a launched
+		// placement's.
+		if rerr := e.rec.release(op.VMUID, b); rerr != nil {
+			// The claim is left: report the step in doubt (no longer
+			// definitely not performed) rather than hide the claim.
+			return fmt.Errorf("cloudhypervisor: release the uid claim of a binding not prepared (%v): %w", err, rerr)
+		}
 	}
 	return err
 }

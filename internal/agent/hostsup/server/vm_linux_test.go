@@ -1454,6 +1454,70 @@ func TestProcGone(t *testing.T) {
 	}
 }
 
+// raceProcRead makes every walk's read of the process racer fail with
+// err, as a read of a process that exits between the open and the read of
+// its stat file does; the other processes read as they are.
+func raceProcRead(t *testing.T, racer int, err error) {
+	t.Helper()
+	prev := readProcess
+	t.Cleanup(func() { readProcess = prev })
+	readProcess = func(proc string, pid int) (procInfo, error) {
+		if pid == racer {
+			return procInfo{pid: pid}, err
+		}
+		return prev(proc, pid)
+	}
+}
+
+// TestProcWalksSkipExitRace: a process that exits while a walk of /proc
+// reads it (the read answers ESRCH, or ENOENT once its directory is gone)
+// is skipped by every walk, which still sees the other processes: the uids
+// VM processes run as (a VM leaf claim), the host scan, and the slot uids
+// in use. Any other read error still fails each walk.
+func TestProcWalksSkipExitRace(t *testing.T) {
+	const live, racer = 64000, 64001
+	esrch := &fs.PathError{Op: "read", Path: "/proc/64001/stat", Err: syscall.ESRCH}
+	enoent := &fs.PathError{Op: "open", Path: "/proc/64001/status", Err: syscall.ENOENT}
+	eacces := &fs.PathError{Op: "read", Path: "/proc/64001/stat", Err: syscall.EACCES}
+	for _, tc := range []struct {
+		name string
+		err  error
+		ok   bool
+	}{{"esrch", esrch, true}, {"enoent", enoent, true}, {"eacces", eacces, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newVMHarness(t, nil, nil)
+			uid := h.vmUID("vm-a")
+			outside := &procState{uid: fmt.Sprint(uid), gid: "1", caps: map[string]string{}, cgroup: "/user.slice/user-1000.slice",
+				startTime: 9, limits: map[string][2]string{}}
+			h.l.writeProc(live, outside)
+			h.l.writeProc(racer, outside)
+			raceProcRead(t, racer, tc.err)
+
+			inUse, err := h.b.vmUIDsRunning("vm-b")
+			if tc.ok != (err == nil) || (tc.ok && !inUse[uid]) {
+				t.Errorf("VM uids running: %v %v", inUse, err)
+			}
+			res := scanProc(h.l.proc, h.cfg, time.Now().Add(time.Minute), time.Now)
+			seen := slices.ContainsFunc(res.GetEntries(), func(e *pb.ScanEntry) bool { return e.GetPid() == live })
+			if tc.ok == res.GetUnknown() || (tc.ok && !seen) {
+				t.Errorf("scan: unknown %v, live process seen %v", res.GetUnknown(), seen)
+			}
+
+			name := testOp
+			if o := h.b.createLeaf(h.gen, helperReq(name, nil)); o.status != pb.Status_OK {
+				t.Fatal(o.err)
+			}
+			slot := &procState{uid: "3000005", gid: "3000005", caps: map[string]string{}, limits: map[string][2]string{}}
+			h.l.writeProc(live, slot)
+			h.k.writeProcs(filepath.Join(h.k.scopePath(), layout.HelpersDir, name), []int{live, racer})
+			slots, err := h.b.slotsInUse()
+			if tc.ok != (err == nil) || (tc.ok && !slots[3000005]) {
+				t.Errorf("slots in use: %v %v", slots, err)
+			}
+		})
+	}
+}
+
 // TestVMSpawnKeepsStdioNonblock: non-blocking serial and log write ends
 // (what the agent hands over) are accepted, and are still non-blocking once
 // the VMM is started: the helper's start never puts them in blocking mode

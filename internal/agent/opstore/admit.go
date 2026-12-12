@@ -563,7 +563,13 @@ func decideIdentity(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd
 		return Decision{}, false, err
 	}
 	if hasVM && len(vm.GetBusyOpId()) > 0 && !guard.Off(guard.VMBusy) {
-		return refused(RefusalVMBusy), false, nil
+		released, err := busyReleased(tx, vm)
+		if err != nil {
+			return Decision{}, false, err
+		}
+		if !released {
+			return refused(RefusalVMBusy), false, nil
+		}
 	}
 
 	if !guard.Off(guard.Binding) {
@@ -596,6 +602,25 @@ func decideIdentity(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd
 		return refused(RefusalOpIDConflict), false, nil
 	}
 	return Decision{}, true, nil
+}
+
+// busyReleased reports whether vm's busy mark holds nothing: the operation
+// it names is over, and its tombstone is a dirty failure that does not hold
+// its VM (releasedDirty). The terminal write of such a failure clears the
+// mark itself; an agent from before that rule kept it, and this lets the
+// VM's Delete be admitted after an upgrade. Any other mark holds: an
+// operation without a tombstone is not over, and a terminal operation that
+// still marks its VM busy is an inconsistency never taken for a release.
+func busyReleased(tx *journal.Tx, vm *pb.VMRecord) (bool, error) {
+	t := &pb.Tombstone{}
+	ok, err := get(tx, bucketTombstones, opKey(vm.GetBusyEnrolmentId(), vm.GetBusyOpId()), t)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return guard.Off(guard.BusyReleaseNeedsTombstone), nil
+	}
+	return releasedDirty(t.GetState(), t.GetReason()), nil
 }
 
 // IsRefusal reports whether d is a refusal with reason r.

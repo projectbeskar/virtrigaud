@@ -612,7 +612,8 @@ func (s *Store) markDone(ctx context.Context, rec *pb.OpRecord, i int, evidence 
 	return s.saveOp(ctx, rec, nil)
 }
 
-// fail ends the operation as a definite failure: dirty when irrev is set.
+// fail ends the operation as a definite failure: dirty when irrev is set. A
+// dirty failure holds its VM unless reason is ReasonNotPerformed (holdsVM).
 func (s *Store) fail(ctx context.Context, rec *pb.OpRecord, reason string) error {
 	state := StateFailedClean
 	if rec.GetIrrev() {
@@ -670,7 +671,7 @@ func terminalWrites(tx *journal.Tx, rec *pb.OpRecord, buf *auditBuf) error {
 	}
 	kind := providerv1.OperationKind(id.GetKind())
 	if hasVM && sameBytes(vm.GetBusyOpId(), id.GetOpId()) && sameBytes(vm.GetBusyEnrolmentId(), id.GetEnrolmentId()) {
-		if !holdsVM(rec.GetState()) {
+		if !holdsVM(rec.GetState(), rec.GetReason()) {
 			vm.BusyOpId, vm.BusyEnrolmentId = nil, nil
 		}
 		switch {

@@ -55,7 +55,10 @@ limitations under the License.
 //     UNKNOWN_TO_AGENT. Answers across stores are safe only with a manager
 //     that tracks the host's store_id.
 //   - At most one operation holds a VM at a time (VM_BUSY); an operation
-//     whose outcome is unknown, and a dirty failure, keep holding it.
+//     whose outcome is unknown, and a dirty failure, keep holding it, except
+//     a dirty failure on a step definitely not performed (not_performed):
+//     nothing of it is in doubt, so the VM is no longer held and its
+//     Delete (or any other operation) is admitted.
 //   - A non-Create operation needs the VM's record with the same binding;
 //     a Create is refused for another binding or for a placement whose Delete
 //     completed. Attempts per VM and kind only increase. A first delivery

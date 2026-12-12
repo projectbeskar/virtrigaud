@@ -215,7 +215,7 @@ func walkProc(proc string, cfg *config.Config, deadline time.Time, now func() ti
 			res.Unknown = true
 			return w
 		}
-		p, err := readProc(proc, pid)
+		p, err := readProcess(proc, pid)
 		if procGone(err) {
 			continue // the process exited
 		}
@@ -366,10 +366,19 @@ func reportable(p procInfo, cfg *config.Config) bool {
 
 // procGone reports whether a read of a process's /proc files failed because
 // the process exited during the read: its directory is gone (ENOENT), or a
-// file of a process being reaped answers ESRCH.
+// file of a process being reaped answers ESRCH. Every walk of /proc
+// (walkProc, vmUIDsRunning, slotsInUse) skips such a process: it holds
+// nothing any more.
 func procGone(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return errors.Is(err, syscall.ESRCH) && !guard.Off(guard.VMMProcExitRaceSkipped)
 }
+
+// readProcess reads one process for the walks of /proc. It is readProc; a
+// test replaces it to make a read race the process's exit.
+var readProcess = readProc
 
 // inLeaf reports whether a cgroup path is a leaf (or below one) of the
 // scope directory parent.

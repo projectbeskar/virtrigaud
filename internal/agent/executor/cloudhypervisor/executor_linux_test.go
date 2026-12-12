@@ -22,8 +22,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -494,6 +496,99 @@ func TestCreateRefusedIsDiscarded(t *testing.T) {
 	assert.Equal(t, 1, aborted)
 }
 
+// nothingLeft checks that no host resource of vm is left: no VMM, no leaf,
+// no binding, no runtime directory, no VM record and no uid claim.
+func (x *hx) nothingLeft(vm string) {
+	t := x.t
+	t.Helper()
+	assert.Nil(t, x.vmm.proc(vm), "no VMM is left")
+	assert.False(t, x.vmm.hasLeaf(vm), "no VM leaf is left")
+	assert.False(t, x.stor.has(vm), "no binding is left")
+	assert.NoDirExists(t, filepath.Join(x.opts.RuntimeDir, vm))
+	assert.NoFileExists(t, filepath.Join(x.opts.StateDir, "vms", vm+".json"))
+	entries, err := os.ReadDir(filepath.Join(x.opts.StateDir, "uids"))
+	require.NoError(t, err)
+	assert.Empty(t, entries, "no uid claim is left")
+	assert.Equal(t, executor.VMState{}, x.describe(vm))
+}
+
+// A Create whose launch was not performed (the VMM's helper died during the
+// spawn, or the VMM refused vm.create: the leaf is killed and seen empty)
+// fails dirty but does not hold the VM: the prepared binding, the uid
+// claim, the leaf and the runtime directory are there, and the VM's Delete
+// is admitted and removes every one of them.
+func TestLaunchNotPerformedThenDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		knob func(f *fakeVMM)
+	}{
+		{"helper died during the spawn", func(f *fakeVMM) { f.failSpawn = true }},
+		{"vm.create refused", func(f *fakeVMM) { f.failCreate = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newHx(t)
+			x.vmm.knobs(tc.knob)
+			vm, b := "vm-a", rid()
+			v := x.run(vm, b, kCreate, payload(t, smallClass))
+			require.Equal(t, opstore.StateFailedDirty, v.State)
+			require.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+			assert.Nil(t, x.vmm.proc(vm))
+			assert.True(t, x.vmm.hasLeaf(vm), "the empty leaf is there")
+			assert.True(t, x.stor.has(vm), "the binding is there")
+			_, open, _, aborted := x.stor.handles()
+			assert.Zero(t, open)
+			assert.Equal(t, 1, aborted)
+
+			x.vmm.knobs(func(f *fakeVMM) { f.failSpawn, f.failCreate = false, false })
+			v = x.run(vm, b, kDelete, nil)
+			require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+			x.nothingLeft(vm)
+		})
+	}
+}
+
+// A prepare-storage step that is definitely not performed releases the uid
+// claim it made: the clean failure forgets the placement, and after it the
+// manager releases the VirtualMachine without a Delete, so nothing may be
+// left on the host. A later attempt claims again and runs.
+func TestPrepareNotPerformedReleasesItsClaim(t *testing.T) {
+	x := newHx(t)
+	x.stor.mu.Lock()
+	x.stor.notPerformed = true
+	x.stor.mu.Unlock()
+	vm, b := "vm-a", rid()
+	v := x.run(vm, b, kCreate, payload(t, smallClass))
+	require.Equal(t, opstore.StateFailedClean, v.State)
+	require.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+	x.nothingLeft(vm)
+
+	x.stor.mu.Lock()
+	x.stor.notPerformed = false
+	x.stor.mu.Unlock()
+	v = x.run(vm, b, kCreate, payload(t, smallClass))
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	v = x.run(vm, b, kDelete, nil)
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	x.nothingLeft(vm)
+}
+
+// A uid claim that was already there when prepare-storage ran is never
+// released by its failure: it may be a launched placement's.
+func TestPrepareNotPerformedKeepsAnEarlierClaim(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-a", rid()
+	claim := filepath.Join(x.opts.StateDir, "uids", fmt.Sprint(x.opts.UIDBase+7))
+	body, err := json.Marshal(map[string]string{"vm": vm, "binding": hex.EncodeToString(b)})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(claim, body, 0o600))
+	x.stor.mu.Lock()
+	x.stor.notPerformed = true
+	x.stor.mu.Unlock()
+	v := x.run(vm, b, kCreate, payload(t, smallClass))
+	require.Equal(t, opstore.StateFailedClean, v.State)
+	assert.FileExists(t, claim, "the earlier claim is kept")
+}
+
 // A guest that ignores the power button: the Delete's stop step waits its
 // bound and the kill stops the VMM; the Delete completes. A graceful
 // shutdown of such a guest fails and never forces it.
@@ -682,6 +777,12 @@ func TestDiscardKeepsHandleUntilKillConfirmed(t *testing.T) {
 	_, open, _, aborted := x.stor.handles()
 	assert.Equal(t, 1, open, "the binding stays locked")
 	assert.Zero(t, aborted)
+	// A launch whose effect is not confirmed gone keeps holding the VM.
+	d, err := x.s.Admit(context.Background(), opstore.Request{ProviderUID: "p", EnrolmentID: x.enrol, OpID: rid(), VMUID: vm,
+		BindingID: b, Kind: kDelete, Attempt: 1, IntentDigest: make([]byte, 32), MintEpoch: opstore.Epoch{Counter: 2, Holder: rid()},
+		Actor: "test"})
+	require.NoError(t, err)
+	assert.True(t, d.IsRefusal(opstore.RefusalVMBusy), "decision %+v", d)
 
 	x.vmm.knobs(func(f *fakeVMM) { f.killNoop = false })
 	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kDelete}

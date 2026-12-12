@@ -495,7 +495,14 @@ func (m *model) accept(r opstore.Request) {
 
 func terminal(s opstore.OpState) bool { return opstore.Terminal(s) }
 
-func holds(s opstore.OpState) bool { return !terminal(s) || s == opstore.StateFailedDirty }
+// holds: every non-terminal state, and a dirty failure unless its step was
+// definitely not performed.
+func holds(s opstore.OpState, reason string) bool {
+	if s == opstore.StateFailedDirty {
+		return reason != opstore.ReasonNotPerformed
+	}
+	return !terminal(s)
+}
 
 // finish is the terminal transaction's writes.
 func (m *model) finish(op *mOp, state opstore.OpState, reason string) {
@@ -505,7 +512,7 @@ func (m *model) finish(op *mOp, state opstore.OpState, reason string) {
 	if vm == nil || vm.busy != k {
 		return
 	}
-	if !holds(state) {
+	if !holds(state, reason) {
 		vm.busy = ""
 	}
 	switch {
@@ -677,7 +684,7 @@ func (m *model) recoverAll() {
 func (m *model) compact() {
 	any := false
 	for _, op := range m.ops {
-		if op.recorded && !op.gone && !op.compact && terminal(op.state) && !holds(op.state) {
+		if op.recorded && !op.gone && !op.compact && terminal(op.state) && !holds(op.state, op.reason) {
 			any = true
 		}
 	}
@@ -686,7 +693,7 @@ func (m *model) compact() {
 	if any {
 		m.commit(func() {
 			for _, op := range m.ops {
-				if op.recorded && !op.gone && terminal(op.state) && !holds(op.state) {
+				if op.recorded && !op.gone && terminal(op.state) && !holds(op.state, op.reason) {
 					op.compact = true
 				}
 			}
@@ -826,7 +833,7 @@ func (m *model) check() {
 				m.fail("op %x %v: store %v{%s} irrev=%v tomb=%v, model %v{%s} irrev=%v tomb=%v", op.r.OpID, op.r.Kind,
 					v.State, v.Reason, v.Irrev, v.Tombstoned, op.state, op.reason, op.irrev, op.compact)
 			}
-			if holds(v.State) {
+			if holds(v.State, v.Reason) {
 				holders[op.r.VMUID]++
 			}
 		}

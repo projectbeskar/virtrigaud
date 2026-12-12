@@ -1744,6 +1744,14 @@ const (
 	CHOutputNonblocking Name = "ch-output-nonblocking"
 	// CHDrainEAGAINRetried: a read of an output pipe that answers EAGAIN is retried after a wait, never taken for the pipe's end.
 	CHDrainEAGAINRetried Name = "ch-drain-eagain-retried"
+	// VMMProcExitRaceSkipped: a walk of /proc skips a process whose file read answers ESRCH (it exited during the read), never failing the walk on it.
+	VMMProcExitRaceSkipped Name = "vmm-proc-exit-race-skipped"
+	// DirtyHeldUnlessNotPerformed: a dirty failure keeps holding its VM unless its failing step was definitely not performed (reason not_performed).
+	DirtyHeldUnlessNotPerformed Name = "dirty-held-unless-not-performed"
+	// BusyReleaseNeedsTombstone: a VM's busy mark is taken for released only from the tombstone of the operation it names, never without one.
+	BusyReleaseNeedsTombstone Name = "busy-release-needs-tombstone"
+	// CHPrepareReleasesOwnClaim: a prepare-storage step that was not performed releases only the uid claim it made itself, never one that was already there.
+	CHPrepareReleasesOwnClaim Name = "ch-prepare-releases-own-claim"
 )
 
 // All lists every guard, in a fixed order.
@@ -1943,7 +1951,8 @@ func All() []Name {
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
-		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked, CHOutputNonblocking, CHDrainEAGAINRetried,
+		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked, CHOutputNonblocking, CHDrainEAGAINRetried, VMMProcExitRaceSkipped,
+		DirtyHeldUnlessNotPerformed, BusyReleaseNeedsTombstone, CHPrepareReleasesOwnClaim,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,
