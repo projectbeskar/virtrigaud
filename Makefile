@@ -1,8 +1,8 @@
 # Image URL to use all building/pushing image targets
 CONTROLLER_IMG ?= controller:latest
-PROVIDER_LIBVIRT_IMG ?= ghcr.io/projectbeskar/virtrigaud/provider-libvirt:latest
-PROVIDER_VSPHERE_IMG ?= ghcr.io/projectbeskar/virtrigaud/provider-vsphere:latest
-PROVIDER_PROXMOX_IMG ?= ghcr.io/projectbeskar/virtrigaud/provider-proxmox:latest
+PROVIDER_LIBVIRT_IMG ?= ghcr.io/NEWORG/virtrigaud/provider-libvirt:latest
+PROVIDER_VSPHERE_IMG ?= ghcr.io/NEWORG/virtrigaud/provider-vsphere:latest
+PROVIDER_PROXMOX_IMG ?= ghcr.io/NEWORG/virtrigaud/provider-proxmox:latest
 TAG ?= latest
 
 # Platform configuration for multi-arch builds

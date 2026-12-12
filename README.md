@@ -295,7 +295,7 @@ Go 1.26+ is required for source builds.
      credentialSecretRef:
        name: libvirt-creds
      runtime:
-       image: "ghcr.io/projectbeskar/virtrigaud/provider-libvirt:v0.4.2"
+       image: "ghcr.io/NEWORG/virtrigaud/provider-libvirt:v0.4.2"
        service:
          port: 9443
    ```
@@ -313,7 +313,7 @@ Go 1.26+ is required for source builds.
      credentialSecretRef:
        name: vsphere-creds
      runtime:
-       image: "ghcr.io/projectbeskar/virtrigaud/provider-vsphere:v0.4.2"
+       image: "ghcr.io/NEWORG/virtrigaud/provider-vsphere:v0.4.2"
        service:
          port: 9443
    ```

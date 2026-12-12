@@ -1,0 +1,17 @@
+VirtRigaud {{ .Chart.AppVersion }} ({{ .Release.Name }}, namespace {{ .Release.Namespace }}).
+
+Manager image:
+  {{ .Values.global.imageRegistry }}/{{ .Values.manager.image.repository }}:{{ .Values.manager.image.tag | default .Chart.AppVersion }}
+{{- if .Values.crdUpgrade.enabled }}
+CRD upgrade image:
+  {{ .Values.crdUpgrade.image.repository }}:{{ .Values.crdUpgrade.image.tag }}
+{{- end }}
+{{- if .Release.IsUpgrade }}
+
+Image namespace: from chart 0.4.3 the default images are published under
+ghcr.io/NEWORG/virtrigaud/. Images up to v0.4.2 under
+ghcr.io/projectbeskar/virtrigaud/ remain available. This upgrade uses the
+repositories shown above; to keep the previous namespace, set the image
+repositories explicitly as described in docs/upgrading.md ("Upgrading from
+v0.4.2 to v0.4.3").
+{{- end }}

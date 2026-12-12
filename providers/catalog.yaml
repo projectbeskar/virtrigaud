@@ -57,7 +57,7 @@ providers:
     displayName: "Proxmox VE Provider"
     description: "Proxmox Virtual Environment provider for VirtRigaud. ImagePrepare refuses import-style (source.http) images, so the image-prepare profile is not listed."
     repo: "https://github.com/NEWORG/virtrigaud"
-    image: "ghcr.io/projectbeskar/virtrigaud/provider-proxmox"
+    image: "ghcr.io/NEWORG/virtrigaud/provider-proxmox"
     tag: "v0.4.2"
     capabilities:
       - core
@@ -88,7 +88,7 @@ providers:
     displayName: "vSphere Provider"
     description: "VMware vSphere provider for VirtRigaud"
     repo: "https://github.com/NEWORG/virtrigaud"
-    image: "ghcr.io/projectbeskar/virtrigaud/provider-vsphere"
+    image: "ghcr.io/NEWORG/virtrigaud/provider-vsphere"
     tag: "v0.4.2"
     capabilities:
       - core
@@ -120,7 +120,7 @@ providers:
     displayName: "Libvirt Provider"
     description: "Libvirt/KVM provider for VirtRigaud. Clone makes full copies; linked clones are not supported, so the clone profile is not listed. The image-prepare profile is for a single-host Provider; a clustered libvirt Provider does not advertise it."
     repo: "https://github.com/NEWORG/virtrigaud"
-    image: "ghcr.io/projectbeskar/virtrigaud/provider-libvirt"
+    image: "ghcr.io/NEWORG/virtrigaud/provider-libvirt"
     tag: "v0.4.2"
     capabilities:
       - core

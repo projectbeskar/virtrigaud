@@ -74,6 +74,15 @@ helm install virtrigaud charts/virtrigaud \
 > Upgrading from v0.4.0 to v0.4.1 has [its own section](../../docs/upgrading.md#upgrading-from-v040-to-v041) in that guide.
 >
 > Upgrading from v0.4.1 to v0.4.2 has [its own section](../../docs/upgrading.md#upgrading-from-v041-to-v042) in that guide.
+>
+> Upgrading from v0.4.2 to v0.4.3 has [its own section](../../docs/upgrading.md#upgrading-from-v042-to-v043) in that guide.
+
+> **Image namespace (chart 0.4.3 and later):** the default images are
+> published under `ghcr.io/NEWORG/virtrigaud/` (`manager`, `provider-libvirt`,
+> `provider-vsphere`, `provider-proxmox`, `kubectl`). Images up to v0.4.2
+> under `ghcr.io/projectbeskar/virtrigaud/` remain available. A `helm upgrade`
+> with the chart's defaults moves an existing install to the new namespace;
+> the upgrade guide gives the values that keep the previous one.
 
 > **Carrying custom values across chart versions:** prefer
 > `--reset-then-reuse-values` (Helm 3.14+) over `--reuse-values`.
@@ -148,7 +157,7 @@ helm upgrade virtrigaud virtrigaud/virtrigaud \
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `crdUpgrade.enabled` | Enable automatic CRD upgrade during helm upgrade | `true` |
-| `crdUpgrade.image.repository` | kubectl image repository | `ghcr.io/projectbeskar/virtrigaud/kubectl` |
+| `crdUpgrade.image.repository` | kubectl image repository | `ghcr.io/NEWORG/virtrigaud/kubectl` |
 | `crdUpgrade.image.tag` | kubectl image tag (auto-updated during release) | `v0.2.0` |
 | `crdUpgrade.backoffLimit` | Job retry limit | `3` |
 | `crdUpgrade.ttlSecondsAfterFinished` | Job cleanup time | `300` |
@@ -159,7 +168,7 @@ helm upgrade virtrigaud virtrigaud/virtrigaud \
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `manager.replicaCount` | Number of manager replicas | `1` |
-| `manager.image.repository` | Manager image repository | `projectbeskar/virtrigaud/manager` |
+| `manager.image.repository` | Manager image repository | `NEWORG/virtrigaud/manager` |
 | `manager.image.tag` | Manager image tag | `v0.2.0` |
 | `manager.resources.limits.cpu` | CPU limit | `500m` |
 | `manager.resources.limits.memory` | Memory limit | `512Mi` |
