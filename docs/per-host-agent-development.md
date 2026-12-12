@@ -937,8 +937,11 @@ other operation of it is refused `VM_BUSY`. A dirty failure on a step the
 executor reported definitely not performed (`not_performed`) does not:
 every step before it is done and that step did nothing, so nothing is in
 doubt. It stays dirty, because the earlier steps' effects are on the host
-(for a Create: its storage and uid claim), so the VM's record is kept and
-its Delete is admitted and removes them. An agent from before this rule
+(for a Create: its storage and uid claim), so the VM's record is kept. The
+VM is no longer held: its Delete is admitted and removes them. Other
+operations are admitted too; the manager sends a Delete after a dirty
+Create failure, and each operation's own checks (one VMM per VM, kill
+confirmed before storage removal) still apply. An agent from before this rule
 kept such a VM busy; admission reads the busy operation's tombstone and
 admits the next operation all the same.
 
@@ -2834,8 +2837,10 @@ even after the step's deadline, bounded by 10 s.
   the VM's next start.
 - A host shutdown does not stop guests gracefully yet: the shutdown command
   has no VMM implementation attached.
-- uid claims whose VM record is gone are not collected (a clean Create
-  failure no longer leaves one).
+- uid claims whose VM record is gone are not collected. A clean Create
+  failure releases a claim its own run made, but a run that resumes after
+  an agent restart finds the claim already there and keeps it, so a claim
+  can still be left behind in that case.
 - A boot handle kept by a failed launch is held in memory until a kill of
   the VM confirms it gone; nothing collects it otherwise.
 - One VM record that cannot be read fails the scans of every VM (Describe of
