@@ -108,9 +108,15 @@ const (
 	// applied is the request's reset record is applied, without a RESET
 	// grant minted again.
 	guardResetAppliedDigest mutationGuard = "fencing-reset-applied-digest"
-	// guardResetSourceKeys: the reset time sources have distinct keys, and
-	// a reset record carries each custody source's key digest.
+	// guardResetSourceKeys: a reset executor's time sources have distinct
+	// keys.
 	guardResetSourceKeys mutationGuard = "fencing-reset-source-keys"
+	// guardResetRecordKeys: a reset record appended carries its custody
+	// sources' key digests.
+	guardResetRecordKeys mutationGuard = "fencing-reset-record-keys"
+	// guardResetFlagsKeys: the manager's reset and proof time sources have
+	// distinct keys.
+	guardResetFlagsKeys mutationGuard = "fencing-reset-flags-keys"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -121,5 +127,6 @@ func batchMutationGuards() []mutationGuard {
 		guardResetOneBatch, guardResetNoRestore, guardResetOthersHealthy, guardResetHostOfProvider, guardResetObservedFloor,
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
 		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried, guardResetTwoSources, guardResetRecordRead,
-		guardResetRecordAgain, guardResetAppliedDigest, guardResetSourceKeys}
+		guardResetRecordAgain, guardResetAppliedDigest, guardResetSourceKeys,
+		guardResetRecordKeys, guardResetFlagsKeys}
 }

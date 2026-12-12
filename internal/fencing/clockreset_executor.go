@@ -18,6 +18,8 @@ package fencing
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -139,6 +141,10 @@ type ResetTimeSource interface {
 	Name() string
 	// ReadTime reads the source.
 	ReadTime(ctx context.Context) (TimeReading, error)
+	// KeyDigest is the SHA-256 digest of the source's public key, the key
+	// hosts pin for it: reset records carry it, so that a host judges the
+	// independence of its pinned sources by key and not by name alone.
+	KeyDigest() []byte
 }
 
 // ResetTarget is what a host reported for its clock-floor reset.
@@ -331,15 +337,24 @@ func (e *ResetExecutor) check() error {
 		return errors.New("clock-floor reset executor: a restore executor, a host reset source, a reset record reader and a " +
 			"time source are required")
 	}
-	names := map[string]bool{}
+	names, keys := map[string]bool{}, map[string]bool{}
 	for _, s := range e.TimeSources {
 		if s == nil {
 			return errors.New("clock-floor reset executor: a time source is nil")
 		}
 		names[s.Name()] = true
+		k := s.KeyDigest()
+		if len(k) != sha256.Size {
+			return fmt.Errorf("clock-floor reset executor: time source %s has no key digest", s.Name())
+		}
+		keys[hex.EncodeToString(k)] = true
 	}
 	if len(names) != len(e.TimeSources) {
 		return errors.New("clock-floor reset executor: two time sources have the same name")
+	}
+	if len(keys) != len(e.TimeSources) && !mutationOff(guardResetSourceKeys) {
+		return errors.New("clock-floor reset executor: two time sources have the same key (one source under two names " +
+			"is not two independent sources)")
 	}
 	if len(names) < MinResetTimeSources && !e.AllowSingleTimeSource && !mutationOff(guardResetTwoSources) {
 		return fmt.Errorf("clock-floor reset executor: %d time source configured, at least %d independent sources are required "+
@@ -518,25 +533,36 @@ func (run *resetRun) preconditions(ctx context.Context, w *restoreWorld, fr *inf
 	return "", false
 }
 
+// custodySources are the time sources a reset floor was taken from, as a
+// reset record names them.
+type custodySources struct {
+	// names are the sources' names, sorted and joined by commas.
+	names string
+	// keys are the SHA-256 digests (hex) of their public keys, in the order
+	// of names.
+	keys []string
+}
+
 // authenticatedFloor reads every time source and returns the reset floor:
 // the earliest lower bound (midpoint - radius) of the readings, which must
 // each be precise to MaxRadius and agree pairwise within their radii and
-// the tolerance; and the sources' names, sorted and joined by commas.
-func (e *ResetExecutor) authenticatedFloor(ctx context.Context) (time.Time, string, error) {
+// the tolerance; and the sources (custodySources).
+func (e *ResetExecutor) authenticatedFloor(ctx context.Context) (time.Time, custodySources, error) {
 	var floor time.Time
 	var names []string
 	var reads []TimeReading
+	digests := map[string][]byte{}
 	for _, s := range e.TimeSources {
 		name := s.Name()
 		if !validSourceName(name) {
-			return time.Time{}, "", fmt.Errorf("the time source name %q is not a lower-case name", name)
+			return time.Time{}, custodySources{}, fmt.Errorf("the time source name %q is not a lower-case name", name)
 		}
 		rd, err := s.ReadTime(ctx)
 		if err != nil {
-			return time.Time{}, "", fmt.Errorf("read the authenticated time from %s: %w", name, err)
+			return time.Time{}, custodySources{}, fmt.Errorf("read the authenticated time from %s: %w", name, err)
 		}
 		if (rd.Radius < 0 || rd.Radius > e.maxRadius()) && !mutationOff(guardResetTimeRadius) {
-			return time.Time{}, "", fmt.Errorf("the authenticated time from %s has a radius of %s, above %s", name, rd.Radius,
+			return time.Time{}, custodySources{}, fmt.Errorf("the authenticated time from %s has a radius of %s, above %s", name, rd.Radius,
 				e.maxRadius())
 		}
 		for i, o := range reads {
@@ -545,7 +571,7 @@ func (e *ResetExecutor) authenticatedFloor(ctx context.Context) (time.Time, stri
 				gap = -gap
 			}
 			if gap > rd.Radius+o.Radius+e.tolerance() && !mutationOff(guardResetTimeAgreement) {
-				return time.Time{}, "", fmt.Errorf("the authenticated times from %s and %s disagree by %s", names[i], name, gap)
+				return time.Time{}, custodySources{}, fmt.Errorf("the authenticated times from %s and %s disagree by %s", names[i], name, gap)
 			}
 		}
 		lo := rd.Midpoint.Add(-rd.Radius)
@@ -554,13 +580,18 @@ func (e *ResetExecutor) authenticatedFloor(ctx context.Context) (time.Time, stri
 		}
 		names = append(names, name)
 		reads = append(reads, rd)
+		digests[name] = s.KeyDigest()
 	}
 	if len(reads) == 0 {
-		return time.Time{}, "", errors.New("no authenticated time source is configured")
+		return time.Time{}, custodySources{}, errors.New("no authenticated time source is configured")
 	}
 	sorted := slices.Clone(names)
 	slices.Sort(sorted)
-	return floor.UTC(), strings.Join(sorted, ","), nil
+	keys := make([]string, 0, len(sorted))
+	for _, n := range sorted {
+		keys = append(keys, hex.EncodeToString(digests[n]))
+	}
+	return floor.UTC(), custodySources{names: strings.Join(sorted, ","), keys: keys}, nil
 }
 
 // validSourceName reports whether n is a time source name a reset record

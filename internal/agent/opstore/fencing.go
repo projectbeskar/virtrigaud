@@ -1186,7 +1186,7 @@ func (s *Store) TimeSync(ctx context.Context, r TimeSyncRequest) (TimeSyncResult
 		if err != nil {
 			return err
 		}
-		if p := f.GetProbation(); p != nil && endsProbation(p, r.ProofSources) {
+		if p := f.GetProbation(); p != nil && endsProbation(p, r.ProofSources, f.GetTimePins()) {
 			next := cloneFencing(f)
 			next.Probation = nil
 			if err := commitFencing(tx, next); err != nil {
@@ -1202,14 +1202,40 @@ func (s *Store) TimeSync(ctx context.Context, r TimeSyncRequest) (TimeSyncResult
 }
 
 // endsProbation reports whether a time proof of one of sources ends
-// probation p: a source p does not name.
-func endsProbation(p *pb.ClockProbation, sources []string) bool {
+// probation p: a source p does not name, and no pin of that name (in pins,
+// the enrolment's time source pins) has a key whose digest p names (the
+// same key pinned under another name is one of the reset's sources).
+func endsProbation(p *pb.ClockProbation, sources []string, pins []*pb.ClockPin) bool {
 	for _, s := range sources {
-		if !slices.Contains(p.GetSources(), s) || guard.Off(guard.ProbationEndsOnProof) {
+		if guard.Off(guard.ProbationEndsOnProof) {
+			return true
+		}
+		if slices.Contains(p.GetSources(), s) {
+			continue
+		}
+		if probationKeyOf(p, pins, s) && !guard.Off(guard.ProbationEndsOnProofKey) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// probationKeyOf reports whether a pin named name in pins has a key whose
+// digest probation p names, or no pin is named name (fail closed: the proof
+// verified against a pin of that name).
+func probationKeyOf(p *pb.ClockProbation, pins []*pb.ClockPin, name string) bool {
+	found := false
+	for _, pin := range pins {
+		if pin.GetName() != name {
+			continue
+		}
+		found = true
+		if pinKeyIn(pin.GetKey(), p.GetSourceKeyDigests()) {
 			return true
 		}
 	}
-	return false
+	return !found
 }
 
 // attestFencingVerdict judges the fencing part a of an attestation against

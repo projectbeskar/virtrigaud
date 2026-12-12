@@ -18,8 +18,10 @@ package fencing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -51,10 +53,18 @@ type fakeTime struct {
 	offset time.Duration
 	radius time.Duration
 	err    error
+	// key is the source's public key (default: its name).
+	key string
 }
 
 // Name implements ResetTimeSource.
 func (s *fakeTime) Name() string { return s.name }
+
+// KeyDigest implements ResetTimeSource.
+func (s *fakeTime) KeyDigest() []byte {
+	d := sha256.Sum256([]byte(cmp.Or(s.key, s.name)))
+	return d[:]
+}
 
 // ReadTime implements ResetTimeSource.
 func (s *fakeTime) ReadTime(context.Context) (TimeReading, error) {
@@ -701,7 +711,9 @@ func TestReset_AuthenticatedFloor(t *testing.T) {
 	e := &ResetExecutor{TimeSources: []ResetTimeSource{a, b}}
 	floor, src, err := e.authenticatedFloor(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, "hsm-b,roughtime-a", src)
+	assert.Equal(t, "hsm-b,roughtime-a", src.names)
+	assert.Equal(t, []string{hex.EncodeToString(b.KeyDigest()), hex.EncodeToString(a.KeyDigest())}, src.keys,
+		"the key digests in the order of the names")
 	assert.WithinDuration(t, time.Now().Add(-time.Second), floor, 200*time.Millisecond, "a's lower bound is the earlier")
 	b.offset = 5 * time.Second
 	_, _, err = e.authenticatedFloor(ctx)
@@ -823,6 +835,7 @@ func TestReset_ExecutorNeedsTwoTimeSources(t *testing.T) {
 	}{
 		"one source":              {[]ResetTimeSource{a}, false, "at least 2 independent sources"},
 		"one name twice":          {[]ResetTimeSource{a, &fakeTime{name: "roughtime-a"}}, false, "the same name"},
+		"one key twice":           {[]ResetTimeSource{a, &fakeTime{name: "hsm-b", key: "roughtime-a"}}, false, "the same key"},
 		"one source when allowed": {[]ResetTimeSource{a}, true, incomplete},
 		"two sources":             {[]ResetTimeSource{a, b}, false, incomplete},
 	} {

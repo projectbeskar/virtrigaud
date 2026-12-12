@@ -83,7 +83,7 @@ func newResetFixture(t testing.TB) *resetFixture {
 		Payload: &providerv1.EALRecord_ClockFloorReset{ClockFloorReset: &providerv1.ClockFloorReset{
 			ChallengeNonce: bytesOf(0xC1, 16), PreconditionFloor: timestamppb.New(resetPre),
 			ResetFloor: timestamppb.New(resetCustody), GenerationFloor: resetGen - 1, CustodySource: "hsm-b,roughtime-a",
-			IssuerCertDigest: d[:]}}}
+			IssuerCertDigest: d[:], CustodySourceKeyDigests: [][]byte{bytesOf(0xD1, 32), bytesOf(0xD2, 32)}}}}
 	return &resetFixture{pki: pki, issuer: issuer, rec: rec}
 }
 
@@ -161,6 +161,7 @@ func TestReset_MintsAndVerifies(t *testing.T) {
 	assert.True(t, got.PreconditionFloor.Equal(resetPre))
 	assert.True(t, got.ResetFloor.Equal(resetCustody))
 	assert.Equal(t, []string{"hsm-b", "roughtime-a"}, got.CustodySources)
+	assert.Equal(t, [][]byte{bytesOf(0xD1, 32), bytesOf(0xD2, 32)}, got.CustodyKeyDigests)
 	assert.Equal(t, digestOf(req.GetAuthorityRecord()), got.RecordDigest)
 	assert.Equal(t, grantverify.AdminActionClockFloorReset, got.Body.GetAction())
 	assert.Equal(t, "tenant", got.Body.GetTargetNamespace())
@@ -283,6 +284,18 @@ func TestReset_HostRefusals(t *testing.T) {
 		}, rule: grantverify.RuleReset},
 		"malformed custody source": {rec: func(m *providerv1.EALRecord) {
 			m.GetClockFloorReset().CustodySource = "a,a"
+		}, rule: grantverify.RuleReset},
+		"no custody source key digests": {rec: func(m *providerv1.EALRecord) {
+			m.GetClockFloorReset().CustodySourceKeyDigests = nil
+		}, rule: grantverify.RuleReset},
+		"one key digest for two custody sources": {rec: func(m *providerv1.EALRecord) {
+			m.GetClockFloorReset().CustodySourceKeyDigests = [][]byte{bytesOf(0xD1, 32)}
+		}, rule: grantverify.RuleReset},
+		"one key for two custody sources": {rec: func(m *providerv1.EALRecord) {
+			m.GetClockFloorReset().CustodySourceKeyDigests = [][]byte{bytesOf(0xD1, 32), bytesOf(0xD1, 32)}
+		}, rule: grantverify.RuleReset},
+		"a short key digest": {rec: func(m *providerv1.EALRecord) {
+			m.GetClockFloorReset().CustodySourceKeyDigests = [][]byte{bytesOf(0xD1, 32), bytesOf(0xD2, 31)}
 		}, rule: grantverify.RuleReset},
 		"no record": {req: func(_ *testing.T, r *providerv1.AdminRequest) { r.AuthorityRecord = nil }, rule: grantverify.RuleReset},
 	} {

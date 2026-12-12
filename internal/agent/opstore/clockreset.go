@@ -19,6 +19,7 @@ package opstore
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -80,6 +81,9 @@ type ClockResetRequest struct {
 	RecordDigest []byte
 	// CustodySources are the time sources the reset floor was taken from.
 	CustodySources []string
+	// CustodyKeyDigests are the SHA-256 digests of those sources' public
+	// keys, one each, in the same order.
+	CustodyKeyDigests [][]byte
 	// Wall is the host's wall clock now (pins are current at it).
 	Wall time.Time
 	// FloorBefore is the host's effective clock floor before the reset;
@@ -100,6 +104,13 @@ func (r ClockResetRequest) validate() error {
 		return fmt.Errorf("%w: malformed request uid or record digest", ErrInvalidRequest)
 	case len(r.CustodySources) == 0 || r.ClockFloor == nil:
 		return fmt.Errorf("%w: no time source or no clock floor", ErrInvalidRequest)
+	case len(r.CustodyKeyDigests) != len(r.CustodySources):
+		return fmt.Errorf("%w: not one key digest per time source", ErrInvalidRequest)
+	}
+	for _, d := range r.CustodyKeyDigests {
+		if len(d) != sha256.Size {
+			return fmt.Errorf("%w: a time source key digest of %d bytes", ErrInvalidRequest, len(d))
+		}
 	}
 	return nil
 }
@@ -202,21 +213,34 @@ func clockResetVerdict(f *pb.FencingState, r ClockResetRequest) error {
 	case !consumed && len(f.GetConsumedRequestUids()) >= MaxConsumedRequests && !guard.Off(guard.RequestJournalBound):
 		return fencingRefused(ReasonRequestJournalFull)
 	}
-	if !independentTimePin(f.GetTimePins(), r.CustodySources, r.Wall) && !guard.Off(guard.ResetIndependentTimePin) {
+	if !independentTimePin(f.GetTimePins(), r.CustodySources, r.CustodyKeyDigests, r.Wall) && !guard.Off(guard.ResetIndependentTimePin) {
 		return ErrNoIndependentTimePin
 	}
 	return nil
 }
 
-// independentTimePin reports whether a time pin current at wall names a
-// source not in sources.
-func independentTimePin(pins []*pb.ClockPin, sources []string, wall time.Time) bool {
+// independentTimePin reports whether a time pin current at wall is
+// independent of the reset's time sources: it names a source not in sources,
+// and its key's digest is not in keyDigests (the same key pinned under
+// another name is the same source).
+func independentTimePin(pins []*pb.ClockPin, sources []string, keyDigests [][]byte, wall time.Time) bool {
 	for _, p := range clockPinsOf(pins) {
-		if p.Name != "" && p.Current(wall) && !slices.Contains(sources, p.Name) {
-			return true
+		if p.Name == "" || !p.Current(wall) || slices.Contains(sources, p.Name) {
+			continue
 		}
+		if pinKeyIn(p.Key, keyDigests) && !guard.Off(guard.ResetIndependentTimePinKey) {
+			continue
+		}
+		return true
 	}
 	return false
+}
+
+// pinKeyIn reports whether the SHA-256 digest of the pinned key key is one
+// of digests.
+func pinKeyIn(key []byte, digests [][]byte) bool {
+	d := sha256.Sum256(key)
+	return slices.ContainsFunc(digests, func(x []byte) bool { return bytes.Equal(x, d[:]) })
 }
 
 // applyClockReset returns the fencing state after the accepted reset r.
@@ -236,7 +260,8 @@ func applyClockReset(f *pb.FencingState, r ClockResetRequest) *pb.FencingState {
 		next.Resets = next.Resets[n-MaxClockResets:]
 	}
 	if !guard.Off(guard.ResetEntersProbation) {
-		next.Probation = &pb.ClockProbation{Sources: slices.Clone(r.CustodySources), RequestUid: r.RequestUID}
+		next.Probation = &pb.ClockProbation{Sources: slices.Clone(r.CustodySources), RequestUid: r.RequestUID,
+			SourceKeyDigests: cloneDigests(r.CustodyKeyDigests)}
 	}
 	return next
 }
@@ -297,6 +322,15 @@ func (s *Store) ClockReset(ctx context.Context, r ClockResetRequest) (ClockReset
 		return ClockResetResult{}, fmt.Errorf("clock reset: %w", err)
 	}
 	return res, nil
+}
+
+// cloneDigests returns a deep copy of ds.
+func cloneDigests(ds [][]byte) [][]byte {
+	out := make([][]byte, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, bytes.Clone(d))
+	}
+	return out
 }
 
 // errAlreadyApplied aborts the transaction of a reset applied before.

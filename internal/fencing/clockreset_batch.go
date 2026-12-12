@@ -465,7 +465,8 @@ func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b Generation
 	}
 	rec := LogRecord{Kind: LogRecordClockFloorReset, HostID: target.HostID, EnrolmentID: target.EnrolmentID,
 		Reset: &ClockFloorReset{ChallengeNonce: hex.EncodeToString(target.ChallengeNonce), PreconditionFloor: target.ClockFloor.UTC(),
-			ResetFloor: floor, GenerationFloor: g - 1, CustodySource: src, IssuerCertDigest: certDigest, Request: *c}}
+			ResetFloor: floor, GenerationFloor: g - 1, CustodySource: src.names, CustodySourceKeyDigests: src.keys,
+			IssuerCertDigest: certDigest, Request: *c}}
 	written, err := x.Authority.AppendClockFloorReset(ctx, p.UID, g, rec)
 	if err != nil {
 		if errors.Is(err, errRecordInvalid) {

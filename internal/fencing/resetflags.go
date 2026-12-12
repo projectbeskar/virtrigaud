@@ -17,6 +17,7 @@ limitations under the License.
 package fencing
 
 import (
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -88,7 +89,9 @@ func (f ResetFlags) Configured() bool {
 
 // Check refuses reset flags without the fencing authority, time sources
 // without a reset issuer (or the reverse), a malformed name=key-file, a
-// name used twice, and a proof source that is also a reset time source.
+// name used twice, a proof source that is also a reset time source, and one
+// key file named under two names (LoadTimeSources compares the keys
+// themselves).
 func (f ResetFlags) Check(enabled bool) error {
 	if !f.Configured() {
 		return nil
@@ -99,9 +102,9 @@ func (f ResetFlags) Check(enabled bool) error {
 	if (f.IssuerFile == "") != (len(f.TimeSources) == 0) {
 		return fmt.Errorf("--%s and --%s go together", DevResetIssuerFileFlagName, DevResetTimeSourceFlagName)
 	}
-	seen := map[string]bool{}
+	seen, paths := map[string]bool{}, map[string]string{}
 	for _, v := range append(append([]string(nil), f.TimeSources...), f.ProofSources...) {
-		name, _, err := ParseTimeSourceFlag(v)
+		name, path, err := ParseTimeSourceFlag(v)
 		if err != nil {
 			return err
 		}
@@ -112,6 +115,11 @@ func (f ResetFlags) Check(enabled bool) error {
 			return fmt.Errorf("time source %q is named twice (a proof source must not be a reset time source)", name)
 		}
 		seen[name] = true
+		if other, ok := paths[path]; ok && !mutationOff(guardResetFlagsKeys) {
+			return fmt.Errorf("time sources %q and %q name one key file: one source under two names is not two sources",
+				other, name)
+		}
+		paths[path] = name
 	}
 	return nil
 }
@@ -141,6 +149,18 @@ func (f ResetFlags) LoadTimeSources() (reset, proof []*DevTimeSource, err error)
 	}
 	if len(reset) == 0 {
 		return nil, nil, errors.New("no reset time source is configured")
+	}
+	// A host judges a proof source independent of a reset by key as well
+	// as by name; one key under two names would still be refused there,
+	// but is refused here first, where it is a configuration error.
+	keys := map[string]string{}
+	for _, s := range append(append([]*DevTimeSource(nil), reset...), proof...) {
+		k := hex.EncodeToString(s.KeyDigest())
+		if other, ok := keys[k]; ok && !mutationOff(guardResetFlagsKeys) {
+			return nil, nil, fmt.Errorf("time sources %q and %q have the same public key: one source under two names is not "+
+				"two sources", other, s.Name())
+		}
+		keys[k] = s.Name()
 	}
 	return reset, proof, nil
 }

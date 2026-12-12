@@ -1772,6 +1772,10 @@ const (
 	// ResetIndependentTimePin: a reset whose time sources leave no other
 	// current time pin is refused.
 	ResetIndependentTimePin Name = "reset-independent-time-pin"
+	// ResetIndependentTimePinKey: a time pin whose key's digest is one of a
+	// reset's custody source key digests is not independent of the reset,
+	// whatever its name.
+	ResetIndependentTimePinKey Name = "reset-independent-time-pin-key"
 	// ResetEntersProbation: an applied reset puts the host in clock
 	// probation naming its time sources.
 	ResetEntersProbation Name = "reset-enters-probation"
@@ -1782,6 +1786,10 @@ const (
 	// ProbationEndsOnProof: probation ends only on a time proof from a
 	// current pinned source other than the reset's.
 	ProbationEndsOnProof Name = "probation-ends-on-proof"
+	// ProbationEndsOnProofKey: a time proof from a pin whose key's digest
+	// the probation names (a source of the reset pinned under another name)
+	// does not end probation.
+	ProbationEndsOnProofKey Name = "probation-ends-on-proof-key"
 	// ResetChallengeFresh: a RESET grant names an outstanding RESET
 	// challenge of this agent, which it uses.
 	ResetChallengeFresh Name = "reset-challenge-fresh"
@@ -2024,6 +2032,7 @@ func All() []Name {
 		OwnerListStateAfterRead,
 		ResetPinsAtEnrolment, ResetAlreadyApplied, ResetGenerationBump, ResetReplay, ResetIndependentTimePin,
 		ResetEntersProbation, ProbationRefusesGrants, ProbationEndsOnProof, ResetChallengeFresh, ResetPreconditionFloor,
-		ResetFloorAhead, ResetFloorNearWall, TimeProofAgrees, ClockResetCreditsUptime,
+		ResetFloorAhead, ResetFloorNearWall, TimeProofAgrees, ClockResetCreditsUptime, ResetIndependentTimePinKey,
+		ProbationEndsOnProofKey,
 	}
 }
