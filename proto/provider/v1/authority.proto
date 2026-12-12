@@ -401,6 +401,12 @@ message ClockFloorReset {
   // issuer_cert_digest is the SHA-256 digest of the DER certificate of the
   // batch generation's issuer, the record's signer.
   bytes issuer_cert_digest = 6;
+  // custody_source_key_digests are the SHA-256 digests of the Ed25519
+  // public keys of the time sources custody_source names, one each, in the
+  // order it names them. A host judges the independence of its pinned time
+  // sources from the reset by key as well as by name: a pin whose key
+  // digest is one of these is not independent, whatever its name. Additive.
+  repeated bytes custody_source_key_digests = 7;
 }
 
 // AuthorityRestore is the payload of an EAL_RECORD_KIND_CEREMONY record that
