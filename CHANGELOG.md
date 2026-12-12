@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-17 13:00] - The per-host agent refuses to start or enrol on a kernel older than Linux 6.8 (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/internal/kernelrel/`: New package with the agent's kernel floor in one constant, `AgentFloor = "6.8"`, and the shared kernel release parser, `Parse`. `Parse` reads the major and minor version and ignores a distribution suffix such as `6.8.0-55-generic`, `6.12.9-200.fc41.x86_64` or `5.14.0-503.el9.x86_64`. It refuses a missing, signed or implausibly long number.
+- `internal/agent/hostcheck/`: `CheckKernelFloor` and the reason `KernelTooOld`. The check runs in `Run`, right after `CheckNotRoot`, so the agent refuses to start before it opens its store. A release that cannot be read or parsed is refused too. The refusal names the floor and the running release. `Probe` gains `KernelRelease`: `uname(2)` on Linux, an error elsewhere, and the `hostchecktest.Fake` field `Kernel`, which `Healthy` sets to `HealthyKernel` (`6.8.0-55-generic`).
+- `cmd/vrtg-agent/enroll.go`: `enroll csr` makes no host key and writes no request below the floor, and `enroll install` installs no certificate.
+- `internal/agent/internal/guard/guard.go`: Mutation guard `kernel-floor`, killed by the host check, daemon start-up and enrolment tests.
+
+### Changed
+- `internal/agent/inventory/probe.go`: The kernel-release feature probes (`clone_into_cgroup`, `pidfd_info_exit`) use `kernelrel.Parse`. A release with a signed number now reads `ERROR` instead of being parsed. The inventory does not report the floor: every agent that answers has passed it, and reporting it would need a new inventory version.
+- `docs/per-host-agent-development.md`: New section "Supported host kernels", a `KernelTooOld` row in the host checks, and the enrolment refusal. The passages on RHEL 9 and Rocky Linux 9 (5.14, systemd 252) say those hosts are no longer supported, and keep their technical description. The filesystem identity fallbacks say why they stay.
+- `docs/host-agent-enrolment.md`, `test/agent-lab/README.md`, `test/agent-lab/systemd/README.md`: The kernel floor. The systemd lab no longer lists Rocky Linux 9, whose agent runs now end in `KernelTooOld`.
+
+### Why
+The maintainer set Linux 6.8 as the minimum kernel for hosts that run the clustered Cloud Hypervisor Provider's per-host agent. RHEL 9 and Rocky Linux 9 (kernel 5.14) are out of scope. Before this change nothing stopped the agent from starting on an older kernel. Now an unsupported host is refused at start-up and at enrolment, with a reason that says why.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-12 10:50] - Security: klauspost/compress v1.20.5 (CVE-2026-116591)
 **Author:** @wrkode (William Rizzo)
 
