@@ -52,3 +52,6 @@ func (System) Readable(string) (bool, error) { return false, errUnsupported }
 
 // EUID implements Probe.
 func (System) EUID() uint32 { return 0 }
+
+// KernelRelease implements Probe.
+func (System) KernelRelease() (string, error) { return "", errUnsupported }

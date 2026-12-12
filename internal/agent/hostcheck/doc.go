@@ -15,7 +15,8 @@ limitations under the License.
 */
 
 // Package hostcheck holds the start-up checks a per-host agent runs before it
-// opens its operation store: that it runs in the host's initial namespaces on
+// opens its operation store: that it runs on a Linux kernel at or above the
+// agent's kernel floor (kernelrel.AgentFloor, 6.8), in the host's initial namespaces on
 // a unified cgroup v2 hierarchy, that its state directory is private, owned
 // by the agent's user and on a persistent, block-device-backed file system
 // that carries the host's provisioning marker, that its key material is
@@ -49,6 +50,10 @@ const (
 	// ReasonUnsupportedHost: the agent does not run in the host's initial
 	// namespaces, or the host has no unified cgroup v2 hierarchy.
 	ReasonUnsupportedHost = "UnsupportedHost"
+	// ReasonKernelTooOld: the running kernel's release is below the agent's
+	// kernel floor (kernelrel.AgentFloor), or the release cannot be read or
+	// parsed, so it cannot be shown to meet the floor.
+	ReasonKernelTooOld = "KernelTooOld"
 	// ReasonStateDirInsecure: the state directory is not a private directory
 	// owned by the agent's user.
 	ReasonStateDirInsecure = "StateDirInsecure"
@@ -171,4 +176,7 @@ type Probe interface {
 	Readable(path string) (bool, error)
 	// EUID is the process's effective user id.
 	EUID() uint32
+	// KernelRelease returns the running kernel's release string, as
+	// uname(2) reports it (for example "6.8.0-55-generic").
+	KernelRelease() (string, error)
 }

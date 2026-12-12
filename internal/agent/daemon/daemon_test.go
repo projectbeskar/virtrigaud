@@ -221,6 +221,9 @@ func TestStartRefusals(t *testing.T) {
 		"runs as root": {func(h *host) {
 			h.probe.Edit(func(f *hostchecktest.Fake) { f.UID = 0 })
 		}, hostcheck.ReasonRunsAsRoot},
+		"kernel below the floor (RHEL 9)": {func(h *host) {
+			h.probe.Edit(func(f *hostchecktest.Fake) { f.Kernel = "5.14.0-503.el9.x86_64" })
+		}, hostcheck.ReasonKernelTooOld},
 		"not in the initial PID namespace": {func(h *host) {
 			h.probe.Edit(func(f *hostchecktest.Fake) { f.Namespaces["pid"] = 1 })
 		}, hostcheck.ReasonUnsupportedHost},

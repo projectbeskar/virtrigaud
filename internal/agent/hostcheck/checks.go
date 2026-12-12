@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/kernelrel"
 )
 
 // Initial namespace inode numbers: the fixed inode numbers Linux gives the
@@ -91,14 +92,15 @@ type Config struct {
 }
 
 // Run runs every start-up check that needs no certificate, in order: the
-// process is not root, the namespaces, cgroup v2, the state directory (owner,
-// mode, persistence), the key material, that the agent cannot read the host
-// private key, the signer's socket directory and the trust configuration. It returns the first Failure.
-// The provisioning marker is checked separately (CheckHostMarker), once the
-// host's identity is known.
+// process is not root, the kernel floor, the namespaces, cgroup v2, the state
+// directory (owner, mode, persistence), the key material, that the agent
+// cannot read the host private key, the signer's socket directory and the
+// trust configuration. It returns the first Failure. The provisioning marker
+// is checked separately (CheckHostMarker), once the host's identity is known.
 func Run(p Probe, cfg Config) error {
 	for _, check := range []func() error{
 		func() error { return CheckNotRoot(p) },
+		func() error { return CheckKernelFloor(p) },
 		func() error { return CheckNamespaces(p) },
 		func() error { return CheckCgroupV2(p) },
 		func() error { return CheckStateDir(p, cfg.StateDir, cfg.UID) },
@@ -123,6 +125,34 @@ func Run(p Probe, cfg Config) error {
 func CheckNotRoot(p Probe) error {
 	if p.EUID() == 0 {
 		return refuse(ReasonRunsAsRoot, "user", "the agent runs as root; run it as its own unprivileged user")
+	}
+	return nil
+}
+
+// CheckKernelFloor refuses a host whose running kernel is older than the
+// agent's kernel floor, kernelrel.AgentFloor (6.8). The release is read with
+// uname(2) and parsed with kernelrel.Parse, which ignores a distribution
+// suffix ("6.8.0-55-generic", "6.12.9-200.fc41.x86_64",
+// "5.14.0-503.el9.x86_64"). A release that cannot be read or parsed refuses
+// too: a host that cannot be shown to meet the floor is not started on. The
+// refusal names the floor and the running release. The daemon's start-up
+// (Run) and both enrolment steps make this check.
+func CheckKernelFloor(p Probe) error {
+	const check = "kernel-floor"
+	floor := kernelrel.Floor()
+	rel, err := p.KernelRelease()
+	if err != nil {
+		return refuse(ReasonKernelTooOld, check, "cannot read the kernel release, so the host cannot be shown to run Linux %s or newer: %v", floor, err)
+	}
+	v, ok := kernelrel.Parse(rel)
+	if !ok {
+		return refuse(ReasonKernelTooOld, check, "the kernel release %q cannot be parsed, so the host cannot be shown to run Linux %s or newer", rel, floor)
+	}
+	if guard.Off(guard.KernelFloor) {
+		return nil
+	}
+	if !v.AtLeast(floor) {
+		return refuse(ReasonKernelTooOld, check, "the running kernel %q (%s) is below the agent's kernel floor %s; the per-host agent needs Linux %s or newer", rel, v, floor, floor)
 	}
 	return nil
 }

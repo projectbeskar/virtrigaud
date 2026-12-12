@@ -228,3 +228,13 @@ func (System) Readable(path string) (bool, error) {
 func (System) EUID() uint32 {
 	return uint32(os.Geteuid()) // #nosec G115 -- a uid is a 32-bit value on Linux
 }
+
+// KernelRelease implements Probe with uname(2), which needs no file system
+// access (it works whatever the unit's /proc and /sys protections).
+func (System) KernelRelease() (string, error) {
+	var u unix.Utsname
+	if err := unix.Uname(&u); err != nil {
+		return "", fmt.Errorf("uname: %w", err)
+	}
+	return unix.ByteSliceToString(u.Release[:]), nil
+}

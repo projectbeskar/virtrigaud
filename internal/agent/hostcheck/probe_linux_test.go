@@ -21,7 +21,10 @@ package hostcheck
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/kernelrel"
 )
 
 const testMountinfo = `22 1 252:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw
@@ -153,5 +156,21 @@ func TestSystemProbeReadable(t *testing.T) {
 	}
 	if _, err := p.Readable(link); err == nil {
 		t.Error("symbolic link: no error")
+	}
+}
+
+// TestSystemKernelRelease: the real probe reads the running kernel's release
+// with uname(2), matching /proc/sys/kernel/osrelease, in a form the floor
+// check parses.
+func TestSystemKernelRelease(t *testing.T) {
+	rel, err := System{}.KernelRelease()
+	if err != nil {
+		t.Fatalf("KernelRelease: %v", err)
+	}
+	if _, ok := kernelrel.Parse(rel); !ok {
+		t.Fatalf("the running release %q does not parse", rel)
+	}
+	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil && strings.TrimSpace(string(b)) != rel {
+		t.Errorf("uname release %q differs from /proc/sys/kernel/osrelease %q", rel, strings.TrimSpace(string(b)))
 	}
 }

@@ -417,6 +417,41 @@ func TestEnrollCSRRefusesNonPersistentKeyDirectory(t *testing.T) {
 	}
 }
 
+// TestEnrollRefusesKernelBelowFloor: neither enrolment step runs on a kernel
+// below the agent's kernel floor (a RHEL 9 kernel, 5.14): the csr step makes
+// no key and writes no request, the install step installs no certificate.
+func TestEnrollRefusesKernelBelowFloor(t *testing.T) {
+	const old = "5.14.0-503.el9.x86_64"
+	t.Run("csr", func(t *testing.T) {
+		e := newEnrollEnv(t)
+		e.probe.Edit(func(f *hostchecktest.Fake) { f.Kernel = old })
+		out := filepath.Join(e.workDir, "host.csr")
+		code, msg := e.run(e.csrArgs(out))
+		assert.Equal(t, 1, code, msg)
+		_, err := os.Lstat(e.keyFile)
+		assert.True(t, os.IsNotExist(err), "a refused step makes no key")
+		_, err = os.Lstat(out)
+		assert.True(t, os.IsNotExist(err), "a refused step writes no request")
+	})
+	t.Run("install", func(t *testing.T) {
+		e := newEnrollEnv(t)
+		csr := filepath.Join(e.workDir, "host.csr")
+		code, msg := e.run(e.csrArgs(csr))
+		require.Equal(t, 0, code, msg)
+		e.serveSigner(t)
+		cert := e.issue(t, csr, hostidentitytest.IssueOptions{})
+		e.probe.Edit(func(f *hostchecktest.Fake) { f.Kernel = old })
+		code, msg = e.run(e.installArgs(csr, cert))
+		assert.Equal(t, 1, code, msg)
+		_, err := os.Lstat(filepath.Join(e.stateDir, config.PKIDirName, trust.FileHostCert))
+		assert.True(t, os.IsNotExist(err), "nothing is installed")
+		// At the floor, the same request installs.
+		e.probe.Edit(func(f *hostchecktest.Fake) { f.Kernel = hostchecktest.HealthyKernel })
+		code, msg = e.run(e.installArgs(csr, cert))
+		assert.Equal(t, 0, code, msg)
+	})
+}
+
 // TestEnrollCSRIgnoresTheStateDirectory: a state directory in memory does not
 // stop the csr step, which does not write there (the agent's start and the
 // install step check it).
