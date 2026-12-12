@@ -42,7 +42,19 @@ const (
 	ealApprovalMessageName        = "provider.v1.EALApproval"
 	generationAdvanceMessageName  = "provider.v1.GenerationAdvance"
 	ealCheckpointMessageName      = "provider.v1.EALCheckpoint"
+	recoveryPolicyMessageName     = "provider.v1.RecoveryPolicy"
+	issuerCertifiedMessageName    = "provider.v1.IssuerCertified"
+	ealFenceFloorMessageName      = "provider.v1.EALFenceFloor"
+	ealHostActionSummaryName      = "provider.v1.EALHostActionSummary"
+	ealFinishedHostActionName     = "provider.v1.EALFinishedHostAction"
+	genBatchOpenMessageName       = "provider.v1.GenerationBatchOpen"
+	genBatchCloseMessageName      = "provider.v1.GenerationBatchClose"
+	ealFinishedBatchMessageName   = "provider.v1.EALFinishedBatch"
+	authorityRestoreMessageName   = "provider.v1.AuthorityRestore"
+	hostActionMessageName         = "provider.v1.HostAction"
+	clockFloorResetMessageName    = "provider.v1.ClockFloorReset"
 	reservedEALRecordBodyType     = "provider.v1.EALRecord"
+	timeProofMessageName          = "provider.v1.TimeProof"
 )
 
 func fullFencingEpoch(b byte) *FencingEpoch {
@@ -89,11 +101,22 @@ func fullEALCheckpoint() *EALCheckpoint {
 		HighestGeneration:   4,
 		RevokedEnrolmentIds: [][]byte{fill(0xc2, 16)},
 		ProviderRetired:     true,
+
+		ConsumedRequestUids: []string{"request-uid"},
+		RecoveryPolicy:      &RecoveryPolicy{Objects: []*RecoveryPolicyObject{{Role: "secret", Name: "n", Uid: "u", Generation: 3}}},
+		CertifiedIssuers:    []*IssuerCertified{{Generation: 4, CertificateDigest: fill(0xc3, 32), CauseRequestUid: "request-uid", CauseSpecDigest: fill(0xc4, 32)}},
+		FenceFloors:         []*EALFenceFloor{{RequestUid: "request-uid", Counter: 9}},
+		HostActions: []*EALHostActionSummary{{Position: &EALPosition{Generation: 4, Seq: 7}, HostId: "host-a",
+			EnrolmentId: fill(0xc5, 16), RequestUid: "request-uid", SpecDigest: fill(0xc6, 32), HostAction: &HostAction{Action: "a"}}},
+		FinishedHostActions: []*EALFinishedHostAction{{RequestUid: "request-uid", Completed: true}},
+		OpenBatch:           &GenerationBatchOpen{Generation: 5, Cause: "authority_restore", RequestUids: []string{"request-uid"}, LeadRequestUid: "request-uid"},
+		FinishedBatches: []*EALFinishedBatch{{Open: &GenerationBatchOpen{Generation: 5},
+			Close: &GenerationBatchClose{Generation: 5, Abandoned: true}}},
 	}
 }
 
 func fullGenerationAdvance() *GenerationAdvance {
-	return &GenerationAdvance{Generation: 5, Cause: "authority_restore", CauseRequestUid: "request-uid", VerifiedCurrent: true}
+	return &GenerationAdvance{Generation: 5, Cause: "authority_restore", CauseRequestUid: "request-uid", VerifiedCurrent: true, IssuerCertDigest: fill(0xc7, 32)}
 }
 
 // fullEALRecord sets every field but the payload oneof, which allows one
@@ -131,7 +154,9 @@ func TestHostFencing_MessagesRoundTrip(t *testing.T) {
 		&ActivateRequest{TargetHostId: "host-a", AnswerNonce: fill(0x95, 16), Grant: sampleOperationGrant(),
 			AuthorityRecord: fullSignedBlob(), AfterOpId: fill(0x96, 16)},
 		&AdminRequest{TargetHostId: "host-a", AnswerNonce: fill(0x97, 16), Grant: sampleOperationGrant(), AuthorityRecord: fullSignedBlob()},
-		&TimeSyncRequest{TargetHostId: "host-a", AnswerNonce: fill(0x98, 16), Grant: sampleOperationGrant()},
+		&TimeSyncRequest{TargetHostId: "host-a", AnswerNonce: fill(0x98, 16), Grant: sampleOperationGrant(),
+			TimeProofs: []*TimeProof{{Source: "source-a", Nonce: fill(0x99, 16), Midpoint: timestamppb.New(time.Unix(1700000000, 0)),
+				RadiusMs: 500, Signature: fill(0x9a, 64)}}},
 	} {
 		assertEveryFieldSet(t, m)
 		roundTrip(t, m)
@@ -205,6 +230,14 @@ func TestHostFencing_FieldNumbersPinned(t *testing.T) {
 		{"target_host_id", 1, protoreflect.StringKind, "", false},
 		{"answer_nonce", 2, protoreflect.BytesKind, "", false},
 		{"grant", 3, protoreflect.MessageKind, operationGrantMessageName, false},
+		{"time_proofs", 4, protoreflect.MessageKind, timeProofMessageName, true},
+	}, true)
+	checkFields(t, (&TimeProof{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"source", 1, protoreflect.StringKind, "", false},
+		{"nonce", 2, protoreflect.BytesKind, "", false},
+		{"midpoint", 3, protoreflect.MessageKind, timestampMessageName, false},
+		{"radius_ms", 4, protoreflect.Uint32Kind, "", false},
+		{"signature", 5, protoreflect.BytesKind, "", false},
 	}, true)
 	checkFields(t, (&EALApproval{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"approval_uid", 1, protoreflect.StringKind, "", false},
@@ -216,6 +249,13 @@ func TestHostFencing_FieldNumbersPinned(t *testing.T) {
 		{"cause", 2, protoreflect.StringKind, "", false},
 		{"cause_request_uid", 3, protoreflect.StringKind, "", false},
 		{"verified_current", 4, protoreflect.BoolKind, "", false},
+		{"issuer_cert_digest", 5, protoreflect.BytesKind, "", false},
+	}, true)
+	checkFields(t, (&IssuerCertified{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"generation", 1, protoreflect.Uint64Kind, "", false},
+		{"certificate_digest", 2, protoreflect.BytesKind, "", false},
+		{"cause_request_uid", 3, protoreflect.StringKind, "", false},
+		{"cause_spec_digest", 4, protoreflect.BytesKind, "", false},
 	}, true)
 	checkFields(t, (&EALCheckpoint{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"head", 1, protoreflect.MessageKind, ealPositionMessageName, false},
@@ -224,6 +264,46 @@ func TestHostFencing_FieldNumbersPinned(t *testing.T) {
 		{"highest_generation", 4, protoreflect.Uint64Kind, "", false},
 		{"revoked_enrolment_ids", 5, protoreflect.BytesKind, "", true},
 		{"provider_retired", 6, protoreflect.BoolKind, "", false},
+		{"consumed_request_uids", 7, protoreflect.StringKind, "", true},
+		{"recovery_policy", 8, protoreflect.MessageKind, recoveryPolicyMessageName, false},
+		{"certified_issuers", 9, protoreflect.MessageKind, issuerCertifiedMessageName, true},
+		{"fence_floors", 10, protoreflect.MessageKind, ealFenceFloorMessageName, true},
+		{"host_actions", 11, protoreflect.MessageKind, ealHostActionSummaryName, true},
+		{"finished_host_actions", 12, protoreflect.MessageKind, ealFinishedHostActionName, true},
+		{"open_batch", 13, protoreflect.MessageKind, genBatchOpenMessageName, false},
+		{"finished_batches", 14, protoreflect.MessageKind, ealFinishedBatchMessageName, true},
+	}, true)
+	checkFields(t, (&EALFinishedBatch{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"open", 1, protoreflect.MessageKind, genBatchOpenMessageName, false},
+		{"close", 2, protoreflect.MessageKind, genBatchCloseMessageName, false},
+	}, true)
+	checkFields(t, (&EALHostActionSummary{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"position", 1, protoreflect.MessageKind, ealPositionMessageName, false},
+		{"host_id", 2, protoreflect.StringKind, "", false},
+		{"enrolment_id", 3, protoreflect.BytesKind, "", false},
+		{"request_uid", 4, protoreflect.StringKind, "", false},
+		{"spec_digest", 5, protoreflect.BytesKind, "", false},
+		{"host_action", 6, protoreflect.MessageKind, hostActionMessageName, false},
+	}, true)
+	checkFields(t, (&EALFinishedHostAction{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"request_uid", 1, protoreflect.StringKind, "", false},
+		{"completed", 2, protoreflect.BoolKind, "", false},
+	}, true)
+	checkFields(t, (&EALFenceFloor{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"request_uid", 1, protoreflect.StringKind, "", false},
+		{"counter", 2, protoreflect.Uint64Kind, "", false},
+	}, true)
+	checkFields(t, (&GenerationBatchOpen{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"generation", 1, protoreflect.Uint64Kind, "", false},
+		{"cause", 2, protoreflect.StringKind, "", false},
+		{"request_uids", 3, protoreflect.StringKind, "", true},
+		{"lead_request_uid", 4, protoreflect.StringKind, "", false},
+	}, true)
+	checkFields(t, (&GenerationBatchClose{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"generation", 1, protoreflect.Uint64Kind, "", false},
+		{"cause", 2, protoreflect.StringKind, "", false},
+		{"request_uids", 3, protoreflect.StringKind, "", true},
+		{"abandoned", 4, protoreflect.BoolKind, "", false},
 	}, true)
 	rec := (&EALRecord{}).ProtoReflect().Descriptor()
 	checkFields(t, rec, []fieldSpec{
@@ -245,13 +325,26 @@ func TestHostFencing_FieldNumbersPinned(t *testing.T) {
 		{"written_at", 16, protoreflect.MessageKind, timestampMessageName, false},
 		{"generation_advance", 20, protoreflect.MessageKind, generationAdvanceMessageName, false},
 		{"checkpoint", 21, protoreflect.MessageKind, ealCheckpointMessageName, false},
+		{"recovery_policy", 22, protoreflect.MessageKind, recoveryPolicyMessageName, false},
+		{"authority_restore", 23, protoreflect.MessageKind, authorityRestoreMessageName, false},
+		{"issuer_certified", 24, protoreflect.MessageKind, issuerCertifiedMessageName, false},
+		{"host_action", 25, protoreflect.MessageKind, hostActionMessageName, false},
+		{"generation_batch_open", 26, protoreflect.MessageKind, genBatchOpenMessageName, false},
+		{"generation_batch_close", 27, protoreflect.MessageKind, genBatchCloseMessageName, false},
+		{"clock_floor_reset", 28, protoreflect.MessageKind, clockFloorResetMessageName, false},
 	}, true)
 	// The payloads are the members of one oneof, named payload.
 	if rec.Oneofs().Len() != 1 || rec.Oneofs().Get(0).Name() != "payload" {
 		t.Fatalf("EALRecord has %d oneofs, want exactly payload", rec.Oneofs().Len())
 	}
-	if members := rec.Oneofs().Get(0).Fields(); members.Len() != 2 || members.ByNumber(20) == nil || members.ByNumber(21) == nil {
-		t.Errorf("EALRecord.payload members are not exactly 20 and 21")
+	if members := rec.Oneofs().Get(0).Fields(); members.Len() != 9 {
+		t.Errorf("EALRecord.payload has %d members, want exactly 20 to 28", members.Len())
+	} else {
+		for n := protoreflect.FieldNumber(20); n <= 28; n++ {
+			if members.ByNumber(n) == nil {
+				t.Errorf("EALRecord.payload has no member %d", n)
+			}
+		}
 	}
 	for _, n := range []protoreflect.FieldNumber{17, 18, 19} {
 		if fd := rec.Fields().ByNumber(n); fd != nil {
@@ -278,6 +371,7 @@ func TestHostFencing_EnumValuesPinned(t *testing.T) {
 		"EAL_RECORD_KIND_GENERATION_BATCH_OPEN",
 		"EAL_RECORD_KIND_GENERATION_BATCH_CLOSE",
 		"EAL_RECORD_KIND_ISSUER_CERTIFIED",
+		"EAL_RECORD_KIND_HOST_ACTION",
 	})
 }
 

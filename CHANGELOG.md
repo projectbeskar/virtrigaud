@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-17 12:00] - The proto module's wire-shape pins match the current authority-log schema, and CI runs the proto module's tests
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `proto/rpc/provider/v1/host_fencing_test.go`: The `TestHostFencing_*` pins now match `authority.proto`: `EALCheckpoint` (14 fields), `EALRecord` (the nine payload members 20 to 28), `EALRecordKind` (17 values, with `HOST_ACTION`), `GenerationAdvance.issuer_cert_digest` and `TimeSyncRequest.time_proofs`, each with its field number and type, and the messages those fields carry (`TimeProof`, `IssuerCertified`, the batch, fence-floor and host-action summaries). The round-trip fixtures set every new field.
+
+### Fixed
+- `.github/workflows/ci.yml`: The test job runs `go test ./...` in the `proto/` module. It is a separate Go module, so `make test` never reached it and only `go vet` did; the pins went stale unnoticed.
+
+### Why
+Additive changes to `authority.proto` outgrew the pins, and nothing ran them. Wire pins that no CI job runs cannot catch a renumbered field.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-17 11:00] - Clock-floor reset fixes: a reset whose answer was lost ends applied, and probation independence is judged by key (development builds only)
 **Author:** @wrkode (William Rizzo)
 
