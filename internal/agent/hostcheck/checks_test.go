@@ -26,6 +26,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck/hostchecktest"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/kernelrel"
 )
 
 const (
@@ -60,6 +61,42 @@ func TestHealthyHostPasses(t *testing.T) {
 	}
 }
 
+// TestCheckKernelFloor: the kernel floor check passes a release at or above
+// kernelrel.AgentFloor whatever its distribution suffix, and refuses an older
+// one with a Failure that names the floor and the running release.
+func TestCheckKernelFloor(t *testing.T) {
+	for rel, ok := range map[string]bool{
+		"6.8.0-55-generic":       true,
+		"6.8.0-1015-azure":       true,
+		"6.12.9-200.fc41.x86_64": true,
+		"6.15-rc2":               true,
+		"7.0.0":                  true,
+		"5.14.0-503.el9.x86_64":  false,
+		"5.15.0-125-generic":     false,
+		"6.1.0-28-amd64":         false,
+		"6.7.12":                 false,
+		"4.18.0-553.el8_10":      false,
+	} {
+		t.Run(rel, func(t *testing.T) {
+			p := healthy()
+			p.Edit(func(f *hostchecktest.Fake) { f.Kernel = rel })
+			err := hostcheck.CheckKernelFloor(p)
+			if ok {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			require.ErrorIs(t, err, hostcheck.ErrRefused)
+			f, isFailure := hostcheck.AsFailure(err)
+			require.True(t, isFailure, "not a Failure: %v", err)
+			assert.Equal(t, hostcheck.ReasonKernelTooOld, f.Reason)
+			assert.Equal(t, "kernel-floor", f.Check)
+			assert.Contains(t, err.Error(), rel, "the refusal names the running release")
+			assert.Contains(t, err.Error(), kernelrel.AgentFloor, "the refusal names the floor")
+		})
+	}
+}
+
 // TestStartRefusals: each start-up check refuses the start with its reason
 // on a host that fails it, and only that check is broken each time.
 func TestStartRefusals(t *testing.T) {
@@ -72,6 +109,11 @@ func TestStartRefusals(t *testing.T) {
 		reason string
 	}{
 		{"runs as root", func(f *hostchecktest.Fake) { f.UID = 0 }, hostcheck.ReasonRunsAsRoot},
+		// Kernel floor.
+		{"kernel 5.14 (RHEL 9)", func(f *hostchecktest.Fake) { f.Kernel = "5.14.0-503.el9.x86_64" }, hostcheck.ReasonKernelTooOld},
+		{"kernel 6.7", func(f *hostchecktest.Fake) { f.Kernel = "6.7.12-generic" }, hostcheck.ReasonKernelTooOld},
+		{"kernel release unreadable", func(f *hostchecktest.Fake) { f.Kernel = "" }, hostcheck.ReasonKernelTooOld},
+		{"kernel release unparsable", func(f *hostchecktest.Fake) { f.Kernel = "linux" }, hostcheck.ReasonKernelTooOld},
 		// Initial namespaces.
 		{"pid namespace", func(f *hostchecktest.Fake) { f.Namespaces["pid"] = 4026532000 }, hostcheck.ReasonUnsupportedHost},
 		{"cgroup namespace", func(f *hostchecktest.Fake) { f.Namespaces["cgroup"] = 4026532001 }, hostcheck.ReasonUnsupportedHost},

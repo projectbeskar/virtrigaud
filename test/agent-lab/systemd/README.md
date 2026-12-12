@@ -18,8 +18,13 @@ and after each action: any difference is a VM touched.
 ## Prerequisites
 
 - An unprivileged QEMU test bed on a machine of your own, and disposable
-  VMs that you can destroy afterwards: Ubuntu 24.04 or Rocky Linux 9 for the
-  package-style runs, a Kairos image for the system extension runs. The
+  VMs that you can destroy afterwards: Ubuntu 24.04 for the package-style
+  runs, a Kairos image for the system extension runs. The guest kernel must
+  be Linux 6.8 or newer, the agent's floor; on an older one (Rocky Linux 9's
+  5.14, which earlier runs used) the agent refuses to start with
+  `KernelTooOld`, before the host check each script expects (for example
+  `cgroup-v1-refusal.sh check refuse` expects `UnsupportedHost`), so those
+  runs fail. Pick a Kairos flavour whose kernel meets the floor. The
   scripts change the VM's users, units, kernel command line and file
   systems; never run them on a shared or production host.
 - A Go toolchain on the build machine; `systemd-repart` and `erofs-utils` in

@@ -127,6 +127,9 @@ const (
 	// HostKeyUnreadable: the agent refuses to start when it can read the
 	// host key file.
 	HostKeyUnreadable Name = "host-key-unreadable"
+	// KernelFloor: the agent refuses to start or enrol on a kernel release
+	// below its kernel floor (kernelrel.AgentFloor).
+	KernelFloor Name = "kernel-floor"
 	// DeletedOnlyFromVMTombstone: a VM answer says a placement was deleted
 	// only from the VM tombstone of its completed Delete, never from the
 	// absence of a VM record.
@@ -1818,7 +1821,7 @@ func All() []Name {
 		LockFile, MarkerCheck, QuarantineRewrite, WitnessScan, CommitErrorQuarantine, KnownBeforeMismatch,
 		CloseAfterIOError, UnknownEnrolmentNotDefinite, FreezeResumeRecover, FreezeResumeReenrol,
 		ClockFloorNeverLower, ClockFloorReadOnlyOpen, SignerPeerCheck, SignerClientPeerCheck, SignerDigestCheck,
-		SignerRateLimit, SignerVerify, HostKeyUnreadable, SourceThrottle, HandshakeCap, RefusalLinger,
+		SignerRateLimit, SignerVerify, HostKeyUnreadable, KernelFloor, SourceThrottle, HandshakeCap, RefusalLinger,
 		DeletedOnlyFromVMTombstone, LookupBeforeEnrolment, RecoveredOpsRun, InventoryValidate, InventoryOnlyWhenAsked,
 		EnrolKeyNeverReplaced, EnrolCSRKeyType, EnrolCSRURIs, EnrolRequestKey, EnrolNoReplace, EnrolSameEnrolment,
 		EnrolLoaderCheck, EnrolEpochAhead, ReenrolEpochAhead, ConfirmForActive, ConfirmOnlyFrozen,

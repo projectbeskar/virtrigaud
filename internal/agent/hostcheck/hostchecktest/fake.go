@@ -18,6 +18,7 @@ limitations under the License.
 package hostchecktest
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -64,7 +65,17 @@ type Fake struct {
 	DeniedPaths map[string]bool
 	// UID is the process's effective uid.
 	UID uint32
+	// Kernel is the running kernel's release; empty means it cannot be
+	// read.
+	Kernel string
 }
+
+// HealthyKernel is the kernel release of a healthy Fake: at the agent's
+// kernel floor, with a distribution suffix.
+const HealthyKernel = "6.8.0-55-generic"
+
+// errNoKernelRelease is KernelRelease's error on a Fake with no Kernel.
+var errNoKernelRelease = errors.New("the kernel release cannot be read")
 
 var _ hostcheck.Probe = (*Fake)(nil)
 
@@ -79,6 +90,7 @@ func Healthy(cfg hostcheck.Config, hostURI string) *Fake {
 		ReadablePaths: map[string]bool{},
 		DeniedPaths:   map[string]bool{},
 		UID:           cfg.UID,
+		Kernel:        HealthyKernel,
 		Mounts: []hostcheck.Mount{
 			{MountPoint: "/", FSType: "ext4", Source: "/dev/vda1"},
 			{MountPoint: hostcheck.CgroupRoot, FSType: "cgroup2", Source: "cgroup2"},
@@ -214,4 +226,15 @@ func (f *Fake) EUID() uint32 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.UID
+}
+
+// KernelRelease implements hostcheck.Probe: Kernel, or an error when it is
+// empty.
+func (f *Fake) KernelRelease() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Kernel == "" {
+		return "", errNoKernelRelease
+	}
+	return f.Kernel, nil
 }

@@ -14,7 +14,11 @@ into any inventory, and leaves the new Host fields unused. The agent side
 (generating the key and the CSR on the host, installing the certificate) is
 in [`per-host-agent-development.md`](per-host-agent-development.md#enrolment).
 
-Both agent-side steps refuse to run where the result would be lost at the next
+Both agent-side steps refuse to run on a host kernel older than Linux 6.8,
+the per-host agent's floor (RHEL 9 and Rocky Linux 9, kernel 5.14, are not
+supported; see
+[Supported host kernels](per-host-agent-development.md#supported-host-kernels)).
+They also refuse to run where the result would be lost at the next
 reboot, checking before they write anything: `vrtg-agent enroll csr` that the
 directory of the host key is on persistent storage, and `enroll install` that
 the agent's state directory and its `pki/` directory are (not tmpfs, ramfs,

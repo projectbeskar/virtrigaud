@@ -194,6 +194,12 @@ func enrollCSR(args []string, log logr.Logger, stdout, stderr io.Writer, deps en
 		log.Error(err, "the request URIs")
 		return 2
 	}
+	// No host key or request is made on a host the agent will refuse to
+	// start on.
+	if err := hostcheck.CheckKernelFloor(deps.probe); err != nil {
+		log.Error(fmt.Errorf("enrol: %w", err), "refused; the per-host agent needs a newer kernel")
+		return 1
+	}
 	// Nothing is written before the key's directory is shown to keep what it
 	// is given across a reboot: neither a key nor a request.
 	if err := hostcheck.CheckSignerKeyDirPersistent(deps.probe, *keyFile); err != nil {
@@ -299,6 +305,11 @@ func installCertificate(cfg *config.Config, csrFile, certFile string, uris []str
 	uid := probe.EUID()
 	if err := hostcheck.CheckNotRoot(probe); err != nil {
 		return enrol.Result{}, err
+	}
+	// An identity is never installed on a host the agent will refuse to
+	// start on.
+	if err := hostcheck.CheckKernelFloor(probe); err != nil {
+		return enrol.Result{}, fmt.Errorf("enrol: %w", err)
 	}
 	// Before anything is written: an identity installed on state that a
 	// reboot loses is lost with it.
