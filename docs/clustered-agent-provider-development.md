@@ -439,7 +439,7 @@ a pin change recycles the host's connection
 | `GetCapabilities`, `Validate` | Answered by the Provider. | Nothing. |
 | `HostAuthority`: `Challenge`, `Attest`, `LedgerMark`, `RetireIfUnknown` | By `target_host_id`, to an agent of API version 5 or later (see [Host authority service](#host-authority-service)). | The request, byte for byte. |
 | `HostAuthority`: `Activate` (host-scoped fencing) | By `target_host_id`, to an agent of API version 5 or later; the agent serves it only for an enrolment in fencing mode ([Fencing activation](fencing-activation.md)). | The request, byte for byte. |
-| `HostAuthority`: `Admin`, `TimeSync` (reserved for host-scoped fencing) | Not routed: `Unimplemented`, answered by the Provider. | Nothing. |
+| `HostAuthority`: `Admin`, `TimeSync` (host-scoped fencing) | By `target_host_id`, to an agent of API version 5 or later; the agent serves them only for an enrolment in fencing mode. | The request, byte for byte. |
 | `ListVMs` with `owner_namespace` and `owner_name` | To **every** fronted host, and the answers merged (see [Owner-filtered ListVMs](#owner-filtered-listvms)). | A new request carrying the two filter fields only. |
 | Every other method (an unfiltered `ListVMs`, snapshots, clones, disk export and import, image preparation, ...) | Not served: `Unimplemented`. | Nothing. |
 
@@ -514,10 +514,9 @@ service. The Provider only routes it:
   is replaced by `OUTCOME_UNKNOWN_RETRY` naming the host and the code. So no
   failure of one host's host authority calls counts toward the manager's
   breaker for the other hosts.
-- `Activate` and `TimeSync` (host-scoped fencing) are routed to the addressed
-  host's agent, which serves them only for an enrolment in fencing mode. `Admin`
-  is not routed: the Provider answers it `Unimplemented` itself (without the
-  `HOST_AUTHORITY_UNSUPPORTED` reason) and no agent receives it. The fencing fields
+- `Activate`, `TimeSync` and `Admin` (host-scoped fencing) are routed to the
+  addressed host's agent, which serves them only for an enrolment in fencing mode.
+  The fencing fields
   of the routed requests
   (`ChallengeRequest.fencing_version`, `AttestRequest.authority_record`) are
   forwarded byte for byte like every other field; the agent judges them: a host in

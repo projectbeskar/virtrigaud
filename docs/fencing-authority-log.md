@@ -430,7 +430,7 @@ challenge was gone before its RESET grant arrived gets another record, with a ne
 challenge, in the same batch. The manager reads a reset record back from the log
 (`ObjectLog.ResetRecord`: the stored object, verified as a reset record of the batch's
 generation at its position) and the host's RESET grant is minted from those exact bytes
-(see [The RESET grant](fencing-recovery-requests.md#the-reset-grant)).
+(see [The reset at the host](fencing-recovery-requests.md#the-reset-at-the-host)).
 
 A checkpoint carries an open batch forward (its `open_batch`), and a checkpoint whose
 open batch is not the one the records before it leave open does not verify: the batch

@@ -253,11 +253,11 @@ The manager verifies an answer against the enrolment mode it holds for the host:
   upper-case outcome reasons (`STALE_EPOCH`, `STALE_ISSUED`, `EPOCH_NOT_ACTIVATED`,
   `JUMP_TOO_LARGE`, `EAL_BEHIND`, `HW_REGRESSED`, `CLOCK_UNCORROBORATED`,
   `REQUEST_CONSUMED`, `REQUEST_JOURNAL_FULL`) are accepted
-  only from such a host, and so are `TIME` challenge answers and time synchronisation
-  answers (which carry no activation field). A fencing state's clock alarms must be
-  words of the closed set in strictly ascending order; a fencing state that reports
-  clock probation or an applied ceremony, and a challenge answer of purpose `RESET`,
-  are refused (neither is implemented).
+  only from such a host, and so are `TIME` and `RESET` challenge answers and time
+  synchronisation answers (which carry no activation field), and `CLOCK_PROBATION`. A
+  fencing state's clock alarms must be words of the closed set in strictly ascending
+  order, and its applied ceremony digest, when set, 32 bytes; it may report clock
+  probation (see [The reset at the host](fencing-recovery-requests.md#the-reset-at-the-host)).
 
 ## The Provider's lease gate
 
@@ -379,10 +379,10 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   (grant version 3 has no such field), and the retire-if-unknown rules that depend on a
   recorded receipt treat the attempt as having none.
 - Asking `GetHostInfo` for the host's fencing state (only the challenge asks for it).
-- The clock-floor reset ceremony with its probation, time proofs and pinned time
-  sources. (Administrative grants, a quarantine and a jump approval, are sent for
-  approved [host actions](fencing-recovery-requests.md#host-actions).) A host whose floor is ahead of its wall clock refuses
-  every grant until the wall clock catches up or the host is enrolled again.
+- A production reset custody and time sources: the clock-floor reset ceremony (see
+  [The reset at the host](fencing-recovery-requests.md#the-reset-at-the-host)) runs with
+  a development reset issuer and development time sources (key files on the manager),
+  not a Roughtime client or an HSM clock.
 - An initial clock floor carried in the enrolment record: a new enrolment's floor is
   set by its first corroborated attestation, which is not budget-bounded, so a host and
   a manager whose clocks are wrong together at that moment set it wrong.
