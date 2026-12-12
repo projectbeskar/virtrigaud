@@ -5,6 +5,21 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-28 19:00] - Fix a flaky test: S3 error redaction
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/storage/redact_test.go`, `internal/storage/refusedport_unix_test.go`, `internal/storage/refusedport_other_test.go`: `TestS3Errors_NameNoLocation` used the address of a closed test server as an unreachable endpoint. The client retries for several seconds, and in that time another process could take the freed port and answer, so a call expected to fail returned without an error. On Unix the test now binds the port with a socket that never listens, so connections are still refused and nothing else can take the port until the test ends.
+
+### Why
+The race made CI fail intermittently on unrelated pull requests. (Backported to the v0.4.x maintenance line without the original change's second, development-only test fix, which does not apply to this line.)
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-26 09:00] - Upgrade OpenTelemetry to v1.47.0 (GO-2026-6974)
 **Author:** @wrkode (William Rizzo)
 
