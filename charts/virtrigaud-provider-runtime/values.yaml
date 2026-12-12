@@ -176,7 +176,7 @@ examples:
   # Proxmox VE provider configuration
   proxmox:
     image:
-      repository: ghcr.io/projectbeskar/virtrigaud/provider-proxmox
+      repository: ghcr.io/virtrigaud/virtrigaud/provider-proxmox
       tag: "v0.4.2"
     env:
       - name: PVE_ENDPOINT
@@ -208,7 +208,7 @@ examples:
   # vSphere provider configuration
   vsphere:
     image:
-      repository: ghcr.io/projectbeskar/virtrigaud/provider-vsphere
+      repository: ghcr.io/virtrigaud/virtrigaud/provider-vsphere
       tag: "v0.4.2"
     env:
       - name: VSPHERE_SERVER
@@ -229,7 +229,7 @@ examples:
   # Libvirt provider configuration  
   libvirt:
     image:
-      repository: ghcr.io/projectbeskar/virtrigaud/provider-libvirt
+      repository: ghcr.io/virtrigaud/virtrigaud/provider-libvirt
       tag: "v0.4.2"
     env:
       - name: LIBVIRT_URI
@@ -245,7 +245,7 @@ examples:
   # Mock provider configuration
   mock:
     image:
-      repository: ghcr.io/projectbeskar/virtrigaud/provider-mock
+      repository: ghcr.io/virtrigaud/virtrigaud/provider-mock
       tag: "v0.4.2"
     env:
       - name: LOG_LEVEL

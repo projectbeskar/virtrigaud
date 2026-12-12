@@ -10,11 +10,17 @@ global:
   # Image pull secrets
   imagePullSecrets: []
 
+# Image namespace
+# The images are published under ghcr.io/virtrigaud/virtrigaud/... (manager,
+# provider-*, kubectl). Images up to v0.4.2 stay under
+# ghcr.io/projectbeskar/virtrigaud/... and are not removed; no newer image is
+# published there. See docs/upgrading.md.
+
 # Manager configuration
 manager:
   # Image configuration
   image:
-    repository: projectbeskar/virtrigaud/manager
+    repository: virtrigaud/virtrigaud/manager
     tag: "v0.3.0"
     pullPolicy: IfNotPresent
 
@@ -179,7 +185,7 @@ providers:
     enabled: false
     replicaCount: 1
     image:
-      repository: projectbeskar/virtrigaud/provider-libvirt
+      repository: virtrigaud/virtrigaud/provider-libvirt
       tag: "v0.3.17-dev"
     resources:
       limits:
@@ -201,7 +207,7 @@ providers:
     # rollout). A larger value fails the render.
     replicaCount: 1
     image:
-      repository: projectbeskar/virtrigaud/provider-vsphere
+      repository: virtrigaud/virtrigaud/provider-vsphere
       tag: "v0.3.0"
     resources:
       limits:
@@ -222,7 +228,7 @@ providers:
     enabled: false
     replicaCount: 1
     image:
-      repository: projectbeskar/virtrigaud/provider-proxmox
+      repository: virtrigaud/virtrigaud/provider-proxmox
       tag: "v0.3.0"
     resources:
       limits:
@@ -944,7 +950,7 @@ crdUpgrade:
   # Note: During development, this defaults to the current version, but in production
   #       it will be updated to match the release tag
   image:
-    repository: ghcr.io/projectbeskar/virtrigaud/kubectl
+    repository: ghcr.io/virtrigaud/virtrigaud/kubectl
     tag: "v0.3.0"  # Updated during release to match VirtRigaud version
     pullPolicy: IfNotPresent
   

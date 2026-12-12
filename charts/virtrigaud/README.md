@@ -20,7 +20,7 @@ This Helm chart installs VirtRigaud, a Kubernetes operator for managing virtual 
 
 ```bash
 # Add the Helm repository
-helm repo add virtrigaud https://projectbeskar.github.io/virtrigaud
+helm repo add virtrigaud https://virtrigaud.github.io/virtrigaud
 helm repo update
 
 # Install VirtRigaud
@@ -148,7 +148,7 @@ helm upgrade virtrigaud virtrigaud/virtrigaud \
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `crdUpgrade.enabled` | Enable automatic CRD upgrade during helm upgrade | `true` |
-| `crdUpgrade.image.repository` | kubectl image repository | `ghcr.io/projectbeskar/virtrigaud/kubectl` |
+| `crdUpgrade.image.repository` | kubectl image repository | `ghcr.io/virtrigaud/virtrigaud/kubectl` |
 | `crdUpgrade.image.tag` | kubectl image tag (auto-updated during release) | `v0.2.0` |
 | `crdUpgrade.backoffLimit` | Job retry limit | `3` |
 | `crdUpgrade.ttlSecondsAfterFinished` | Job cleanup time | `300` |
@@ -159,7 +159,7 @@ helm upgrade virtrigaud virtrigaud/virtrigaud \
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `manager.replicaCount` | Number of manager replicas | `1` |
-| `manager.image.repository` | Manager image repository | `projectbeskar/virtrigaud/manager` |
+| `manager.image.repository` | Manager image repository | `virtrigaud/virtrigaud/manager` |
 | `manager.image.tag` | Manager image tag | `v0.2.0` |
 | `manager.resources.limits.cpu` | CPU limit | `500m` |
 | `manager.resources.limits.memory` | Memory limit | `512Mi` |
@@ -583,7 +583,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://projectbeskar.github.io/virtrigaud
+    repoURL: https://virtrigaud.github.io/virtrigaud
     chart: virtrigaud
     targetRevision: 0.4.2
     helm:
@@ -685,8 +685,8 @@ See [values.yaml](values.yaml) for the complete list of configuration options.
 
 ## More Information
 
-- [VirtRigaud Documentation](https://github.com/projectbeskar/virtrigaud/tree/main/docs)
-- [Quick Start Guide](https://github.com/projectbeskar/virtrigaud/blob/main/docs/getting-started/quickstart.md)
-- [Provider Documentation](https://github.com/projectbeskar/virtrigaud/blob/main/docs/PROVIDERS.md)
-- [CRD Reference](https://github.com/projectbeskar/virtrigaud/blob/main/docs/CRDs.md)
+- [VirtRigaud Documentation](https://github.com/virtrigaud/virtrigaud/tree/main/docs)
+- [Quick Start Guide](https://github.com/virtrigaud/virtrigaud/blob/main/docs/getting-started/quickstart.md)
+- [Provider Documentation](https://github.com/virtrigaud/virtrigaud/blob/main/docs/PROVIDERS.md)
+- [CRD Reference](https://github.com/virtrigaud/virtrigaud/blob/main/docs/CRDs.md)
 

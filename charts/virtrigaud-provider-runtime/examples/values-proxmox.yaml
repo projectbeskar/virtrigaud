@@ -3,7 +3,7 @@
 
 # Provider-specific configuration
 image:
-  repository: ghcr.io/projectbeskar/virtrigaud/provider-proxmox
+  repository: ghcr.io/virtrigaud/virtrigaud/provider-proxmox
   tag: "v0.4.2"
   pullPolicy: IfNotPresent
 

@@ -24,7 +24,7 @@ providers:
   - name: mock
     displayName: "Mock Provider"
     description: "A mock provider for testing and demonstrations. The release workflow does not publish an image for it: build it from cmd/provider-mock/Dockerfile."
-    repo: "https://github.com/projectbeskar/virtrigaud"
+    repo: "https://github.com/virtrigaud/virtrigaud"
     image: ""
     tag: ""
     capabilities:
@@ -50,14 +50,14 @@ providers:
       - testing
       - development
       - demo
-    documentation: "https://github.com/projectbeskar/virtrigaud/tree/main/internal/providers/mock"
+    documentation: "https://github.com/virtrigaud/virtrigaud/tree/main/internal/providers/mock"
 
   # Official Proxmox VE provider
   - name: proxmox
     displayName: "Proxmox VE Provider"
     description: "Proxmox Virtual Environment provider for VirtRigaud. ImagePrepare refuses import-style (source.http) images, so the image-prepare profile is not listed."
-    repo: "https://github.com/projectbeskar/virtrigaud"
-    image: "ghcr.io/projectbeskar/virtrigaud/provider-proxmox"
+    repo: "https://github.com/virtrigaud/virtrigaud"
+    image: "ghcr.io/virtrigaud/virtrigaud/provider-proxmox"
     tag: "v0.4.2"
     capabilities:
       - core
@@ -81,14 +81,14 @@ providers:
       - proxmox
       - kvm
       - containers
-    documentation: "https://projectbeskar.github.io/virtrigaud/providers/proxmox/"
+    documentation: "https://virtrigaud.github.io/virtrigaud/providers/proxmox/"
 
   # Official vSphere provider
   - name: vsphere
     displayName: "vSphere Provider"
     description: "VMware vSphere provider for VirtRigaud"
-    repo: "https://github.com/projectbeskar/virtrigaud"
-    image: "ghcr.io/projectbeskar/virtrigaud/provider-vsphere"
+    repo: "https://github.com/virtrigaud/virtrigaud"
+    image: "ghcr.io/virtrigaud/virtrigaud/provider-vsphere"
     tag: "v0.4.2"
     capabilities:
       - core
@@ -113,14 +113,14 @@ providers:
       - vmware
       - vsphere
       - enterprise
-    documentation: "https://projectbeskar.github.io/virtrigaud/providers/vsphere/"
+    documentation: "https://virtrigaud.github.io/virtrigaud/providers/vsphere/"
 
   # Official libvirt provider
   - name: libvirt
     displayName: "Libvirt Provider"
     description: "Libvirt/KVM provider for VirtRigaud. Clone makes full copies; linked clones are not supported, so the clone profile is not listed. The image-prepare profile is for a single-host Provider; a clustered libvirt Provider does not advertise it."
-    repo: "https://github.com/projectbeskar/virtrigaud"
-    image: "ghcr.io/projectbeskar/virtrigaud/provider-libvirt"
+    repo: "https://github.com/virtrigaud/virtrigaud"
+    image: "ghcr.io/virtrigaud/virtrigaud/provider-libvirt"
     tag: "v0.4.2"
     capabilities:
       - core
@@ -144,7 +144,7 @@ providers:
       - kvm
       - qemu
       - open-source
-    documentation: "https://projectbeskar.github.io/virtrigaud/providers/libvirt/"
+    documentation: "https://virtrigaud.github.io/virtrigaud/providers/libvirt/"
 
 # Schema information
 schema:
