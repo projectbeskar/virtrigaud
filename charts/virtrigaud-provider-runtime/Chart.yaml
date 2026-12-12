@@ -13,9 +13,9 @@ keywords:
   - provider
   - virtualization
   - kubernetes
-home: https://github.com/projectbeskar/virtrigaud
+home: https://github.com/virtrigaud/virtrigaud
 sources:
-  - https://github.com/projectbeskar/virtrigaud
+  - https://github.com/virtrigaud/virtrigaud
 maintainers:
   - name: VirtRigaud Team
     email: virtrigaud@projectbeskar.com

@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-12 09:26] - Repository moved to VirtRigaud/virtrigaud
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- Repository move: the repository moved from `github.com/projectbeskar/virtrigaud` to `github.com/VirtRigaud/virtrigaud`. Images are published under `ghcr.io/virtrigaud/virtrigaud/`; images up to v0.4.2 stay under `ghcr.io/projectbeskar/virtrigaud/`. The chart is published at `https://virtrigaud.github.io/virtrigaud`; `https://projectbeskar.github.io/virtrigaud` keeps serving charts up to 0.4.2 only.
+- `README.md`, `CONTRIBUTING.md`, `docs/` (README, upgrading, go-modules, image-preparation, libvirt-shadow-reads), `charts/*/README.md`, `charts/*/Chart.yaml` (`home`, `sources`), `charts/virtrigaud-provider-runtime/templates/NOTES.txt`, `deploy/observability/prometheus/alerts.yaml` (runbook URLs), `providers/catalog.yaml`, `examples/`, `hack/test-workflows-locally.sh`: repository, issue, documentation, Helm repository and image URLs point at the new organisation (`github.com/virtrigaud/virtrigaud`, `virtrigaud.github.io/virtrigaud`, `ghcr.io/virtrigaud/virtrigaud/`). Historical records (older CHANGELOG entries, archived release notes, ADR history, performance captures) are unchanged.
+- `charts/virtrigaud/values.yaml`, `charts/virtrigaud-provider-runtime/` (deprecated), `Makefile`: default image repositories under `ghcr.io/virtrigaud/virtrigaud/`, with a values comment on the namespace change.
+- `docs/go-modules.md`: the Go module paths stay `github.com/projectbeskar/virtrigaud`, `/sdk` and `/proto`; they resolve through GitHub's redirect. `buf.build/projectbeskar/virtrigaud` is unchanged.
+- `.github/workflows/release.yml`: the image namespace (`IMAGE_NAME_PREFIX`), and with it image push, cosign signing, the SBOM attestation and SLSA provenance, derives from the repository owner and is lowercased in every job that uses it (the organisation login is `VirtRigaud`; the `IMAGE_NAME_PREFIX` repository variable overrides it); the Helm repository URL (`HELM_REPO_URL`) derives from the owner and repository name; the compare link uses `github.server_url` and `github.repository`; the Helm repository and Go module tag jobs skip forks instead of comparing against `projectbeskar/virtrigaud`; `prepare` refuses an invalid image namespace and a tree that still carries the repository-migration placeholder; the packaged chart's image repositories are set to the namespace the run pushed to.
+- `.github/workflows/ci.yml`: owner-derived, lowercased image namespace; runs on `release/**` branches so maintenance backports are tested.
+
+### Why
+The repository was transferred to the VirtRigaud organisation. Release automation that named the previous owner would push images to, and sign for, a namespace the new repository does not own, and would skip publishing the Helm repository and Go module tags.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only
+- [ ] Documentation only
+
+No code, CRD, gRPC or RBAC change. Installs that take the chart's default images move to `ghcr.io/virtrigaud/virtrigaud/` on their next upgrade; image signature policies that pin the previous repository's identity must accept `https://github.com/VirtRigaud/virtrigaud/.github/workflows/release.yml@refs/tags/...` for releases made from the new repository.
+
 ## [2026-12-17 12:00] - The proto module's wire-shape pins match the current authority-log schema, and CI runs the proto module's tests
 **Author:** @wrkode (William Rizzo)
 

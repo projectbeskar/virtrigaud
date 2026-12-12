@@ -1,6 +1,6 @@
 # Example values for mock provider
 image:
-  repository: ghcr.io/projectbeskar/virtrigaud/provider-mock
+  repository: ghcr.io/virtrigaud/virtrigaud/provider-mock
   tag: "v0.4.2"
 
 env:

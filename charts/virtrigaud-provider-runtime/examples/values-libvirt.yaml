@@ -1,6 +1,6 @@
 # Example values for libvirt provider  
 image:
-  repository: ghcr.io/projectbeskar/virtrigaud/provider-libvirt
+  repository: ghcr.io/virtrigaud/virtrigaud/provider-libvirt
   tag: "v0.4.2"
 
 env:

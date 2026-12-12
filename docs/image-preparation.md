@@ -2,7 +2,7 @@
 
 > Design record: [ADR-0005](adr/0005-image-preparation-trigger-model.md). Example:
 > [`examples/vmimage-prepare-on-create.yaml`](../examples/vmimage-prepare-on-create.yaml).
-> Tracked by [#154](https://github.com/projectbeskar/virtrigaud/issues/154).
+> Tracked by [#154](https://github.com/virtrigaud/virtrigaud/issues/154).
 
 A `VMImage` describes *where* a VM image comes from (a vSphere template/OVA, a libvirt
 path/URL, a Proxmox template, an HTTP/registry source). For some providers the image must
@@ -17,7 +17,7 @@ storage pool, a datastore) — before a VM can be created from it. VirtRigaud do
    whether the referenced image needs preparing on the VM's provider.
 3. Preparation runs **only** when the provider both implements image import **and**
    advertises it via `Provider.status.reportedCapabilities.supportsImageImport` (see
-   [capability negotiation, #176](https://github.com/projectbeskar/virtrigaud/issues/176)).
+   [capability negotiation, #176](https://github.com/virtrigaud/virtrigaud/issues/176)).
    If the provider does not advertise image import, the VM is created by reference exactly
    as before — preparation is skipped, not failed. A provider that imports images but does
    not also advertise `supportsImageArtifactIdentity` is **held** instead: nothing is sent

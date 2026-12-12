@@ -16,6 +16,16 @@ subdirectory: the tag is the directory followed by the version. The root
 module's zip does not contain `sdk/` or `proto/` (a directory with its own
 `go.mod` belongs to that module).
 
+### Module paths and the repository location
+
+The repository is hosted at `github.com/VirtRigaud/virtrigaud`. The module
+paths stay `github.com/projectbeskar/virtrigaud`, `.../sdk` and `.../proto`,
+so existing importers keep working without editing their imports or
+`go.mod`. The `go` command resolves these paths through GitHub's redirect
+from the previous repository location to the current one. Changing the module
+paths is a separate, breaking operation, announced in the release notes of
+the release that does it.
+
 Releases up to and including v0.4.0 have no `sdk/` or `proto/` tags:
 `go get github.com/projectbeskar/virtrigaud/sdk@v0.4.0` fails with
 `module github.com/projectbeskar/virtrigaud@v0.4.0 found, but does not contain package github.com/projectbeskar/virtrigaud/sdk`.
@@ -192,7 +202,7 @@ After the release workflow finished for `<tag>` (for example `v0.4.2`):
 1. The three tags exist and point at the same commit:
 
    ```bash
-   git ls-remote --tags https://github.com/projectbeskar/virtrigaud \
+   git ls-remote --tags https://github.com/virtrigaud/virtrigaud \
      "refs/tags/<tag>^{}" "refs/tags/sdk/<tag>^{}" "refs/tags/proto/<tag>^{}"
    ```
 
