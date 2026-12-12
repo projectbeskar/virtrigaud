@@ -54,7 +54,7 @@ type fakeTimeSyncer struct {
 	// applied is the applied ceremony digest the host reports.
 	applied []byte
 	queries []contracts.ChallengeQuery
-	orders      []contracts.TimeSyncOrder
+	orders  []contracts.TimeSyncOrder
 }
 
 func (s *fakeTimeSyncer) host(nonce []byte) answer.Host {
