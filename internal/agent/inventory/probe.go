@@ -21,10 +21,10 @@ import (
 	"errors"
 	"io/fs"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/kernelrel"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -67,11 +67,14 @@ const (
 )
 
 // Kernel releases that introduced a feature the agent infers from the kernel
-// release (major, minor). The inference cannot see a feature a distribution
-// backported, so it errs on the side of ABSENT.
+// release. The inference cannot see a feature a distribution backported, so
+// it errs on the side of ABSENT. (clone_into_cgroup, from 5.7, is below the
+// agent's kernel floor, kernelrel.AgentFloor, so an agent that started always
+// reports it PRESENT; the probe stays, as the inventory's value set names
+// it.)
 var (
-	kernelCloneIntoCgroup = [2]int{5, 7}
-	kernelPidfdInfoExit   = [2]int{6, 15}
+	kernelCloneIntoCgroup = kernelrel.Version{Major: 5, Minor: 7}
+	kernelPidfdInfoExit   = kernelrel.Version{Major: 6, Minor: 15}
 )
 
 // Host is what the feature probes read of the running kernel. Every method is
@@ -123,44 +126,22 @@ func failure(err error) (providerv1.FeatureResult, string) {
 	return errored, FeatureReasonProbeFailed
 }
 
-// kernelAtLeast reports whether the kernel release is at least want.
-func kernelAtLeast(h Host, want [2]int) (providerv1.FeatureResult, string) {
+// kernelAtLeast reports whether the kernel release is at least want. The
+// release is read with kernelrel.Parse, the parser the agent's kernel floor
+// check uses too.
+func kernelAtLeast(h Host, want kernelrel.Version) (providerv1.FeatureResult, string) {
 	rel, err := h.KernelRelease()
 	if err != nil {
 		return failure(err)
 	}
-	major, minor, ok := parseKernelRelease(rel)
+	v, ok := kernelrel.Parse(rel)
 	if !ok {
 		return errored, FeatureReasonProbeFailed
 	}
-	if major > want[0] || (major == want[0] && minor >= want[1]) {
+	if v.AtLeast(want) {
 		return present, ""
 	}
 	return absent, ""
-}
-
-// parseKernelRelease reads "major.minor" from a release such as
-// "6.8.0-55-generic".
-func parseKernelRelease(rel string) (major, minor int, ok bool) {
-	parts := strings.SplitN(strings.TrimSpace(rel), ".", 3)
-	if len(parts) < 2 {
-		return 0, 0, false
-	}
-	var err error
-	if major, err = strconv.Atoi(parts[0]); err != nil {
-		return 0, 0, false
-	}
-	digits := parts[1]
-	for i, r := range digits {
-		if r < '0' || r > '9' {
-			digits = digits[:i]
-			break
-		}
-	}
-	if minor, err = strconv.Atoi(digits); err != nil {
-		return 0, 0, false
-	}
-	return major, minor, true
 }
 
 // namespaceProbe is a probe that reports PRESENT when the agent runs in the
