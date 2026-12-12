@@ -86,6 +86,43 @@ VM. Neither build links Kubernetes or the VirtRigaud API packages.
 
 The signer refuses to run as root.
 
+## Supported host kernels
+
+The per-host agent of the clustered Cloud Hypervisor Provider needs **Linux
+6.8 or newer** on every host it runs on. Hosts on an older kernel are not
+supported; that includes RHEL 9, Rocky Linux 9 and AlmaLinux 9 (kernel 5.14),
+whatever the distribution backported. Ubuntu 24.04 LTS (6.8), Fedora 40 and
+later, and Debian 13 meet the floor.
+
+The agent enforces the floor itself: it reads the running release with
+`uname(2)` and compares its major and minor version with the floor
+(`kernelrel.AgentFloor` in `internal/agent/internal/kernelrel`, the one place
+it is written down). A distribution suffix is ignored, so
+`6.8.0-55-generic` and `6.12.9-200.fc41.x86_64` pass and
+`5.14.0-503.el9.x86_64` is refused. On an older kernel, or when the release
+cannot be read or parsed:
+
+- the agent refuses to start, before it opens its store, with the reason
+  `KernelTooOld` (check `kernel-floor`; see [Host checks](#host-checks)), and
+  the message names the floor and the running release, for example
+  `KernelTooOld (kernel-floor): the running kernel "5.14.0-503.el9.x86_64"
+  (5.14) is below the agent's kernel floor 6.8; the per-host agent needs
+  Linux 6.8 or newer`;
+- `vrtg-agent enroll csr` makes no host key and writes no request, and
+  `vrtg-agent enroll install` installs no certificate (see
+  [Enrolment](#enrolment)), so a host the agent would refuse to start on is
+  never enrolled.
+
+The floor is not reported in the host inventory. Every agent that answers
+has passed the check, and adding the kernel release or a floor result to the
+inventory would need a new inventory version (a contract change). The
+inventory's kernel-derived feature probes (`clone_into_cgroup`,
+`pidfd_info_exit`) use the same release parser.
+
+Some sections below describe what the agent does on a 5.14 kernel. Those
+descriptions are kept because they explain the code, but the agent no longer
+starts on such a host.
+
 ## Host layout
 
 | Path | Owner, mode | Content |
@@ -325,6 +362,7 @@ has retired; a discard marker naming any other quarantines the store
 | Check | Refusal reason |
 |-------|----------------|
 | The agent does not run as root (effective uid 0). | `RunsAsRoot` |
+| The running kernel is Linux 6.8 or newer (see [Supported host kernels](#supported-host-kernels)). A release that cannot be read or parsed is refused too. Both enrolment steps make the same check before they write anything. | `KernelTooOld` |
 | The agent runs in the host's initial PID, cgroup, user and time namespaces (a kernel without time namespaces passes that one). | `UnsupportedHost` |
 | `/sys/fs/cgroup` is a unified cgroup v2 hierarchy. | `UnsupportedHost` |
 | The state directory is a directory (not a symbolic link), owned by the agent's user, with no permission for group or others. | `StateDirInsecure` |
@@ -2990,7 +3028,10 @@ every conversion workload goes through it.
 tests with fake helpers only. Real project quotas on XFS and ext4 (new files
 inheriting the id, a full binding failing its writes with `EDQUOT` while its
 neighbours keep writing) and real SELinux labels under enforcing mode (the
-EL9 run) need a disposable machine with root.
+EL9 run) need a disposable machine with root. EL9's 5.14 kernel is below the
+agent's kernel floor (see [Supported host kernels](#supported-host-kernels)),
+so the SELinux run needs an SELinux-enforcing distribution on Linux 6.8 or
+newer.
 
 ## Host inventory
 
@@ -3482,7 +3523,10 @@ derives from the UUID (ext4). The fallbacks need both the `statfs` magic and
 the pool mount's type in the mount table to agree, so on a kernel without
 the ioctl an ext2 or ext3 filesystem (mounted by the ext4 driver) is
 refused, as is any other filesystem: `UNSUPPORTED_HOST` (`probe`). An
-all-zero UUID identifies nothing and is never accepted.
+all-zero UUID identifies nothing and is never accepted. The fallbacks stay
+although the agent needs Linux 6.8 or newer: the ioctl does not answer for
+every filesystem on every supported kernel (ext4 on 6.8, for one), and a
+path-only descriptor can use only the `statfs` route.
 The pool marker `.vrtg-pool` must be a regular file owned by the agent with
 one link, at most 4096 bytes, of format version 1 with that `pool_uuid`.
 The pool must also be the root of its filesystem: the mount it is reached
@@ -5005,7 +5049,10 @@ filtered call fails with `EPERM` instead of killing the process (systemd's
 default). The host inventory's persistent process handle probe calls
 `open_by_handle_at`, which `~@privileged` filters; on kernels where taking a
 file handle of a process file descriptor succeeds (RHEL 9's 5.14, kernels
-with pidfs), the default would kill the agent after it became ready. The
+with pidfs), the default would kill the agent after it became ready. (RHEL 9
+and its rebuilds are below the agent's kernel floor and no longer supported:
+see [Supported host kernels](#supported-host-kernels). The kernels with pidfs,
+6.9 and later, still are, so the setting stays.) The
 probe reads the refusal as "not supported" (`pidfs_handle` reported absent).
 A test in `internal/agent/inventory` classifies every system call the
 collector makes against the agent unit's filter, and a test in
@@ -5229,7 +5276,10 @@ unit that `multi-user.target` upholds is started even so. The drop-in
   needs systemd 254 or later, the first with soft reboot. On systemd 252
   (Rocky Linux 9) there is no soft reboot and no `soft-reboot.target`:
   `systemctl show` reports 0 for it, and the command behaves as once per
-  boot. A host must also support a soft reboot at all: on an immutable host
+  boot. (Rocky Linux 9 runs kernel 5.14, below the agent's kernel floor, so
+  the agent no longer starts there; see
+  [Supported host kernels](#supported-host-kernels). The behaviour applies to
+  any host with systemd older than 254.) A host must also support a soft reboot at all: on an immutable host
   whose persistent mounts are made by its initramfs, a soft reboot unmounts
   them and nothing mounts them again; in our tests one such host stopped in
   emergency mode, without the system extension or the agent's state
@@ -5345,6 +5395,11 @@ manager's re-enrolment flow lands, a release build has no `enroll` steps (it
 exits 1), derives no enrolment from the host certificate, never re-enrols (a
 reload with another enrolment is refused as `EnrolmentChanged`), and leaves a
 store that was never enrolled unenrolled, so its answers stay unsigned.
+
+Both enrolment steps refuse, before they write anything, on a kernel below
+the agent's floor of Linux 6.8 (`KernelTooOld`; see
+[Supported host kernels](#supported-host-kernels)): a host the agent would
+refuse to start on gets no key, request or certificate.
 
 Enrolment needs two users, because the host private key belongs to the signer's user
 and the agent's user must never read it, and it needs an administrator of the

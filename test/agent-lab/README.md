@@ -11,7 +11,12 @@ disposable VMs that you destroy afterwards; the enrolment area also needs a
 disposable Kubernetes cluster, which its setup script creates inside the
 test VM. None of the scripts is meant for production or shared hosts, or for
 a shared cluster. The agent under test is a development build
-(`-tags virtrigaud_dev`).
+(`-tags virtrigaud_dev`). Every test VM that runs the agent needs a guest
+kernel of Linux 6.8 or newer, the agent's floor: on an older kernel the agent
+refuses to start and enrol (`KernelTooOld`). The scripts do not check the
+kernel themselves (`soak/setup-host.sh` only prints `uname -r`); the agent's
+own start-up check does. The in-process harness stands in a fake host whose
+kernel is at the floor (`hostchecktest.HealthyKernel`, `6.8.0-55-generic`).
 
 | Area | What it exercises | Driver |
 |---|---|---|
