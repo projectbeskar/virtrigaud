@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-16 12:00] - The clock-floor reset at the hosts: reset pins, applying the RESET grant, clock probation and time proofs (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/trust/pins.go`, `internal/agent/daemon/daemon.go`, `internal/agent/opstore/store.go`, `internal/agent/journal/journalpb/journal.proto`: Optional trust files `reset-pins` and `time-pins`. A fencing-mode enrolment takes them when it starts (each cryptoperiod capped at 400 days) and keeps them in its fencing state (additive internal journal fields, with the clock probation and the journal of applied resets).
+- `internal/agent/server/clockreset.go`, `internal/agent/server/authority.go`, `internal/agent/server/fencing.go`, `internal/agent/opstore/clockreset.go`, `internal/agent/clockfloor/corroborated_floor.go`: The host applies a RESET grant. A RESET challenge reports the host's clock floor (it is issued whether or not the host is attested). The grant must verify against the enrolment's reset pins and name an outstanding RESET challenge and the floor reported with it; its leaf must cover the host's effective floor; the floor must lie more than 5 minutes ahead of the wall clock and the reset floor within 5 minutes below it. The store checks the generation bump, the replay journal and that another current time pin exists, then commits the reset clock floor (uptime credited to the budget first), the minimum generation, the journals and clock probation in one transaction. A record applied before is answered `ALREADY_APPLIED`.
+- `internal/agent/opstore/admit.go`, `internal/agent/opstore/admin.go`, `internal/agent/server/operation.go`: Clock probation refuses operations, ledger marks, retire-if-unknown and jump approvals with `CLOCK_PROBATION`; a time synchronisation carrying a time proof from a pinned source the reset did not use, agreeing with the host's clocks, ends it. Host answers report the probation and the digest of the ceremony record applied last.
+- `internal/operation/grantverify/timeproof.go`, `proto/provider/v1/authority.proto`, `proto/rpc/provider/v1/authority.pb.go`: Time proofs: `TimeProof` (an Ed25519 signature by an authenticated time source over a time challenge nonce, a midpoint and a radius) and the additive `TimeSyncRequest.time_proofs`.
+- `internal/controller/host_clock_reset.go`, `internal/controller/host_fencing_time.go`, `internal/providers/contracts/host_authority.go`, `internal/transport/grpc/client_authority.go`, `internal/fencing/timesource.go`, `internal/fencing/resetflags.go`, `cmd/manager/fencing.go`, `cmd/manager/main.go`: The host side of the reset (the RESET challenge, the grant's delivery by `HostAuthority` `Admin`, the verified answer), development time sources (Ed25519 key files; a stand-in for Roughtime or an HSM clock) and the manager flags `--dev-fencing-reset-issuer-file`, `--dev-fencing-reset-time-source`, `--dev-fencing-time-proof-source` and `--dev-fencing-reset-single-time-source`. The manager now runs the reset executor when a reset custody is configured. The time synchronisation of a host in probation carries a proof from every time proof source.
+- Mutation guards `answer-ceremony-digest`, `reset-pins-at-enrolment`, `reset-already-applied`, `reset-generation-bump`, `reset-replay`, `reset-independent-time-pin`, `reset-enters-probation`, `probation-refuses-grants`, `probation-ends-on-proof`, `reset-challenge-fresh`, `reset-precondition-floor`, `reset-floor-ahead`, `reset-floor-near-wall`, `time-proof-agrees` and `clock-reset-credits-uptime`, each killed by a test.
+
+### Changed
+- `internal/operation/grantverify/reset.go`: The leaf window check is separate (`CheckResetWindow`), so a host answers a record it applied before whatever its floor is now.
+- `internal/hostidentity/fencing_answer.go`, `internal/agent/answer/fencing.go`, `internal/agent/answer/ledger.go`, `proto/provider/v1/host_answer.proto`: A host in fencing mode answers `RESET` challenges; host answers may report clock probation and a 32-byte applied ceremony digest; `CLOCK_PROBATION` joins the outcome reasons.
+- `docs/fencing-recovery-requests.md`, `docs/fencing-authority-log.md`, `docs/fencing-activation.md`, `docs/per-host-agent-development.md`, `docs/task-status-outcomes.md`, `docs/clustered-agent-provider-development.md`: The reset at the host, clock probation, time proofs, the pin files and the manager flags.
+
+### Why
+A host whose clock floor was pushed into the future refuses every grant until its wall clock catches up. The reset brings it back under two custodies (the authority's record and a separately pinned reset issuer), on authenticated time from at least two sources, and keeps the host from mutating anything until a third, independent time source agrees with its clocks.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-16 11:00] - Clock-floor reset batches: the RESET grant by a pinned reset issuer, its delivery from the stored reset record, and batch fixes (development builds only)
 **Author:** @wrkode (William Rizzo)
 
