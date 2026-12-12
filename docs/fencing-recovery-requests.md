@@ -754,13 +754,17 @@ batch (see [fencing-authority-log.md](fencing-authority-log.md#generation-batche
    naming the batch as `generation-batch-<g>` rather than one of its requests: a host
    journals an advance's cause as executed, and a request's own reset must not find it
    there): the commit point. From here the batch always completes.
-6. **Reset records.** For each request, the host is challenged again (its RESET
-   challenge nonce and current floor) and the authenticated time read again; the reset
-   record goes into the host's Provider's log. A request whose host now fails a check
-   is left out (it ends `Failed`), and so is one whose authenticated time cannot be read
-   in 5 runs in a row: past the commit point a time source that stays down must not
-   hold every fencing Provider.
-7. **Close.** Every log gets the batch's close, naming the requests reset.
+6. **Reset records and grants.** For each request, the host is challenged again (its
+   RESET challenge nonce and current floor) and the authenticated time read again; the
+   reset record goes into the host's Provider's log, is read back from it, and the
+   host's RESET grant, minted from those stored bytes, is delivered (see
+   [The RESET grant](#the-reset-grant)). A request whose host now fails a check is left
+   out (it ends `Failed`), and so is one whose authenticated time cannot be read, whose
+   host cannot be challenged, or whose grant gets no verified answer, in 5 runs in a
+   row: past the commit point a source or a host that stays down must not hold every
+   fencing Provider.
+7. **Close.** Every log gets the batch's close, naming the requests whose host applied
+   its reset.
 8. **Move.** The floor records, the Lease, the authority's record signing and the grant
    key move to g, as after a restore, and the operation markers older than the batch
    are gated. Each request of the close is `Completed`; every host of every fencing
@@ -780,36 +784,67 @@ Status: `status.execution.step` goes `Consumed`, `BatchOpened`, `Certified`,
 The reason `Batching` means the request waits for its batch, or for another batch to
 close.
 
-### What the agent-facing reset builds on
+### The RESET grant
 
-Nothing in this section reaches a host yet: the RESET grant (by the pinned reset
-issuer, a principal separate from the authority), its verification at the agent,
-probation and the time proof are the next step. They build on this:
+Each host is reset by a **RESET grant**, delivered with its reset record. It needs two
+custodies: the authority, which signs the record, and the **reset custody**, a principal
+separate from the authority, which signs the grant under a reset issuer that hosts pin
+by key.
 
-- **The record.** Each reset record is a `ceremony` record with a `ClockFloorReset`
-  payload, in the host's Provider's log, at the batch generation g, between the batch's
-  generation advance and its close: `host_id` and `enrolment_id` name the host
-  enrolment; `request_uid`, `spec_digest` and `approvals` name the approved request (the
-  requester first, at least two distinct identity digests); the payload carries the
-  RESET challenge nonce (16 bytes), the precondition floor (the host's floor as it
-  reported it with that challenge), the reset floor (below it), the generation floor
-  (g - 1), the custody time sources, and the SHA-256 digest of g's issuer certificate
-  (the record's signer). Its digest, the SHA-256 digest of the record's `SignedBlob`
-  body, is what a grant's `ceremony_record_digest` names; the record travels beside the
-  grant as an attestation's `authority_record` does.
-- **The challenge and the host.** The executor asks a `ResetHosts` implementation for
-  each host's RESET challenge (`ResetTarget`: the host id the records use, the enrolment
-  id, the 16-byte nonce and the host's current clock floor). Today no implementation
-  ships, so the manager does not run the executor: approved resets stay `Approved` until
-  they expire.
-- **The time sources.** `ResetTimeSource` (a name and an authenticated reading with a
-  radius) is the custody time the reset floor comes from.
-- **The reset issuer pin.** The records do not name the reset issuer. The reset grant's
-  issuer is checked against a pin the host holds from its enrolment; the manager never
-  supplies it with a record.
-- **The other hosts.** Every Provider's log, the host's included, carries the batch's
-  generation advance, so every host is attested at g with its Provider's advance, as
-  after a restore.
+**The record.** Each reset record is a `ceremony` record with a `ClockFloorReset`
+payload, in the host's Provider's log, at the batch generation g, between the batch's
+generation advance and its close: `host_id` and `enrolment_id` name the host
+enrolment; `request_uid`, `spec_digest` and `approvals` name the approved request (the
+requester first, at least two distinct identity digests); the payload carries the
+host's RESET challenge nonce (16 bytes), the precondition floor (the host's floor as it
+reported it with that challenge), the reset floor (below it), the generation floor
+(g - 1), the custody time sources and the SHA-256 digest of g's issuer certificate (the
+record's signer). The record's digest is the SHA-256 digest of its `SignedBlob` body.
+
+**The manager's steps for one host** (step 6 above), in one run, so that the challenge
+is as fresh as it can be when the grant arrives:
+
+1. the host's RESET challenge is drawn (`ResetHosts.ResetTarget`: the nonce, the
+   host's clock floor, its activated epoch and its wall clock);
+2. the authenticated time is read from every time source (at least two of distinct
+   names, unless a single one is explicitly allowed for a development or test install);
+3. the host's floor must lie at least 10 minutes ahead of the authenticated time; the
+   reset record is appended with the challenge just drawn, then **read back from the
+   log** (`ObjectLog.ResetRecord`): the grant is minted only from those stored bytes, so
+   it is never issued for a reset the log does not hold;
+4. the reset custody applies its policy (the host's floor more than 10 minutes ahead of
+   its time, the host's wall clock within 5 minutes of its time, the reset floor not
+   after its time) and mints the RESET grant: an administrative grant at grant version 3
+   with action `clock_floor_reset` whose host, enrolment, generation, request, spec
+   digest, challenge nonce (`single_use_nonce`), precondition floor
+   (`precondition.clock_floor`), reset floor (`reset_floor`) and log position (`eal_seq`)
+   are the record's, naming the record's digest (`ceremony_record_digest`). Its leaf is
+   fresh, valid over the reported floor plus or minus min(1 hour, half the floor's
+   lead); the grant is valid for at most 10 minutes;
+5. the grant is delivered with the record (`ResetHosts.Reset`) and the host's answer
+   judged.
+
+A host that applied it, now or before (a manager that stopped after a delivery delivers
+it again), is reset; only such a request is named in the close. A host that no longer
+holds the challenge is recorded again with a new challenge, at most 4 records per
+request. A refusal the host would repeat, or the custody's policy, leaves the request
+out.
+
+**What a host verifies** (`grantverify.VerifyReset` and `CheckResetWindow`): the chain is
+exactly a leaf and an issuer whose public key (the SHA-256 digest of its
+`SubjectPublicKeyInfo`) is a current reset pin of the host; the issuer's own validity is
+not checked (it is retired only by removing its pin); the leaf is a grant-signing leaf
+signed by that issuer, valid for at most 2 hours, entirely after the reset floor and
+covering the host's clock floor; the record is the one the grant names, signed by the
+authority issuer of g (chained to a grant anchor, verified at the reset floor, in its
+authority log role), and every field it shares with the grant is equal. An ordinary
+grant whose chain carries a pinned reset issuer's key is refused.
+
+**Not yet shipped:** the host side of the reset (`ResetHosts`), the time sources, and
+the agent's application of the grant. Without them the manager does not run the
+executor, and approved resets stay `Approved` until they expire. The other hosts: every
+Provider's log, the host's included, carries the batch's generation advance, so every
+host is attested at g with its Provider's advance, as after a restore.
 
 ## Restore runbook
 
@@ -1000,9 +1035,9 @@ Against envtest's API server (`internal/fencing`):
 - A restored Provider whose readable log has revocations queued in its floor record is
   not consumed until they are written (a jammed one is: the queue drains into the new
   incarnation).
-- The agent-facing clock-floor reset (the RESET grant, its verification, probation and
-  the time proof), and an implementation of the host side of the reset in the manager:
-  without one the reset executor is not run. The issuer key rotation ceremony.
+- The agent's application of the RESET grant, probation and the time proof, and an
+  implementation of the host side of the reset in the manager: without one the reset
+  executor is not run. The issuer key rotation ceremony.
 - The regulated profile's anchor-signed approver list and approver signatures.
 - A command-line tool that files a request from `kubectl auth whoami` and computes the
   spec digest independently of the manager.
