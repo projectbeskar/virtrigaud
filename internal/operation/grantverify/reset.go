@@ -136,6 +136,23 @@ func CustodySources(s string) ([]string, bool) {
 	return names, true
 }
 
+// CustodyKeyDigests checks a reset record's custody source key digests for n
+// custody sources: exactly n distinct SHA-256 digests. It returns a deep
+// copy; ok is false otherwise.
+func CustodyKeyDigests(ds [][]byte, n int) ([][]byte, bool) {
+	if len(ds) != n {
+		return nil, false
+	}
+	out := make([][]byte, 0, n)
+	for i, d := range ds {
+		if len(d) != sha256.Size || slices.ContainsFunc(ds[:i], func(x []byte) bool { return bytes.Equal(x, d) }) {
+			return nil, false
+		}
+		out = append(out, bytes.Clone(d))
+	}
+	return out, true
+}
+
 // CheckResetBody applies every rule that a RESET grant body must satisfy on
 // its own: an administrative grant at FencingGrantVersion with the common
 // fields (1 to 8, 30 and 31) and an epoch whose holder is not all zero;
@@ -245,6 +262,9 @@ type VerifiedReset struct {
 	// CustodySources are the time sources custody took the reset floor
 	// from.
 	CustodySources []string
+	// CustodyKeyDigests are the SHA-256 digests of those sources' public
+	// keys, one each, in the same order (CustodyKeyDigests).
+	CustodyKeyDigests [][]byte
 	// LeafNotBefore and LeafNotAfter are the reset leaf's validity window
 	// (CheckResetWindow).
 	LeafNotBefore, LeafNotAfter time.Time
@@ -449,9 +469,13 @@ func verifyResetRecord(blob *providerv1.SignedBlob, b *providerv1.GrantBody, anc
 	if !ok {
 		return nil, mismatch(RuleReset, "the reset record's custody source is not a list of time source names")
 	}
+	keys, ok := CustodyKeyDigests(p.GetCustodySourceKeyDigests(), len(sources))
+	if !ok && !mutationOff(guardResetRecordKeyDigests) {
+		return nil, mismatch(RuleReset, "the reset record does not carry one distinct key digest per custody source")
+	}
 	return &VerifiedReset{RecordDigest: sum[:], RequestUID: m.GetRequestUid(), Generation: g, GenerationFloor: p.GetGenerationFloor(),
 		EALSeq: m.GetSeq(), ChallengeNonce: bytes.Clone(p.GetChallengeNonce()), PreconditionFloor: p.GetPreconditionFloor().AsTime(),
-		ResetFloor: p.GetResetFloor().AsTime(), CustodySources: sources}, nil
+		ResetFloor: p.GetResetFloor().AsTime(), CustodySources: sources, CustodyKeyDigests: keys}, nil
 }
 
 // resetRecordSigner parses the reset record's signer certificate and checks

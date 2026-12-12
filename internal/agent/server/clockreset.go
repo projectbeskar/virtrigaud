@@ -137,7 +137,8 @@ func (s *Server) clockReset(ctx context.Context, req *providerv1.AdminRequest) a
 	b := v.Body
 	res, err := s.opts.Authority.ClockReset(ctx, opstore.ClockResetRequest{EnrolmentID: bytes.Clone(b.GetEnrolmentId()),
 		Epoch: epochOf(b.GetEpoch()), Generation: v.Generation, GenerationFloor: v.GenerationFloor, EALSeq: v.EALSeq,
-		RequestUID: v.RequestUID, RecordDigest: v.RecordDigest, CustodySources: v.CustodySources, Wall: wall,
+		RequestUID: v.RequestUID, RecordDigest: v.RecordDigest, CustodySources: v.CustodySources,
+		CustodyKeyDigests: v.CustodyKeyDigests, Wall: wall,
 		FloorBefore: floor, ResetFloor: v.ResetFloor, ClockFloor: plan.Merge})
 	if o, reason, ok := fencingOutcome(err); ok {
 		return administration{outcome: o, reason: reason}

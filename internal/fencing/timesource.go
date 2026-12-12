@@ -19,6 +19,7 @@ package fencing
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -117,6 +118,12 @@ func (s *DevTimeSource) Name() string { return s.name }
 func (s *DevTimeSource) PublicKey() ed25519.PublicKey {
 	pub, _ := s.key.Public().(ed25519.PublicKey)
 	return pub
+}
+
+// KeyDigest implements ResetTimeSource: the SHA-256 digest of PublicKey.
+func (s *DevTimeSource) KeyDigest() []byte {
+	d := sha256.Sum256(s.PublicKey())
+	return d[:]
 }
 
 // ReadTime implements ResetTimeSource: the source's clock, with its radius.

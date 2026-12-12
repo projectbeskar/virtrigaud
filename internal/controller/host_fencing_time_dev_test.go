@@ -51,15 +51,17 @@ type fakeTimeSyncer struct {
 	outcome     providerv1.AuthorityOutcome
 	reason      string
 	noChallenge bool
-	queries     []contracts.ChallengeQuery
-	orders      []contracts.TimeSyncOrder
+	// applied is the applied ceremony digest the host reports.
+	applied []byte
+	queries []contracts.ChallengeQuery
+	orders  []contracts.TimeSyncOrder
 }
 
 func (s *fakeTimeSyncer) host(nonce []byte) answer.Host {
 	p := s.f.p
 	v := opstore.HostView{Enrolment: &opstore.ActiveEnrolment{ProviderUID: trusttest.ProviderUID, HostID: trusttest.HostName,
 		StartEpoch: 1, ID: p.Record.EnrolmentID, InstallID: p.Record.InstallID}, Position: journal.Position{Seq: 7},
-		Fencing: &opstore.FencingState{HW: s.hw, MinGeneration: 1}}
+		Fencing: &opstore.FencingState{HW: s.hw, MinGeneration: 1, AppliedCeremonyDigest: bytes.Clone(s.applied)}}
 	v.Position.StoreID[0], v.Position.Head[0] = 1, 2
 	return answer.Host{Nonce: nonce, View: v, HostID: trusttest.HostName, Record: p.Record, State: providerv1.AgentState_AGENT_STATE_READY,
 		AgentVersion: "test", JournalSchemaVersion: 4, ClockFloor: time.Unix(1700000000, 0), Now: time.Now(), ClockAlarms: s.alarms,

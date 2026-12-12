@@ -211,6 +211,9 @@ func (a *Authority) AppendClockFloorReset(ctx context.Context, providerUID strin
 	if err := checkReset(in); err != nil {
 		return LogRecord{}, fmt.Errorf("append clock-floor reset: %w", err)
 	}
+	if len(in.Reset.CustodySourceKeyDigests) == 0 && !mutationOff(guardResetRecordKeys) {
+		return LogRecord{}, fmt.Errorf("append clock-floor reset: %w: the record carries no custody source key digests", errRecordInvalid)
+	}
 	return a.appendInBatch(ctx, providerUID, g, func(v view, ob *GenerationBatchOpen) (*LogRecord, *LogRecord, error) {
 		if r, ok := resetRecordOf(v.recs, rec.Reset.Request.RequestUID, rec.HostID, rec.Reset.ChallengeNonce); ok {
 			return nil, &r, nil
@@ -252,6 +255,7 @@ func resetRecordsIn(recs []LogRecord, uid string, g uint64) []LogRecord {
 func cloneReset(r *ClockFloorReset) *ClockFloorReset {
 	c := *r
 	c.Request.Approvals = slices.Clone(r.Request.Approvals)
+	c.CustodySourceKeyDigests = slices.Clone(r.CustodySourceKeyDigests)
 	return &c
 }
 

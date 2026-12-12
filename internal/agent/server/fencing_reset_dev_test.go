@@ -63,6 +63,8 @@ type resetEnv struct {
 	issuer *operation.DevResetIssuer
 	gen    *signtest.Signer
 	srcC   ed25519.PrivateKey
+	// pubs are the pinned time sources' public keys, by name.
+	pubs map[string]ed25519.PublicKey
 }
 
 // newResetEnv builds it.
@@ -75,11 +77,12 @@ func newResetEnv(t *testing.T, lead time.Duration) *resetEnv {
 	until := time.Now().Add(365 * 24 * time.Hour)
 	var timePins []grantverify.ClockPin
 	var srcC ed25519.PrivateKey
+	pubs := map[string]ed25519.PublicKey{}
 	for _, name := range []string{"src-a", "src-b", "src-c"} {
 		pub, key, err := ed25519.GenerateKey(rand.Reader)
 		require.NoError(t, err)
 		timePins = append(timePins, grantverify.ClockPin{Name: name, Key: pub, NotAfter: until})
-		srcC = key
+		srcC, pubs[name] = key, pub
 	}
 	enrolClockPins = trust.ClockPins{Reset: []grantverify.ClockPin{{Key: issuer.IssuerPin(), NotAfter: until}}, Time: timePins}
 	t.Cleanup(func() { enrolClockPins = trust.ClockPins{} })
@@ -89,7 +92,7 @@ func newResetEnv(t *testing.T, lead time.Duration) *resetEnv {
 		Floor: ahead, AnchorFloor: ahead, AnchorRaw: time.Hour, AnchorWall: time.Now().UTC(), RefillRaw: time.Hour,
 		CorrRaw: time.Hour, Seq: 1}))
 	e := newFencingEnvFloor(t, fs, func(o *server.Options) { o.AnswersPerSecond, o.AnswerBurst = 1000, 1000 })
-	re := &resetEnv{authEnv: e, issuer: issuer, gen: ceremonySigner(t, e, 2), srcC: srcC}
+	re := &resetEnv{authEnv: e, issuer: issuer, gen: ceremonySigner(t, e, 2), srcC: srcC, pubs: pubs}
 	re.followFloor()
 	return re
 }
@@ -126,7 +129,17 @@ func (e *resetEnv) record(nonceBytes []byte, pre, rf time.Time) *providerv1.EALR
 			{ApprovalUid: "appr", ApprovalDigest: make([]byte, 32), IdentityDigest: nonce32(2)}},
 		Payload: &providerv1.EALRecord_ClockFloorReset{ClockFloorReset: &providerv1.ClockFloorReset{ChallengeNonce: nonceBytes,
 			PreconditionFloor: timestamppb.New(pre), ResetFloor: timestamppb.New(rf), GenerationFloor: 1,
-			CustodySource: "src-a,src-b", IssuerCertDigest: d[:]}}}
+			CustodySource: "src-a,src-b", IssuerCertDigest: d[:], CustodySourceKeyDigests: e.keyDigests("src-a", "src-b")}}}
+}
+
+// keyDigests are the SHA-256 digests of the named sources' public keys.
+func (e *resetEnv) keyDigests(names ...string) [][]byte {
+	out := make([][]byte, 0, len(names))
+	for _, n := range names {
+		d := sha256.Sum256(e.pubs[n])
+		out = append(out, d[:])
+	}
+	return out
 }
 
 // nonce32 is a 32-byte value filled with b.
@@ -251,7 +264,8 @@ func (e *resetEnv) timeSyncWith(t *testing.T, c []byte, proofs ...*providerv1.Ti
 }
 
 // TestFencingReset_Refusals: a RESET grant for a challenge the host never
-// issued, with another precondition floor, of a reset floor far below the
+// issued, whose record leaves no pin independent by key or carries no key
+// digests, with another precondition floor, of a reset floor far below the
 // wall clock, or for a floor not ahead by more than the corroboration
 // bound, changes nothing.
 func TestFencingReset_Refusals(t *testing.T) {
@@ -267,6 +281,26 @@ func TestFencingReset_Refusals(t *testing.T) {
 		reported := e.resetChallenge(t).GetFencing().GetClockFloor().AsTime()
 		a := e.reset(t, e.record(nonce(0x7e), reported, time.Now().Add(-time.Second)))
 		wantOutcome(t, a, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, answer.ReasonChallengeUnknown)
+		unchanged(t, e)
+	})
+	t.Run("the independent pin's key is a custody source's", func(t *testing.T) {
+		// src-c's key is the second custody source's: src-c is src-b
+		// pinned under another name, and no pin is independent.
+		e := newResetEnv(t, 365*24*time.Hour)
+		ch := e.resetChallenge(t)
+		reported := ch.GetFencing().GetClockFloor().AsTime()
+		m := e.record(ch.GetChallengeNonce(), reported, time.Now().Add(-time.Second))
+		m.GetClockFloorReset().CustodySourceKeyDigests = e.keyDigests("src-a", "src-c")
+		wantOutcome(t, e.reset(t, m), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, answer.ReasonGrantInvalid)
+		unchanged(t, e)
+	})
+	t.Run("no key digests", func(t *testing.T) {
+		e := newResetEnv(t, 365*24*time.Hour)
+		ch := e.resetChallenge(t)
+		reported := ch.GetFencing().GetClockFloor().AsTime()
+		m := e.record(ch.GetChallengeNonce(), reported, time.Now().Add(-time.Second))
+		m.GetClockFloorReset().CustodySourceKeyDigests = nil
+		wantOutcome(t, e.reset(t, m), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, answer.ReasonGrantInvalid)
 		unchanged(t, e)
 	})
 	t.Run("another precondition floor", func(t *testing.T) {

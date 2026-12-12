@@ -103,7 +103,9 @@ func (r *HostResets) target(ctx context.Context, p fencing.ProviderRef, host str
 }
 
 // ResetTarget implements fencing.ResetHosts: a RESET challenge asking for
-// the fencing state, its signed answer verified.
+// the fencing state, its signed answer verified (signature, host, enrolment,
+// answer nonce, purpose and fencing version) before anything it reports is
+// used, the digest of the last ceremony record the host applied included.
 func (r *HostResets) ResetTarget(ctx context.Context, p fencing.ProviderRef, host string) (fencing.ResetTarget, error) {
 	prov, inst, t, err := r.target(ctx, p, host)
 	if err != nil {
@@ -140,7 +142,7 @@ func (r *HostResets) ResetTarget(ctx context.Context, p fencing.ProviderRef, hos
 	return fencing.ResetTarget{HostID: host, EnrolmentID: hex.EncodeToString(ch.GetContext().GetEnrolmentId()),
 		ChallengeNonce: bytes.Clone(ch.GetChallengeNonce()), ClockFloor: fs.GetClockFloor().AsTime(),
 		Activated: operation.Epoch{Counter: fs.GetHw().GetCounter(), Holder: bytes.Clone(fs.GetHw().GetHolder())},
-		HostWall:  at.AsTime()}, nil
+		HostWall:  at.AsTime(), AppliedCeremonyDigest: bytes.Clone(fs.GetAppliedCeremonyDigest())}, nil
 }
 
 // Reset implements fencing.ResetHosts: the reset custody mints the RESET

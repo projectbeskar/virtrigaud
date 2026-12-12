@@ -18,6 +18,7 @@ package fencing
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,13 +35,16 @@ func testBatch(g uint64, uids ...string) GenerationBatchOpen {
 	return GenerationBatchOpen{Generation: g, Cause: CauseClockFloorReset, RequestUIDs: uids, LeadRequestUID: uids[0]}
 }
 
+// testSourceKeys are the key digests of testReset's custody sources.
+var testSourceKeys = []string{strings.Repeat("a1", 32), strings.Repeat("b2", 32)}
+
 // testReset is a reset record of request uid for host at generation g.
 func testReset(uid, host string, g uint64, issuerDigest string) LogRecord {
 	pre := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	return LogRecord{Kind: LogRecordClockFloorReset, HostID: host, EnrolmentID: testEnrolment(3),
 		Reset: &ClockFloorReset{ChallengeNonce: "0102030405060708090a0b0c0d0e0f10", PreconditionFloor: pre,
 			ResetFloor: time.Date(2026, 12, 15, 11, 0, 0, 0, time.UTC), GenerationFloor: g - 1, CustodySource: "roughtime-a,hsm-b",
-			IssuerCertDigest: issuerDigest, Request: testConsumed(uid)}}
+			CustodySourceKeyDigests: testSourceKeys, IssuerCertDigest: issuerDigest, Request: testConsumed(uid)}}
 }
 
 // batchAdvance moves f's Provider uid's log to generation g for batch b:
@@ -192,6 +196,7 @@ func TestBatch_OpenBlocksMintingAndCloseReenables(t *testing.T) {
 	assert.Equal(t, testEnrolment(3), reset.EnrolmentID)
 	assert.Equal(t, uint64(1), reset.Reset.GenerationFloor)
 	assert.Equal(t, "roughtime-a,hsm-b", reset.Reset.CustodySource)
+	assert.Equal(t, testSourceKeys, reset.Reset.CustodySourceKeyDigests, "the key digests round-trip")
 	assert.Equal(t, "req-a", reset.Reset.Request.RequestUID)
 	assert.True(t, reset.Reset.ResetFloor.Before(reset.Reset.PreconditionFloor))
 	assert.Equal(t, []string{"req-a"}, closed.BatchClose.RequestUIDs)

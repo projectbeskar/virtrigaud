@@ -18,6 +18,7 @@ package opstore_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"slices"
 	"testing"
@@ -62,12 +63,28 @@ func resetHarness(t *testing.T, reset, timePins []grantverify.ClockPin) (*harnes
 	return h, c
 }
 
+// sourceKeyDigests are the digests of the keys testTimePins pin for
+// sources.
+func sourceKeyDigests(sources []string) [][]byte {
+	out := make([][]byte, 0, len(sources))
+	for _, n := range sources {
+		for _, p := range testTimePins {
+			if p.Name == n {
+				d := sha256.Sum256(p.Key)
+				out = append(out, d[:])
+			}
+		}
+	}
+	return out
+}
+
 // resetReq is a reset of request uid to generation gen at log sequence seq
-// from sources, at the activated epoch, writing the clock floor rec.
+// from sources (the keys testTimePins pin for them), at the activated
+// epoch, writing the clock floor rec.
 func resetReq(h *harness, gen, seq uint64, uid string, sources []string, rec string) opstore.ClockResetRequest {
 	return opstore.ClockResetRequest{EnrolmentID: h.enrol, Epoch: opstore.Epoch{Counter: testFloor + 1, Holder: holderOf(1)},
 		Generation: gen, GenerationFloor: gen - 1, EALSeq: seq, RequestUID: uid, RecordDigest: digestFor("reset " + uid),
-		CustodySources: sources, Wall: resetWallNow, FloorBefore: resetWallNow.Add(365 * 24 * time.Hour), ResetFloor: resetWallNow,
+		CustodySources: sources, CustodyKeyDigests: sourceKeyDigests(sources), Wall: resetWallNow, FloorBefore: resetWallNow.Add(365 * 24 * time.Hour), ResetFloor: resetWallNow,
 		ClockFloor: floorRecord(rec, nil)}
 }
 
@@ -113,12 +130,17 @@ func TestClockReset_AppliedOnceIntoProbation(t *testing.T) {
 // stale epoch, below the minimum generation or too far above it, at or
 // in a generation a reset applied already, of a consumed request, or whose
 // time sources leave no other current time pin, is refused and changes
-// nothing (guards reset-pins-at-enrolment, reset-generation-bump,
-// reset-replay, reset-independent-time-pin).
+// nothing; so is one whose only pin independent by name has the key of one
+// of its time sources, and one without a key digest per time source
+// (guards reset-pins-at-enrolment, reset-generation-bump, reset-replay,
+// reset-independent-time-pin, reset-independent-time-pin-key).
 func TestClockReset_Refusals(t *testing.T) {
 	sources := []string{"src-a", "src-b"}
+	// srcD pins src-a's key under another name.
+	srcD := grantverify.ClockPin{Name: "src-d", Key: testTimePins[0].Key, NotAfter: resetWallNow.Add(24 * time.Hour)}
 	for name, tc := range map[string]struct {
 		reset  []grantverify.ClockPin
+		pins   []grantverify.ClockPin
 		before func(*testing.T, *harness, []byte)
 		req    func(*harness) opstore.ClockResetRequest
 		check  func(*testing.T, error)
@@ -170,6 +192,23 @@ func TestClockReset_Refusals(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 		}},
+		"the only pin independent by name has a custody source's key": {pins: []grantverify.ClockPin{testTimePins[0], testTimePins[1], srcD},
+			req: func(h *harness) opstore.ClockResetRequest {
+				return resetReq(h, 4, 5, "req-r", sources, "x")
+			}, check: func(t *testing.T, err error) {
+				if !errors.Is(err, opstore.ErrNoIndependentTimePin) {
+					t.Fatalf("err = %v", err)
+				}
+			}},
+		"not one key digest per source": {req: func(h *harness) opstore.ClockResetRequest {
+			r := resetReq(h, 4, 5, "req-r", sources, "x")
+			r.CustodyKeyDigests = r.CustodyKeyDigests[:1]
+			return r
+		}, check: func(t *testing.T, err error) {
+			if !errors.Is(err, opstore.ErrInvalidRequest) {
+				t.Fatalf("err = %v", err)
+			}
+		}},
 		"the independent pin's cryptoperiod ended": {req: func(h *harness) opstore.ClockResetRequest {
 			r := resetReq(h, 4, 5, "req-r", sources, "x")
 			r.Wall = resetWallNow.Add(25 * time.Hour)
@@ -185,7 +224,11 @@ func TestClockReset_Refusals(t *testing.T) {
 			if tc.reset != nil {
 				pins = tc.reset
 			}
-			h, c := resetHarness(t, pins, testTimePins)
+			timePins := testTimePins
+			if tc.pins != nil {
+				timePins = tc.pins
+			}
+			h, c := resetHarness(t, pins, timePins)
 			if tc.before != nil {
 				tc.before(t, h, c)
 			}
@@ -204,12 +247,16 @@ func TestClockReset_Refusals(t *testing.T) {
 
 // TestClockReset_Probation: in probation an operation, a ledger mark and a
 // jump approval are refused CLOCK_PROBATION while an activation and a
-// quarantine are not; a time synchronisation with no proof, or a proof
-// from a source the reset used, leaves probation on; one from another
-// source ends it, in the catch-up's commit, and operations run again
-// (guards probation-refuses-grants, probation-ends-on-proof).
+// quarantine are not; a time synchronisation with no proof, a proof from a
+// source the reset used, or one from a source pinned under another name
+// with the key of a source the reset used, leaves probation on; one from
+// another source ends it, in the catch-up's commit, and operations run
+// again (guards probation-refuses-grants, probation-ends-on-proof,
+// probation-ends-on-proof-key).
 func TestClockReset_Probation(t *testing.T) {
-	h, c := resetHarness(t, testResetPins, testTimePins)
+	// src-d pins src-a's key under another name.
+	srcD := grantverify.ClockPin{Name: "src-d", Key: testTimePins[0].Key, NotAfter: resetWallNow.Add(24 * time.Hour)}
+	h, c := resetHarness(t, testResetPins, append(slices.Clone(testTimePins), srcD))
 	if _, err := h.s.ClockReset(t.Context(), resetReq(h, 4, 5, "req-r", []string{"src-a", "src-b"}, "reset")); err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +288,9 @@ func TestClockReset_Probation(t *testing.T) {
 	}
 	if res := sync("same-source", "src-b"); res.ProbationEnded || !fencingState(t, h).Probation {
 		t.Fatal("a proof from a source the reset used ended probation")
+	}
+	if res := sync("same-key", "src-d"); res.ProbationEnded || !fencingState(t, h).Probation {
+		t.Fatal("a proof from a reset source's key pinned under another name ended probation")
 	}
 	if res := sync("independent", "src-b", "src-c"); !res.ProbationEnded || fencingState(t, h).Probation {
 		t.Fatal("an independent proof did not end probation")

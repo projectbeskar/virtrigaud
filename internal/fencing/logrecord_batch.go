@@ -155,6 +155,11 @@ type ClockFloorReset struct {
 	GenerationFloor uint64
 	// CustodySource names the authenticated time sources of ResetFloor.
 	CustodySource string
+	// CustodySourceKeyDigests are the SHA-256 digests (hex) of those
+	// sources' public keys, one each, in the order CustodySource names
+	// them. A record this build appends carries them; one read from a log
+	// written before may not.
+	CustodySourceKeyDigests []string
 	// IssuerCertDigest is the SHA-256 digest (hex) of the batch
 	// generation's issuer certificate.
 	IssuerCertDigest string
@@ -252,7 +257,33 @@ func checkReset(rec LogRecord) error {
 	if _, err := decodeDigest("issuer certificate digest", r.IssuerCertDigest); err != nil {
 		return err
 	}
+	if _, err := custodyKeyDigests(r); err != nil {
+		return err
+	}
 	return checkConsumed(r.Request)
+}
+
+// custodyKeyDigests decodes r's custody source key digests: none, or one
+// distinct SHA-256 digest per custody source name.
+func custodyKeyDigests(r *ClockFloorReset) ([][]byte, error) {
+	if len(r.CustodySourceKeyDigests) == 0 {
+		return nil, nil
+	}
+	if len(r.CustodySourceKeyDigests) != strings.Count(r.CustodySource, ",")+1 {
+		return nil, fmt.Errorf("%w: a clock-floor reset without one key digest per custody source", errRecordInvalid)
+	}
+	out := make([][]byte, 0, len(r.CustodySourceKeyDigests))
+	for i, k := range r.CustodySourceKeyDigests {
+		d, err := decodeDigest("custody source key digest", k)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(r.CustodySourceKeyDigests[:i], k) {
+			return nil, fmt.Errorf("%w: a clock-floor reset names one custody source key twice", errRecordInvalid)
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 // batchOpenMessage converts a batch open record's payload.
@@ -310,9 +341,13 @@ func setReset(m *providerv1.EALRecord, rec LogRecord) error {
 	if err := setConsumed(m, r.Request); err != nil {
 		return err
 	}
+	keys, err := custodyKeyDigests(r)
+	if err != nil {
+		return err
+	}
 	m.Payload = &providerv1.EALRecord_ClockFloorReset{ClockFloorReset: &providerv1.ClockFloorReset{
 		ChallengeNonce: nonce, PreconditionFloor: timestamppb.New(r.PreconditionFloor), ResetFloor: timestamppb.New(r.ResetFloor),
-		GenerationFloor: r.GenerationFloor, CustodySource: r.CustodySource, IssuerCertDigest: d,
+		GenerationFloor: r.GenerationFloor, CustodySource: r.CustodySource, IssuerCertDigest: d, CustodySourceKeyDigests: keys,
 	}}
 	return nil
 }
@@ -331,6 +366,9 @@ func resetOf(m *providerv1.EALRecord, rec *LogRecord) error {
 		ChallengeNonce: hex.EncodeToString(p.GetChallengeNonce()), PreconditionFloor: p.GetPreconditionFloor().AsTime(),
 		ResetFloor: p.GetResetFloor().AsTime(), GenerationFloor: p.GetGenerationFloor(), CustodySource: p.GetCustodySource(),
 		IssuerCertDigest: hex.EncodeToString(p.GetIssuerCertDigest()), Request: *c,
+	}
+	for _, k := range p.GetCustodySourceKeyDigests() {
+		rec.Reset.CustodySourceKeyDigests = append(rec.Reset.CustodySourceKeyDigests, hex.EncodeToString(k))
 	}
 	return checkReset(*rec)
 }

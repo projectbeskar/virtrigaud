@@ -110,6 +110,9 @@ const (
 	// guardResetRecordBinding: the reset record names the grant's host,
 	// enrolment, request, challenge, floors and its signer's certificate.
 	guardResetRecordBinding mutationGuard = "verify-reset-record-binding"
+	// guardResetRecordKeyDigests: the reset record carries one distinct key
+	// digest per custody source.
+	guardResetRecordKeyDigests mutationGuard = "verify-reset-record-key-digests"
 	// guardResetApprovers: the reset record names at least two distinct
 	// approvers.
 	guardResetApprovers mutationGuard = "verify-reset-approvers"
@@ -143,7 +146,7 @@ func mutationGuards() []mutationGuard {
 		guardCeremonyOldHeadGeneration, guardCeremonySiteRestore,
 		guardEpochHolderNonzero, guardTimeSyncFields, guardResetKeyRefused, guardResetBodyFloorBelow, guardResetNotAfter,
 		guardResetIssuerPinned, guardResetLeafWindow, guardResetRecordDigest, guardResetRecordAuthority,
-		guardResetRecordGenerationFloor, guardResetRecordBinding, guardResetApprovers,
+		guardResetRecordGenerationFloor, guardResetRecordBinding, guardResetApprovers, guardResetRecordKeyDigests,
 		guardAdminFields, guardAdminPrecondition, guardAdminRecordPaired, guardAdminRecordDigest, guardAdminRecordKind,
 		guardAdminRecordBinding}
 }
