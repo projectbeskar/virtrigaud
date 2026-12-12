@@ -18,6 +18,7 @@ package fencing
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -390,7 +391,10 @@ func batchViewMust(w *restoreWorld) batchView {
 // error. In order:
 //
 //  1. the host's RESET challenge is drawn (its nonce, clock floor, activated
-//     epoch and wall clock), then the authenticated time is read;
+//     epoch, wall clock and the digest of the last ceremony record it
+//     applied); when that digest is one of the request's reset records in
+//     the batch, the request is applied (the host's answer to the grant was
+//     lost) and nothing more is done; then the authenticated time is read;
 //  2. when the request already has a reset record in the batch, the RESET
 //     grant of the newest one is delivered: the host applies it, or answers
 //     that it applied it already (a manager that stopped after the
@@ -427,6 +431,16 @@ func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b Generation
 		e.clearFailure(g, m, failureDelivery)
 		return false, fmt.Sprintf("challenge Host %s/%s for the reset: %v", o.Namespace, params.Host, err), nil
 	}
+	recs := resetRecordsIn(w.surveys[p.UID].Records, m, g)
+	// A host whose verified answer says that the last ceremony record it
+	// applied is one of the request's reset records applied it: its answer
+	// to the grant was lost. No grant is minted again: the custody's policy
+	// measures the record's precondition floor, which the host no longer
+	// has, and would refuse it for good.
+	if appliedResetRecord(recs, target) && !mutationOff(guardResetAppliedDigest) {
+		e.clearFailure(g, m, failureDelivery)
+		return true, "", nil
+	}
 	floor, src, err := e.authenticatedFloor(ctx)
 	if err != nil {
 		if n := e.noteFailure(g, m, failureTime); n < MaxResetTimeAttempts || mutationOff(guardResetTimeGivesUp) {
@@ -437,7 +451,6 @@ func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b Generation
 	}
 	e.clearFailure(g, m, failureTime)
 	order := ResetOrder{TargetNamespace: o.Namespace, Epoch: target.Activated, HostWall: target.HostWall, CustodyTime: floor}
-	recs := resetRecordsIn(w.surveys[p.UID].Records, m, g)
 	if n := len(recs); n > 0 {
 		applied, reason, gone, err := run.deliver(ctx, p, params.Host, g, m, recs[n-1].Position, order)
 		if err != nil || applied || reason != "" || !gone {
@@ -466,6 +479,24 @@ func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b Generation
 		return false, "", fmt.Errorf("Host %s/%s's RESET challenge was gone before its grant arrived", o.Namespace, params.Host)
 	}
 	return applied, reason, err
+}
+
+// appliedResetRecord reports whether target, the host's verified answer to a
+// RESET challenge, names one of recs (the request's reset records in the
+// batch) as the last ceremony record the host applied: the record's body
+// digest is the answer's applied ceremony digest, and the record is for the
+// answering host enrolment.
+func appliedResetRecord(recs []LogRecord, target ResetTarget) bool {
+	if len(target.AppliedCeremonyDigest) != sha256.Size {
+		return false
+	}
+	applied := hex.EncodeToString(target.AppliedCeremonyDigest)
+	for _, r := range recs {
+		if r.Digest == applied && r.HostID == target.HostID && r.EnrolmentID == target.EnrolmentID {
+			return true
+		}
+	}
+	return false
 }
 
 // deliver has the RESET grant of the reset record at pos of p's log (batch

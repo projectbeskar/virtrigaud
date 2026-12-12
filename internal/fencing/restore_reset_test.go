@@ -84,6 +84,16 @@ type fakeResetHosts struct {
 	resetErr error
 	gone     bool
 	final    string
+	// last is the digest of the last record each host applied, which its
+	// RESET challenge answers report; lastOverride, when set, is reported
+	// instead.
+	last         map[string][]byte
+	lastOverride []byte
+	// lose applies a delivery and then loses the host's answer; policy
+	// refuses every delivery for good before the host sees it (the reset
+	// custody's policy, as HostResets.Reset reports it).
+	lose   bool
+	policy string
 }
 
 // poisoned is the default (poisoned) clock floor of a simulated host.
@@ -119,8 +129,13 @@ func (h *fakeResetHosts) ResetTarget(_ context.Context, p ProviderRef, host stri
 	}
 	h.issued[host][hex.EncodeToString(nonce)] = true
 	n := byte(len(host))
+	last := h.last[host]
+	if h.lastOverride != nil {
+		last = h.lastOverride
+	}
 	return ResetTarget{HostID: p.Namespace + "/" + host, EnrolmentID: testEnrolment(n), ChallengeNonce: nonce, ClockFloor: floor,
-		Activated: operation.Epoch{Counter: 3, Holder: testHolder}, HostWall: time.Now()}, nil
+		Activated: operation.Epoch{Counter: 3, Holder: testHolder}, HostWall: time.Now(),
+		AppliedCeremonyDigest: bytes.Clone(last)}, nil
 }
 
 // Reset implements ResetHosts as a host's agent would: a record it applied
@@ -135,6 +150,9 @@ func (h *fakeResetHosts) Reset(_ context.Context, _ ProviderRef, host string, o 
 	h.orders[host] = append(h.orders[host], o)
 	if h.resetErr != nil {
 		return ResetOutcome{}, h.resetErr
+	}
+	if h.policy != "" {
+		return ResetOutcome{Final: true, Reason: h.policy}, nil
 	}
 	sb, digest, err := operation.CeremonyRecordOf(o.Record)
 	if err != nil {
@@ -166,6 +184,13 @@ func (h *fakeResetHosts) Reset(_ context.Context, _ ProviderRef, host string, o 
 	}
 	h.applied[host][hex.EncodeToString(digest)] = true
 	h.floors[host] = m.GetClockFloorReset().GetResetFloor().AsTime()
+	if h.last == nil {
+		h.last = map[string][]byte{}
+	}
+	h.last[host] = bytes.Clone(digest)
+	if h.lose {
+		return ResetOutcome{}, errors.New("the host's answer was lost")
+	}
 	return ResetOutcome{Applied: true}, nil
 }
 
@@ -948,4 +973,71 @@ func TestReset_RefusedOrSilentHostLeftOut(t *testing.T) {
 	req = k.get(req)
 	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, "%+v", execCondition(req))
 	assert.Contains(t, execCondition(req).Message, "no RESET challenge")
+}
+
+// A host that applied its reset but whose answer was lost, retried once the
+// reset custody's policy refuses the record's grant (the host's floor is no
+// longer the record's precondition floor), is applied: its verified RESET
+// challenge answer names the record as the last ceremony it applied, no
+// grant is minted again, and the batch's close names the request (guard
+// fencing-reset-applied-digest). A host that reports another digest is not
+// applied: the policy refusal leaves the request out.
+func TestReset_LostAnswerAppliedByDigest(t *testing.T) {
+	f := newResetFixture(t, time.Nanosecond)
+	ch := string(f.provider.UID)
+	req := f.runToAdvance(t)
+	f.hosts.lose = true
+	require.Error(t, f.reconcile(req), "transient: the answer was lost")
+	req = f.get(req)
+	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, "%+v", execCondition(req))
+	require.Equal(t, 1, f.hosts.appliedCount("h-ch"), "the host applied the reset")
+
+	f.hosts.lose, f.hosts.policy = false, "the reset custody's policy refuses the reset: the host's floor is not ahead"
+	n := len(f.hosts.orders["h-ch"])
+	require.NoError(t, f.reconcile(req))
+	req = f.get(req)
+	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, "%+v", execCondition(req))
+	assert.Len(t, f.hosts.orders["h-ch"], n, "no RESET grant is minted again")
+	assert.Equal(t, 1, f.kinds(ch)[LogRecordClockFloorReset])
+	recs := f.logRecords(t, ch)
+	require.Equal(t, LogRecordGenerationBatchClose, recs[len(recs)-1].Kind)
+	assert.Equal(t, []string{string(req.UID)}, recs[len(recs)-1].BatchClose.RequestUIDs, "the close names the request")
+
+	// Another digest (another record, or one for another host) is not the
+	// request's: the policy refusal leaves the request out.
+	g := newResetFixture(t, time.Nanosecond)
+	ch = string(g.provider.UID)
+	req = g.runToAdvance(t)
+	g.hosts.lose = true
+	require.Error(t, g.reconcile(req), "transient: the answer was lost")
+	g.hosts.lose, g.hosts.policy = false, "the reset custody's policy refuses the reset"
+	g.hosts.lastOverride = bytes.Repeat([]byte{0xAB}, 32)
+	require.NoError(t, g.reconcile(req))
+	req = g.get(req)
+	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase, "%+v", execCondition(req))
+	assert.Contains(t, execCondition(req).Message, "policy refuses")
+	recs = g.logRecords(t, ch)
+	require.Equal(t, LogRecordGenerationBatchClose, recs[len(recs)-1].Kind)
+	assert.Empty(t, recs[len(recs)-1].BatchClose.RequestUIDs)
+}
+
+// appliedResetRecord matches the reported digest against the request's
+// records for the answering host enrolment only.
+func TestReset_AppliedResetRecordBinding(t *testing.T) {
+	d := bytes.Repeat([]byte{7}, 32)
+	rec := LogRecord{Digest: hex.EncodeToString(d), HostID: "ns/h", EnrolmentID: testEnrolment(1)}
+	target := ResetTarget{HostID: "ns/h", EnrolmentID: testEnrolment(1), AppliedCeremonyDigest: d}
+	assert.True(t, appliedResetRecord([]LogRecord{rec}, target))
+	for name, mut := range map[string]func(*ResetTarget){
+		"no digest":       func(x *ResetTarget) { x.AppliedCeremonyDigest = nil },
+		"short digest":    func(x *ResetTarget) { x.AppliedCeremonyDigest = d[:31] },
+		"other digest":    func(x *ResetTarget) { x.AppliedCeremonyDigest = bytes.Repeat([]byte{8}, 32) },
+		"other host":      func(x *ResetTarget) { x.HostID = "ns/other" },
+		"other enrolment": func(x *ResetTarget) { x.EnrolmentID = testEnrolment(2) },
+	} {
+		x := target
+		mut(&x)
+		assert.False(t, appliedResetRecord([]LogRecord{rec}, x), name)
+	}
+	assert.False(t, appliedResetRecord(nil, target), "no record")
 }

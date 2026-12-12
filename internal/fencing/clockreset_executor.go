@@ -156,6 +156,10 @@ type ResetTarget struct {
 	Activated operation.Epoch
 	// HostWall is the host's wall clock when it answered.
 	HostWall time.Time
+	// AppliedCeremonyDigest is the SHA-256 digest of the body of the last
+	// ceremony record the host applied, as its verified signed answer
+	// reported it (applied_ceremony_digest); empty when it applied none.
+	AppliedCeremonyDigest []byte
 }
 
 // ResetOrder is a RESET grant to deliver: the reset custody mints it from
