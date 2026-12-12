@@ -20,7 +20,14 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME_PREFIX: projectbeskar/virtrigaud
+  # Owner-agnostic: the images go to the namespace of the repository that runs
+  # the release (ghcr.io/<owner>/virtrigaud/...). The repository variable
+  # IMAGE_NAME_PREFIX overrides it, for example when the owner name has
+  # uppercase letters (GHCR names are lowercase; prepare refuses them).
+  IMAGE_NAME_PREFIX: ${{ vars.IMAGE_NAME_PREFIX || format('{0}/virtrigaud', github.repository_owner) }}
+  # The Helm repository served by GitHub Pages from this repository's gh-pages
+  # branch. The repository variable HELM_REPO_URL overrides it (custom domain).
+  HELM_REPO_URL: ${{ vars.HELM_REPO_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
 
 permissions:
   contents: write
@@ -113,6 +120,27 @@ jobs:
           TAG: ${{ steps.get-tag.outputs.tag }}
           SHA: ${{ steps.release-commit.outputs.sha }}
         run: bash hack/module-versions.sh preflight "$TAG" --expect-commit "$SHA"
+
+      # The image namespace is derived from the repository owner (env above).
+      # GHCR refuses uppercase names, so refuse one here, before anything is
+      # pushed. The repository-migration placeholder must have been replaced
+      # with the real organisation before the release tag was created; the
+      # name is split so this check does not match itself.
+      - name: Check the image namespace and the repository placeholder
+        env:
+          PREFIX: ${{ env.IMAGE_NAME_PREFIX }}
+        run: |
+          case "$PREFIX" in
+            *[!a-z0-9._/-]*|"")
+              echo "::error::image namespace '${PREFIX}' is not a lowercase GHCR name; set the repository variable IMAGE_NAME_PREFIX"
+              exit 1
+              ;;
+          esac
+          PLACEHOLDER="NEW""ORG"
+          if git grep -n -I -w "$PLACEHOLDER" -- . ':!CHANGELOG.md'; then
+            echo "::error::the ${PLACEHOLDER} placeholder is still present; replace it with the organisation before tagging"
+            exit 1
+          fi
 
   # Stage 1: build each release component for each architecture on a NATIVE
   # runner and push BY DIGEST (not by tag). This mirrors the proven
@@ -457,6 +485,67 @@ jobs:
     secrets:
       registry-password: ${{ secrets.GITHUB_TOKEN }}
 
+  # Optional: copy each signed release index, with its cosign signature, SBOM
+  # attestation and SLSA provenance, to a previous image namespace, so an
+  # install that keeps that namespace can upgrade without changing it. Runs
+  # only when the repository variable LEGACY_IMAGE_NAME_PREFIX is set (for
+  # example to the namespace the project published under before it moved);
+  # it then needs the secret LEGACY_REGISTRY_TOKEN, a token that can write
+  # packages in that namespace, and the release packages must be public (the
+  # copy reads them with that token). The copies keep the signatures made by
+  # this repository's workflow, so they verify with this repository's
+  # identity. Not a release gate: create-release does not wait for it.
+  mirror-legacy-namespace:
+    name: Mirror to the Legacy Image Namespace
+    runs-on: ubuntu-latest
+    needs: [prepare, collect-index-digests, generate-sbom, provenance]
+    if: ${{ vars.LEGACY_IMAGE_NAME_PREFIX != '' && !github.event.repository.fork }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [manager, provider-libvirt, provider-vsphere, provider-proxmox, kubectl]
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
+        with:
+          # Same pinned cosign as merge-and-sign and generate-sbom (#172).
+          cosign-release: 'v2.6.3'
+
+      - name: Copy the signed index, signatures and attestations
+        env:
+          LEGACY_PREFIX: ${{ vars.LEGACY_IMAGE_NAME_PREFIX }}
+          LEGACY_USER: ${{ vars.LEGACY_REGISTRY_USERNAME || github.actor }}
+          LEGACY_TOKEN: ${{ secrets.LEGACY_REGISTRY_TOKEN }}
+          SOURCE: ${{ fromJSON(needs.collect-index-digests.outputs.map)[matrix.component].image }}
+          DIGEST: ${{ fromJSON(needs.collect-index-digests.outputs.map)[matrix.component].digest }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          if [ -z "$LEGACY_TOKEN" ]; then
+            echo "::error::LEGACY_IMAGE_NAME_PREFIX is set but the secret LEGACY_REGISTRY_TOKEN is not"
+            exit 1
+          fi
+          case "$LEGACY_PREFIX" in
+            *[!a-z0-9._/-]*)
+              echo "::error::LEGACY_IMAGE_NAME_PREFIX is not a lowercase GHCR name"
+              exit 1
+              ;;
+          esac
+          DEST="${REGISTRY}/${LEGACY_PREFIX}/${COMPONENT}"
+          if [ "$DEST" = "$SOURCE" ]; then
+            echo "::error::the legacy namespace is the release namespace"
+            exit 1
+          fi
+          printf '%s' "$LEGACY_TOKEN" | cosign login "$REGISTRY" --username "$LEGACY_USER" --password-stdin
+          # By digest: the copy is the byte-identical index that was signed,
+          # SBOM-attested and given provenance; the tag is applied at the
+          # destination.
+          cosign copy "${SOURCE}@${DIGEST}" "${DEST}:${TAG}"
+
   security-scan:
     name: Security Scan Images
     runs-on: ubuntu-latest
@@ -697,7 +786,13 @@ jobs:
           # Update crdUpgrade kubectl image to point to our built image (using line numbers to be precise)
           CRDUPGRADE_START=$(grep -n "^crdUpgrade:" charts/virtrigaud/values.yaml | cut -d: -f1)
           CRDUPGRADE_END=$((CRDUPGRADE_START + 20))
-          sed -i "${CRDUPGRADE_START},${CRDUPGRADE_END} { s|repository: ghcr.io/projectbeskar/virtrigaud/kubectl|repository: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/kubectl|; s/tag: \"v.*\"/tag: \"${{ needs.prepare.outputs.tag }}\"/; }" charts/virtrigaud/values.yaml
+          sed -i "${CRDUPGRADE_START},${CRDUPGRADE_END} { s|repository: ghcr.io/[^ ]*/kubectl$|repository: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/kubectl|; s/tag: \"v.*\"/tag: \"${{ needs.prepare.outputs.tag }}\"/; }" charts/virtrigaud/values.yaml
+          # The manager and provider repositories point at the namespace this
+          # run pushed to (global.imageRegistry is the registry).
+          sed -i "${MANAGER_START},${MANAGER_END} s|^    repository: .*/manager$|    repository: ${{ env.IMAGE_NAME_PREFIX }}/manager|" charts/virtrigaud/values.yaml
+          sed -i "${LIBVIRT_START},${LIBVIRT_END} s|^      repository: .*/provider-libvirt$|      repository: ${{ env.IMAGE_NAME_PREFIX }}/provider-libvirt|" charts/virtrigaud/values.yaml
+          sed -i "${VSPHERE_START},${VSPHERE_END} s|^      repository: .*/provider-vsphere$|      repository: ${{ env.IMAGE_NAME_PREFIX }}/provider-vsphere|" charts/virtrigaud/values.yaml
+          sed -i "${PROXMOX_START},${PROXMOX_END} s|^      repository: .*/provider-proxmox$|      repository: ${{ env.IMAGE_NAME_PREFIX }}/provider-proxmox|" charts/virtrigaud/values.yaml
 
       - name: Generate CRDs for Helm chart
         run: |
@@ -805,7 +900,7 @@ jobs:
           \`\`\`bash
           # Note: Helm OCI requires authentication even for public repos
           # In CI/CD, we use GITHUB_TOKEN for authentication
-          helm repo add virtrigaud https://projectbeskar.github.io/virtrigaud
+          helm repo add virtrigaud ${{ env.HELM_REPO_URL }}
           helm install virtrigaud virtrigaud/virtrigaud --version ${{ needs.prepare.outputs.version }}
           \`\`\`
 
@@ -813,7 +908,7 @@ jobs:
 
           All images are signed with Cosign and include Software Bill of Materials (SBOMs).
 
-          **Full Changelog**: https://github.com/projectbeskar/virtrigaud/compare/${PREV_TAG}...${{ needs.prepare.outputs.tag }}
+          **Full Changelog**: ${{ github.server_url }}/${{ github.repository }}/compare/${PREV_TAG}...${{ needs.prepare.outputs.tag }}
           EOF
 
       - name: Upload changelog
@@ -907,7 +1002,9 @@ jobs:
     name: Update Helm Repository
     runs-on: ubuntu-latest
     needs: [prepare, create-release]
-    if: github.repository == 'projectbeskar/virtrigaud'
+    # Not on forks: only the canonical repository publishes (owner-agnostic,
+    # so it keeps working after the repository moves).
+    if: ${{ !github.event.repository.fork }}
     steps:
       - name: Checkout gh-pages
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -957,7 +1054,7 @@ jobs:
           cp ../charts/*.tgz ./
 
           # Update index
-          helm repo index . --url https://projectbeskar.github.io/virtrigaud
+          helm repo index . --url "${{ env.HELM_REPO_URL }}"
 
           # Configure git
           git config user.name "github-actions[bot]"
@@ -991,7 +1088,9 @@ jobs:
     name: Tag Go Modules
     runs-on: ubuntu-latest
     needs: [prepare, create-release]
-    if: github.repository == 'projectbeskar/virtrigaud'
+    # Not on forks: only the canonical repository publishes (owner-agnostic,
+    # so it keeps working after the repository moves).
+    if: ${{ !github.event.repository.fork }}
     timeout-minutes: 10
     permissions:
       contents: write

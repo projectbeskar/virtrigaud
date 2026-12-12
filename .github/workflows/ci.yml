@@ -2,14 +2,19 @@
 name: CI
 
 "on":
+  # release/** carries the maintenance lines (for example release/v0.4.x), so
+  # backports are tested like changes to main. Images are still pushed only
+  # from main (build-images).
   push:
-    branches: [main, develop]
+    branches: [main, develop, 'release/**']
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'release/**']
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME_PREFIX: projectbeskar/virtrigaud
+  # Owner-agnostic image namespace (ghcr.io/<owner>/virtrigaud/...); the
+  # repository variable IMAGE_NAME_PREFIX overrides it.
+  IMAGE_NAME_PREFIX: ${{ vars.IMAGE_NAME_PREFIX || format('{0}/virtrigaud', github.repository_owner) }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
