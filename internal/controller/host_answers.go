@@ -631,6 +631,11 @@ type HostAnswers struct {
 	// executor), sees every verified answer of a host in fencing mode and
 	// has the administrative grants of approved host actions delivered.
 	HostActions HostActionDriver
+	// TimeProvers, when set (development builds with clock-floor resets),
+	// are the authenticated time sources a time synchronisation of a host
+	// in clock probation carries proofs from; the host leaves probation on
+	// a proof from one it pins that the reset did not use.
+	TimeProvers []TimeProver
 
 	mu    sync.Mutex
 	hosts map[string]*hostAnswerState

@@ -730,3 +730,52 @@ func TestCorroborated_StaleSavesCounted(t *testing.T) {
 	corroborate(t, f, ms, c, 0)
 	assert.Zero(t, f.Status().StaleSaves, "a committed catch-up clears it")
 }
+
+// resetPlan runs a clock-floor reset to floor and commits it as the RESET
+// grant's transaction would.
+func resetPlan(t testing.TB, f *clockfloor.Floor, s *clockfloor.MemStore, floor time.Time) clockfloor.CatchUpResult {
+	t.Helper()
+	p, err := f.BeginReset(floor)
+	require.NoError(t, err)
+	rec, err := p.Merge(s.Raw())
+	require.NoError(t, err)
+	s.SetRaw(rec)
+	p.Commit()
+	return p.Result()
+}
+
+// TestCorroborated_Reset: a floor poisoned ahead (a first catch-up under a
+// correlated fault) refuses everything; a reset lowers it to the reset
+// floor, stored too, keeps the alarms, and first credits the uptime earned
+// since the last tick to the budget, which the next catch-up spends (guard
+// clock-reset-credits-uptime).
+func TestCorroborated_Reset(t *testing.T) {
+	c, s := newRawClocks(), &clockfloor.MemStore{}
+	f := openCorr(t, c, s)
+	c.off = 10 * 24 * time.Hour
+	corroborate(t, f, s, c, 10*24*time.Hour)
+	c.off = 0
+	require.Equal(t, clockfloor.StateClockFloorAhead, f.Status().State)
+	assert.True(t, f.Now().IsZero(), "a floor ahead refuses every grant")
+	c.advance(30 * time.Minute)
+	alarms := f.Status().Alarms
+
+	target := c.truth.Add(-20 * time.Minute)
+	res := resetPlan(t, f, s, target)
+	assert.Equal(t, clockfloor.CorroborationReset, res.Outcome)
+	assert.Greater(t, res.Before.Sub(c.truth), 9*24*time.Hour, "the floor before the reset")
+	assert.True(t, res.Floor.Equal(target))
+	st := f.Status()
+	assert.Equal(t, clockfloor.StateOK, st.State)
+	assert.WithinDuration(t, target, st.Floor, time.Millisecond)
+	assert.Equal(t, alarms, st.Alarms, "a reset clears nothing")
+	var stored clockfloor.State
+	require.NoError(t, stored.UnmarshalBinary(s.Raw()))
+	assert.WithinDuration(t, target, stored.Floor, time.Millisecond, "the stored floor is lowered with the reset")
+
+	// The 30 minutes earned before the reset pay for the next catch-up.
+	got := corroborate(t, f, s, c, 0)
+	assert.Equal(t, clockfloor.Corroborated, got.Outcome)
+	assert.InDelta(t, (20 * time.Minute).Seconds(), got.Raised.Seconds(), 1, "the uptime before the reset was credited")
+	assert.WithinDuration(t, c.truth, f.Status().Floor, time.Second)
+}

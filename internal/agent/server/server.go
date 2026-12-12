@@ -373,6 +373,11 @@ type Corroborator interface {
 	BeginCatchUp(at clockfloor.Stamp, issuedAt time.Time) (*clockfloor.CatchUpPlan, error)
 	// Alarms returns the raised clock alarms.
 	Alarms() clockfloor.Alarms
+	// BeginReset plans a clock-floor reset (clockfloor.Floor.BeginReset).
+	BeginReset(resetFloor time.Time) (*clockfloor.CatchUpPlan, error)
+	// Status is the clock floor's status (clockfloor.Floor.Status): its
+	// effective floor even while it is ahead.
+	Status() clockfloor.Status
 }
 
 // Authority is the agent's attestation against the manager's host ledger,
@@ -403,6 +408,15 @@ type Authority interface {
 	// Admin applies a verified administrative grant (opstore.Store.Admin;
 	// host-scoped fencing, development builds only).
 	Admin(ctx context.Context, r opstore.AdminRequest) (opstore.AdminResult, error)
+	// ClockPins returns the clock-floor reset pins the active enrolment
+	// took (opstore.Store.ClockPins; development builds only).
+	ClockPins(ctx context.Context) (reset, timePins []grantverify.ClockPin, ok bool, err error)
+	// ClockResetApplied reports whether the active enrolment applied a
+	// reset record (opstore.Store.ClockResetApplied).
+	ClockResetApplied(ctx context.Context, digest []byte) (bool, error)
+	// ClockReset applies a verified RESET grant (opstore.Store.ClockReset;
+	// development builds only).
+	ClockReset(ctx context.Context, r opstore.ClockResetRequest) (opstore.ClockResetResult, error)
 }
 
 // Renewals is the host's certificate renewal, as the server serves it.

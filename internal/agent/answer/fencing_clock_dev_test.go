@@ -65,10 +65,15 @@ func TestFencingClock_AgentSignsOnlyClosedAlarms(t *testing.T) {
 		}
 	}
 	a.Fencing.ClockAlarms = nil
-	a.Fencing.ClockProbation = true
-	if _, err := answer.SignAs(p.HostKey, leafDER(t, p), p.Record, a); err == nil {
-		t.Fatal("probation signed")
+	a.Fencing.ClockProbation, a.Fencing.AppliedCeremonyDigest = true, bytes.Repeat([]byte{1}, 32)
+	if _, err := answer.SignAs(p.HostKey, leafDER(t, p), p.Record, a); err != nil {
+		t.Fatalf("probation and an applied ceremony: %v", err)
 	}
+	a.Fencing.AppliedCeremonyDigest = bytes.Repeat([]byte{1}, 31)
+	if _, err := answer.SignAs(p.HostKey, leafDER(t, p), p.Record, a); err == nil {
+		t.Fatal("a short ceremony digest signed")
+	}
+	a.Fencing.ClockProbation, a.Fencing.AppliedCeremonyDigest = false, nil
 
 	// A time challenge answer and a time synchronisation answer are built
 	// only for a host in fencing mode.

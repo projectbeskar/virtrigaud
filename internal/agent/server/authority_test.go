@@ -40,6 +40,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -94,6 +95,21 @@ func (a *authProxy) Admin(ctx context.Context, r opstore.AdminRequest) (opstore.
 
 func (a *authProxy) TimeSync(ctx context.Context, r opstore.TimeSyncRequest) (opstore.TimeSyncResult, error) {
 	return a.store().TimeSync(ctx, r)
+}
+
+func (a *authProxy) ClockPins(ctx context.Context) (reset, timePins []grantverify.ClockPin, ok bool, err error) {
+	if st := a.store(); st != nil {
+		return st.ClockPins(ctx)
+	}
+	return nil, nil, false, nil
+}
+
+func (a *authProxy) ClockResetApplied(ctx context.Context, digest []byte) (bool, error) {
+	return a.store().ClockResetApplied(ctx, digest)
+}
+
+func (a *authProxy) ClockReset(ctx context.Context, r opstore.ClockResetRequest) (opstore.ClockResetResult, error) {
+	return a.store().ClockReset(ctx, r)
 }
 
 func (a *authProxy) Backlog() opstore.LedgerBacklog {

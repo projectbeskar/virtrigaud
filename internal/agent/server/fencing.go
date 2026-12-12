@@ -218,6 +218,11 @@ func (s *Server) timeSync(ctx context.Context, req *providerv1.TimeSyncRequest) 
 		Generation: b.GetAuthorityGeneration()}
 	if plan.Corroborated() {
 		r.ClockFloor = plan.Merge
+		sources, ok := s.timeProofSources(ctx, req.GetTimeProofs(), nonce, s.opts.Now(), plan.Result().Floor)
+		if !ok {
+			return refused, answer.ReasonGrantInvalid
+		}
+		r.ProofSources = sources
 	}
 	res, err := s.opts.Authority.TimeSync(ctx, r)
 	if o, reason, ok := fencingOutcome(err); ok {
@@ -256,7 +261,9 @@ type administration struct {
 }
 
 // Admin applies an administrative grant (host-scoped fencing, development
-// builds, a host in fencing mode; Unimplemented otherwise), in this order:
+// builds, a host in fencing mode; Unimplemented otherwise). A RESET grant
+// (action clock_floor_reset) is decided by clockReset; any other, in this
+// order:
 //
 //  1. the request rules (strict path at grant version 3, this host, a
 //     16-byte answer_nonce);
@@ -304,6 +311,9 @@ func (a *authorityService) Admin(ctx context.Context, req *providerv1.AdminReque
 
 // admin decides on one administrative grant (Admin steps 2 to 4).
 func (s *Server) admin(ctx context.Context, req *providerv1.AdminRequest) administration {
+	if isClockReset(req.GetGrant()) {
+		return s.clockReset(ctx, req)
+	}
 	refused := func(reason string) administration {
 		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, reason: reason}
 	}

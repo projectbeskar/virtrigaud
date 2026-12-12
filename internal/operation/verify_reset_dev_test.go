@@ -20,7 +20,9 @@ package operation
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
@@ -111,7 +113,20 @@ func (f *resetFixture) config() grantverify.ResetVerifyConfig {
 	return grantverify.ResetVerifyConfig{InstallID: f.pki.installID, ProviderUID: testProviderUID, HostID: testHostID,
 		EnrolmentID: testEnrolment, Anchors: []*x509.Certificate{f.pki.anchor},
 		ResetPins: []grantverify.ClockPin{{Key: f.issuer.IssuerPin(), NotAfter: testEpoch.Add(300 * 24 * time.Hour)}},
-		Wall:      resetWall, Floor: resetFeff}
+		Wall:      resetWall}
+}
+
+// verifyAt verifies req with cfg and then its leaf window at the host's
+// floor feff, as a host about to apply it does.
+func verifyAt(req *providerv1.AdminRequest, cfg grantverify.ResetVerifyConfig, feff time.Time) (*grantverify.VerifiedReset, error) {
+	v, err := grantverify.VerifyReset(req, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if r := grantverify.CheckResetWindow(v, feff); r != nil {
+		return nil, r
+	}
+	return v, nil
 }
 
 // resign replaces req's grant with one whose body edit changed, signed by
@@ -136,7 +151,7 @@ func TestReset_MintsAndVerifies(t *testing.T) {
 	f := newResetFixture(t)
 	req, err := f.mint(t, f.rec)
 	require.NoError(t, err)
-	got, err := grantverify.VerifyReset(req, f.config())
+	got, err := verifyAt(req, f.config(), resetFeff)
 	require.NoError(t, err)
 	assert.Equal(t, "req-reset", got.RequestUID)
 	assert.Equal(t, uint64(resetGen), got.Generation)
@@ -208,17 +223,17 @@ func TestReset_HostRefusals(t *testing.T) {
 		rec  func(*providerv1.EALRecord)
 		req  func(*testing.T, *providerv1.AdminRequest)
 		cfg  func(*grantverify.ResetVerifyConfig)
+		feff time.Time
 		rule grantverify.Rule
 	}{
 		"unpinned issuer": {cfg: func(c *grantverify.ResetVerifyConfig) { c.ResetPins[0].Key = bytesOf(1, 32) },
 			rule: grantverify.RuleReset},
 		"pin out of its cryptoperiod": {cfg: func(c *grantverify.ResetVerifyConfig) { c.ResetPins[0].NotAfter = resetWall },
 			rule: grantverify.RuleReset},
-		"floor outside the leaf window": {cfg: func(c *grantverify.ResetVerifyConfig) { c.Floor = resetPre.Add(2 * time.Hour) },
-			rule: grantverify.RuleReset},
+		"floor outside the leaf window": {feff: resetPre.Add(2 * time.Hour), rule: grantverify.RuleReset},
 		"leaf valid at the reset floor": {req: func(t *testing.T, r *providerv1.AdminRequest) {
 			resign(t, f.issuer, r, resetCustody.Add(-time.Minute), resetCustody.Add(time.Hour), nil)
-		}, cfg: func(c *grantverify.ResetVerifyConfig) { c.Floor = resetCustody.Add(30 * time.Minute) }, rule: grantverify.RuleReset},
+		}, feff: resetCustody.Add(30 * time.Minute), rule: grantverify.RuleReset},
 		"another issuer's leaf": {req: func(t *testing.T, r *providerv1.AdminRequest) {
 			resign(t, other.issuer, r, nb, na, nil)
 		}, rule: grantverify.RuleReset},
@@ -285,7 +300,11 @@ func TestReset_HostRefusals(t *testing.T) {
 			if tc.cfg != nil {
 				tc.cfg(&cfg)
 			}
-			_, err = grantverify.VerifyReset(req, cfg)
+			feff := resetFeff
+			if !tc.feff.IsZero() {
+				feff = tc.feff
+			}
+			_, err = verifyAt(req, cfg, feff)
 			r, ok := grantverify.AsRefusal(err)
 			require.True(t, ok, "%v", err)
 			assert.Equal(t, tc.rule, r.Rule, r.Error())
@@ -371,4 +390,47 @@ func namingSigner(m *providerv1.EALRecord, signer *x509.Certificate) *providerv1
 	d := sha256.Sum256(signer.Raw)
 	c.GetClockFloorReset().IssuerCertDigest = d[:]
 	return c
+}
+
+// TestTimeProof_Verifies: a time proof verifies against the pinned source
+// key for the challenge it names, and every other proof is refused.
+func TestTimeProof_Verifies(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	nonce := bytesOf(0x71, 16)
+	pins := []grantverify.ClockPin{{Name: "roughtime-c", Key: pub, NotAfter: testEpoch.Add(time.Hour)}}
+	proof := func(edit func(*providerv1.TimeProof)) *providerv1.TimeProof {
+		p := &providerv1.TimeProof{Source: "roughtime-c", Nonce: nonce, Midpoint: timestamppb.New(testEpoch), RadiusMs: 500}
+		if edit != nil {
+			edit(p)
+		}
+		p.Signature = ed25519.Sign(key, grantverify.TimeProofSignatureInput(p.GetSource(), p.GetNonce(), p.GetMidpoint().AsTime(),
+			p.GetRadiusMs()))
+		return p
+	}
+	got, r := grantverify.VerifyTimeProof(proof(nil), pins, nonce, testEpoch)
+	require.Nil(t, r)
+	assert.Equal(t, "roughtime-c", got.Source)
+	assert.Equal(t, 500*time.Millisecond, got.Radius)
+	assert.True(t, got.Midpoint.Equal(testEpoch))
+
+	bad := proof(nil)
+	bad.RadiusMs = 400
+	for name, tc := range map[string]struct {
+		p    *providerv1.TimeProof
+		wall time.Time
+	}{
+		"another challenge": {proof(func(p *providerv1.TimeProof) { p.Nonce = bytesOf(0x72, 16) }), testEpoch},
+		"unpinned source":   {proof(func(p *providerv1.TimeProof) { p.Source = "hsm-b" }), testEpoch},
+		"pin expired":       {proof(nil), testEpoch.Add(time.Hour)},
+		"radius too large":  {proof(func(p *providerv1.TimeProof) { p.RadiusMs = 11000 }), testEpoch},
+		"altered":           {bad, testEpoch},
+		"no midpoint":       {proof(func(p *providerv1.TimeProof) { p.Midpoint = nil }), testEpoch},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, r := grantverify.VerifyTimeProof(tc.p, pins, nonce, tc.wall)
+			require.NotNil(t, r)
+			assert.Equal(t, grantverify.RuleTimeProof, r.Rule)
+		})
+	}
 }

@@ -758,7 +758,7 @@ batch (see [fencing-authority-log.md](fencing-authority-log.md#generation-batche
    RESET challenge nonce and current floor) and the authenticated time read again; the
    reset record goes into the host's Provider's log, is read back from it, and the
    host's RESET grant, minted from those stored bytes, is delivered (see
-   [The RESET grant](#the-reset-grant)). A request whose host now fails a check is left
+   [The reset at the host](#the-reset-at-the-host)). A request whose host now fails a check is left
    out (it ends `Failed`), and so is one whose authenticated time cannot be read, whose
    host cannot be challenged, or whose grant gets no verified answer, in 5 runs in a
    row: past the commit point a source or a host that stays down must not hold every
@@ -784,12 +784,12 @@ Status: `status.execution.step` goes `Consumed`, `BatchOpened`, `Certified`,
 The reason `Batching` means the request waits for its batch, or for another batch to
 close.
 
-### The RESET grant
+### The reset at the host
 
-Each host is reset by a **RESET grant**, delivered with its reset record. It needs two
-custodies: the authority, which signs the record, and the **reset custody**, a principal
-separate from the authority, which signs the grant under a reset issuer that hosts pin
-by key.
+Each host is reset by a **RESET grant**, delivered with its reset record and applied by
+the host's agent only when two custodies agree: the authority, which signed the record,
+and the **reset custody**, a principal separate from the authority, which signs the
+grant with a key the host pins.
 
 **The record.** Each reset record is a `ceremony` record with a `ClockFloorReset`
 payload, in the host's Provider's log, at the batch generation g, between the batch's
@@ -802,49 +802,116 @@ reported it with that challenge), the reset floor (below it), the generation flo
 record's signer). The record's digest is the SHA-256 digest of its `SignedBlob` body.
 
 **The manager's steps for one host** (step 6 above), in one run, so that the challenge
-is as fresh as it can be when the grant arrives:
+is as fresh as it can be when the grant arrives (a challenge is valid for 300 seconds):
 
-1. the host's RESET challenge is drawn (`ResetHosts.ResetTarget`: the nonce, the
-   host's clock floor, its activated epoch and its wall clock);
-2. the authenticated time is read from every time source (at least two of distinct
-   names, unless a single one is explicitly allowed for a development or test install);
-3. the host's floor must lie at least 10 minutes ahead of the authenticated time; the
-   reset record is appended with the challenge just drawn, then **read back from the
-   log** (`ObjectLog.ResetRecord`): the grant is minted only from those stored bytes, so
-   it is never issued for a reset the log does not hold;
+1. the host is asked for a challenge of purpose `RESET` with its fencing state; its
+   signed answer gives the challenge nonce, the clock floor, the activated epoch and the
+   host's wall clock;
+2. the authenticated time is read from every time source;
+3. the host's floor must lie at least 10 minutes (twice the host's corroboration bound)
+   ahead of the authenticated time; the reset record is appended with the challenge
+   just drawn, then **read back from the log**: the grant is minted only from those
+   stored bytes, so it is never issued for a reset the log does not hold;
 4. the reset custody applies its policy (the host's floor more than 10 minutes ahead of
    its time, the host's wall clock within 5 minutes of its time, the reset floor not
    after its time) and mints the RESET grant: an administrative grant at grant version 3
    with action `clock_floor_reset` whose host, enrolment, generation, request, spec
    digest, challenge nonce (`single_use_nonce`), precondition floor
    (`precondition.clock_floor`), reset floor (`reset_floor`) and log position (`eal_seq`)
-   are the record's, naming the record's digest (`ceremony_record_digest`). Its leaf is
-   fresh, valid over the reported floor plus or minus min(1 hour, half the floor's
-   lead); the grant is valid for at most 10 minutes;
-5. the grant is delivered with the record (`ResetHosts.Reset`) and the host's answer
-   judged.
+   are the record's, naming the record's digest (`ceremony_record_digest`), under the
+   epoch the host reported activated. Its leaf is fresh, issued by the reset issuer,
+   valid over the reported floor plus or minus min(1 hour, half the floor's lead); the
+   grant is valid for at most 10 minutes;
+5. the Provider relays it, with the record, by `HostAuthority` `Admin`, and the host's
+   signed answer is verified.
 
-A host that applied it, now or before (a manager that stopped after a delivery delivers
-it again), is reset; only such a request is named in the close. A host that no longer
-holds the challenge is recorded again with a new challenge, at most 4 records per
-request. A refusal the host would repeat, or the custody's policy, leaves the request
-out.
+A host that applied it (or answers that it had, `ALREADY_APPLIED`: a manager that stopped
+after the delivery delivers it again) is reset, and only such a request is named in the
+close. A host that no longer holds the challenge (`challenge_unknown`,
+`challenge_expired`: the agent restarted, or the challenge expired) or activated another
+epoch since (`STALE_EPOCH`) is recorded again with a new challenge, at most 4 records per
+request. A refusal the host would repeat (`grant_invalid`, `PRECONDITION_FAILED`,
+`REQUEST_CONSUMED`, `REQUEST_JOURNAL_FULL`, `JUMP_TOO_LARGE`, a quarantined store, or the
+custody's policy) leaves the request out, and so does a host that gives no verified
+answer in 5 runs in a row.
 
-**What a host verifies** (`grantverify.VerifyReset` and `CheckResetWindow`): the chain is
-exactly a leaf and an issuer whose public key (the SHA-256 digest of its
-`SubjectPublicKeyInfo`) is a current reset pin of the host; the issuer's own validity is
-not checked (it is retired only by removing its pin); the leaf is a grant-signing leaf
-signed by that issuer, valid for at most 2 hours, entirely after the reset floor and
-covering the host's clock floor; the record is the one the grant names, signed by the
-authority issuer of g (chained to a grant anchor, verified at the reset floor, in its
-authority log role), and every field it shares with the grant is equal. An ordinary
-grant whose chain carries a pinned reset issuer's key is refused.
+**The host's checks.** The agent serves the reset only for an enrolment in fencing mode,
+and applies a RESET grant only when all of these hold (nothing changes otherwise):
 
-**Not yet shipped:** the host side of the reset (`ResetHosts`), the time sources, and
-the agent's application of the grant. Without them the manager does not run the
-executor, and approved resets stay `Approved` until they expire. The other hosts: every
-Provider's log, the host's included, carries the batch's generation advance, so every
-host is attested at g with its Provider's advance, as after a restore.
+- the grant's chain is exactly a leaf and an issuer whose public key (the SHA-256 digest
+  of its `SubjectPublicKeyInfo`) is one of the **reset pins** the enrolment took, within
+  the pin's cryptoperiod at the host's wall clock; the issuer's own validity is not
+  checked (it is retired only by removing its pin); the leaf is a grant-signing leaf
+  signed by that issuer, valid for at most 2 hours, entirely after the reset floor, and
+  covering the host's effective clock floor (the clock in question decides nothing
+  else); the grant has not expired at the host's wall clock;
+- the record is the one the grant names, signed by the authority issuer of generation g
+  (chained to a grant anchor, verified at the reset floor, in its authority log role), a
+  `clock_floor_reset` record of the host's installation, Provider and enrolment at g and
+  sequence `eal_seq`, naming the grant's request, spec digest, challenge nonce and both
+  floors, at least two distinct approvers, a generation floor of g - 1, distinct custody
+  time sources and its signer's certificate digest;
+- an ordinary grant whose chain carries a pinned reset issuer's key is refused: a reset
+  issuer signs RESET grants only;
+- the host's effective floor lies more than 5 minutes ahead of its wall clock (else
+  `PRECONDITION_FAILED`: nothing to reset), and the reset floor lies within the 5 minutes
+  below its wall clock, never above it;
+- the grant names an outstanding RESET challenge of this agent (used here), and its
+  precondition floor is the floor the agent reported with that challenge
+  (`PRECONDITION_FAILED` otherwise);
+- the enrolment took a reset pin; the generation floor is at least the host's minimum
+  generation and g at most 16 above it (which also puts the record after every log
+  position the host accepted); the request was not executed under the enrolment
+  (`REQUEST_CONSUMED`); and the custody time sources leave at least one other current
+  time pin (else probation could never end).
+
+The reset is committed in one transaction with the reset clock floor (the uptime earned
+since the last tick is credited to the catch-up budget first; the alarms stay): the
+minimum generation becomes g, the request joins the consumed request journal, the
+record's digest is the applied ceremony, a reset entry (generation, sequence, request,
+digest, floor before and after, wall clock) is journalled, and the host enters **clock
+probation**, naming the custody time sources. A record the enrolment applied before is
+answered `ALREADY_APPLIED` without any other check.
+
+**Clock probation.** While in probation the host refuses every grant but an attestation,
+an activation, a time synchronisation, a quarantine and a reset with `CLOCK_PROBATION`
+(operations, ledger marks, retire-if-unknown and jump approvals), and its signed fencing
+state reports `clock_probation`. Probation ends only inside a time synchronisation that
+carries a **time proof** (`TimeSyncRequest.time_proofs`, at most 4): an Ed25519 signature
+by a time source over the time challenge's nonce, a midpoint and a radius, from a source
+the host pins by name and key (its **time pins**), within its cryptoperiod, that is not
+one of the custody time sources, whose midpoint agrees with the host's wall clock and
+with its floor after the catch-up within 5 minutes plus its radius. A grant alone never
+ends it. The manager's time synchronisation of a host whose fencing state reports
+probation attaches a proof from every configured time proof source.
+
+**The pins.** A fencing-mode enrolment takes the reset issuer and time source pins of
+the host's trust configuration (the optional `reset-pins` and `time-pins` files of the
+signed image, see [Per-host agent (development)](per-host-agent-development.md)) when it
+starts, each cryptoperiod capped at 400 days from then; a later image does not change
+what the enrolment trusts. An enrolment that took no reset pin cannot be reset (it is
+re-enrolled instead). An installation needs at least three time sources pinned: two
+that the reset floor is read from, and one other that ends probation.
+
+**Manager flags** (development builds with the fencing authority):
+`--dev-fencing-reset-issuer-file` (the reset custody's key file, mode 0600 or 0400),
+`--dev-fencing-reset-time-source name=key-file` (repeat it; at least two independent
+sources), `--dev-fencing-time-proof-source name=key-file` (repeatable; never a reset time
+source) and `--dev-fencing-reset-single-time-source` (accepts one reset time source, for
+development and test installs only: that source alone then sets every reset floor).
+Without a reset issuer file no reset executor runs and approved resets stay `Approved`
+until they expire.
+
+**Stand-ins and limits.**
+
+- The development reset issuer and time sources are key files on the manager: the reset
+  custody, its time and the time proofs then share the manager's host. A Roughtime
+  client and an HSM clock are not implemented; the time proof is a Roughtime-style
+  stand-in (one signature), not the Roughtime protocol.
+- The custody reads its time from the same time sources the reset floor is read from.
+- A new enrolment does not start in probation, and carries no initial floor from
+  custody's time: its first corroborated attestation sets the floor as before.
+- Pins change only with a new enrolment; there is no pin update ceremony.
 
 ## Restore runbook
 
@@ -1035,9 +1102,10 @@ Against envtest's API server (`internal/fencing`):
 - A restored Provider whose readable log has revocations queued in its floor record is
   not consumed until they are written (a jammed one is: the queue drains into the new
   incarnation).
-- The agent's application of the RESET grant, probation and the time proof, and an
-  implementation of the host side of the reset in the manager: without one the reset
-  executor is not run. The issuer key rotation ceremony.
+- A production reset custody and authenticated time sources (a Roughtime client, an HSM
+  clock), a probation that starts at enrolment with an initial floor from custody's
+  time, and a pin update ceremony (see
+  [The reset at the host](#the-reset-at-the-host)). The issuer key rotation ceremony.
 - The regulated profile's anchor-signed approver list and approver signatures.
 - A command-line tool that files a request from `kubectl auth whoami` and computes the
   spec digest independently of the manager.

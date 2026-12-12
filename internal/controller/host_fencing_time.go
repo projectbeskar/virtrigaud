@@ -141,8 +141,14 @@ func (h *HostAnswers) timeSync(ctx context.Context, provider *infravirtrigaudiov
 	default:
 		return fmt.Errorf("the host issued no time challenge (%s)", ch.GetNotIssuedReason())
 	}
-	ar, err := ts.TimeSync(ctx, contracts.TimeSyncOrder{HostID: hostID, ProviderUID: string(provider.UID), EnrolmentID: bytes.Clone(enrol),
-		Epoch: contracts.OperationEpoch{Counter: e.Counter, Holder: bytes.Clone(e.Holder)}, ChallengeNonce: bytes.Clone(ch.GetChallengeNonce())})
+	order := contracts.TimeSyncOrder{HostID: hostID, ProviderUID: string(provider.UID), EnrolmentID: bytes.Clone(enrol),
+		Epoch: contracts.OperationEpoch{Counter: e.Counter, Holder: bytes.Clone(e.Holder)}, ChallengeNonce: bytes.Clone(ch.GetChallengeNonce())}
+	if ch.GetFencing().GetClockProbation() {
+		// A host in clock probation after a reset leaves it only on a time
+		// proof from a pinned source independent of the reset's.
+		order.TimeProofs = h.timeProofs(ctx, ch.GetChallengeNonce())
+	}
+	ar, err := ts.TimeSync(ctx, order)
 	if ar.Answer == nil {
 		return fmt.Errorf("no signed answer to the time synchronisation: %s", errString(err))
 	}

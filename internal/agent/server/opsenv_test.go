@@ -41,6 +41,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/runner"
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
+	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -344,9 +345,13 @@ func newOpsEnvStorePKI(t testing.TB, p *trusttest.PKI, enrolment []byte, storeMo
 	if enrolment == nil {
 		enrolment = e.pki.Record.EnrolmentID
 	}
-	if err := st.Enrol(ctx, opstore.Enrolment{ID: enrolment, ProviderUID: e.pki.Record.ProviderUID,
+	en := opstore.Enrolment{ID: enrolment, ProviderUID: e.pki.Record.ProviderUID,
 		HostID: trusttest.HostName, InstallID: e.pki.Record.InstallID, StartEpoch: startEpoch,
-		FenceFloor: e.pki.Record.FenceFloor}); err != nil {
+		FenceFloor: e.pki.Record.FenceFloor}
+	if en.FenceFloor != 0 {
+		en.ResetPins, en.TimePins = enrolClockPins.Reset, enrolClockPins.Time
+	}
+	if err := st.Enrol(ctx, en); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Recover(ctx); err != nil {
@@ -503,3 +508,7 @@ func deleteReq(uid string) *providerv1.DeleteRequest {
 func funcrLogger(l *logLines) logr.Logger {
 	return funcr.New(l.add, funcr.Options{Verbosity: 1})
 }
+
+// enrolClockPins are the clock-floor reset pins a fencing-mode enrolment of
+// the next environment takes (the reset tests set them; none otherwise).
+var enrolClockPins trust.ClockPins

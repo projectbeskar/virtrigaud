@@ -827,6 +827,62 @@ message FencingState {
   // restore record: the store was restored with the site, so its continuity
   // is not trusted (restored mode).
   SiteRestore site_restore = 13;
+  // reset_pins are the reset issuer pins the enrolment took from the trust
+  // configuration when it started: a RESET grant is accepted only from an
+  // issuer one of them names, within its cryptoperiod.
+  repeated ClockPin reset_pins = 14;
+  // time_pins are the authenticated time source pins the enrolment took
+  // from the trust configuration when it started: a time proof ends clock
+  // probation only from a source one of them names.
+  repeated ClockPin time_pins = 15;
+  // probation is set while the host is in clock probation after an applied
+  // clock-floor reset.
+  ClockProbation probation = 16;
+  // resets are the clock-floor resets the enrolment applied, oldest first,
+  // at most a bounded number (the newest kept).
+  repeated ClockReset resets = 17;
+}
+
+// ClockPin is a trust pin of the clock-floor reset.
+message ClockPin {
+  // name names a time source; empty for a reset issuer.
+  string name = 1;
+  // key is the SHA-256 digest of a reset issuer's DER SubjectPublicKeyInfo,
+  // or a time source's Ed25519 public key (32 bytes).
+  bytes key = 2;
+  // not_after_unix_ms ends the pin's cryptoperiod (Unix milliseconds, on
+  // the host's wall clock).
+  int64 not_after_unix_ms = 3;
+}
+
+// ClockProbation is the clock probation an applied clock-floor reset puts a
+// host in: only a time proof from a pinned time source other than those
+// named ends it.
+message ClockProbation {
+  // sources are the time sources the reset floor was taken from.
+  repeated string sources = 1;
+  // request_uid is the reset's approved request.
+  string request_uid = 2;
+}
+
+// ClockReset is one applied clock-floor reset.
+message ClockReset {
+  // generation is the reset record's authority generation.
+  uint64 generation = 1;
+  // eal_seq is the reset record's sequence number in its log.
+  uint64 eal_seq = 2;
+  // request_uid is the reset's approved request.
+  string request_uid = 3;
+  // record_digest is the SHA-256 digest of the reset record's body.
+  bytes record_digest = 4;
+  // floor_before_unix_ms is the host's effective clock floor before the
+  // reset (Unix milliseconds).
+  int64 floor_before_unix_ms = 5;
+  // floor_after_unix_ms is the reset floor (Unix milliseconds).
+  int64 floor_after_unix_ms = 6;
+  // wall_unix_ms is the host's wall clock when it applied the reset (Unix
+  // milliseconds).
+  int64 wall_unix_ms = 7;
 }
 
 // SiteRestore is the restored mode a site restore's restore record puts an

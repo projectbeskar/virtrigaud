@@ -107,6 +107,8 @@ The trust configuration directory holds four files, all required:
 | `provider-ca.pem` | The CA certificate(s) that issue Provider identity certificates. This issuer is a development stand-in until the Provider identity path is defined. |
 | `grant-anchors.pem` | The operation grant anchors. Under custody, the authority anchor's `anchor.crt` (see [Authority custody](authority-custody.md)). Grants are accepted only from a chain whose issuer names its authority generation and whose leaf is valid for at most one hour and five minutes ([Generation binding](operation-grants-manager.md#generation-binding)). |
 | `provider-sans` | The Providers the agent serves, one per line: `spiffe://<trust domain>/virtrigaud/provider/<namespace>/<name>`. Blank lines and `#` comments are ignored. |
+| `reset-pins` | Optional (development builds, fencing mode). The clock-floor reset issuers, one per line: the SHA-256 digest of the issuer's DER `SubjectPublicKeyInfo` (64 hex digits) and the end of its cryptoperiod (RFC 3339). See [The reset at the host](fencing-recovery-requests.md#the-reset-at-the-host). |
+| `time-pins` | Optional (development builds, fencing mode). The authenticated time sources, one per line: the source's name, its Ed25519 public key (64 hex digits) and the end of its cryptoperiod (RFC 3339). |
 
 The grant anchors, the host identity CA and the Provider identity CA must be
 three separate hierarchies: the agent refuses a trust configuration in which

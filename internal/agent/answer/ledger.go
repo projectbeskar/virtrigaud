@@ -104,7 +104,8 @@ var outcomeReasons = []string{ReasonGrantInvalid, ReasonChallengeUnknown, Reason
 // mode.
 var fencingOutcomeReasons = []string{opstore.ReasonStaleEpoch, opstore.ReasonStaleIssued, opstore.ReasonEpochNotActivated,
 	opstore.ReasonJumpTooLarge, opstore.ReasonEALBehind, opstore.ReasonHWRegressed, opstore.ReasonClockUncorroborated,
-	opstore.ReasonRequestConsumed, opstore.ReasonRequestJournalFull, opstore.ReasonPreconditionFailed, opstore.ReasonSiteRestored}
+	opstore.ReasonRequestConsumed, opstore.ReasonRequestJournalFull, opstore.ReasonPreconditionFailed, opstore.ReasonSiteRestored,
+	opstore.ReasonClockProbation}
 
 // ledgerAware reports whether h answers a request of the host ledger
 // protocol: one that asked for a ledger version, or a host authority
@@ -198,7 +199,8 @@ func ChallengeAnswer(c Challenge) (*providerv1.ChallengeAnswer, error) {
 	}
 	switch {
 	case c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_ATTEST && c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_REATTEST &&
-		(c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME || !FencingMode(h.Record)):
+		((c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME && c.Purpose != providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET) ||
+			!FencingMode(h.Record)):
 		return nil, fmt.Errorf("%w: challenge purpose %v", ErrSign, c.Purpose)
 	case (len(c.Nonce) == 0) == (c.NotIssued == ""):
 		return nil, fmt.Errorf("%w: a challenge answer carries a nonce or a reason, exactly one", ErrSign)

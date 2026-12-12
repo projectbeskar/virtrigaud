@@ -234,6 +234,12 @@ type FencingState struct {
 	// SiteRestored is the restored mode a site restore put the enrolment in
 	// (nil when none).
 	SiteRestored *SiteRestored
+	// Probation reports that the host is in clock probation after a reset;
+	// ProbationSources are the time sources it must be independent of.
+	Probation        bool
+	ProbationSources []string
+	// ClockResets is the number of resets journalled.
+	ClockResets int
 }
 
 // SiteRestored is an enrolment's restored mode after a site restore.
@@ -269,6 +275,10 @@ func fencingStateOf(m *pb.FencingState) FencingState {
 		e := epochOf(a.GetEpoch())
 		st.JumpApproval = &e
 	}
+	if p := m.GetProbation(); p != nil {
+		st.Probation, st.ProbationSources = true, slices.Clone(p.GetSources())
+	}
+	st.ClockResets = len(m.GetResets())
 	return st
 }
 
@@ -304,6 +314,9 @@ func zeroHolder() []byte { return make([]byte, idLen) }
 func initialFencingState(tx *journal.Tx, e Enrolment) (*pb.FencingState, error) {
 	st := &pb.FencingState{EnrolmentId: bytes.Clone(e.ID), ProviderUid: e.ProviderUID, InstallId: bytes.Clone(e.InstallID),
 		FenceFloor: e.FenceFloor}
+	if !guard.Off(guard.ResetPinsAtEnrolment) {
+		st.ResetPins, st.TimePins = pbClockPins(e.ResetPins), pbClockPins(e.TimePins)
+	}
 	if !guard.Off(guard.FenceFloorInit) {
 		st.Hw = &pb.Epoch{Counter: e.FenceFloor, Holder: zeroHolder()}
 	}
@@ -398,15 +411,18 @@ func checkGenerationWith(f *pb.FencingState, gen uint64, c *grantverify.Ceremony
 }
 
 // checkGrantAgainstState applies, to a grant at grant version 3 that is not an
-// activation, the generation rule (checkGeneration) and then the epoch rule
-// (checkEpochEqualsHW).
+// activation, the generation rule (checkGeneration), the epoch rule
+// (checkEpochEqualsHW) and then clock probation (CLOCK_PROBATION).
 func checkGrantAgainstState(f *pb.FencingState, epoch *Epoch, gen uint64) error {
 	if !guard.Off(guard.GenerationEveryGrant) {
 		if err := checkGeneration(f, gen); err != nil {
 			return err
 		}
 	}
-	return checkEpochEqualsHW(f, epoch)
+	if err := checkEpochEqualsHW(f, epoch); err != nil {
+		return err
+	}
+	return checkProbation(f)
 }
 
 // checkEpochEqualsHW is the epoch rule of every grant that is not an
@@ -1096,12 +1112,20 @@ type TimeSyncRequest struct {
 	// written in the transaction that checks the grant against the fencing
 	// state.
 	ClockFloor ClockFloorUpdate
+	// ProofSources are the current pinned time sources whose verified time
+	// proofs (bound to the grant's time challenge, agreeing with the wall
+	// clock and the floor after the catch-up) the grant carried. One that
+	// the host's clock probation does not name ends the probation, in the
+	// catch-up's commit.
+	ProofSources []string
 }
 
 // TimeSyncResult is what a time synchronisation did.
 type TimeSyncResult struct {
 	// ClockFloorWritten reports that the catch-up was committed.
 	ClockFloorWritten bool
+	// ProbationEnded reports that it ended the host's clock probation.
+	ProbationEnded bool
 }
 
 // TimeSync applies a verified time synchronisation grant under the store
@@ -1153,15 +1177,39 @@ func (s *Store) TimeSync(ctx context.Context, r TimeSyncRequest) (TimeSyncResult
 	if st, _ := s.j.State(); st != journal.StateReady {
 		return TimeSyncResult{}, fmt.Errorf("time sync: %w", ErrContinuityPending)
 	}
+	ended := false
 	if _, err := s.j.Update(ctx, func(tx *journal.Tx) error {
 		if err := check(tx); err != nil {
 			return err
+		}
+		_, f, err := s.activeFencing(tx)
+		if err != nil {
+			return err
+		}
+		if p := f.GetProbation(); p != nil && endsProbation(p, r.ProofSources) {
+			next := cloneFencing(f)
+			next.Probation = nil
+			if err := commitFencing(tx, next); err != nil {
+				return err
+			}
+			ended = true
 		}
 		return writeClockFloor(tx, r.ClockFloor)
 	}); err != nil {
 		return TimeSyncResult{}, fmt.Errorf("time sync: %w", err)
 	}
-	return TimeSyncResult{ClockFloorWritten: true}, nil
+	return TimeSyncResult{ClockFloorWritten: true, ProbationEnded: ended}, nil
+}
+
+// endsProbation reports whether a time proof of one of sources ends
+// probation p: a source p does not name.
+func endsProbation(p *pb.ClockProbation, sources []string) bool {
+	for _, s := range sources {
+		if !slices.Contains(p.GetSources(), s) || guard.Off(guard.ProbationEndsOnProof) {
+			return true
+		}
+	}
+	return false
 }
 
 // attestFencingVerdict judges the fencing part a of an attestation against

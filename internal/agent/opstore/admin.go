@@ -116,6 +116,13 @@ func adminVerdict(f *pb.FencingState, storeID [16]byte, r AdminRequest) (already
 			return false, err
 		}
 	}
+	if r.Action == AdminActionJumpApproval {
+		// A quarantine reaches a host in clock probation; a jump approval
+		// does not.
+		if err := checkProbation(f); err != nil {
+			return false, err
+		}
+	}
 	hw := epochOf(f.GetHw())
 	switch c := compareEpochs(r.Epoch, hw); {
 	case c < 0 && !guard.Off(guard.AdminEpochFloor):

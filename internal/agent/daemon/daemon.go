@@ -465,6 +465,22 @@ func (a *attestation) TimeSync(ctx context.Context, r opstore.TimeSyncRequest) (
 	return a.st.TimeSync(ctx, r)
 }
 
+// ClockPins implements server.Authority: opstore.Store.ClockPins.
+func (a *attestation) ClockPins(ctx context.Context) (reset, timePins []grantverify.ClockPin, ok bool, err error) {
+	return a.st.ClockPins(ctx)
+}
+
+// ClockResetApplied implements server.Authority:
+// opstore.Store.ClockResetApplied.
+func (a *attestation) ClockResetApplied(ctx context.Context, digest []byte) (bool, error) {
+	return a.st.ClockResetApplied(ctx, digest)
+}
+
+// ClockReset implements server.Authority: opstore.Store.ClockReset.
+func (a *attestation) ClockReset(ctx context.Context, r opstore.ClockResetRequest) (opstore.ClockResetResult, error) {
+	return a.st.ClockReset(ctx, r)
+}
+
 // errNoCorroboratedFloor: the agent has no clock floor under the
 // corroborated rules.
 var errNoCorroboratedFloor = errors.New("the host has no clock floor under the corroborated rules")
@@ -487,6 +503,24 @@ func (a *agentState) BeginCatchUp(at clockfloor.Stamp, issuedAt time.Time) (*clo
 		return nil, errNoCorroboratedFloor
 	}
 	return f.BeginCatchUp(at, issuedAt)
+}
+
+// Status implements server.Corroborator: the clock floor's status (the
+// zero status without a floor).
+func (a *agentState) Status() clockfloor.Status {
+	if f := a.floor.Load(); f != nil {
+		return f.Status()
+	}
+	return clockfloor.Status{}
+}
+
+// BeginReset implements server.Corroborator.
+func (a *agentState) BeginReset(resetFloor time.Time) (*clockfloor.CatchUpPlan, error) {
+	f := a.floor.Load()
+	if f == nil {
+		return nil, errNoCorroboratedFloor
+	}
+	return f.BeginReset(resetFloor)
 }
 
 // Alarms implements server.Corroborator: the clock floor's alarms.
@@ -1611,6 +1645,17 @@ func (d *daemon) syncEnrolment(ctx context.Context, st *opstore.Store, id *trust
 		// A fencing-mode record (development builds) starts the
 		// enrolment's activated epoch at its fencing floor.
 		FenceFloor: id.Record.FenceFloor,
+	}
+	if e.FenceFloor != 0 {
+		// A fencing-mode enrolment takes the clock-floor reset pins of the
+		// trust configuration (its signed image) when it starts; a later
+		// image cannot widen what it trusts.
+		pins, err := trust.LoadClockPins(d.trustDir, trust.TrustFileReader(d.trustOwner))
+		if err != nil {
+			return fmt.Errorf("read the clock-floor reset pins: %w", err)
+		}
+		pins = pins.AtEnrolment(d.o.Now())
+		e.ResetPins, e.TimePins = pins.Reset, pins.Time
 	}
 	// Whose store is it? The active enrolment names its host; with none
 	// active, the store marker and the newest enrolment record still held

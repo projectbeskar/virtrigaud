@@ -43,6 +43,7 @@ import (
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	"github.com/projectbeskar/virtrigaud/internal/controller"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 )
 
 // serviceAccountNamespaceFile holds the pod's namespace.
@@ -458,7 +459,7 @@ func newHostActionExecutor(c client.Client, authority *fencing.Authority, log *f
 // the CRDs it logs and registers nothing: no request can exist, so none is
 // acted on.
 func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte,
-	maxPending int, executor *fencing.RestoreExecutor, hostActions *fencing.HostActionExecutor) error {
+	maxPending int, executor *fencing.RestoreExecutor, reset *fencing.ResetExecutor, hostActions *fencing.HostActionExecutor) error {
 	gk := schema.GroupKind{Group: infrav1alpha1.GroupVersion.Group, Kind: "FencingRecoveryRequest"}
 	if _, err := mgr.GetRESTMapper().RESTMapping(gk, infrav1alpha1.GroupVersion.Version); err != nil {
 		if meta.IsNoMatchError(err) {
@@ -480,9 +481,52 @@ func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority 
 		Profile:   fencing.RecoveryProfileStandard,
 		Recorder:  mgr.GetEventRecorderFor("fencing-recovery-controller"),
 		Restore:   executor,
+		Reset:     reset,
 
 		HostActions: hostActions,
 
 		MaxPendingPerNamespace: maxPending,
 	}).SetupWithManager(mgr)
+}
+
+// newResetExecutor builds the clock-floor reset executor when a reset custody
+// is configured (nil otherwise: approved clock_floor_reset requests then stay
+// Approved until they expire): the restore executor's machinery, the host
+// side of the reset (the RESET challenge and the RESET grant, minted by the
+// reset custody and verified at the host), the authority log's reset
+// records and the authenticated time sources. The time proof sources are
+// given to the time synchronisation of hosts in clock probation.
+func newResetExecutor(restore *fencing.RestoreExecutor, log *fencing.ObjectLog, f fencing.ResetFlags,
+	answers *controller.HostAnswers, reader client.Reader, providers controller.ProviderResolver) (*fencing.ResetExecutor, error) {
+	if f.IssuerFile == "" {
+		setupLog.Info("Approved clock-floor reset requests are not carried out: no reset custody is configured (--" +
+			fencing.DevResetIssuerFileFlagName + ")")
+		return nil, nil
+	}
+	if restore == nil || log == nil || answers == nil {
+		setupLog.Info("Approved clock-floor reset requests are not carried out: the reset needs the restore executor, an " +
+			"external authority log and signed host answers")
+		return nil, nil
+	}
+	signer, err := operation.LoadResetSigner(f.IssuerFile)
+	if err != nil {
+		return nil, fmt.Errorf("--%s: %w", fencing.DevResetIssuerFileFlagName, err)
+	}
+	resetSources, proofSources, err := f.LoadTimeSources()
+	if err != nil {
+		return nil, err
+	}
+	sources := make([]fencing.ResetTimeSource, 0, len(resetSources))
+	for _, s := range resetSources {
+		sources = append(sources, s)
+	}
+	for _, s := range proofSources {
+		answers.TimeProvers = append(answers.TimeProvers, s)
+	}
+	if f.SingleTimeSource {
+		setupLog.Info("WARNING: a single reset time source is accepted (--" + fencing.DevResetSingleTimeSourceFlagName +
+			"): it alone sets every reset floor; development and test installs only")
+	}
+	return &fencing.ResetExecutor{Restore: restore, Records: log, TimeSources: sources, AllowSingleTimeSource: f.SingleTimeSource,
+		Hosts: &controller.HostResets{Answers: answers, Reader: reader, Providers: providers, Signer: signer}}, nil
 }

@@ -291,6 +291,8 @@ func main() {
 			fencing.DevFencingAuthorityFlagName+".")
 	var authorityLogFlags fencing.LogFlags
 	authorityLogFlags.Register(flag.CommandLine, devOnly)
+	var resetFlags fencing.ResetFlags
+	resetFlags.Register(flag.CommandLine, devOnly)
 	var hostLedgerKeyDir, hostLedgerKeySecret string
 	flag.StringVar(&hostLedgerKeyDir, controller.DevHostLedgerKeyDirFlagName, "",
 		devOnly+"Directory holding the host ledger keys (files current, optional previous, and identity, each 64 "+
@@ -488,6 +490,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := fencing.CheckLogFlags(devFencingAuthority, authorityLogFlags); err != nil {
+		setupLog.Error(err, "invalid fencing authority flags")
+		os.Exit(1)
+	}
+	if err := resetFlags.Check(devFencingAuthority); err != nil {
 		setupLog.Error(err, "invalid fencing authority flags")
 		os.Exit(1)
 	}
@@ -835,8 +841,15 @@ func main() {
 		if hostActions != nil && hostAnswers != nil {
 			hostAnswers.HostActions = hostActions
 		}
+		// Approved clock-floor resets are carried out in generation batches
+		// when a reset custody and its time sources are configured.
+		resetExecutor, err := newResetExecutor(executor, authorityLog, resetFlags, hostAnswers, mgr.GetAPIReader(), remoteResolver)
+		if err != nil {
+			setupLog.Error(err, "unable to set up the clock-floor reset")
+			os.Exit(1)
+		}
 		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
-			devRecoveryMaxPending, executor, hostActions); err != nil {
+			devRecoveryMaxPending, executor, resetExecutor, hostActions); err != nil {
 			setupLog.Error(err, "unable to set up fencing recovery requests")
 			os.Exit(1)
 		}

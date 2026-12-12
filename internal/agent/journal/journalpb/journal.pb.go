@@ -3680,6 +3680,20 @@ type FencingState struct {
 	// restore record: the store was restored with the site, so its continuity
 	// is not trusted (restored mode).
 	SiteRestore *SiteRestore `protobuf:"bytes,13,opt,name=site_restore,json=siteRestore,proto3" json:"site_restore,omitempty"`
+	// reset_pins are the reset issuer pins the enrolment took from the trust
+	// configuration when it started: a RESET grant is accepted only from an
+	// issuer one of them names, within its cryptoperiod.
+	ResetPins []*ClockPin `protobuf:"bytes,14,rep,name=reset_pins,json=resetPins,proto3" json:"reset_pins,omitempty"`
+	// time_pins are the authenticated time source pins the enrolment took
+	// from the trust configuration when it started: a time proof ends clock
+	// probation only from a source one of them names.
+	TimePins []*ClockPin `protobuf:"bytes,15,rep,name=time_pins,json=timePins,proto3" json:"time_pins,omitempty"`
+	// probation is set while the host is in clock probation after an applied
+	// clock-floor reset.
+	Probation *ClockProbation `protobuf:"bytes,16,opt,name=probation,proto3" json:"probation,omitempty"`
+	// resets are the clock-floor resets the enrolment applied, oldest first,
+	// at most a bounded number (the newest kept).
+	Resets []*ClockReset `protobuf:"bytes,17,rep,name=resets,proto3" json:"resets,omitempty"`
 }
 
 func (x *FencingState) Reset() {
@@ -3805,6 +3819,268 @@ func (x *FencingState) GetSiteRestore() *SiteRestore {
 	return nil
 }
 
+func (x *FencingState) GetResetPins() []*ClockPin {
+	if x != nil {
+		return x.ResetPins
+	}
+	return nil
+}
+
+func (x *FencingState) GetTimePins() []*ClockPin {
+	if x != nil {
+		return x.TimePins
+	}
+	return nil
+}
+
+func (x *FencingState) GetProbation() *ClockProbation {
+	if x != nil {
+		return x.Probation
+	}
+	return nil
+}
+
+func (x *FencingState) GetResets() []*ClockReset {
+	if x != nil {
+		return x.Resets
+	}
+	return nil
+}
+
+// ClockPin is a trust pin of the clock-floor reset.
+type ClockPin struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// name names a time source; empty for a reset issuer.
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// key is the SHA-256 digest of a reset issuer's DER SubjectPublicKeyInfo,
+	// or a time source's Ed25519 public key (32 bytes).
+	Key []byte `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
+	// not_after_unix_ms ends the pin's cryptoperiod (Unix milliseconds, on
+	// the host's wall clock).
+	NotAfterUnixMs int64 `protobuf:"varint,3,opt,name=not_after_unix_ms,json=notAfterUnixMs,proto3" json:"not_after_unix_ms,omitempty"`
+}
+
+func (x *ClockPin) Reset() {
+	*x = ClockPin{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_journal_proto_msgTypes[32]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *ClockPin) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClockPin) ProtoMessage() {}
+
+func (x *ClockPin) ProtoReflect() protoreflect.Message {
+	mi := &file_journal_proto_msgTypes[32]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClockPin.ProtoReflect.Descriptor instead.
+func (*ClockPin) Descriptor() ([]byte, []int) {
+	return file_journal_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *ClockPin) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ClockPin) GetKey() []byte {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+func (x *ClockPin) GetNotAfterUnixMs() int64 {
+	if x != nil {
+		return x.NotAfterUnixMs
+	}
+	return 0
+}
+
+// ClockProbation is the clock probation an applied clock-floor reset puts a
+// host in: only a time proof from a pinned time source other than those
+// named ends it.
+type ClockProbation struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// sources are the time sources the reset floor was taken from.
+	Sources []string `protobuf:"bytes,1,rep,name=sources,proto3" json:"sources,omitempty"`
+	// request_uid is the reset's approved request.
+	RequestUid string `protobuf:"bytes,2,opt,name=request_uid,json=requestUid,proto3" json:"request_uid,omitempty"`
+}
+
+func (x *ClockProbation) Reset() {
+	*x = ClockProbation{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_journal_proto_msgTypes[33]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *ClockProbation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClockProbation) ProtoMessage() {}
+
+func (x *ClockProbation) ProtoReflect() protoreflect.Message {
+	mi := &file_journal_proto_msgTypes[33]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClockProbation.ProtoReflect.Descriptor instead.
+func (*ClockProbation) Descriptor() ([]byte, []int) {
+	return file_journal_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *ClockProbation) GetSources() []string {
+	if x != nil {
+		return x.Sources
+	}
+	return nil
+}
+
+func (x *ClockProbation) GetRequestUid() string {
+	if x != nil {
+		return x.RequestUid
+	}
+	return ""
+}
+
+// ClockReset is one applied clock-floor reset.
+type ClockReset struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// generation is the reset record's authority generation.
+	Generation uint64 `protobuf:"varint,1,opt,name=generation,proto3" json:"generation,omitempty"`
+	// eal_seq is the reset record's sequence number in its log.
+	EalSeq uint64 `protobuf:"varint,2,opt,name=eal_seq,json=ealSeq,proto3" json:"eal_seq,omitempty"`
+	// request_uid is the reset's approved request.
+	RequestUid string `protobuf:"bytes,3,opt,name=request_uid,json=requestUid,proto3" json:"request_uid,omitempty"`
+	// record_digest is the SHA-256 digest of the reset record's body.
+	RecordDigest []byte `protobuf:"bytes,4,opt,name=record_digest,json=recordDigest,proto3" json:"record_digest,omitempty"`
+	// floor_before_unix_ms is the host's effective clock floor before the
+	// reset (Unix milliseconds).
+	FloorBeforeUnixMs int64 `protobuf:"varint,5,opt,name=floor_before_unix_ms,json=floorBeforeUnixMs,proto3" json:"floor_before_unix_ms,omitempty"`
+	// floor_after_unix_ms is the reset floor (Unix milliseconds).
+	FloorAfterUnixMs int64 `protobuf:"varint,6,opt,name=floor_after_unix_ms,json=floorAfterUnixMs,proto3" json:"floor_after_unix_ms,omitempty"`
+	// wall_unix_ms is the host's wall clock when it applied the reset (Unix
+	// milliseconds).
+	WallUnixMs int64 `protobuf:"varint,7,opt,name=wall_unix_ms,json=wallUnixMs,proto3" json:"wall_unix_ms,omitempty"`
+}
+
+func (x *ClockReset) Reset() {
+	*x = ClockReset{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_journal_proto_msgTypes[34]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *ClockReset) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClockReset) ProtoMessage() {}
+
+func (x *ClockReset) ProtoReflect() protoreflect.Message {
+	mi := &file_journal_proto_msgTypes[34]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClockReset.ProtoReflect.Descriptor instead.
+func (*ClockReset) Descriptor() ([]byte, []int) {
+	return file_journal_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *ClockReset) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *ClockReset) GetEalSeq() uint64 {
+	if x != nil {
+		return x.EalSeq
+	}
+	return 0
+}
+
+func (x *ClockReset) GetRequestUid() string {
+	if x != nil {
+		return x.RequestUid
+	}
+	return ""
+}
+
+func (x *ClockReset) GetRecordDigest() []byte {
+	if x != nil {
+		return x.RecordDigest
+	}
+	return nil
+}
+
+func (x *ClockReset) GetFloorBeforeUnixMs() int64 {
+	if x != nil {
+		return x.FloorBeforeUnixMs
+	}
+	return 0
+}
+
+func (x *ClockReset) GetFloorAfterUnixMs() int64 {
+	if x != nil {
+		return x.FloorAfterUnixMs
+	}
+	return 0
+}
+
+func (x *ClockReset) GetWallUnixMs() int64 {
+	if x != nil {
+		return x.WallUnixMs
+	}
+	return 0
+}
+
 // SiteRestore is the restored mode a site restore's restore record puts an
 // enrolment in.
 type SiteRestore struct {
@@ -3826,7 +4102,7 @@ type SiteRestore struct {
 func (x *SiteRestore) Reset() {
 	*x = SiteRestore{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_journal_proto_msgTypes[32]
+		mi := &file_journal_proto_msgTypes[35]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3839,7 +4115,7 @@ func (x *SiteRestore) String() string {
 func (*SiteRestore) ProtoMessage() {}
 
 func (x *SiteRestore) ProtoReflect() protoreflect.Message {
-	mi := &file_journal_proto_msgTypes[32]
+	mi := &file_journal_proto_msgTypes[35]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3852,7 +4128,7 @@ func (x *SiteRestore) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SiteRestore.ProtoReflect.Descriptor instead.
 func (*SiteRestore) Descriptor() ([]byte, []int) {
-	return file_journal_proto_rawDescGZIP(), []int{32}
+	return file_journal_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *SiteRestore) GetRequestUid() string {
@@ -3894,7 +4170,7 @@ type JumpApproval struct {
 func (x *JumpApproval) Reset() {
 	*x = JumpApproval{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_journal_proto_msgTypes[33]
+		mi := &file_journal_proto_msgTypes[36]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3907,7 +4183,7 @@ func (x *JumpApproval) String() string {
 func (*JumpApproval) ProtoMessage() {}
 
 func (x *JumpApproval) ProtoReflect() protoreflect.Message {
-	mi := &file_journal_proto_msgTypes[33]
+	mi := &file_journal_proto_msgTypes[36]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3920,7 +4196,7 @@ func (x *JumpApproval) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JumpApproval.ProtoReflect.Descriptor instead.
 func (*JumpApproval) Descriptor() ([]byte, []int) {
-	return file_journal_proto_rawDescGZIP(), []int{33}
+	return file_journal_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *JumpApproval) GetEpoch() *Epoch {
@@ -4413,7 +4689,7 @@ var file_journal_proto_rawDesc = []byte{
 	0x73, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1e, 0x0a, 0x0a, 0x67, 0x65, 0x6e, 0x65, 0x72, 0x61,
 	0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52, 0x0a, 0x67, 0x65, 0x6e, 0x65,
 	0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x10, 0x0a, 0x03, 0x73, 0x65, 0x71, 0x18, 0x02, 0x20,
-	0x01, 0x28, 0x04, 0x52, 0x03, 0x73, 0x65, 0x71, 0x22, 0xfd, 0x04, 0x0a, 0x0c, 0x46, 0x65, 0x6e,
+	0x01, 0x28, 0x04, 0x52, 0x03, 0x73, 0x65, 0x71, 0x22, 0x93, 0x07, 0x0a, 0x0c, 0x46, 0x65, 0x6e,
 	0x63, 0x69, 0x6e, 0x67, 0x53, 0x74, 0x61, 0x74, 0x65, 0x12, 0x21, 0x0a, 0x0c, 0x65, 0x6e, 0x72,
 	0x6f, 0x6c, 0x6d, 0x65, 0x6e, 0x74, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0c, 0x52,
 	0x0b, 0x65, 0x6e, 0x72, 0x6f, 0x6c, 0x6d, 0x65, 0x6e, 0x74, 0x49, 0x64, 0x12, 0x21, 0x0a, 0x0c,
@@ -4453,7 +4729,52 @@ var file_journal_proto_rawDesc = []byte{
 	0x0b, 0x32, 0x28, 0x2e, 0x76, 0x69, 0x72, 0x74, 0x72, 0x69, 0x67, 0x61, 0x75, 0x64, 0x2e, 0x61,
 	0x67, 0x65, 0x6e, 0x74, 0x2e, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x2e, 0x76, 0x31, 0x2e,
 	0x53, 0x69, 0x74, 0x65, 0x52, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x52, 0x0b, 0x73, 0x69, 0x74,
-	0x65, 0x52, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x22, 0x80, 0x01, 0x0a, 0x0b, 0x53, 0x69, 0x74,
+	0x65, 0x52, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x12, 0x44, 0x0a, 0x0a, 0x72, 0x65, 0x73, 0x65,
+	0x74, 0x5f, 0x70, 0x69, 0x6e, 0x73, 0x18, 0x0e, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x25, 0x2e, 0x76,
+	0x69, 0x72, 0x74, 0x72, 0x69, 0x67, 0x61, 0x75, 0x64, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e,
+	0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c, 0x6f, 0x63, 0x6b,
+	0x50, 0x69, 0x6e, 0x52, 0x09, 0x72, 0x65, 0x73, 0x65, 0x74, 0x50, 0x69, 0x6e, 0x73, 0x12, 0x42,
+	0x0a, 0x09, 0x74, 0x69, 0x6d, 0x65, 0x5f, 0x70, 0x69, 0x6e, 0x73, 0x18, 0x0f, 0x20, 0x03, 0x28,
+	0x0b, 0x32, 0x25, 0x2e, 0x76, 0x69, 0x72, 0x74, 0x72, 0x69, 0x67, 0x61, 0x75, 0x64, 0x2e, 0x61,
+	0x67, 0x65, 0x6e, 0x74, 0x2e, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x2e, 0x76, 0x31, 0x2e,
+	0x43, 0x6c, 0x6f, 0x63, 0x6b, 0x50, 0x69, 0x6e, 0x52, 0x08, 0x74, 0x69, 0x6d, 0x65, 0x50, 0x69,
+	0x6e, 0x73, 0x12, 0x49, 0x0a, 0x09, 0x70, 0x72, 0x6f, 0x62, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x18,
+	0x10, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x2b, 0x2e, 0x76, 0x69, 0x72, 0x74, 0x72, 0x69, 0x67, 0x61,
+	0x75, 0x64, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c,
+	0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c, 0x6f, 0x63, 0x6b, 0x50, 0x72, 0x6f, 0x62, 0x61, 0x74, 0x69,
+	0x6f, 0x6e, 0x52, 0x09, 0x70, 0x72, 0x6f, 0x62, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x3f, 0x0a,
+	0x06, 0x72, 0x65, 0x73, 0x65, 0x74, 0x73, 0x18, 0x11, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x27, 0x2e,
+	0x76, 0x69, 0x72, 0x74, 0x72, 0x69, 0x67, 0x61, 0x75, 0x64, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74,
+	0x2e, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6c, 0x6f, 0x63,
+	0x6b, 0x52, 0x65, 0x73, 0x65, 0x74, 0x52, 0x06, 0x72, 0x65, 0x73, 0x65, 0x74, 0x73, 0x22, 0x5b,
+	0x0a, 0x08, 0x43, 0x6c, 0x6f, 0x63, 0x6b, 0x50, 0x69, 0x6e, 0x12, 0x12, 0x0a, 0x04, 0x6e, 0x61,
+	0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x10,
+	0x0a, 0x03, 0x6b, 0x65, 0x79, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x03, 0x6b, 0x65, 0x79,
+	0x12, 0x29, 0x0a, 0x11, 0x6e, 0x6f, 0x74, 0x5f, 0x61, 0x66, 0x74, 0x65, 0x72, 0x5f, 0x75, 0x6e,
+	0x69, 0x78, 0x5f, 0x6d, 0x73, 0x18, 0x03, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0e, 0x6e, 0x6f, 0x74,
+	0x41, 0x66, 0x74, 0x65, 0x72, 0x55, 0x6e, 0x69, 0x78, 0x4d, 0x73, 0x22, 0x4b, 0x0a, 0x0e, 0x43,
+	0x6c, 0x6f, 0x63, 0x6b, 0x50, 0x72, 0x6f, 0x62, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x18, 0x0a,
+	0x07, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28, 0x09, 0x52, 0x07,
+	0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x73, 0x12, 0x1f, 0x0a, 0x0b, 0x72, 0x65, 0x71, 0x75, 0x65,
+	0x73, 0x74, 0x5f, 0x75, 0x69, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x72, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x55, 0x69, 0x64, 0x22, 0x8d, 0x02, 0x0a, 0x0a, 0x43, 0x6c, 0x6f,
+	0x63, 0x6b, 0x52, 0x65, 0x73, 0x65, 0x74, 0x12, 0x1e, 0x0a, 0x0a, 0x67, 0x65, 0x6e, 0x65, 0x72,
+	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52, 0x0a, 0x67, 0x65, 0x6e,
+	0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x17, 0x0a, 0x07, 0x65, 0x61, 0x6c, 0x5f, 0x73,
+	0x65, 0x71, 0x18, 0x02, 0x20, 0x01, 0x28, 0x04, 0x52, 0x06, 0x65, 0x61, 0x6c, 0x53, 0x65, 0x71,
+	0x12, 0x1f, 0x0a, 0x0b, 0x72, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x5f, 0x75, 0x69, 0x64, 0x18,
+	0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x72, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x55, 0x69,
+	0x64, 0x12, 0x23, 0x0a, 0x0d, 0x72, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x5f, 0x64, 0x69, 0x67, 0x65,
+	0x73, 0x74, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x0c, 0x72, 0x65, 0x63, 0x6f, 0x72, 0x64,
+	0x44, 0x69, 0x67, 0x65, 0x73, 0x74, 0x12, 0x2f, 0x0a, 0x14, 0x66, 0x6c, 0x6f, 0x6f, 0x72, 0x5f,
+	0x62, 0x65, 0x66, 0x6f, 0x72, 0x65, 0x5f, 0x75, 0x6e, 0x69, 0x78, 0x5f, 0x6d, 0x73, 0x18, 0x05,
+	0x20, 0x01, 0x28, 0x03, 0x52, 0x11, 0x66, 0x6c, 0x6f, 0x6f, 0x72, 0x42, 0x65, 0x66, 0x6f, 0x72,
+	0x65, 0x55, 0x6e, 0x69, 0x78, 0x4d, 0x73, 0x12, 0x2d, 0x0a, 0x13, 0x66, 0x6c, 0x6f, 0x6f, 0x72,
+	0x5f, 0x61, 0x66, 0x74, 0x65, 0x72, 0x5f, 0x75, 0x6e, 0x69, 0x78, 0x5f, 0x6d, 0x73, 0x18, 0x06,
+	0x20, 0x01, 0x28, 0x03, 0x52, 0x10, 0x66, 0x6c, 0x6f, 0x6f, 0x72, 0x41, 0x66, 0x74, 0x65, 0x72,
+	0x55, 0x6e, 0x69, 0x78, 0x4d, 0x73, 0x12, 0x20, 0x0a, 0x0c, 0x77, 0x61, 0x6c, 0x6c, 0x5f, 0x75,
+	0x6e, 0x69, 0x78, 0x5f, 0x6d, 0x73, 0x18, 0x07, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0a, 0x77, 0x61,
+	0x6c, 0x6c, 0x55, 0x6e, 0x69, 0x78, 0x4d, 0x73, 0x22, 0x80, 0x01, 0x0a, 0x0b, 0x53, 0x69, 0x74,
 	0x65, 0x52, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x12, 0x1f, 0x0a, 0x0b, 0x72, 0x65, 0x71, 0x75,
 	0x65, 0x73, 0x74, 0x5f, 0x75, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x72,
 	0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x55, 0x69, 0x64, 0x12, 0x38, 0x0a, 0x05, 0x65, 0x70, 0x6f,
@@ -4597,7 +4918,7 @@ func file_journal_proto_rawDescGZIP() []byte {
 }
 
 var file_journal_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
-var file_journal_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
+var file_journal_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_journal_proto_goTypes = []any{
 	(EnrolmentState)(0),         // 0: virtrigaud.agent.journal.v1.EnrolmentState
 	(OpState)(0),                // 1: virtrigaud.agent.journal.v1.OpState
@@ -4641,9 +4962,12 @@ var file_journal_proto_goTypes = []any{
 	(*StorageProject)(nil),      // 39: virtrigaud.agent.journal.v1.StorageProject
 	(*EALPosition)(nil),         // 40: virtrigaud.agent.journal.v1.EALPosition
 	(*FencingState)(nil),        // 41: virtrigaud.agent.journal.v1.FencingState
-	(*SiteRestore)(nil),         // 42: virtrigaud.agent.journal.v1.SiteRestore
-	(*JumpApproval)(nil),        // 43: virtrigaud.agent.journal.v1.JumpApproval
-	nil,                         // 44: virtrigaud.agent.journal.v1.StoragePool.ProbesEntry
+	(*ClockPin)(nil),            // 42: virtrigaud.agent.journal.v1.ClockPin
+	(*ClockProbation)(nil),      // 43: virtrigaud.agent.journal.v1.ClockProbation
+	(*ClockReset)(nil),          // 44: virtrigaud.agent.journal.v1.ClockReset
+	(*SiteRestore)(nil),         // 45: virtrigaud.agent.journal.v1.SiteRestore
+	(*JumpApproval)(nil),        // 46: virtrigaud.agent.journal.v1.JumpApproval
+	nil,                         // 47: virtrigaud.agent.journal.v1.StoragePool.ProbesEntry
 }
 var file_journal_proto_depIdxs = []int32{
 	0,  // 0: virtrigaud.agent.journal.v1.Enrolment.state:type_name -> virtrigaud.agent.journal.v1.EnrolmentState
@@ -4663,7 +4987,7 @@ var file_journal_proto_depIdxs = []int32{
 	5,  // 14: virtrigaud.agent.journal.v1.StoragePool.state:type_name -> virtrigaud.agent.journal.v1.StoragePoolState
 	25, // 15: virtrigaud.agent.journal.v1.StoragePool.device:type_name -> virtrigaud.agent.journal.v1.StorageDevice
 	25, // 16: virtrigaud.agent.journal.v1.StoragePool.device_chain:type_name -> virtrigaud.agent.journal.v1.StorageDevice
-	44, // 17: virtrigaud.agent.journal.v1.StoragePool.probes:type_name -> virtrigaud.agent.journal.v1.StoragePool.ProbesEntry
+	47, // 17: virtrigaud.agent.journal.v1.StoragePool.probes:type_name -> virtrigaud.agent.journal.v1.StoragePool.ProbesEntry
 	26, // 18: virtrigaud.agent.journal.v1.StoragePool.last_marker:type_name -> virtrigaud.agent.journal.v1.StorageMarker
 	27, // 19: virtrigaud.agent.journal.v1.StoragePool.fault:type_name -> virtrigaud.agent.journal.v1.StorageFault
 	29, // 20: virtrigaud.agent.journal.v1.StoragePool.verify_pass:type_name -> virtrigaud.agent.journal.v1.StorageVerifyPass
@@ -4687,15 +5011,19 @@ var file_journal_proto_depIdxs = []int32{
 	24, // 38: virtrigaud.agent.journal.v1.StorageProject.create_op:type_name -> virtrigaud.agent.journal.v1.StorageOpRef
 	12, // 39: virtrigaud.agent.journal.v1.FencingState.hw:type_name -> virtrigaud.agent.journal.v1.Epoch
 	40, // 40: virtrigaud.agent.journal.v1.FencingState.eal_position:type_name -> virtrigaud.agent.journal.v1.EALPosition
-	43, // 41: virtrigaud.agent.journal.v1.FencingState.jump_approval:type_name -> virtrigaud.agent.journal.v1.JumpApproval
-	42, // 42: virtrigaud.agent.journal.v1.FencingState.site_restore:type_name -> virtrigaud.agent.journal.v1.SiteRestore
-	12, // 43: virtrigaud.agent.journal.v1.SiteRestore.epoch:type_name -> virtrigaud.agent.journal.v1.Epoch
-	12, // 44: virtrigaud.agent.journal.v1.JumpApproval.epoch:type_name -> virtrigaud.agent.journal.v1.Epoch
-	45, // [45:45] is the sub-list for method output_type
-	45, // [45:45] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	46, // 41: virtrigaud.agent.journal.v1.FencingState.jump_approval:type_name -> virtrigaud.agent.journal.v1.JumpApproval
+	45, // 42: virtrigaud.agent.journal.v1.FencingState.site_restore:type_name -> virtrigaud.agent.journal.v1.SiteRestore
+	42, // 43: virtrigaud.agent.journal.v1.FencingState.reset_pins:type_name -> virtrigaud.agent.journal.v1.ClockPin
+	42, // 44: virtrigaud.agent.journal.v1.FencingState.time_pins:type_name -> virtrigaud.agent.journal.v1.ClockPin
+	43, // 45: virtrigaud.agent.journal.v1.FencingState.probation:type_name -> virtrigaud.agent.journal.v1.ClockProbation
+	44, // 46: virtrigaud.agent.journal.v1.FencingState.resets:type_name -> virtrigaud.agent.journal.v1.ClockReset
+	12, // 47: virtrigaud.agent.journal.v1.SiteRestore.epoch:type_name -> virtrigaud.agent.journal.v1.Epoch
+	12, // 48: virtrigaud.agent.journal.v1.JumpApproval.epoch:type_name -> virtrigaud.agent.journal.v1.Epoch
+	49, // [49:49] is the sub-list for method output_type
+	49, // [49:49] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_journal_proto_init() }
@@ -5089,7 +5417,7 @@ func file_journal_proto_init() {
 			}
 		}
 		file_journal_proto_msgTypes[32].Exporter = func(v any, i int) any {
-			switch v := v.(*SiteRestore); i {
+			switch v := v.(*ClockPin); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5101,6 +5429,42 @@ func file_journal_proto_init() {
 			}
 		}
 		file_journal_proto_msgTypes[33].Exporter = func(v any, i int) any {
+			switch v := v.(*ClockProbation); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_journal_proto_msgTypes[34].Exporter = func(v any, i int) any {
+			switch v := v.(*ClockReset); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_journal_proto_msgTypes[35].Exporter = func(v any, i int) any {
+			switch v := v.(*SiteRestore); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_journal_proto_msgTypes[36].Exporter = func(v any, i int) any {
 			switch v := v.(*JumpApproval); i {
 			case 0:
 				return &v.state
@@ -5119,7 +5483,7 @@ func file_journal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_journal_proto_rawDesc,
 			NumEnums:      10,
-			NumMessages:   35,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -52,14 +52,14 @@ const (
 	// guardAnswerClockAlarms: a fencing state's clock alarms are words of the
 	// closed set, in strictly ascending order.
 	guardAnswerClockAlarms mutationGuard = "answer-clock-alarms-closed"
-	// guardAnswerResetPurpose: a challenge answer of a host in fencing mode
-	// never names the RESET purpose.
-	guardAnswerResetPurpose mutationGuard = "answer-reset-purpose-refused"
+	// guardAnswerCeremonyDigest: a fencing state's applied ceremony digest is
+	// empty or a 32-byte digest.
+	guardAnswerCeremonyDigest mutationGuard = "answer-ceremony-digest"
 )
 
 // mutationGuards lists every host answer verifier mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardAnswerFencingMode, guardAnswerFencingEcho, guardAnswerCursorEcho, guardAnswerFencingReasons,
 		guardAnswerFencingStatePresence, guardAnswerStorageStrip, guardAnswerStorageReasons, guardAnswerClockAlarms,
-		guardAnswerResetPurpose}
+		guardAnswerCeremonyDigest}
 }
