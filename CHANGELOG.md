@@ -5,6 +5,21 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-12 10:50] - Security: klauspost/compress v1.20.5 (CVE-2026-116591)
+**Author:** @wrkode (William Rizzo)
+
+### Security
+- `go.mod`, `go.sum`: Bump the indirect dependency `github.com/klauspost/compress` from v1.18.7 to v1.20.5, which fixes CVE-2026-116591 (HIGH) in its zstd decoder. The release image scan reported it in the manager image.
+
+### Why
+The release image scan blocks images with fixed HIGH or CRITICAL vulnerabilities.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-12 09:04] - VirtRigaud v0.4.3
 **Author:** @wrkode (William Rizzo)
 
