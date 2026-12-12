@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-16 11:00] - Clock-floor reset batches: the RESET grant by a pinned reset issuer, its delivery from the stored reset record, and batch fixes (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/operation/grantverify/reset.go`, `internal/operation/grant_reset.go`, `internal/operation/reset_issuer_dev.go`, `internal/operation/reset_issuer_release.go`: The RESET grant. It is an administrative grant at grant version 3 with action `clock_floor_reset`, minted by the reset custody (a development reset issuer key file, separate from the authority) only from the stored reset record, whose fields it takes, after the custody's policy (the host's floor more than 10 minutes ahead of its time, the host's wall clock within 5 minutes of it, the reset floor not after it). `VerifyReset` checks the chain against a host's reset pins (the issuer's validity is not checked; it is retired only by removing its pin), the leaf window against the host's clock floor, and the reset record against the authority issuer of the batch generation and every shared field. An ordinary grant whose chain carries a pinned reset issuer's key is refused (`VerifierConfig.ResetPins`).
+- `internal/fencing/objectlog_ceremony.go`, `internal/fencing/clockreset_batch.go`, `internal/fencing/clockreset_executor.go`, `internal/fencing/batch.go`: The reset executor reads each reset record back from the log (`ObjectLog.ResetRecord`) and delivers the RESET grant minted from those bytes through `ResetHosts.Reset`. A host whose challenge is gone is recorded again with a new challenge (at most 4 records); a refusal the host repeats, or no verified answer in 5 runs, leaves the request out; the close names only the requests whose host applied its reset. A host's floor must lie 10 minutes ahead of the authenticated time.
+- Mutation guards `verify-reset-key-refused`, `verify-reset-body-floor-below`, `verify-reset-not-after`, `verify-reset-issuer-pinned`, `verify-reset-leaf-window`, `verify-reset-record-digest`, `verify-reset-record-authority`, `verify-reset-record-generation-floor`, `verify-reset-record-binding`, `verify-reset-approvers`, `fencing-reset-time-gives-up`, `fencing-batch-finished-carried`, `fencing-reset-two-sources`, `fencing-reset-record-read` and `fencing-reset-record-again`, each killed by a test.
+
+### Changed
+- `internal/fencing/clockreset_batch.go`, `internal/fencing/logrecord_batch.go`: A reset batch's generation advance names the batch (`generation-batch-<g>`), not its lead request: a host journals an advance's cause request as executed, which made the lead host's own reset look like a replay.
+- `internal/fencing/clockreset_batch.go`, `internal/fencing/clockreset_executor.go`: Past the batch's generation advance, a request whose authenticated time cannot be read, or whose host cannot be challenged, in 5 runs in a row is left out and the batch closes, instead of holding every fencing Provider.
+- `proto/provider/v1/authority.proto`, `proto/rpc/provider/v1/authority.pb.go`, `internal/fencing/checkpoint.go`, `internal/fencing/logrecord.go`, `internal/fencing/objectlog.go`: Checkpoints carry every closed generation batch (additive `EALCheckpoint.finished_batches`), so a request a closed batch names is ended as the batch ended it, and its generation is never reused, after the batch's records expire.
+- `cmd/vrtg/authority_dev.go`: `certify-issuer` certifies the generation batch a `clock_floor_reset` request leads (every covered log readable, leaving open the batch of the proposed generation led by the request), and its own proposal counts every other batch generation the logs name.
+- `internal/fencing/clockreset_executor.go`: The reset executor needs at least two time sources of distinct names unless a single one is explicitly allowed (development and test installs).
+- `internal/operation/grantverify/fencing.go`: The strict request check of a host in fencing mode no longer refuses a `RESET` challenge request.
+- `docs/fencing-recovery-requests.md`, `docs/fencing-authority-log.md`: The RESET grant, the reset record read back and its delivery, the certify-issuer checks of a reset batch, finished batches in checkpoints.
+
+### Why
+The manager's reset batches had four defects that would have stopped every reset: the lead host's reset looked like a replay, the issuer certification tool refused every batch, a time source that stayed down held every fencing Provider, and a closed batch's request could be batched again once its records expired. The RESET grant, under a reset issuer separate from the authority and minted only from a stored reset record, is what a host will apply.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-16 15:00] - A VM whose launch was not performed can be deleted; a /proc read race no longer refuses SPAWN (development builds only)
 **Author:** @wrkode (William Rizzo)
 
