@@ -29,7 +29,7 @@ spec:
           has been down or experiencing high error rates (>90%) for more than 5 minutes.
           
           Current status: {{ $value }}
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/provider-down.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/provider-down.md"
 
     - alert: VirtrigaudProviderErrorRateHigh
       expr: |
@@ -47,7 +47,7 @@ spec:
         description: |
           Provider {{ $labels.provider_type }} is experiencing error rate of {{ printf "%.2f" $value }}%
           for method {{ $labels.method }} over the last 5 minutes.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/high-error-rate.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/high-error-rate.md"
 
     - alert: VirtrigaudProviderLatencyHigh
       expr: |
@@ -64,7 +64,7 @@ spec:
           Provider {{ $labels.provider_type }} method {{ $labels.method }}
           is experiencing 95th percentile latency of {{ printf "%.2f" $value }}s
           which is above the 30s threshold.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/high-latency.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/high-latency.md"
 
   - name: virtrigaud.manager.rules
     interval: 30s
@@ -80,7 +80,7 @@ spec:
         description: |
           The Virtrigaud manager has been down for more than 2 minutes.
           This will prevent all VM operations from being processed.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/manager-down.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/manager-down.md"
 
     - alert: VirtrigaudReconcileStuck
       expr: |
@@ -96,7 +96,7 @@ spec:
         description: |
           Reconcile operations for {{ $labels.kind }} are taking longer than 5 minutes
           (95th percentile: {{ printf "%.1f" $value }}s) indicating potential issues.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/reconcile-stuck.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/reconcile-stuck.md"
 
     - alert: VirtrigaudQueueBackedUp
       expr: virtrigaud_queue_depth > 100
@@ -109,7 +109,7 @@ spec:
         description: |
           Work queue for {{ $labels.kind }} has {{ $value }} items pending
           for more than 10 minutes, indicating processing issues.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/queue-backed-up.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/queue-backed-up.md"
 
   - name: virtrigaud.vm.rules
     interval: 60s
@@ -131,7 +131,7 @@ spec:
           VM creation is failing at {{ printf "%.1f" $value }}% rate
           for provider {{ $labels.provider_type }}/{{ $labels.provider }}
           over the last 10 minutes.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/vm-create-failing.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/vm-create-failing.md"
 
     - alert: VirtrigaudVMNoIPAfterCreate
       expr: |
@@ -148,7 +148,7 @@ spec:
           VMs have been successfully created but no IP addresses have been discovered
           for provider {{ $labels.provider_type }} in the last 10 minutes.
           This may indicate networking or guest tools issues.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/no-ip-discovery.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/no-ip-discovery.md"
 
     - alert: VirtrigaudVMIPDiscoveryTooSlow
       expr: |
@@ -165,7 +165,7 @@ spec:
           IP discovery for {{ $labels.provider_type }} is taking more than 5 minutes
           (95th percentile: {{ printf "%.1f" $value }}s) which may indicate guest tools
           or networking issues.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/slow-ip-discovery.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/slow-ip-discovery.md"
 
   - name: virtrigaud.circuit-breaker.rules
     interval: 30s
@@ -182,7 +182,7 @@ spec:
           Circuit breaker for provider {{ $labels.provider_type }}/{{ $labels.provider }}
           has been open for more than 5 minutes, indicating persistent issues
           with the provider endpoint.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/circuit-breaker-open.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/circuit-breaker-open.md"
 
     - alert: VirtrigaudCircuitBreakerFailureRateHigh
       expr: rate(virtrigaud_circuit_breaker_failures_total[5m]) > 1
@@ -196,7 +196,7 @@ spec:
           Circuit breaker for {{ $labels.provider_type }}/{{ $labels.provider }}
           is experiencing {{ printf "%.2f" $value }} failures per second
           over the last 5 minutes.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/circuit-breaker-failures.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/circuit-breaker-failures.md"
 
   - name: virtrigaud.tasks.rules
     interval: 60s
@@ -213,7 +213,7 @@ spec:
           Provider {{ $labels.provider_type }}/{{ $labels.provider }} has
           {{ $value }} inflight tasks for more than 15 minutes.
           This may indicate stuck tasks or resource constraints.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/tasks-inflight-high.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/tasks-inflight-high.md"
 
   - name: virtrigaud.resource.rules
     interval: 5m
@@ -234,7 +234,7 @@ spec:
         description: |
           Manager is using {{ printf "%.2f" $value }}GB of memory
           which is above the 1GB threshold.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/high-memory.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/high-memory.md"
 
     - alert: VirtrigaudProviderMemoryHigh
       expr: |
@@ -252,4 +252,4 @@ spec:
         description: |
           Provider {{ $labels.provider_type }} is using {{ printf "%.2f" $value }}GB of memory
           which is above the 500MB threshold.
-        runbook_url: "https://github.com/projectbeskar/virtrigaud/blob/main/docs/runbooks/high-memory.md"
+        runbook_url: "https://github.com/NEWORG/virtrigaud/blob/main/docs/runbooks/high-memory.md"

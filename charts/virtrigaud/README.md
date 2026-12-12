@@ -20,7 +20,7 @@ This Helm chart installs VirtRigaud, a Kubernetes operator for managing virtual 
 
 ```bash
 # Add the Helm repository
-helm repo add virtrigaud https://projectbeskar.github.io/virtrigaud
+helm repo add virtrigaud https://NEWORG.github.io/virtrigaud
 helm repo update
 
 # Install VirtRigaud
@@ -542,7 +542,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://projectbeskar.github.io/virtrigaud
+    repoURL: https://NEWORG.github.io/virtrigaud
     chart: virtrigaud
     targetRevision: 0.4.2
     helm:
@@ -644,8 +644,8 @@ See [values.yaml](values.yaml) for the complete list of configuration options.
 
 ## More Information
 
-- [VirtRigaud Documentation](https://github.com/projectbeskar/virtrigaud/tree/main/docs)
-- [Quick Start Guide](https://github.com/projectbeskar/virtrigaud/blob/main/docs/getting-started/quickstart.md)
-- [Provider Documentation](https://github.com/projectbeskar/virtrigaud/blob/main/docs/PROVIDERS.md)
-- [CRD Reference](https://github.com/projectbeskar/virtrigaud/blob/main/docs/CRDs.md)
+- [VirtRigaud Documentation](https://github.com/NEWORG/virtrigaud/tree/main/docs)
+- [Quick Start Guide](https://github.com/NEWORG/virtrigaud/blob/main/docs/getting-started/quickstart.md)
+- [Provider Documentation](https://github.com/NEWORG/virtrigaud/blob/main/docs/PROVIDERS.md)
+- [CRD Reference](https://github.com/NEWORG/virtrigaud/blob/main/docs/CRDs.md)
 

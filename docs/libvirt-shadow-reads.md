@@ -154,5 +154,5 @@ domain, and reconcile the native projection before restarting the window.
 
 The "Describe first" design, its failure-mode catalogue (B2/B3/M2), and its 45-VM
 validation come from [@jing2uo](https://github.com/jing2uo)'s
-[PR #291](https://github.com/projectbeskar/virtrigaud/pull/291); PR 4b reconciles
+[PR #291](https://github.com/NEWORG/virtrigaud/pull/291); PR 4b reconciles
 that work onto go-libvirt (ADR-0008 **D9**).
