@@ -170,7 +170,7 @@ IMAGE_NAME_PREFIX=virtrigaud
 
 # Mock values for testing
 GITHUB_ACTOR=local-user
-GITHUB_REPOSITORY=NEWORG/virtrigaud
+GITHUB_REPOSITORY=virtrigaud/virtrigaud
 GITHUB_REF=refs/heads/main
 GITHUB_SHA=local-test-sha
 GITHUB_RUN_ID=12345

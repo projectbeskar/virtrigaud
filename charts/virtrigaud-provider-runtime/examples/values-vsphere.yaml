@@ -1,6 +1,6 @@
 # Example values for vSphere provider
 image:
-  repository: ghcr.io/NEWORG/virtrigaud/provider-vsphere
+  repository: ghcr.io/virtrigaud/virtrigaud/provider-vsphere
   tag: "v0.4.3"
 
 env:

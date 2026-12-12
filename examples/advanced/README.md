@@ -61,7 +61,7 @@ Demonstrates changing a VM's CPU, memory and disks with `kubectl patch`. Whether
 
 1. **VirtRigaud Installed**:
    ```bash
-   helm repo add virtrigaud https://NEWORG.github.io/virtrigaud
+   helm repo add virtrigaud https://virtrigaud.github.io/virtrigaud
    helm install virtrigaud virtrigaud/virtrigaud --version 0.4.3 \
      -n virtrigaud-system --create-namespace
    ```

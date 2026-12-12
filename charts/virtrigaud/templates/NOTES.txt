@@ -8,10 +8,10 @@ CRD upgrade image:
 {{- end }}
 {{- if .Release.IsUpgrade }}
 
-Image namespace: from chart 0.4.3 the default images are published under
-ghcr.io/NEWORG/virtrigaud/. Images up to v0.4.2 under
-ghcr.io/projectbeskar/virtrigaud/ remain available. This upgrade uses the
-repositories shown above; to keep the previous namespace, set the image
-repositories explicitly as described in docs/upgrading.md ("Upgrading from
-v0.4.2 to v0.4.3").
+Image namespace: from chart 0.4.3 the images are published under
+ghcr.io/virtrigaud/virtrigaud/. Images up to v0.4.2 stay under
+ghcr.io/projectbeskar/virtrigaud/, which receives no newer image. This
+upgrade uses the repositories shown above; a repository you pinned to the
+previous namespace must be changed for v0.4.3 (docs/upgrading.md,
+"Upgrading from v0.4.2 to v0.4.3").
 {{- end }}

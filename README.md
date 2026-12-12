@@ -2,7 +2,7 @@
 
 A Kubernetes operator for managing virtual machines across multiple hypervisors.
 
-**Version**: v0.4.3 — [CHANGELOG](CHANGELOG.md) | [Documentation](https://NEWORG.github.io/virtrigaud)
+**Version**: v0.4.3 — [CHANGELOG](CHANGELOG.md) | [Documentation](https://virtrigaud.github.io/virtrigaud)
 
 > **Upgrading from v0.3.11?** v0.4.0 carried a number of security fixes
 > since that release, several of which are breaking or change default
@@ -18,8 +18,8 @@ A Kubernetes operator for managing virtual machines across multiple hypervisors.
 > field and two manager flags added: read
 > **[Upgrading from v0.4.1 to v0.4.2](docs/upgrading.md#upgrading-from-v041-to-v042)**.
 > Upgrading from v0.4.2 to v0.4.3 is a maintenance upgrade (no CRD change)
-> that moves the default images to `ghcr.io/NEWORG/virtrigaud/` and the Helm
-> repository to `https://NEWORG.github.io/virtrigaud`: read
+> that moves the default images to `ghcr.io/virtrigaud/virtrigaud/` and the Helm
+> repository to `https://virtrigaud.github.io/virtrigaud`: read
 > **[Upgrading from v0.4.2 to v0.4.3](docs/upgrading.md#upgrading-from-v042-to-v043)**.
 
 ## Overview
@@ -117,7 +117,7 @@ The following issues were open in v0.3.6 and resolved in v0.3.7; they are closed
 - **Provider gRPC auth enforced, fail-closed (#148, v0.3.7)**: provider pods require TLS credentials and fail closed (crash-loop) at startup if credentials are absent, unless explicitly opted into insecure mode via the provider runtime config.
 - **Libvirt SSH host-key verification ON by default (#149, v0.3.7)**: the `no_verify=1` flag is removed; `known_hosts` is sourced from the credentials Secret. Trust-on-first-use (TOFU) is no longer the default.
 
-Verify these controls are correctly configured before relying on them in regulated environments. For full security guidance, see the [Security Operations Guide](https://NEWORG.github.io/virtrigaud/operations/security/).
+Verify these controls are correctly configured before relying on them in regulated environments. For full security guidance, see the [Security Operations Guide](https://virtrigaud.github.io/virtrigaud/operations/security/).
 
 ### Since v0.3.11
 
@@ -133,7 +133,7 @@ grant. Several of these are breaking — see
 **[Upgrading from v0.3.11](docs/upgrading.md)**. The same release adds snapshot revert
 (`spec.snapshot.revertToRef`), Proxmox cloud-init storage and network handling, and an
 experimental clustered libvirt Provider; see the
-[v0.4.0 release notes](https://github.com/NEWORG/virtrigaud/releases/tag/v0.4.0).
+[v0.4.0 release notes](https://github.com/virtrigaud/virtrigaud/releases/tag/v0.4.0).
 
 **Treat `create` on `VMClone` as read access to the source VM's data.** A
 clone is a full copy of its source's disk and boots cloud-init user-data as
@@ -163,7 +163,7 @@ Note: VMAdoption is a **controller** built into the manager, not a CRD.
 
 ## Provider Feature Matrix
 
-Per the [canonical capabilities matrix](https://NEWORG.github.io/virtrigaud/providers/providers-capabilities/), verified against provider `GetCapabilities` responses (v0.3.11: the **NFS** migration staging backend is implemented across all three providers, both directions — alongside the **S3** backend; v0.3.9 added Libvirt Clone, ImagePrepare, online disk expansion, online reconfigure, and memory snapshots):
+Per the [canonical capabilities matrix](https://virtrigaud.github.io/virtrigaud/providers/providers-capabilities/), verified against provider `GetCapabilities` responses (v0.3.11: the **NFS** migration staging backend is implemented across all three providers, both directions — alongside the **S3** backend; v0.3.9 added Libvirt Clone, ImagePrepare, online disk expansion, online reconfigure, and memory snapshots):
 
 | Feature | vSphere | Libvirt | Proxmox | Notes |
 |---------|---------|---------|---------|-------|
@@ -184,12 +184,12 @@ Per the [canonical capabilities matrix](https://NEWORG.github.io/virtrigaud/prov
 | **Circuit Breaker** | ✅ | ✅ | ✅ | One CB per Provider CR (v0.3.6) |
 | **Cross-Provider Migration** | ✅ | ✅ | ✅ | **S3 + NFS** staging backends, both directions, all pairs (ADR-0006, [#236]). vSphere stages pod-side; libvirt host-side; Proxmox node-side over SSH (NFS via kernel mount). PVC is compat-only. |
 
-[#153]: https://github.com/NEWORG/virtrigaud/issues/153
-[#236]: https://github.com/NEWORG/virtrigaud/issues/236
-[#154]: https://github.com/NEWORG/virtrigaud/issues/154
-[#201]: https://github.com/NEWORG/virtrigaud/issues/201
-[#202]: https://github.com/NEWORG/virtrigaud/issues/202
-[#203]: https://github.com/NEWORG/virtrigaud/issues/203
+[#153]: https://github.com/virtrigaud/virtrigaud/issues/153
+[#236]: https://github.com/virtrigaud/virtrigaud/issues/236
+[#154]: https://github.com/virtrigaud/virtrigaud/issues/154
+[#201]: https://github.com/virtrigaud/virtrigaud/issues/201
+[#202]: https://github.com/virtrigaud/virtrigaud/issues/202
+[#203]: https://github.com/virtrigaud/virtrigaud/issues/203
 
 ## Quick Start
 
@@ -203,7 +203,7 @@ Per the [canonical capabilities matrix](https://NEWORG.github.io/virtrigaud/prov
 
 1. **Add the Helm repository**:
    ```bash
-   helm repo add virtrigaud https://NEWORG.github.io/virtrigaud
+   helm repo add virtrigaud https://virtrigaud.github.io/virtrigaud
    helm repo update
    ```
 
@@ -299,7 +299,7 @@ Go 1.26+ is required for source builds.
      credentialSecretRef:
        name: libvirt-creds
      runtime:
-       image: "ghcr.io/NEWORG/virtrigaud/provider-libvirt:v0.4.3"
+       image: "ghcr.io/virtrigaud/virtrigaud/provider-libvirt:v0.4.3"
        service:
          port: 9443
    ```
@@ -317,7 +317,7 @@ Go 1.26+ is required for source builds.
      credentialSecretRef:
        name: vsphere-creds
      runtime:
-       image: "ghcr.io/NEWORG/virtrigaud/provider-vsphere:v0.4.3"
+       image: "ghcr.io/virtrigaud/virtrigaud/provider-vsphere:v0.4.3"
        service:
          port: 9443
    ```
@@ -423,7 +423,7 @@ spec:
 > objects after applying the new CRDs and before rolling the manager. See
 > [`docs/cross-namespace-references.md`](docs/cross-namespace-references.md).
 
-For full migration documentation including provider restart behaviour, see the [Migration Guide](https://NEWORG.github.io/virtrigaud/operations/vm-migration/).
+For full migration documentation including provider restart behaviour, see the [Migration Guide](https://virtrigaud.github.io/virtrigaud/operations/vm-migration/).
 
 ## Observability
 
@@ -431,7 +431,7 @@ The manager exposes Prometheus metrics at `:8080/metrics` (HTTP by default; flip
 
 11 of 12 `virtrigaud_*` metric families are active. `virtrigaud_queue_depth` was deprecated in v0.3.6 (use `workqueue_depth{name}` instead); it is still exposed in v0.4.3 and removal is scheduled for a later release.
 
-For the full metric catalog see [Observability](https://NEWORG.github.io/virtrigaud/operations/observability/).
+For the full metric catalog see [Observability](https://virtrigaud.github.io/virtrigaud/operations/observability/).
 
 ## Troubleshooting
 
@@ -478,7 +478,7 @@ See [Testing Workflows Locally](docs/TESTING_WORKFLOWS_LOCALLY.md) for detailed 
 
 ## Documentation
 
-Primary documentation: **[https://NEWORG.github.io/virtrigaud](https://NEWORG.github.io/virtrigaud)**
+Primary documentation: **[https://virtrigaud.github.io/virtrigaud](https://virtrigaud.github.io/virtrigaud)**
 
 In-tree design decisions: [`docs/adr/`](docs/adr/)
 

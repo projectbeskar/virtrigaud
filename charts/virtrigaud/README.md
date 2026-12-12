@@ -20,7 +20,7 @@ This Helm chart installs VirtRigaud, a Kubernetes operator for managing virtual 
 
 ```bash
 # Add the Helm repository
-helm repo add virtrigaud https://NEWORG.github.io/virtrigaud
+helm repo add virtrigaud https://virtrigaud.github.io/virtrigaud
 helm repo update
 
 # Install VirtRigaud
@@ -78,11 +78,17 @@ helm install virtrigaud charts/virtrigaud \
 > Upgrading from v0.4.2 to v0.4.3 has [its own section](../../docs/upgrading.md#upgrading-from-v042-to-v043) in that guide.
 
 > **Image namespace (chart 0.4.3 and later):** the default images are
-> published under `ghcr.io/NEWORG/virtrigaud/` (`manager`, `provider-libvirt`,
+> published under `ghcr.io/virtrigaud/virtrigaud/` (`manager`, `provider-libvirt`,
 > `provider-vsphere`, `provider-proxmox`, `kubectl`). Images up to v0.4.2
-> under `ghcr.io/projectbeskar/virtrigaud/` remain available. A `helm upgrade`
-> with the chart's defaults moves an existing install to the new namespace;
-> the upgrade guide gives the values that keep the previous one.
+> stay under `ghcr.io/projectbeskar/virtrigaud/`; no newer image is published
+> there. A `helm upgrade` with the chart's defaults moves an existing install
+> to the new namespace. A repository you pinned to the previous namespace is
+> kept and must be changed when you move to v0.4.3 (see the upgrade guide).
+>
+> **Helm repository:** `https://virtrigaud.github.io/virtrigaud`. The previous
+> URL, `https://projectbeskar.github.io/virtrigaud`, serves charts up to 0.4.2
+> only: run `helm repo remove virtrigaud` and
+> `helm repo add virtrigaud https://virtrigaud.github.io/virtrigaud`.
 
 > **Carrying custom values across chart versions:** prefer
 > `--reset-then-reuse-values` (Helm 3.14+) over `--reuse-values`.
@@ -157,7 +163,7 @@ helm upgrade virtrigaud virtrigaud/virtrigaud \
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `crdUpgrade.enabled` | Enable automatic CRD upgrade during helm upgrade | `true` |
-| `crdUpgrade.image.repository` | kubectl image repository | `ghcr.io/NEWORG/virtrigaud/kubectl` |
+| `crdUpgrade.image.repository` | kubectl image repository | `ghcr.io/virtrigaud/virtrigaud/kubectl` |
 | `crdUpgrade.image.tag` | kubectl image tag (auto-updated during release) | `v0.4.3` |
 | `crdUpgrade.backoffLimit` | Job retry limit | `3` |
 | `crdUpgrade.ttlSecondsAfterFinished` | Job cleanup time | `300` |
@@ -168,7 +174,7 @@ helm upgrade virtrigaud virtrigaud/virtrigaud \
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `manager.replicaCount` | Number of manager replicas | `1` |
-| `manager.image.repository` | Manager image repository | `NEWORG/virtrigaud/manager` |
+| `manager.image.repository` | Manager image repository | `virtrigaud/virtrigaud/manager` |
 | `manager.image.tag` | Manager image tag | `v0.4.3` |
 | `manager.resources.limits.cpu` | CPU limit | `500m` |
 | `manager.resources.limits.memory` | Memory limit | `512Mi` |
@@ -551,7 +557,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://NEWORG.github.io/virtrigaud
+    repoURL: https://virtrigaud.github.io/virtrigaud
     chart: virtrigaud
     targetRevision: 0.4.3
     helm:
@@ -653,8 +659,8 @@ See [values.yaml](values.yaml) for the complete list of configuration options.
 
 ## More Information
 
-- [VirtRigaud Documentation](https://github.com/NEWORG/virtrigaud/tree/main/docs)
-- [Quick Start Guide](https://github.com/NEWORG/virtrigaud/blob/main/docs/getting-started/quickstart.md)
-- [Provider Documentation](https://github.com/NEWORG/virtrigaud/blob/main/docs/PROVIDERS.md)
-- [CRD Reference](https://github.com/NEWORG/virtrigaud/blob/main/docs/CRDs.md)
+- [VirtRigaud Documentation](https://github.com/virtrigaud/virtrigaud/tree/main/docs)
+- [Quick Start Guide](https://github.com/virtrigaud/virtrigaud/blob/main/docs/getting-started/quickstart.md)
+- [Provider Documentation](https://github.com/virtrigaud/virtrigaud/blob/main/docs/PROVIDERS.md)
+- [CRD Reference](https://github.com/virtrigaud/virtrigaud/blob/main/docs/CRDs.md)
 

@@ -1,7 +1,7 @@
 # docs/
 
 VirtRigaud's primary documentation lives on the website:
-**[https://NEWORG.github.io/virtrigaud](https://NEWORG.github.io/virtrigaud)**
+**[https://virtrigaud.github.io/virtrigaud](https://virtrigaud.github.io/virtrigaud)**
 
 This directory holds in-tree references that are most useful alongside the source code:
 

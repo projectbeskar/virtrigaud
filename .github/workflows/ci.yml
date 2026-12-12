@@ -390,6 +390,19 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
+      # GHCR names are lowercase; the repository owner may not be. Later
+      # steps read the lowercase value through the env context.
+      - name: Normalise the image namespace
+        run: |
+          PREFIX=$(printf '%s' "$IMAGE_NAME_PREFIX" | tr '[:upper:]' '[:lower:]')
+          case "$PREFIX" in
+            ""|*[!a-z0-9._/-]*)
+              echo "::error::image namespace '${PREFIX}' is not a valid GHCR name; set the repository variable IMAGE_NAME_PREFIX"
+              exit 1
+              ;;
+          esac
+          echo "IMAGE_NAME_PREFIX=${PREFIX}" >> "$GITHUB_ENV"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -455,6 +468,19 @@ jobs:
       matrix:
         component: [manager, provider-libvirt, provider-vsphere, provider-proxmox]
     steps:
+      # GHCR names are lowercase; the repository owner may not be. Later
+      # steps read the lowercase value through the env context.
+      - name: Normalise the image namespace
+        run: |
+          PREFIX=$(printf '%s' "$IMAGE_NAME_PREFIX" | tr '[:upper:]' '[:lower:]')
+          case "$PREFIX" in
+            ""|*[!a-z0-9._/-]*)
+              echo "::error::image namespace '${PREFIX}' is not a valid GHCR name; set the repository variable IMAGE_NAME_PREFIX"
+              exit 1
+              ;;
+          esac
+          echo "IMAGE_NAME_PREFIX=${PREFIX}" >> "$GITHUB_ENV"
+
       - name: Download digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:

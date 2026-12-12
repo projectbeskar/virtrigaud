@@ -11,24 +11,20 @@ global:
   imagePullSecrets: []
 
 # Image namespace
-# From chart 0.4.3 the default images are published under
-# ghcr.io/NEWORG/virtrigaud/... (manager, provider-*, kubectl). Images up to
-# v0.4.2 remain available under ghcr.io/projectbeskar/virtrigaud/... and are
-# not removed. `helm upgrade` without overrides moves an existing install to
-# the new namespace. To keep the previous namespace, set the image
-# repositories explicitly (see docs/upgrading.md, "Upgrading from v0.4.2 to
-# v0.4.3"):
-#   --set manager.image.repository=projectbeskar/virtrigaud/manager
-#   --set providers.libvirt.image.repository=projectbeskar/virtrigaud/provider-libvirt
-#   --set providers.vsphere.image.repository=projectbeskar/virtrigaud/provider-vsphere
-#   --set providers.proxmox.image.repository=projectbeskar/virtrigaud/provider-proxmox
-#   --set crdUpgrade.image.repository=ghcr.io/projectbeskar/virtrigaud/kubectl
+# From chart 0.4.3 the images are published under
+# ghcr.io/virtrigaud/virtrigaud/... (manager, provider-*, kubectl). Images up
+# to v0.4.2 stay under ghcr.io/projectbeskar/virtrigaud/... and are not
+# removed; no newer image is published there. `helm upgrade` with these
+# defaults moves an existing install to the new namespace. A repository you
+# set yourself is kept across upgrades: if you pinned one to the
+# projectbeskar namespace, change it when moving to v0.4.3 (see
+# docs/upgrading.md, "Upgrading from v0.4.2 to v0.4.3").
 
 # Manager configuration
 manager:
   # Image configuration
   image:
-    repository: NEWORG/virtrigaud/manager
+    repository: virtrigaud/virtrigaud/manager
     tag: "v0.4.3"
     pullPolicy: IfNotPresent
 
@@ -184,7 +180,7 @@ providers:
     enabled: false
     replicaCount: 1
     image:
-      repository: NEWORG/virtrigaud/provider-libvirt
+      repository: virtrigaud/virtrigaud/provider-libvirt
       tag: "v0.4.3"
     resources:
       limits:
@@ -206,7 +202,7 @@ providers:
     # rollout). A larger value fails the render.
     replicaCount: 1
     image:
-      repository: NEWORG/virtrigaud/provider-vsphere
+      repository: virtrigaud/virtrigaud/provider-vsphere
       tag: "v0.4.3"
     resources:
       limits:
@@ -227,7 +223,7 @@ providers:
     enabled: false
     replicaCount: 1
     image:
-      repository: NEWORG/virtrigaud/provider-proxmox
+      repository: virtrigaud/virtrigaud/provider-proxmox
       tag: "v0.4.3"
     resources:
       limits:
@@ -711,7 +707,7 @@ crdUpgrade:
   # Note: During development, this defaults to the current version, but in production
   #       it will be updated to match the release tag
   image:
-    repository: ghcr.io/NEWORG/virtrigaud/kubectl
+    repository: ghcr.io/virtrigaud/virtrigaud/kubectl
     tag: "v0.4.3"  # Updated during release to match VirtRigaud version
     pullPolicy: IfNotPresent
   

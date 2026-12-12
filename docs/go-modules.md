@@ -18,7 +18,7 @@ module's zip does not contain `sdk/` or `proto/` (a directory with its own
 
 ### Module paths and the repository location
 
-The repository is hosted at `github.com/NEWORG/virtrigaud`. The module paths
+The repository is hosted at `github.com/virtrigaud/virtrigaud`. The module paths
 stay `github.com/projectbeskar/virtrigaud`, `.../sdk` and `.../proto` for the
 whole v0.4.x line, so existing importers keep working without editing their
 imports or `go.mod`. The `go` command resolves these paths through GitHub's
@@ -202,7 +202,7 @@ After the release workflow finished for `<tag>` (for example `v0.4.3`):
 1. The three tags exist and point at the same commit:
 
    ```bash
-   git ls-remote --tags https://github.com/NEWORG/virtrigaud \
+   git ls-remote --tags https://github.com/virtrigaud/virtrigaud \
      "refs/tags/<tag>^{}" "refs/tags/sdk/<tag>^{}" "refs/tags/proto/<tag>^{}"
    ```
 

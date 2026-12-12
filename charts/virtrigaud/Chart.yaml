@@ -4,9 +4,9 @@ description: A Kubernetes operator for managing virtual machines across multiple
 type: application
 version: 0.4.3
 appVersion: "v0.4.3"
-home: https://github.com/NEWORG/virtrigaud
+home: https://github.com/virtrigaud/virtrigaud
 sources:
-  - https://github.com/NEWORG/virtrigaud
+  - https://github.com/virtrigaud/virtrigaud
 maintainers:
   - name: Virtrigaud Maintainers
     email: maintainers@virtrigaud.io

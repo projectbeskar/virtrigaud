@@ -16,7 +16,7 @@ spec:
   insecureSkipVerify: false
   runtime:
     mode: Remote
-    image: "ghcr.io/NEWORG/virtrigaud/provider-vsphere:v0.4.3"
+    image: "ghcr.io/virtrigaud/virtrigaud/provider-vsphere:v0.4.3"
     replicas: 1
     service:
       port: 9090

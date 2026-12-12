@@ -16,7 +16,7 @@ Thank you for your interest in contributing to VirtRigaud! This document provide
 ### Clone and Setup
 
 ```bash
-git clone https://github.com/NEWORG/virtrigaud.git
+git clone https://github.com/virtrigaud/virtrigaud.git
 cd virtrigaud
 
 # Build once; the Makefile downloads the tools it needs (controller-gen,

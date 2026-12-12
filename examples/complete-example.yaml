@@ -35,7 +35,7 @@ spec:
     folder: virtrigaud-vms
   runtime:
     mode: Remote
-    image: "ghcr.io/NEWORG/virtrigaud/provider-vsphere:v0.4.3"
+    image: "ghcr.io/virtrigaud/virtrigaud/provider-vsphere:v0.4.3"
     service:
       port: 9090
       # A Provider with no tls block is not deployed (TLSConfigured=False, reason

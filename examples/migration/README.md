@@ -328,4 +328,4 @@ See [`docs/provider-call-outcomes.md`](../../docs/provider-call-outcomes.md).
 ## Reference
 
 - [VMMigration CRD source](../../api/infra.virtrigaud.io/v1beta1/vmmigration_types.go)
-- [Migration Guide](https://NEWORG.github.io/virtrigaud/operations/vm-migration/)
+- [Migration Guide](https://virtrigaud.github.io/virtrigaud/operations/vm-migration/)
