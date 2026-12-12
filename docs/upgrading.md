@@ -83,9 +83,9 @@ links to the previous location.
   (issuer `https://token.actions.githubusercontent.com`; the organisation is
   spelled as GitHub reports it, `VirtRigaud`). A policy that pins the signer
   identity must accept it, for example with
-  `--certificate-identity-regexp '^https://github\.com/(projectbeskar|VirtRigaud)/virtrigaud/\.github/workflows/release\.yml@refs/tags/v'`
+  `--certificate-identity-regexp '(?i)^https://github\.com/(projectbeskar|virtrigaud)/virtrigaud/\.github/workflows/release\.yml@refs/tags/v'`
   while both old and new images run. SLSA provenance verification uses
-  `--source-uri github.com/VirtRigaud/virtrigaud`. Update such policies
+  `--source-uri github.com/VirtRigaud/virtrigaud` (the casing must match the certificate; confirm it on the release's provenance). Update such policies
   (sigstore policy-controller, Kyverno `verifyImages`, scripts) **before**
   the upgrade, or the new images are refused at admission.
 - **Go modules:** unchanged. The module paths stay
