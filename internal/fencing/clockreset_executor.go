@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ import (
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 )
 
 // The clock-floor reset executor carries out approved clock_floor_reset
@@ -57,21 +59,27 @@ import (
 //     issuer_certified in every log). A certification that fails or
 //     expires abandons the batch: nothing was written at g.
 //  5. Advance (the commit point): every log gets the generation advance
-//     to g (cause clock_floor_reset, the lead request).
+//     to g (cause clock_floor_reset, naming the batch: GenerationBatchUID).
 //  6. Reset: for each request, the host's RESET challenge and current
 //     floor (ResetHosts) and the authenticated time (TimeSources) make the
-//     reset record in the host's Provider's log; a request whose host
-//     check fails now is left out of the batch (Failed).
-//  7. Close: every log gets the close naming the requests reset.
+//     reset record in the host's Provider's log; the record is read back
+//     (Records) and its RESET grant, minted by the reset custody from those
+//     stored bytes, delivered to the host (ResetHosts.Reset). A host whose
+//     challenge is gone first is recorded again with a new challenge; a
+//     request whose host check, time, delivery or grant fails for good is
+//     left out of the batch (Failed).
+//  7. Close: every log gets the close naming the requests whose host
+//     applied its reset.
 //  8. Move, delegate, gate: as a restore, for every Provider; then each
 //     request is Completed (or Failed when left out) and every host waits
 //     to be attested at g.
 //
 // Every step is idempotent and lands in the authority log or the authority
 // objects before the status, so a manager that stops anywhere resumes from
-// the logs. The agent-facing reset (the RESET grant by the pinned reset
-// issuer, its verification, probation and the TimeProof) is not part of
-// this executor: it reads the reset records this executor writes.
+// the logs: a delivery is repeated, and a host answers that it applied a
+// record already. The host's side (the verification of the RESET grant
+// against its reset pins and the record, probation and the time proof that
+// ends it) is the agent's.
 
 // Batch window defaults and bounds.
 const (
@@ -87,6 +95,26 @@ const (
 	DefaultResetMaxRadius = 10 * time.Second
 	// maxSourceNameLen bounds a time source's name.
 	maxSourceNameLen = 64
+	// MaxResetTimeAttempts is how many runs in a row may fail to read the
+	// authenticated time for one request of a batch past its generation
+	// advance before the request is left out of the batch (the batch is
+	// then closed without it, so that the fencing Providers are not held
+	// for a time source that stays down).
+	MaxResetTimeAttempts = 5
+	// MaxResetDeliveryAttempts is how many runs in a row may fail to
+	// deliver a request's RESET grant (no verified answer from the host)
+	// before the request is left out of the batch.
+	MaxResetDeliveryAttempts = 5
+	// MaxResetRecords is how many reset records one request may get in a
+	// batch: a host whose RESET challenge is gone before its grant is
+	// delivered (the agent restarted, or the challenge expired) is
+	// recorded again with a new challenge, at most this many times.
+	MaxResetRecords = 4
+	// ResetMinLead is how far a host's clock floor must lie ahead of the
+	// authenticated time to be reset: two of the host's corroboration
+	// bounds (operation.ResetEpsilon). A floor ahead by less only refuses
+	// certificates within that much of their expiry; it is waited out.
+	ResetMinLead = 2 * operation.ResetEpsilon
 )
 
 // ReasonBatching is the Execution reason of a consumed clock_floor_reset
@@ -124,13 +152,54 @@ type ResetTarget struct {
 	// ClockFloor is the host's clock floor as it reported it with that
 	// challenge.
 	ClockFloor time.Time
+	// Activated is the epoch the host has activated, as it reported it.
+	Activated operation.Epoch
+	// HostWall is the host's wall clock when it answered.
+	HostWall time.Time
 }
 
-// ResetHosts draws a host's RESET challenge and reads its current clock
-// floor with it (the agent-facing reset implements it).
+// ResetOrder is a RESET grant to deliver: the reset custody mints it from
+// the exact stored reset record (operation.MintResetGrant), never from
+// anything else the executor holds.
+type ResetOrder struct {
+	// Record is the exact stored reset record (ObjectLog.ResetRecord).
+	Record []byte
+	// TargetNamespace is the Provider's namespace.
+	TargetNamespace string
+	// Epoch is the epoch the host reported activated with its newest RESET
+	// challenge.
+	Epoch operation.Epoch
+	// HostWall is the host's wall clock with that challenge.
+	HostWall time.Time
+	// CustodyTime is the authenticated time now (its lower bound).
+	CustodyTime time.Time
+}
+
+// ResetOutcome is what a host answered, in a verified signed answer, to a
+// RESET grant.
+type ResetOutcome struct {
+	// Applied reports that the host's clock floor is reset by this record:
+	// now, or already (the host journalled the record before).
+	Applied bool
+	// ChallengeGone reports that the host no longer holds the record's
+	// challenge (expired, used, or the agent restarted): the request is
+	// recorded again with a new challenge.
+	ChallengeGone bool
+	// Final reports a refusal the host will repeat for this record.
+	Final bool
+	// Reason is the host's reason, or why no verified answer came.
+	Reason string
+}
+
+// ResetHosts is the host side of the reset: it draws a host's RESET
+// challenge (reading the host's clock floor with it) and delivers a RESET
+// grant (the agent-facing reset implements it).
 type ResetHosts interface {
 	// ResetTarget challenges Host host of Provider p for a reset.
 	ResetTarget(ctx context.Context, p ProviderRef, host string) (ResetTarget, error)
+	// Reset has the reset custody mint the RESET grant of o and delivers it
+	// to Host host of Provider p. An error is no verified answer.
+	Reset(ctx context.Context, p ProviderRef, host string, o ResetOrder) (ResetOutcome, error)
 }
 
 // resetPoint names a point of the reset executor at which a test may stop
@@ -157,11 +226,21 @@ type ResetExecutor struct {
 	// authority, log surveyor, custody, issuer verifier, Provider listing,
 	// host evidence, attestation and clocks). Required.
 	Restore *RestoreExecutor
-	// Hosts draws hosts' RESET challenges. Required.
+	// Hosts draws hosts' RESET challenges and delivers RESET grants.
+	// Required.
 	Hosts ResetHosts
+	// Records reads the stored reset records the grants are minted from.
+	// Required.
+	Records ResetRecords
 	// TimeSources are the authenticated time sources; every one is read
-	// and they must agree. At least one.
+	// and they must agree. At least MinResetTimeSources with distinct
+	// names, unless AllowSingleTimeSource is set.
 	TimeSources []ResetTimeSource
+	// AllowSingleTimeSource accepts a single time source, for development
+	// and test installs only: a single source is trusted alone, so a fault
+	// or a compromise of that one source sets every reset floor, with no
+	// second reading to disagree with it.
+	AllowSingleTimeSource bool
 	// Window is the batch window (default DefaultResetWindow).
 	Window time.Duration
 	// Tolerance is the time tolerance (default DefaultResetTimeTolerance).
@@ -175,6 +254,10 @@ type ResetExecutor struct {
 	// that starts it again only delays the batch).
 	mu   sync.Mutex
 	seen map[string]time.Time
+	// failures counts, per batch generation, request and kind of failure,
+	// the runs in a row that failed past the batch's generation advance
+	// (guarded by mu).
+	failures map[string]int
 
 	// hook, when set (tests), is called at each resetPoint; an error
 	// stops the executor there.
@@ -204,10 +287,59 @@ func (e *ResetExecutor) firstSeen(uid string, now time.Time) time.Time {
 	return at
 }
 
-// check refuses an incomplete executor.
+// The kinds of failure counted per request of a batch.
+const (
+	failureTime     = "time"
+	failureDelivery = "delivery"
+)
+
+// noteFailure counts one more run that failed (kind) for request uid of the
+// batch of generation g, and returns the count.
+func (e *ResetExecutor) noteFailure(g uint64, uid, kind string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.failures == nil {
+		e.failures = map[string]int{}
+	}
+	k := strconv.FormatUint(g, 10) + "/" + uid + "/" + kind
+	e.failures[k]++
+	return e.failures[k]
+}
+
+// clearFailure forgets the failures (kind) counted for request uid of the
+// batch of generation g.
+func (e *ResetExecutor) clearFailure(g uint64, uid, kind string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.failures, strconv.FormatUint(g, 10)+"/"+uid+"/"+kind)
+}
+
+// MinResetTimeSources is the fewest authenticated time sources, with
+// distinct names, a reset executor reads unless AllowSingleTimeSource is
+// set: a reset floor is taken only where two independent sources agree.
+const MinResetTimeSources = 2
+
+// check refuses an incomplete executor, and one with fewer than
+// MinResetTimeSources time sources of distinct names unless a single source
+// is explicitly allowed.
 func (e *ResetExecutor) check() error {
-	if e.Restore == nil || e.Hosts == nil || len(e.TimeSources) == 0 {
-		return errors.New("clock-floor reset executor: a restore executor, a host reset source and a time source are required")
+	if e.Restore == nil || e.Hosts == nil || e.Records == nil || len(e.TimeSources) == 0 {
+		return errors.New("clock-floor reset executor: a restore executor, a host reset source, a reset record reader and a " +
+			"time source are required")
+	}
+	names := map[string]bool{}
+	for _, s := range e.TimeSources {
+		if s == nil {
+			return errors.New("clock-floor reset executor: a time source is nil")
+		}
+		names[s.Name()] = true
+	}
+	if len(names) != len(e.TimeSources) {
+		return errors.New("clock-floor reset executor: two time sources have the same name")
+	}
+	if len(names) < MinResetTimeSources && !e.AllowSingleTimeSource && !mutationOff(guardResetTwoSources) {
+		return fmt.Errorf("clock-floor reset executor: %d time source configured, at least %d independent sources are required "+
+			"(a single source is accepted only in development and test installs)", len(names), MinResetTimeSources)
 	}
 	return e.Restore.check()
 }
@@ -444,8 +576,8 @@ func validSourceName(n string) bool {
 // checkTarget says why target cannot be reset to floor ("" when it can):
 // its challenge nonce is not 16 bytes, its clock floor is below the floor
 // the request observed (a floor only rises: another host, or one reset
-// since), or not ahead of the authenticated time by the tolerance (nothing
-// to reset).
+// since), or not ahead of the authenticated time by ResetMinLead (nothing
+// to reset: a smaller lead is waited out).
 func (e *ResetExecutor) checkTarget(target ResetTarget, observed, floor time.Time) string {
 	if len(target.ChallengeNonce) != resetNonceLen {
 		return "the host's RESET challenge nonce is not 16 bytes"
@@ -454,7 +586,7 @@ func (e *ResetExecutor) checkTarget(target ResetTarget, observed, floor time.Tim
 		return fmt.Sprintf("the host's clock floor %s is below the floor the request observed (%s)",
 			target.ClockFloor.UTC().Format(time.RFC3339), observed.UTC().Format(time.RFC3339))
 	}
-	if !target.ClockFloor.After(floor.Add(e.tolerance())) && !mutationOff(guardResetFloorAhead) {
+	if !target.ClockFloor.After(floor.Add(ResetMinLead)) && !mutationOff(guardResetFloorAhead) {
 		return fmt.Sprintf("the host's clock floor %s is not ahead of the authenticated time %s; there is nothing to reset",
 			target.ClockFloor.UTC().Format(time.RFC3339), floor.Format(time.RFC3339))
 	}

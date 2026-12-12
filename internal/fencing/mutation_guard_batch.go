@@ -28,7 +28,7 @@ const (
 	// batch's own is appended at or above its generation.
 	guardBatchBlocksMinting mutationGuard = "fencing-batch-blocks-minting"
 	// guardBatchAdvanceIsBatch: the only generation advance appended
-	// while a batch is open names the batch's lead request.
+	// while a batch is open names the batch (GenerationBatchUID).
 	guardBatchAdvanceIsBatch mutationGuard = "fencing-batch-advance-is-batch"
 	// guardBatchResetMember: a reset record appended in a batch is of one
 	// of the batch's requests.
@@ -87,6 +87,22 @@ const (
 	// guardResetAbandonOnFailure: a batch whose certification fails or
 	// whose lead expires is abandoned (closed) in every log.
 	guardResetAbandonOnFailure mutationGuard = "fencing-reset-abandon-on-failure"
+	// guardResetTimeGivesUp: past the batch's generation advance, a
+	// request whose authenticated time cannot be read in
+	// MaxResetTimeAttempts runs is left out and the batch is closed.
+	guardResetTimeGivesUp mutationGuard = "fencing-reset-time-gives-up"
+	// guardBatchFinishedCarried: a checkpoint carries every closed batch
+	// (its open and its close), and the executor reads them from it.
+	guardBatchFinishedCarried mutationGuard = "fencing-batch-finished-carried"
+	// guardResetTwoSources: a reset executor needs at least two time
+	// sources unless a single one is explicitly allowed.
+	guardResetTwoSources mutationGuard = "fencing-reset-two-sources"
+	// guardResetRecordRead: a RESET grant is minted only from a stored
+	// clock-floor reset record of the batch's generation.
+	guardResetRecordRead mutationGuard = "fencing-reset-record-read"
+	// guardResetRecordAgain: a request whose host's challenge is gone is
+	// recorded again with a new challenge, at most MaxResetRecords times.
+	guardResetRecordAgain mutationGuard = "fencing-reset-record-again"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -96,5 +112,6 @@ func batchMutationGuards() []mutationGuard {
 		guardResetFloorBelow, guardResetGenerationFloor, guardRestoreNoOpenBatch,
 		guardResetOneBatch, guardResetNoRestore, guardResetOthersHealthy, guardResetHostOfProvider, guardResetObservedFloor,
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
-		guardResetAbandonOnFailure}
+		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried, guardResetTwoSources, guardResetRecordRead,
+		guardResetRecordAgain}
 }

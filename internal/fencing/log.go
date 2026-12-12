@@ -304,6 +304,24 @@ type LogCheckpoint struct {
 	FinishedHostActions []FinishedHostAction
 	// OpenBatch is the generation batch open at the checkpoint, if any.
 	OpenBatch *GenerationBatchOpen
+	// FinishedBatches are the generation batches recorded as closed in this
+	// and every older incarnation, ascending by generation.
+	FinishedBatches []FinishedBatch
+}
+
+// FinishedBatch is a closed generation batch a checkpoint carries forward:
+// its open and its close.
+type FinishedBatch struct {
+	// Open is the batch's open.
+	Open GenerationBatchOpen
+	// Close is the batch's close.
+	Close GenerationBatchClose
+}
+
+// Equal reports whether f and o are the same finished batch.
+func (f FinishedBatch) Equal(o FinishedBatch) bool {
+	return f.Open.Equal(o.Open) && f.Close.Generation == o.Close.Generation && f.Close.Cause == o.Close.Cause &&
+		f.Close.Abandoned == o.Close.Abandoned && slices.Equal(f.Close.RequestUIDs, o.Close.RequestUIDs)
 }
 
 // FenceFloor is a fence a checkpoint carries forward: its request and its

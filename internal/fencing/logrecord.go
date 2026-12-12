@@ -455,6 +455,9 @@ func checkpointMessage(c LogCheckpoint) (*providerv1.EALCheckpoint, error) {
 			return nil, err
 		}
 	}
+	if m.FinishedBatches, err = finishedBatchMessages(c.FinishedBatches); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -731,6 +734,9 @@ func logRecordOf(m *providerv1.EALRecord, installHex string) (LogRecord, error) 
 			if c.OpenBatch, err = batchOpenOf(ob, rec.Generation); err != nil {
 				return rec, err
 			}
+		}
+		if c.FinishedBatches, err = finishedBatchesOf(cp.GetFinishedBatches()); err != nil {
+			return rec, err
 		}
 		if (!bytes.Equal(cp.GetHeadDigest(), m.GetPrevDigest()) || c.Head.Next() != rec.Position) && !mutationOff(guardLogCheckpointHead) {
 			return rec, fmt.Errorf("%w: the checkpoint does not summarise the record before it", errRecordInvalid)

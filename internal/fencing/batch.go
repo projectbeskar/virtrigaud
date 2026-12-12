@@ -128,7 +128,7 @@ func (a *Authority) OpenGenerationBatch(ctx context.Context, providerUID string,
 }
 
 // highestBatchGeneration is the highest generation a batch record of recs
-// (or the open batch a checkpoint carries) names (0: none). A new batch's
+// (or an open or finished batch a checkpoint carries) names (0: none). A new batch's
 // generation lies above it, so a batch's records are found by its
 // generation.
 func highestBatchGeneration(recs []LogRecord) uint64 {
@@ -139,8 +139,13 @@ func highestBatchGeneration(recs []LogRecord) uint64 {
 			hg = max(hg, r.BatchOpen.Generation)
 		case r.BatchClose != nil:
 			hg = max(hg, r.BatchClose.Generation)
-		case r.Checkpoint != nil && r.Checkpoint.OpenBatch != nil:
-			hg = max(hg, r.Checkpoint.OpenBatch.Generation)
+		case r.Checkpoint != nil:
+			if r.Checkpoint.OpenBatch != nil {
+				hg = max(hg, r.Checkpoint.OpenBatch.Generation)
+			}
+			for _, f := range r.Checkpoint.FinishedBatches {
+				hg = max(hg, f.Open.Generation)
+			}
 		}
 	}
 	return hg
@@ -192,9 +197,11 @@ func (a *Authority) AbandonGenerationBatch(ctx context.Context, providerUID stri
 // providerUID's log, signed at g after the batch's generation advance: the
 // log is then ahead of the floor record (the advance's effect is applied
 // once the batch is closed), and the floor record is left as it is. A reset
-// record of the same request and host already after the open record is
-// returned as it is. The custody must sign at g (prepared). It fails closed
-// as ConsumeRequest does and needs a current term.
+// record of the same request, host and challenge nonce already in the log
+// is returned as it is (a request whose host's challenge expired before its
+// grant was delivered is recorded again, with a new challenge). The custody
+// must sign at g (prepared). It fails closed as ConsumeRequest does and
+// needs a current term.
 func (a *Authority) AppendClockFloorReset(ctx context.Context, providerUID string, g uint64, rec LogRecord) (LogRecord, error) {
 	if rec.Kind != LogRecordClockFloorReset || rec.Reset == nil {
 		return LogRecord{}, fmt.Errorf("append clock-floor reset: %w: not a clock-floor reset record", errRecordInvalid)
@@ -205,7 +212,7 @@ func (a *Authority) AppendClockFloorReset(ctx context.Context, providerUID strin
 		return LogRecord{}, fmt.Errorf("append clock-floor reset: %w", err)
 	}
 	return a.appendInBatch(ctx, providerUID, g, func(v view, ob *GenerationBatchOpen) (*LogRecord, *LogRecord, error) {
-		if r, ok := resetRecordOf(v.recs, rec.Reset.Request.RequestUID, rec.HostID); ok {
+		if r, ok := resetRecordOf(v.recs, rec.Reset.Request.RequestUID, rec.HostID, rec.Reset.ChallengeNonce); ok {
 			return nil, &r, nil
 		}
 		if ob == nil || ob.Generation != g {
@@ -217,14 +224,28 @@ func (a *Authority) AppendClockFloorReset(ctx context.Context, providerUID strin
 	})
 }
 
-// resetRecordOf finds the reset record of request uid and host in recs.
-func resetRecordOf(recs []LogRecord, uid, host string) (LogRecord, bool) {
+// resetRecordOf finds the reset record of request uid, host and challenge
+// nonce in recs.
+func resetRecordOf(recs []LogRecord, uid, host, nonce string) (LogRecord, bool) {
 	for _, r := range recs {
-		if r.Kind == LogRecordClockFloorReset && r.Reset != nil && r.Reset.Request.RequestUID == uid && r.HostID == host {
+		if r.Kind == LogRecordClockFloorReset && r.Reset != nil && r.Reset.Request.RequestUID == uid && r.HostID == host &&
+			r.Reset.ChallengeNonce == nonce {
 			return r, true
 		}
 	}
 	return LogRecord{}, false
+}
+
+// resetRecordsIn are the reset records of request uid at generation g in
+// recs, in log order.
+func resetRecordsIn(recs []LogRecord, uid string, g uint64) []LogRecord {
+	var out []LogRecord
+	for _, r := range recs {
+		if r.Kind == LogRecordClockFloorReset && r.Reset != nil && r.Reset.Request.RequestUID == uid && r.Generation == g {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // cloneReset returns a deep copy of r.
@@ -314,4 +335,38 @@ func (a *Authority) appendInBatch(ctx context.Context, providerUID string, g uin
 		return out, nil
 	}
 	return LogRecord{}, fmt.Errorf("%w: the authority log kept moving", ErrRecoveryHistoryUnavailable)
+}
+
+// OpenBatchOf is the generation batch recs (a log read from its newest
+// checkpoint on) leave open; nil when none.
+func OpenBatchOf(recs []LogRecord) *GenerationBatchOpen { return openBatchOf(recs) }
+
+// BatchGenerations are the generations the batch records of recs (and the
+// open and finished batches a checkpoint carries) name, ascending and
+// distinct. A new generation lies above every one of them: a batch's
+// generation is never used again, even one abandoned before anything was
+// written at it.
+func BatchGenerations(recs []LogRecord) []uint64 {
+	seen := map[uint64]bool{}
+	for _, r := range recs {
+		switch {
+		case r.BatchOpen != nil:
+			seen[r.BatchOpen.Generation] = true
+		case r.BatchClose != nil:
+			seen[r.BatchClose.Generation] = true
+		case r.Checkpoint != nil:
+			if r.Checkpoint.OpenBatch != nil {
+				seen[r.Checkpoint.OpenBatch.Generation] = true
+			}
+			for _, f := range r.Checkpoint.FinishedBatches {
+				seen[f.Open.Generation] = true
+			}
+		}
+	}
+	out := make([]uint64, 0, len(seen))
+	for g := range seen {
+		out = append(out, g)
+	}
+	slices.Sort(out)
+	return out
 }

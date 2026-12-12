@@ -494,6 +494,25 @@ message EALCheckpoint {
   // same generation follows, if any, so that an open batch stays open after
   // the records before the checkpoint expire. Additive.
   GenerationBatchOpen open_batch = 13;
+  // finished_batches are the generation batches this and every older
+  // incarnation records as closed (an EAL_RECORD_KIND_GENERATION_BATCH_OPEN
+  // record and the EAL_RECORD_KIND_GENERATION_BATCH_CLOSE record of the same
+  // generation, or the batch an older checkpoint carries as finished), in
+  // ascending generation order, so that a request a closed batch names is
+  // ended as that batch ended it, and a batch's generation is never used
+  // again, after the records before the checkpoint expire. Additive.
+  repeated EALFinishedBatch finished_batches = 14;
+}
+
+// EALFinishedBatch is a closed generation batch a checkpoint carries
+// forward: its open and its close.
+message EALFinishedBatch {
+  // open is the payload of the batch's EAL_RECORD_KIND_GENERATION_BATCH_OPEN
+  // record.
+  GenerationBatchOpen open = 1;
+  // close is the payload of the batch's
+  // EAL_RECORD_KIND_GENERATION_BATCH_CLOSE record.
+  GenerationBatchClose close = 2;
 }
 
 // EALHostActionSummary is a per-host host action record a checkpoint

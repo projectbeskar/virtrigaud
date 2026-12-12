@@ -39,14 +39,13 @@ func authorityVersion(version uint32) bool {
 // CheckStrictRequestAt is CheckStrictRequest for a host whose grant verifier
 // is at grant_version version. At FencingGrantVersion (a development build,
 // a host enrolled in fencing mode) a ChallengeRequest may carry a
-// fencing_version and name the TIME purpose, ActivateRequest and
+// fencing_version and name the TIME or RESET purpose, ActivateRequest and
 // TimeSyncRequest are requests this host serves (an after_op_id, when set,
 // is one op_id), and an AttestRequest or ActivateRequest may carry a
 // ceremony record (authority_record, verified with its grant), and an
 // AdminRequest is served (its authority_record, a jump approval's host
-// action record, is verified with its grant); a RESET challenge is still
-// refused. At every other version it is CheckStrictRequest. The error is a
-// *Refusal.
+// action record or a reset record, is verified with its grant). At every
+// other version it is CheckStrictRequest. The error is a *Refusal.
 func CheckStrictRequestAt(m proto.Message, version uint32) error {
 	if version != FencingGrantVersion || !FencingCompiled {
 		return CheckStrictRequest(m)
@@ -78,13 +77,7 @@ func checkRequestShape(m proto.Message, version uint32) *Refusal {
 // AttestRequest or an ActivateRequest is a ceremony record, verified with the
 // grant (VerifyAuthority); this shape check does not refuse it.
 func checkFencingRequest(m proto.Message) *Refusal {
-	const notYet = "; clock-floor resets are not yet implemented"
-	switch r := m.(type) {
-	case *providerv1.ChallengeRequest:
-		if r.GetPurpose() == providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET && !mutationOff(guardResetChallengeRefused) {
-			return mismatch(RuleFencingReserved, "ChallengeRequest names the reserved purpose %s"+notYet, r.GetPurpose())
-		}
-	case *providerv1.ActivateRequest:
+	if r, ok := m.(*providerv1.ActivateRequest); ok {
 		if n := len(r.GetAfterOpId()); n != 0 && n != MaxInheritedCursorLen {
 			return mismatch(RuleMalformedField, "after_op_id is %d bytes, not 0 or %d", n, MaxInheritedCursorLen)
 		}

@@ -217,9 +217,8 @@ func TestFencingV3_Activate(t *testing.T) {
 
 // TestFencingV3_RequestShapes: the strict request check of a host in
 // fencing mode accepts a challenge with a fencing_version, a time challenge,
-// an activation and a time synchronisation, and still refuses the reset
-// challenge and the administrative request; the identity-mode check refuses
-// all of them as before.
+// an activation, a time synchronisation, an administrative request and a
+// RESET challenge; the identity-mode check refuses all of them as before.
 func TestFencingV3_RequestShapes(t *testing.T) {
 	nonce := bytesOf(0x11, 16)
 	ch := &providerv1.ChallengeRequest{TargetHostId: testHostID, AnswerNonce: nonce,
@@ -231,14 +230,10 @@ func TestFencingV3_RequestShapes(t *testing.T) {
 		"time":      &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_TIME},
 		"time sync": &providerv1.TimeSyncRequest{TargetHostId: testHostID, AnswerNonce: nonce},
 		"admin":     &providerv1.AdminRequest{TargetHostId: testHostID, AnswerNonce: nonce},
+		"reset":     &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET},
 	} {
 		require.NoError(t, grantverify.CheckStrictRequestAt(m, grantverify.FencingGrantVersion), name)
 		assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(m, LedgerGrantVersion)), name)
-	}
-	for name, m := range map[string]proto.Message{
-		"reset": &providerv1.ChallengeRequest{Purpose: providerv1.ChallengePurpose_CHALLENGE_PURPOSE_RESET},
-	} {
-		assert.Equal(t, RuleFencingReserved, ruleOf(t, grantverify.CheckStrictRequestAt(m, grantverify.FencingGrantVersion)), name)
 	}
 }
 

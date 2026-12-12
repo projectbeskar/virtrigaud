@@ -54,7 +54,7 @@ func (f *restoreFixture) batchAdvance(t *testing.T, uid string, b GenerationBatc
 		CauseRequestUID: b.LeadRequestUID, CauseSpecDigest: hexDigest("spec-" + b.LeadRequestUID)})
 	require.NoError(t, err)
 	_, err = f.auth.appendAdvance(ctx, uid, GenerationAdvance{Generation: b.Generation, Cause: b.Cause,
-		CauseRequestUID: b.LeadRequestUID, VerifiedCurrent: true, IssuerCertDigest: digest})
+		CauseRequestUID: GenerationBatchUID(b.Generation), VerifiedCurrent: true, IssuerCertDigest: digest})
 	require.NoError(t, err)
 	return digest
 }
@@ -126,17 +126,21 @@ func TestBatch_OpenBlocksMintingAndCloseReenables(t *testing.T) {
 
 	// Below the batch's generation, ordinary records go on.
 	require.NoError(t, f.ordinaryAt(t, uid, 1))
-	// An advance to the batch's generation naming another request is not
-	// the batch's.
+	// An advance to the batch's generation naming a request (even the
+	// lead) rather than the batch is not the batch's: a host journals the
+	// advance's cause request, and the lead's own reset must not find it.
 	digest := CertDigest(f.custody.f.genSigner(t, 2).cert)
 	_, err = f.auth.AppendIssuerCertified(ctx, uid, IssuerCertification{Generation: 2, CertificateDigest: digest,
 		CauseRequestUID: "req-a", CauseSpecDigest: hexDigest("spec-req-a")})
 	require.NoError(t, err)
-	_, err = f.auth.appendAdvance(ctx, uid, GenerationAdvance{Generation: 2, Cause: CauseClockFloorReset, CauseRequestUID: "req-z",
-		VerifiedCurrent: true, IssuerCertDigest: digest})
-	require.ErrorIs(t, err, errBatchRefused, "an advance that is not the batch's")
-	_, err = f.auth.appendAdvance(ctx, uid, GenerationAdvance{Generation: 2, Cause: CauseClockFloorReset, CauseRequestUID: "req-a",
-		VerifiedCurrent: true, IssuerCertDigest: digest})
+	for _, cause := range []string{"req-z", "req-a", GenerationBatchUID(3)} {
+		_, err = f.auth.appendAdvance(ctx, uid, GenerationAdvance{Generation: 2, Cause: CauseClockFloorReset, CauseRequestUID: cause,
+			VerifiedCurrent: true, IssuerCertDigest: digest})
+		require.ErrorIs(t, err, errBatchRefused, "an advance naming %s is not the batch's", cause)
+	}
+	assert.Equal(t, "generation-batch-2", GenerationBatchUID(2))
+	_, err = f.auth.appendAdvance(ctx, uid, GenerationAdvance{Generation: 2, Cause: CauseClockFloorReset,
+		CauseRequestUID: GenerationBatchUID(2), VerifiedCurrent: true, IssuerCertDigest: digest})
 	require.NoError(t, err)
 
 	// At the batch's generation: no ordinary record, no reset of another

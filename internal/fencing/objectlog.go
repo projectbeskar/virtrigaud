@@ -588,7 +588,8 @@ func sameSummary(a, b LogCheckpoint) bool {
 		slices.Equal(a.ConsumedRequests, b.ConsumedRequests) && samePolicy(a.Policy, b.Policy) &&
 		slices.Equal(a.CertifiedIssuers, b.CertifiedIssuers) && slices.Equal(a.FenceFloors, b.FenceFloors) &&
 		slices.Equal(a.HostActions, b.HostActions) && slices.Equal(a.FinishedHostActions, b.FinishedHostActions) &&
-		sameOpenBatch(a.OpenBatch, b.OpenBatch)
+		sameOpenBatch(a.OpenBatch, b.OpenBatch) &&
+		(slices.EqualFunc(a.FinishedBatches, b.FinishedBatches, FinishedBatch.Equal) || mutationOff(guardBatchCheckpointVerified))
 }
 
 // sameOpenBatch reports whether a and b are the same open generation batch
