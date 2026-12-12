@@ -29,7 +29,7 @@ manager:
   # Image configuration
   image:
     repository: NEWORG/virtrigaud/manager
-    tag: "v0.3.0"
+    tag: "v0.4.3"
     pullPolicy: IfNotPresent
 
   # Replica count for manager
@@ -185,7 +185,7 @@ providers:
     replicaCount: 1
     image:
       repository: NEWORG/virtrigaud/provider-libvirt
-      tag: "v0.3.17-dev"
+      tag: "v0.4.3"
     resources:
       limits:
         cpu: 1000m
@@ -207,7 +207,7 @@ providers:
     replicaCount: 1
     image:
       repository: NEWORG/virtrigaud/provider-vsphere
-      tag: "v0.3.0"
+      tag: "v0.4.3"
     resources:
       limits:
         cpu: 1000m
@@ -228,7 +228,7 @@ providers:
     replicaCount: 1
     image:
       repository: NEWORG/virtrigaud/provider-proxmox
-      tag: "v0.3.0"
+      tag: "v0.4.3"
     resources:
       limits:
         cpu: 1000m
@@ -712,7 +712,7 @@ crdUpgrade:
   #       it will be updated to match the release tag
   image:
     repository: ghcr.io/NEWORG/virtrigaud/kubectl
-    tag: "v0.3.0"  # Updated during release to match VirtRigaud version
+    tag: "v0.4.3"  # Updated during release to match VirtRigaud version
     pullPolicy: IfNotPresent
   
   # Job configuration

@@ -12,7 +12,7 @@ that ships cross-namespace `VMImage` sharing
 listed under *Implementation slices*.
 
 *Legacy mode:* D7 serves an identity-less request from an older manager for one release and
-refuses it from the next. v0.4.0, v0.4.1 and v0.4.2 all still serve it: the refusal did not ship
+refuses it from the next. v0.4.0, v0.4.1, v0.4.2 and v0.4.3 all still serve it: the refusal did not ship
 in either patch release, and on 2026-10-29 the maintainer deferred it again, to a later release
 that is not chosen yet.
 

@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-12 09:04] - VirtRigaud v0.4.3
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `go.mod`, `sdk/go.mod`: the in-repo module requires point at `v0.4.3` (`make set-module-versions VERSION=v0.4.3`); the release workflow creates the `sdk/` and `proto/` tags. The module paths stay `github.com/projectbeskar/virtrigaud`, `/sdk` and `/proto`.
+- `charts/virtrigaud/Chart.yaml`: chart `version` 0.4.3, `appVersion` `v0.4.3`; `home` and `sources` point at the new repository. `charts/virtrigaud/values.yaml`: the default manager, provider and kubectl images are `ghcr.io/NEWORG/virtrigaud/...:v0.4.3`, with a comment giving the values that keep the previous namespace. `charts/virtrigaud/templates/NOTES.txt` (new): prints the images in use and, on an upgrade, the namespace notice.
+- `charts/virtrigaud-provider-runtime/` (deprecated), `providers/catalog.yaml`, `examples/`, `README.md`, `Makefile`: images under `ghcr.io/NEWORG/virtrigaud/`, current-version references v0.4.2 → v0.4.3.
+- `README.md`, `CONTRIBUTING.md`, `docs/`, `charts/*/README.md`, `deploy/observability/prometheus/alerts.yaml`, `hack/test-workflows-locally.sh`: repository, issue, documentation and Helm repository URLs point at `github.com/NEWORG/virtrigaud` and `NEWORG.github.io/virtrigaud`. Historical records (older CHANGELOG entries, archived release notes, ADR history) are unchanged.
+- `.github/workflows/release.yml`: the image namespace (`IMAGE_NAME_PREFIX`), and with it image push, cosign signing, the SBOM attestation and SLSA provenance, derives from the repository owner; the Helm repository URL derives from the owner and repository name; the publishing jobs skip forks instead of naming a repository; `prepare` refuses an uppercase image namespace and a tree that still carries the `NEWORG` placeholder; the packaged chart's image repositories are set to the namespace the run pushed to; an optional `mirror-legacy-namespace` job copies the signed images with their signatures and attestations to a previous namespace.
+- `.github/workflows/ci.yml`: owner-derived image namespace; runs on `release/**` branches.
+- `docs/upgrading.md`: "Upgrading from v0.4.2 to v0.4.3" (Helm repository, image namespace and how to keep the previous one, signer identity for image policies, behaviour changes, rollback). `docs/release-notes/v0.4.3.md`: release notes. `docs/go-modules.md`: module paths versus repository location. `docs/README.md`, the chart README and the ADR status lines: v0.4.3 references.
+
+### Why
+v0.4.3 is the maintenance release of the v0.4.x line, built from the v0.4.2 tag on `release/v0.4.x`. It backports the security updates (#496, #587, #537), two bug fixes (#478, #494), two CI action bumps (#495, #516) and two test-flake fixes (#508, part of #552), and follows the move of the repository to a new GitHub organisation (`NEWORG` is the placeholder, replaced in one step before tagging). Nothing from the v0.5 development line is included.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+No CRD, gRPC, manager flag or RBAC change. A `helm upgrade` with the chart's defaults moves the images to the new namespace; image signature policies that pin the previous repository's identity must accept the new one first (see `docs/upgrading.md`).
+
 ## [2026-12-11 09:00] - Go 1.26.12 and golang.org/x/net v0.64.0 (GO-2026-7052)
 **Author:** @wrkode (William Rizzo)
 

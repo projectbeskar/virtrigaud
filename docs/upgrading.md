@@ -6,7 +6,8 @@ This guide covers upgrading a VirtRigaud installation from **v0.3.11** (2026-06-
 below before you upgrade, then follow "Required upgrade order". If you are on a v0.4.0
 release candidate, see [Upgrading from a v0.4.0 release candidate](#upgrading-from-a-v040-release-candidate).
 For v0.4.1, see [Upgrading from v0.4.0 to v0.4.1](#upgrading-from-v040-to-v041); for v0.4.2, see
-[Upgrading from v0.4.1 to v0.4.2](#upgrading-from-v041-to-v042).
+[Upgrading from v0.4.1 to v0.4.2](#upgrading-from-v041-to-v042); for v0.4.3, see
+[Upgrading from v0.4.2 to v0.4.3](#upgrading-from-v042-to-v043).
 
 Each change below links to the in-tree page that documents it in full — this guide
 is the index and the sequencing, not a duplicate of that detail.
@@ -16,6 +17,105 @@ is the index and the sequencing, not a duplicate of that detail.
 > naming) and **#336** (chart NetworkPolicy key) — both describe a broken
 > intermediate state that only matters if you deployed a `main` build from inside
 > that window.
+
+## Upgrading from v0.4.2 to v0.4.3
+
+v0.4.3 is a maintenance release of v0.4.2 (see the
+[v0.4.3 release notes](release-notes/v0.4.3.md)). It changes no CRD, no gRPC
+message, no manager flag and no RBAC rule. It carries security updates (Go
+1.26.12, `golang.org/x/net` v0.64.0, OpenTelemetry v1.47.0), two bug fixes,
+and the move of the project to a new GitHub organisation, which changes the
+default image namespace and the Helm repository URL.
+
+The roll order is unchanged: **CRDs, then the manager, then the providers**.
+The CRDs are identical to v0.4.2's, so the chart's CRD hook applies no change.
+**Roll the provider images too**: every binary is rebuilt with the new Go
+toolchain and `golang.org/x/net`, and the providers carry the `TaskStatus`
+fix. Helm does not change a Provider's image: set `spec.runtime.image` on
+each `Provider`.
+
+### Repository, Helm repository and image namespace
+
+The repository moved to `github.com/NEWORG/virtrigaud`. Links to the previous
+location are redirected by GitHub.
+
+- **Helm repository:** add the new one, then upgrade from it:
+
+  ```bash
+  helm repo add virtrigaud-neworg https://NEWORG.github.io/virtrigaud
+  helm repo update
+  helm upgrade virtrigaud virtrigaud-neworg/virtrigaud --version 0.4.3 \
+    -n virtrigaud-system --reset-then-reuse-values
+  ```
+
+  The previous Helm repository URL is not guaranteed to receive new chart
+  versions. Point Argo CD `repoURL`, Flux `HelmRepository.spec.url` and any
+  mirror at the new URL.
+- **Images:** from chart 0.4.3 the default images are
+  `ghcr.io/NEWORG/virtrigaud/{manager,provider-libvirt,provider-vsphere,provider-proxmox,kubectl}`.
+  Images up to v0.4.2 under `ghcr.io/projectbeskar/virtrigaud/` remain
+  available and are not removed, so a running v0.4.2 install and a rollback
+  to v0.4.2 keep working.
+- **A `helm upgrade` with the chart's defaults moves the install to the new
+  namespace**, in the same step as the tag moves from `v0.4.2` to `v0.4.3`.
+  The chart's notes print the images in use after the upgrade. If your nodes
+  may pull only from an allow-listed registry path, admission policies match
+  image names, or you mirror images, add the new namespace before upgrading.
+- **To keep the previous namespace**, set the repositories explicitly
+  (`global.imageRegistry` stays `ghcr.io`):
+
+  ```bash
+  helm upgrade virtrigaud virtrigaud-neworg/virtrigaud --version 0.4.3 \
+    -n virtrigaud-system --reset-then-reuse-values \
+    --set manager.image.repository=projectbeskar/virtrigaud/manager \
+    --set providers.libvirt.image.repository=projectbeskar/virtrigaud/provider-libvirt \
+    --set providers.vsphere.image.repository=projectbeskar/virtrigaud/provider-vsphere \
+    --set providers.proxmox.image.repository=projectbeskar/virtrigaud/provider-proxmox \
+    --set crdUpgrade.image.repository=ghcr.io/projectbeskar/virtrigaud/kubectl
+  ```
+
+  This needs the v0.4.3 images under the previous namespace; the
+  [release notes](release-notes/v0.4.3.md) say whether they are published
+  there. Repositories you already set yourself are kept by
+  `--reset-then-reuse-values`; check them with `helm get values <release>`.
+- **Providers created from `Provider` resources:** set `spec.runtime.image`
+  to `ghcr.io/NEWORG/virtrigaud/provider-<type>:v0.4.3` (or the previous
+  namespace, as above).
+- **Image signature policies:** v0.4.3 images are signed keyless by the
+  release workflow of the new repository. A policy that pins the signer
+  identity must accept
+  `https://github.com/NEWORG/virtrigaud/.github/workflows/release.yml@refs/tags/v0.4.3`
+  (issuer `https://token.actions.githubusercontent.com`), for example with
+  `--certificate-identity-regexp '^https://github\.com/(projectbeskar|NEWORG)/virtrigaud/\.github/workflows/release\.yml@refs/tags/v'`
+  while both old and new images run. SLSA provenance verification uses
+  `--source-uri github.com/NEWORG/virtrigaud`. Update such policies
+  (sigstore policy-controller, Kyverno `verifyImages`, scripts) **before**
+  the upgrade, or the new images are refused at admission.
+- **Go modules:** unchanged. The module paths stay
+  `github.com/projectbeskar/virtrigaud`, `.../sdk` and `.../proto`
+  ([Go modules](go-modules.md#module-paths-and-the-repository-location)).
+
+### Behaviour changes
+
+- **A `Delete` answered with a task keeps the finalizer until the task
+  completes.** The bundled vSphere, libvirt and Proxmox providers delete
+  synchronously, so nothing changes for them. With a provider that answers
+  `Delete` with a task reference (the mock provider, or a provider built on
+  the SDK), the `VirtualMachine` is removed only once the provider reports
+  the task done; see
+  [A delete that returns a task](vm-status-phase.md#a-delete-that-returns-a-task).
+- **`TaskStatus` without a task reference is refused** with
+  `InvalidArgument` by every bundled provider, instead of a nil dereference
+  (Proxmox, mock) or an answer of done (single-host libvirt). The manager
+  never sends such a request.
+
+### Rolling back to v0.4.2
+
+`helm rollback` to the v0.4.2 revision is supported: the CRDs and the chart
+flags are the same, and the v0.4.2 images remain under
+`ghcr.io/projectbeskar/virtrigaud/`. After a rollback, a VM whose delete is
+waiting on a provider task is released as v0.4.2 did (finalizer removed
+without waiting), and the security updates are undone.
 
 ## Upgrading from v0.4.1 to v0.4.2
 
@@ -844,7 +944,7 @@ No action is required for new calls; an object that a v0.4.0 manager or a v0.4.1
   (from a manager older than v0.4.0, ADR-0009) is served in deprecated legacy mode by
   v0.4.1 as it was by v0.4.0, logged at `WARN` and counted in
   `virtrigaud_provider_image_prepare_legacy_requests_total`. The log line says "refused from the
-  next release". That refusal did not ship in v0.4.2 either; it is deferred to a later release (see
+  next release". That refusal did not ship in v0.4.2 or v0.4.3 either; it is deferred to a later release (see
   [image preparation](image-preparation.md#deprecated-requests-from-an-older-manager)). Keep an
   alert on the counter.
 

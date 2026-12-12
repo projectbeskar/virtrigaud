@@ -212,7 +212,7 @@ prepared templates by identity (see
 [vSphere: identity-safe prepared templates](#vsphere-identity-safe-prepared-templates)).
 libvirt names, stamps and publishes its prepared images by identity (single-host providers;
 see [libvirt prepared images](#libvirt-prepared-images-sourcelibvirturl)). Proxmox reports
-it because it prepares nothing by name: in v0.4.2 it refuses every URL import with
+it because it prepares nothing by name: in v0.4.3 it refuses every URL import with
 `InvalidSpec`, so such an image gets reason `InvalidSource` rather than a hold (see
 [Proxmox image sources](#proxmox-image-sources)). Until a provider reports it, import-style images (`ovaURL`, a
 libvirt `url`, an `http` source) are held on it with `ProviderLacksArtifactIdentity`;
@@ -306,7 +306,7 @@ changed. See ADR-0005 "Out of scope" for the original PR-6 framing.
 
 ## Proxmox image sources
 
-**Proxmox URL image import is not supported in v0.4.2.** Use a template that already
+**Proxmox URL image import is not supported in v0.4.3.** Use a template that already
 exists on Proxmox VE and reference it by VMID:
 
 ```yaml
@@ -522,7 +522,7 @@ the provider log only, so a `VMImage`'s status tells nothing about what an arbit
 serves.
 
 **Requests from an older manager (deprecated).** A manager older than ADR-0009 sends a bare
-target name and no identity. Up to and including v0.4.2, the provider serves it the pre-ADR way
+target name and no identity. Up to and including v0.4.3, the provider serves it the pre-ADR way
 (a template named after the `VMImage`, reused by name anywhere in the datacenter, no
 stamp), logs `deprecated: image prepare without identity from an older manager; upgrade
 the manager; refused in a later release` at `WARN`, and increments
@@ -826,7 +826,7 @@ and query removed.
 ### Deprecated: requests from an older manager
 
 A manager older than ADR-0009 sends a bare `target_name` and no identity. For **v0.4.0,
-v0.4.1 and v0.4.2 only**, the libvirt provider serves such a request the pre-ADR way — the artifact is
+v0.4.1, v0.4.2 and v0.4.3 only**, the libvirt provider serves such a request the pre-ADR way — the artifact is
 `<pool dir>/<VMImage name>.qcow2`, an existing file of that name is reused by name, no stamp
 is written or echoed — but with the fixes above (retryable probe, private staging, read-only
 image published with `ln`, never chowned). It can never reach an ADR-0009 artifact (the names

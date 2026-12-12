@@ -158,7 +158,7 @@ helm upgrade virtrigaud virtrigaud/virtrigaud \
 |-----------|-------------|---------|
 | `crdUpgrade.enabled` | Enable automatic CRD upgrade during helm upgrade | `true` |
 | `crdUpgrade.image.repository` | kubectl image repository | `ghcr.io/NEWORG/virtrigaud/kubectl` |
-| `crdUpgrade.image.tag` | kubectl image tag (auto-updated during release) | `v0.2.0` |
+| `crdUpgrade.image.tag` | kubectl image tag (auto-updated during release) | `v0.4.3` |
 | `crdUpgrade.backoffLimit` | Job retry limit | `3` |
 | `crdUpgrade.ttlSecondsAfterFinished` | Job cleanup time | `300` |
 | `crdUpgrade.waitSeconds` | Wait time after applying CRDs | `5` |
@@ -169,7 +169,7 @@ helm upgrade virtrigaud virtrigaud/virtrigaud \
 |-----------|-------------|---------|
 | `manager.replicaCount` | Number of manager replicas | `1` |
 | `manager.image.repository` | Manager image repository | `NEWORG/virtrigaud/manager` |
-| `manager.image.tag` | Manager image tag | `v0.2.0` |
+| `manager.image.tag` | Manager image tag | `v0.4.3` |
 | `manager.resources.limits.cpu` | CPU limit | `500m` |
 | `manager.resources.limits.memory` | Memory limit | `512Mi` |
 | `manager.tmpSizeLimit` | `sizeLimit` of the manager pod's `/tmp` emptyDir (empty = none) | `128Mi` |
@@ -553,7 +553,7 @@ spec:
   source:
     repoURL: https://NEWORG.github.io/virtrigaud
     chart: virtrigaud
-    targetRevision: 0.4.2
+    targetRevision: 0.4.3
     helm:
       values: |
         crdUpgrade:
@@ -586,7 +586,7 @@ spec:
       sourceRef:
         kind: HelmRepository
         name: virtrigaud
-      version: 0.4.2
+      version: 0.4.3
   values:
     crdUpgrade:
       enabled: true  # CRDs will upgrade automatically

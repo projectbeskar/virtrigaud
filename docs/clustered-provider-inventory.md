@@ -40,7 +40,7 @@
 > keyed on (host, id) — see [Listing and adoption](#listing-and-adoption-slice-4).
 > **Addendum B** adds migration into a clustered provider — see
 > [Migration into a clustered provider](#migration-into-a-clustered-provider-addendum-b).
-> `topology: cluster` is **experimental** in v0.4.1 and v0.4.2: ADR-0007 slice 5 ran a
+> `topology: cluster` is **experimental** in v0.4.1, v0.4.2 and v0.4.3: ADR-0007 slice 5 ran a
 > single-`Host` lab validation, and the v0.4.0 release-candidate runs on a
 > two-host pool are described in the release notes. Not implemented:
 > host→host migration (P2).
@@ -2326,7 +2326,7 @@ instead, remove the domain and its disk, then release the marker.
 Never run `kubectl replace --force` on a VirtualMachine (its delete half
 destroys the domain), and prefer backups that include VirtualMachine status
 (Velero `restoreStatus`). The automated re-attach (`VMRestoreBinding`, A6.4)
-comes after v0.4.2.
+comes after v0.4.3.
 
 ### Migration into a clustered provider (Addendum B)
 
